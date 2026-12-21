@@ -1,9 +1,11 @@
 import { reactive } from 'vue'
 import { onEvent, transferCancel } from './tauri.js'
 import { t as $t } from '../locales/index.js'
+import { guardedWrite } from './write-guard.js'
+import { basePreview } from '../components/safety/safety.js'
 
 // 全局文件传输任务（顶栏下载图标的传输面板数据源）
-// 状态对齐原版五页签：running 进行中 / queued 队列中 / paused 已暂停 / failed 失败 / done 已完成
+// 状态对齐参考实现五页签：running 进行中 / queued 队列中 / paused 已暂停 / failed 失败 / done 已完成
 // 每任务生成 transferId 传给后端命令，进度事件按 transfer_id 归属，取消走 transfer_cancel 真中止。
 export const transferTasks = reactive([])
 export const transferPanelOpen = reactive({ open: false })
@@ -42,7 +44,7 @@ function bytesOf(result) {
 // run: (transferId, task) => Promise<bytes|{bytes,files?,dirs?}>，真上传/下载命令
 // FILE02 选项：concurrency 并发上限（默认 1 保持原串行语义）、
 // maxAutoRetries 自动重试上限（默认 0）、retryDelayMs 退避基数。
-export async function startTransfer({ name, assetName, direction, run, onTask, concurrency = 1, maxAutoRetries = 0, retryDelayMs = 1000 }) {
+export async function startTransfer({ name, assetName, direction, run, onTask, concurrency = 1, maxAutoRetries = 0, retryDelayMs = 1000, asset = null, targetPath = '', skipGuard = false }) {
   await ensureListener()
   const transferId = `lm-${Date.now().toString(36)}-${++seq}-${Math.random().toString(36).slice(2, 8)}`
   const task = reactive({
@@ -54,6 +56,33 @@ export async function startTransfer({ name, assetName, direction, run, onTask, c
   })
   transferTasks.unshift(task)
   onTask?.(task)
+  // SAFE03 传输覆盖：执行前统一预览（同名目标将被覆盖，未知不显零）；
+  // 取消则任务落 paused 且不传输。resume/retry 传 skipGuard 不重复弹。
+  if (!skipGuard) {
+    try {
+      await guardedWrite({
+        asset: asset || {}, entrypoint: 'file',
+        action: direction === 'upload' ? '上传文件' : '下载文件',
+        title: $t('{0} · {1}', [direction === 'upload' ? $t('上传') : $t('下载'), name]),
+        detail: targetPath || name, riskAction: 'transfer_overwrite',
+        preview: basePreview(asset || {}, {
+          assetName: assetName || asset?.name || '',
+          summary: $t('{0} {1}{2}，目标已存在同名文件时将覆盖',
+            [direction === 'upload' ? $t('上传') : $t('下载'), name,
+             targetPath ? ' -> ' + targetPath : '']),
+          changes: [{ field: name, before: targetPath || null, after: name }],
+          estimatedRows: null, filter: direction + name + targetPath,
+        }),
+        recoverySupport: 'unsupported',
+        snapshot: { kind: 'unsupported', recoverable: false,
+          note: $t('传输覆盖未保存目标旧文件快照，不可自动恢复') },
+      }, async () => {})
+    } catch (e) {
+      task.status = 'paused'; task.control = 'cancelled'
+      task.error = String(e?.message || e); task.finishedAt = Date.now()
+      return task
+    }
+  }
   // 并发上限：等运行中任务数降到上限以下（默认 1 即原串行语义）
   const limit = Math.max(1, Math.min(16, concurrency || 1))
   while (runningSet.size >= limit) await new Promise(r => setTimeout(r, 100))
@@ -124,6 +153,7 @@ export async function resumeTransfer(task) {
     name: task.name, assetName: task.assetName, direction: task.direction,
     run: task._run, concurrency: task._concurrency,
     maxAutoRetries: task._maxAutoRetries, retryDelayMs: task._retryDelayMs,
+    skipGuard: true,
   })
 }
 // FILE02 手动重试：失败任务重新执行（新任务入列，原失败记录保留可查）。
@@ -133,6 +163,7 @@ export async function retryTransfer(task) {
     name: task.name, assetName: task.assetName, direction: task.direction,
     run: task._run, concurrency: task._concurrency,
     maxAutoRetries: task._maxAutoRetries, retryDelayMs: task._retryDelayMs,
+    skipGuard: true,
   })
 }
 

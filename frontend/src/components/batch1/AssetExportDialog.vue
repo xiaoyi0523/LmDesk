@@ -1,39 +1,39 @@
 <template>
-  <HxDialog v-model="open" :title="$t('连接配置导出')" :width="460" :preview="preview" @close="emit('close')">
+  <LmDialog v-model="open" :title="$t('连接配置导出')" :width="460" :preview="preview" @close="emit('close')">
     <div class="summary">
       <div class="srow"><v-icon size="16">mdi-folder-outline</v-icon>{{ $t('连接分组') }}<span class="v">{{ $t('{0} 个', [groupCount]) }}</span></div>
       <div class="srow"><v-icon size="16">mdi-database-outline</v-icon>{{ $t('连接') }}<span class="v">{{ $t('{0} 个', [assetCount]) }}</span></div>
       <div class="srow"><v-icon size="16">mdi-file-outline</v-icon>{{ $t('导出文件') }}<span class="v mono">{{ $t('LmDesk-配置.json') }}</span></div>
     </div>
     <div v-if="err" class="err"><v-icon size="16">mdi-alert-circle-outline</v-icon>{{ err }}
-      <button class="hx-btn" @click="loadExport">{{ $t('重试') }}</button></div>
-    <HxField v-if="jsonText" :label="$t('导出 JSON')" :hint="realEnv&&password?$t('当前预览为明文，下载/复制时将带密码重新取加密 JSON'):$t('含明文密码，请妥善保管')">
-      <textarea ref="jsonEl" class="hx-input json" rows="7" readonly :value="jsonText"></textarea>
-    </HxField>
-    <HxField :label="$t('加密密码(非必填)')" :hint="realEnv?$t('设置后导出文件将用该密码真加密，导入时需输入相同密码；留空则导出明文 JSON（含明文密码，请妥善保管）'):$t('浏览器模拟：密码不会真加密；桌面版设置后导出文件将真加密，导入时需输入相同密码')">
+      <button class="lm-btn" @click="loadExport">{{ $t('重试') }}</button></div>
+    <LmField v-if="jsonText" :label="$t('导出 JSON')" :hint="realEnv&&password?$t('当前预览为明文，下载/复制时将带密码重新取加密 JSON'):$t('含明文密码，请妥善保管')">
+      <textarea ref="jsonEl" class="lm-input json" rows="7" readonly :value="jsonText"></textarea>
+    </LmField>
+    <LmField :label="$t('加密密码(非必填)')" :hint="realEnv?$t('设置后导出文件将用该密码真加密，导入时需输入相同密码；留空则导出明文 JSON（含明文密码，请妥善保管）'):$t('浏览器模拟：密码不会真加密；桌面版设置后导出文件将真加密，导入时需输入相同密码')">
       <div class="pw">
-        <input v-model="password" class="hx-input" :type="show?'text':'password'" :placeholder="$t('留空表示不加密')" />
-        <button class="hx-icon-btn" :title="show?$t('隐藏'):$t('显示')" @click="show=!show">
+        <input v-model="password" class="lm-input" :type="show?'text':'password'" :placeholder="$t('留空表示不加密')" />
+        <button class="lm-icon-btn" :title="show?$t('隐藏'):$t('显示')" @click="show=!show">
           <v-icon size="16">{{ show?'mdi-eye-off':'mdi-eye' }}</v-icon></button>
       </div>
-    </HxField>
-    <HxField v-if="password" :label="$t('确认加密密码')" :hint="mismatch?$t('两次输入的密码不一致'):''">
-      <input v-model="confirm" class="hx-input" type="password" :placeholder="$t('再次输入加密密码')" />
-    </HxField>
+    </LmField>
+    <LmField v-if="password" :label="$t('确认加密密码')" :hint="mismatch?$t('两次输入的密码不一致'):''">
+      <input v-model="confirm" class="lm-input" type="password" :placeholder="$t('再次输入加密密码')" />
+    </LmField>
     <div v-if="done" class="ok"><v-icon size="16">mdi-check-circle</v-icon>{{ done }}</div>
     <template #footer>
-      <button class="hx-btn" @click="open=false">{{ $t('取消') }}</button>
-      <button class="hx-btn" :disabled="mismatch||!jsonText||busy" @click="copyJson"><v-icon size="15">mdi-content-copy</v-icon>{{ $t('复制 JSON') }}</button>
-      <button class="hx-btn primary" :disabled="mismatch||!jsonText||busy" @click="doExport">
+      <button class="lm-btn" @click="open=false">{{ $t('取消') }}</button>
+      <button class="lm-btn" :disabled="mismatch||!jsonText||busy" @click="copyJson"><v-icon size="15">mdi-content-copy</v-icon>{{ $t('复制 JSON') }}</button>
+      <button class="lm-btn primary" :disabled="mismatch||!jsonText||busy" @click="doExport">
         <v-icon size="15">mdi-export</v-icon>{{ $t('下载导出') }}</button>
     </template>
-  </HxDialog>
+  </LmDialog>
 </template>
 <script setup>
 import { friendlyError } from '../../utils/errors.js'
 import { ref, computed, onMounted } from 'vue'
-import HxDialog from '../shared/HxDialog.vue'
-import HxField from '../shared/HxField.vue'
+import LmDialog from '../shared/LmDialog.vue'
+import LmField from '../shared/LmField.vue'
 import { assetGroups, allAssets } from '../../mock/data.js'
 import { inTauriEnv, invoke } from '../../api/tauri.js'
 import { t as $t } from '../../locales/index.js'
@@ -101,9 +101,9 @@ async function doExport(){
 .srow .v{margin-left:auto;color:var(--text);font-weight:550}
 .pw{display:flex;gap:4px;align-items:center}
 .ok{display:flex;align-items:center;gap:6px;color:var(--success);background:rgba(46,158,91,.1);border-radius:6px;padding:8px 10px;font-size:12.5px}
-.hx-btn:disabled{opacity:.45;cursor:not-allowed}
+.lm-btn:disabled{opacity:.45;cursor:not-allowed}
 .json{width:100%;resize:vertical;font-family:monospace;font-size:11.5px;padding:8px}
 .err{display:flex;align-items:center;gap:7px;color:var(--danger);background:rgba(214,69,69,.09);
   border-radius:6px;padding:8px 10px;font-size:12.5px;margin-bottom:12px}
-.err .hx-btn{margin-left:auto}
+.err .lm-btn{margin-left:auto}
 </style>

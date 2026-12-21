@@ -153,9 +153,9 @@
           <span>{{ $t('拖入文件，或输入路径查询占用进程') }}</span>
         </div>
         <div class="pf-file-row">
-          <input v-model="filePath" class="hx-input" :placeholder="source.kind==='local' ? '/path/to/file' : '/var/log/app.log'"
+          <input v-model="filePath" class="lm-input" :placeholder="source.kind==='local' ? '/path/to/file' : '/var/log/app.log'"
                  @keyup.enter="queryFile">
-          <button class="hx-btn primary" :disabled="fileBusy || !filePath.trim()" @click="queryFile">
+          <button class="lm-btn primary" :disabled="fileBusy || !filePath.trim()" @click="queryFile">
             {{ fileBusy ? $t('查询中…') : $t('查询') }}</button>
         </div>
         <div v-if="fileErr" class="mon-note" style="margin-top:8px"><v-icon size="14">mdi-alert-circle-outline</v-icon>
@@ -354,6 +354,6 @@ async function queryFile() {
   transition:border-color .15s,background-color .15s}
 .pf-file.drag{border-color:var(--primary);background:var(--primary-soft);color:var(--primary)}
 .pf-file-row{display:flex;gap:8px;margin-top:9px}
-.pf-file-row .hx-input{flex:1}
+.pf-file-row .lm-input{flex:1}
 .pf-holders{margin-top:8px}
 </style>

@@ -1,5 +1,5 @@
 <template>
-  <!-- 图表独立卡（原版实测）：浅灰卡 + 标题/副标题 + 白色绘图区，
+  <!-- 图表独立卡（参考实现实测）：浅灰卡 + 标题/副标题 + 白色绘图区，
        图例居中、浅蓝柱/折线、网格线与轴名；过程折叠时仍可见。 -->
   <div class="chart-card">
     <div v-if="block.title" class="chart-title">{{ block.title }}</div>
@@ -53,7 +53,7 @@ const color = (i, alpha) => {
 }
 const legend = computed(() => props.block.series.map(s => s.name).filter(Boolean))
 const hasData = computed(() => props.block.series.some(s => s.data.length))
-// 刻度取整步长（原版 0/10/…/70），不用等分小数
+// 刻度取整步长（参考实现 0/10/…/70），不用等分小数
 const tickStep = computed(() => {
   const m = Math.max(0, ...props.block.series.flatMap(s => s.data))
   if (m <= 0) return 1

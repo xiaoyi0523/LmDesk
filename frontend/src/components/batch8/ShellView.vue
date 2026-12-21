@@ -20,18 +20,18 @@
         </div>
       </div>
 
-      <!-- 右侧文件列表面板（原版默认展开） -->
+      <!-- 右侧文件列表面板（参考实现默认展开） -->
       <aside v-if="showFiles && !splitDir" class="file-panel" tabindex="0" @keydown="onFileKeys" @contextmenu.prevent="openBlankCtx">
         <button class="panel-collapse" :title="$t('收起文件面板')" @click="showFiles=false"><v-icon size="14">mdi-chevron-right</v-icon></button>
         <div class="file-tools" @contextmenu.stop>
-          <button class="hx-icon-btn" :title="$t('后退')" :disabled="!pathStack.length" @click="goBack"><v-icon size="15">mdi-chevron-left</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('刷新')" @click="loadFiles(filePath,false)"><v-icon size="15">mdi-refresh</v-icon></button>
-          <input v-model="pathInput" class="hx-input path-input" @keyup.enter="loadFiles(pathInput)">
-          <button class="hx-icon-btn" :title="$t('搜索文件')" @click="fileSearching=!fileSearching"><v-icon size="15">mdi-magnify</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('历史与收藏路径')" @click.stop="showPathHist=!showPathHist"><v-icon size="15">mdi-history</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('更多')" @click.stop="showFileMenu=!showFileMenu"><v-icon size="15">mdi-dots-vertical</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('后退')" :disabled="!pathStack.length" @click="goBack"><v-icon size="15">mdi-chevron-left</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('刷新')" @click="loadFiles(filePath,false)"><v-icon size="15">mdi-refresh</v-icon></button>
+          <input v-model="pathInput" class="lm-input path-input" @keyup.enter="loadFiles(pathInput)">
+          <button class="lm-icon-btn" :title="$t('搜索文件')" @click="fileSearching=!fileSearching"><v-icon size="15">mdi-magnify</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('历史与收藏路径')" @click.stop="showPathHist=!showPathHist"><v-icon size="15">mdi-history</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('更多')" @click.stop="showFileMenu=!showFileMenu"><v-icon size="15">mdi-dots-vertical</v-icon></button>
         </div>
-        <input v-if="fileSearching" v-model="fileKw" class="hx-input file-search" :placeholder="$t('搜索文件名')">
+        <input v-if="fileSearching" v-model="fileKw" class="lm-input file-search" :placeholder="$t('搜索文件名')">
         <div class="file-summary">{{ $t('共 {0} 个文件，{1} 个文件夹，{2}', [fileCount, dirCount, totalSize]) }}<span v-if="selFiles.size>1">{{ $t('，已选 {0} 项', [selFiles.size]) }}</span></div>
         <div v-if="fileErr" class="file-err">{{ fileErr }}</div>
         <div class="file-scroll">
@@ -46,7 +46,7 @@
           <div class="pop-title">{{ $t('收藏路径') }}</div>
           <div v-for="p in favPaths" :key="'fav'+p" class="pop-row">
             <button class="pop-item fav-item" :title="p" @click="loadFiles(p);showPathHist=false"><v-icon size="13">mdi-star</v-icon>{{ p }}</button>
-            <button class="hx-icon-btn mini-x" :title="$t('删除收藏')" @click="removeFav(p)"><v-icon size="13">mdi-close</v-icon></button>
+            <button class="lm-icon-btn mini-x" :title="$t('删除收藏')" @click="removeFav(p)"><v-icon size="13">mdi-close</v-icon></button>
           </div>
           <div v-if="!favPaths.length" class="muted empty-sm">{{ $t('暂无收藏路径') }}</div>
           <div class="pop-title">{{ $t('历史路径') }}</div>
@@ -62,7 +62,7 @@
             <div class="pop-title">{{ $t('收藏路径') }}</div>
             <div v-for="p in favPaths" :key="'mfav'+p" class="pop-row">
               <button class="pop-item fav-item" :title="p" @click="loadFiles(p);showFileMenu=false">{{ p }}</button>
-              <button class="hx-icon-btn mini-x" :title="$t('删除收藏')" @click="removeFav(p)"><v-icon size="13">mdi-close</v-icon></button>
+              <button class="lm-icon-btn mini-x" :title="$t('删除收藏')" @click="removeFav(p)"><v-icon size="13">mdi-close</v-icon></button>
             </div>
           </template>
           <div class="pop-title">{{ $t('远程显示列') }}</div>
@@ -76,38 +76,38 @@
       <button v-else-if="!splitDir" class="panel-expand" :title="$t('显示文件面板')" @click="showFiles=true"><v-icon size="14">mdi-chevron-left</v-icon></button>
     </div>
 
-    <!-- 服务器概览抽屉（原版顶栏图标打开） -->
+    <!-- 服务器概览抽屉（参考实现顶栏图标打开） -->
     <aside v-if="showServer && serverMetricsOn" class="server-drawer">
       <div class="drawer-head"><b>{{ $t('服务器概览') }}</b><span class="sp"></span>
-        <button class="hx-icon-btn" :title="$t('关闭')" @click="showServer=false"><v-icon size="16">mdi-close</v-icon></button></div>
+        <button class="lm-icon-btn" :title="$t('关闭')" @click="showServer=false"><v-icon size="16">mdi-close</v-icon></button></div>
       <ServerInfoSummary :asset="asset" />
       <div class="drawer-tabs"><button :class="{on:drawerTab==='admin'}" @click="drawerTab='admin'">{{ $t('服务器管理') }}</button><button :class="{on:drawerTab==='files'}" @click="drawerTab='files'">{{ $t('文件同步') }}</button></div>
       <ServerAdminPanel v-if="drawerTab==='admin'" :asset="asset" @terminal-command="runCmd" />
       <FileSyncPanel v-else :asset="asset" />
     </aside>
 
-    <!-- 输入广播 / 历史命令弹层（原版顶栏图标） -->
+    <!-- 输入广播 / 历史命令弹层（参考实现顶栏图标） -->
     <div v-if="pop==='broadcast'" class="top-pop" @click.stop>
       <div class="pop-title">{{ $t('广播输入') }}</div>
       <div class="muted small">{{ $t('Alt + 鼠标中键选择终端') }}</div>
       <label class="pop-check"><input type="checkbox" v-model="broadcastOn">{{ name }}</label>
       <label v-if="splitDir" class="pop-check"><input type="checkbox" v-model="broadcastOn2">{{ name }} (2)</label>
-      <div class="pop-foot"><button class="hx-btn ghost" @click="broadcastOn=broadcastOn2=true">{{ $t('全选') }}</button></div>
+      <div class="pop-foot"><button class="lm-btn ghost" @click="broadcastOn=broadcastOn2=true">{{ $t('全选') }}</button></div>
     </div>
     <div v-if="pop==='history'" class="top-pop wide" @click.stop>
       <div class="pop-head"><span class="pop-title">{{ $t('历史命令') }}</span><span class="sp"></span>
-        <button class="hx-btn ghost" @click="history=[]">{{ $t('清理') }}</button></div>
-      <input v-model="histKw" class="hx-input side-search" :placeholder="$t('搜索历史命令')">
+        <button class="lm-btn ghost" @click="history=[]">{{ $t('清理') }}</button></div>
+      <input v-model="histKw" class="lm-input side-search" :placeholder="$t('搜索历史命令')">
       <div v-for="(h,i) in filteredHistory" :key="i" class="hist-item">
         <span class="mono h-cmd" :title="h.cmd">{{ h.cmd }}</span><span class="muted h-time">{{ h.time }}</span>
-        <button class="hx-icon-btn" :title="$t('再次执行')" @click="runCmd(h.cmd);pop=''"><v-icon size="15">mdi-play</v-icon></button>
-        <button class="hx-icon-btn" :title="$t('复制')" @click="copy(h.cmd)"><v-icon size="15">mdi-content-copy</v-icon></button>
+        <button class="lm-icon-btn" :title="$t('再次执行')" @click="runCmd(h.cmd);pop=''"><v-icon size="15">mdi-play</v-icon></button>
+        <button class="lm-icon-btn" :title="$t('复制')" @click="copy(h.cmd)"><v-icon size="15">mdi-content-copy</v-icon></button>
       </div>
       <div v-if="!filteredHistory.length" class="muted empty">{{ $t('暂无数据') }}</div>
     </div>
 
-    <!-- 文件右键菜单（原版宽 210、项高 27，标题行「操作」+ 4 图标） -->
-    <div v-if="ctxMenu" class="hx-menu file-ctx" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop @contextmenu.prevent.stop>
+    <!-- 文件右键菜单（参考实现宽 210、项高 27，标题行「操作」+ 4 图标） -->
+    <div v-if="ctxMenu" class="lm-menu file-ctx" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop @contextmenu.prevent.stop>
       <div class="ctx-head">
         <span class="ctx-title">{{ $t('操作') }}</span><span class="sp"></span>
         <button class="ctx-ic" :title="$t('终端切到当前目录')" @click="ctxHead('cd')"><v-icon size="14">mdi-console-line</v-icon></button>
@@ -123,7 +123,7 @@
             <span v-if="m.hotkey" class="mi-hotkey">{{ m.hotkey }}</span>
             <v-icon v-if="m.sub" size="14" class="mi-arrow">mdi-menu-right</v-icon>
           </div>
-          <div v-if="m.sub && submenu===m.action" class="hx-menu ctx-sub">
+          <div v-if="m.sub && submenu===m.action" class="lm-menu ctx-sub">
             <div v-for="s in m.sub" :key="s.action" class="mi" :class="{disabled:s.disabled}" @click="s.disabled?null:fileCtxAction(s.action)">
               <v-icon size="15">{{ s.icon }}</v-icon>{{ s.label }}
               <span v-if="s.hotkey" class="mi-hotkey">{{ s.hotkey }}</span>
@@ -134,7 +134,7 @@
     </div>
 
     <!-- 文件操作弹窗：新建/重命名/压缩/解压单输入框，删除确认，权限矩阵 -->
-    <HxDialog v-if="dlg" ref="fileDlg" :title="dlgTitle" :width="dlg.kind==='chmod'?460:350" preview hide-close @close="dlg=null">
+    <LmDialog v-if="dlg" ref="fileDlg" :title="dlgTitle" :width="dlg.kind==='chmod'?460:350" preview hide-close @close="dlg=null">
       <template v-if="dlg.kind==='chmod'">
         <div v-for="(who,wi) in [$t('用户'),$t('组'),$t('任何人')]" :key="who" class="perm-sec">
           <div class="perm-who">{{ who }}</div>
@@ -159,7 +159,7 @@
       </template>
       <template v-else>
         <div class="dlg-input-wrap">
-          <input ref="dlgInputRef" v-model="dlgName" class="hx-input dlg-input" @keyup.enter="confirmDlg">
+          <input ref="dlgInputRef" v-model="dlgName" class="lm-input dlg-input" @keyup.enter="confirmDlg">
           <button v-if="dlgName" class="dlg-clear" :title="$t('清空')" @click="dlgName=''"><v-icon size="14">mdi-close-circle</v-icon></button>
         </div>
         <div v-if="dlg.kind==='compress' && !formatFromSaveName(dlgName)" class="dlg-hint">{{ $t('保存名称需带压缩扩展名（.tar.gz/.zip/.tar/.tar.bz2/.tar.xz/.gz/.bz2/.xz）') }}</div>
@@ -168,7 +168,7 @@
         <button class="dlg-btn cancel" @click="$refs.fileDlg.close()">{{ dlg.kind==='chmod'?$t('关闭'):$t('取消') }}</button>
         <button class="dlg-btn ok" :disabled="dlgOkDisabled" @click="confirmDlg">{{ $t('确定') }}</button>
       </template>
-    </HxDialog>
+    </LmDialog>
 
     <div v-if="notice" class="shell-notice">{{ notice }}</div>
     <AiCommandDialog v-if="aiCmd" :target-label="name + '（' + user + '@' + host + ':' + port + '）'"
@@ -183,7 +183,7 @@ import ServerInfoSummary from './ServerInfoSummary.vue'
 import ServerAdminPanel from './ServerAdminPanel.vue'
 import FileSyncPanel from './FileSyncPanel.vue'
 import AiCommandDialog from '../shared/AiCommandDialog.vue'
-import HxDialog from '../shared/HxDialog.vue'
+import LmDialog from '../shared/LmDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import { isReal, rawOf } from '../../api/real.js'
 import { sshExec, sshSftpList, sftpUpload, sftpDownload, sftpUploadDir, sftpDownloadDir,
@@ -741,7 +741,7 @@ watch(()=>props.asset?.id,()=>{ favPaths.value=loadFavPaths(assetKey.value); ref
 .mi-hotkey{margin-left:auto;font-size:11px;opacity:.65;padding-left:24px}
 .shell-notice{position:absolute;left:50%;bottom:44px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:7px 14px;border-radius:4px;font-size:12px;box-shadow:var(--shadow);z-index:50}
 
-/* 文件右键菜单：原版宽 210、项高 27（.hx-menu .mi），标题行 + 32×20 tonal 图标 */
+/* 文件右键菜单：参考实现宽 210、项高 27（.lm-menu .mi），标题行 + 32×20 tonal 图标 */
 .file-ctx{width:210px;min-width:210px}
 .ctx-head{display:flex;align-items:center;gap:4px;height:27px;padding:0 6px 0 10px}
 .ctx-title{font-size:12px;color:var(--text)}
@@ -760,7 +760,7 @@ watch(()=>props.asset?.id,()=>{ favPaths.value=loadFavPaths(assetKey.value); ref
 .mini-x{width:20px;height:20px;flex:none}
 .empty-sm{padding:2px 8px 6px;font-size:11px}
 .file-panel{outline:none}
-/* 单输入框弹窗（原版：取消橙、确定蓝） */
+/* 单输入框弹窗（参考实现：取消橙、确定蓝） */
 .dlg-input-wrap{position:relative;background:var(--surface-2);border-radius:6px;padding:14px}
 .dlg-input{width:100%;height:34px;font-size:13px;padding-right:28px}
 .dlg-clear{position:absolute;right:22px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;display:flex}

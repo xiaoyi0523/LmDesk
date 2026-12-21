@@ -1,36 +1,36 @@
 <template>
-  <HxDialog ref="dlg" :title="title" :width="620" @close="$emit('close')">
+  <LmDialog ref="dlg" :title="title" :width="620" @close="$emit('close')">
     <div class="seg" style="margin-bottom:12px">
       <button :class="{on:mode==='export'}" @click="mode='export'"><v-icon size="15">mdi-export</v-icon> {{ $t('导出') }}</button>
       <button :class="{on:mode==='import'}" @click="mode='import'"><v-icon size="15">mdi-import</v-icon> {{ $t('导入') }}</button>
     </div>
 
     <template v-if="mode==='export'">
-      <HxField :label="$t('导出内容')" row>
+      <LmField :label="$t('导出内容')" row>
         <div class="checks">
           <label><input type="radio" value="table" v-model="exportKind" :disabled="!table"> {{ $t('表数据{0}', [table ? '（'+table+'）' : '']) }}</label>
           <label v-if="hasSnapshot"><input type="radio" value="snapshot" v-model="exportKind"> {{ $t('已显示结果（不重新执行）') }}（{{ snapshotRows.length }} {{ $t('行') }}）</label>
           <label><input type="radio" value="query" v-model="exportKind" :disabled="!sql"> {{ $t('重新查询并导出') }}</label>
           <label><input type="radio" value="ddl" v-model="exportKind" :disabled="isMongo"> {{ table ? $t('表结构') : $t('整库表结构') }}（DDL）</label>
         </div>
-      </HxField>
+      </LmField>
       <p v-if="exportKind==='query'" class="small-note" style="color:var(--warning)">{{ $t('将再次执行编辑器中的 SQL；若含写语句会再次写入。推荐改用「已显示结果」。') }}</p>
-      <HxField v-if="exportKind!=='ddl'" :label="$t('格式')" row>
-        <select v-model="format" class="hx-input" style="width:auto">
+      <LmField v-if="exportKind!=='ddl'" :label="$t('格式')" row>
+        <select v-model="format" class="lm-input" style="width:auto">
           <option value="csv">CSV</option><option value="json">JSON</option><option v-if="!isMongo" value="sql">{{ $t('SQL（INSERT 语句）') }}</option>
         </select>
-      </HxField>
-      <HxField :label="$t('保存到')" row>
+      </LmField>
+      <LmField :label="$t('保存到')" row>
         <div style="display:flex;gap:6px;flex:1">
-          <input v-model="exportPath" class="hx-input mono" style="flex:1" :placeholder="$t('选择保存路径')">
-          <button class="hx-btn" @click="pickSave">{{ $t('浏览…') }}</button>
+          <input v-model="exportPath" class="lm-input mono" style="flex:1" :placeholder="$t('选择保存路径')">
+          <button class="lm-btn" @click="pickSave">{{ $t('浏览…') }}</button>
         </div>
-      </HxField>
+      </LmField>
       <p class="small-note">{{ $t('表数据分批拉取流式写入，大表不会全量进内存。SQL 格式导出为 INSERT 语句，可再导入恢复。') }}</p>
     </template>
 
     <template v-else>
-      <HxField :label="$t('导入类型')" row>
+      <LmField :label="$t('导入类型')" row>
         <div class="checks">
           <template v-if="isMongo">
             <label><input type="radio" value="json" v-model="importKind" :disabled="!table"> {{ $t('JSON 文档到集合{0}', [table ? '（'+table+'）' : '']) }}</label>
@@ -41,18 +41,18 @@
             <label><input type="radio" value="sql" v-model="importKind"> {{ $t('SQL 文件执行') }}</label>
           </template>
         </div>
-      </HxField>
-      <HxField :label="$t('源文件')" row>
+      </LmField>
+      <LmField :label="$t('源文件')" row>
         <div style="display:flex;gap:6px;flex:1">
-          <input v-model="importPath" class="hx-input mono" style="flex:1" :placeholder="$t('选择要导入的文件')">
-          <button class="hx-btn" @click="pickOpen">{{ $t('浏览…') }}</button>
+          <input v-model="importPath" class="lm-input mono" style="flex:1" :placeholder="$t('选择要导入的文件')">
+          <button class="lm-btn" @click="pickOpen">{{ $t('浏览…') }}</button>
         </div>
-      </HxField>
-      <HxField v-if="importKind==='csv'" :label="$t('选项')" row>
+      </LmField>
+      <LmField v-if="importKind==='csv'" :label="$t('选项')" row>
         <label class="checks"><input type="checkbox" v-model="hasHeader"> {{ $t('首行为表头（按列名映射）') }}</label>
-      </HxField>
-      <HxField :label="$t('文件编码')" row>
-        <select v-model="encoding" class="hx-input" style="width:auto">
+      </LmField>
+      <LmField :label="$t('文件编码')" row>
+        <select v-model="encoding" class="lm-input" style="width:auto">
           <option value="auto">{{ $t('自动检测（UTF-8 / GBK）') }}</option>
           <option value="utf-8">UTF-8</option>
           <option value="gbk">GBK</option>
@@ -65,7 +65,7 @@
           <option value="windows-1252">Windows-1252</option>
           <option value="iso-8859-1">ISO-8859-1</option>
         </select>
-      </HxField>
+      </LmField>
       <p class="small-note" v-if="importKind==='json'">{{ $t('支持 JSON 数组、NDJSON（每行一篇）和单个对象；$oid/$date 等 Extended JSON 会还原为对应 BSON 类型。失败文档逐条报告。') }}</p>
       <p class="small-note" v-else-if="importKind==='csv'">{{ $t('空值与 NULL 导入为 NULL，数字/布尔自动识别，前导零数字串按文本保留。失败行会逐行报告。') }}</p>
       <p class="small-note" v-else>{{ $t('按分号切分逐条执行，失败语句收集报告后继续执行其余语句。') }}</p>
@@ -79,18 +79,20 @@
 
     <template #footer>
       <span v-if="!realEnv" class="small-note" style="margin-right:auto">{{ $t('浏览器预览模式，桌面版可用') }}</span>
-      <button class="hx-btn" @click="$refs.dlg.close()">{{ $t('关闭') }}</button>
-      <button class="hx-btn primary" :disabled="busy || !realEnv" @click="run">
+      <button class="lm-btn" @click="$refs.dlg.close()">{{ $t('关闭') }}</button>
+      <button class="lm-btn primary" :disabled="busy || !realEnv" @click="run">
         <v-icon size="15">mdi-play</v-icon>{{ busy ? $t('处理中…') : $t('开始') + (mode==='export' ? $t('导出') : $t('导入')) }}
       </button>
     </template>
-  </HxDialog>
+  </LmDialog>
 </template>
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import HxDialog from './HxDialog.vue'
-import HxField from './HxField.vue'
-import { inTauriEnv, dbExportTable, dbExportQuery, dbExportDdl, dbImportCsv, dbImportSql, dbImportDocuments, localWriteFile, onEvent } from '../../api/tauri.js'
+import LmDialog from './LmDialog.vue'
+import LmField from './LmField.vue'
+import { inTauriEnv, dbExportTable, dbExportQuery, dbExportDdl, dbImportCsv, dbImportSql, dbImportDocuments, localWriteFile, onEvent, dbExecute } from '../../api/tauri.js'
+import { maskRowsForExit } from '../safety/safety.js'
+import { loadPrivacy } from '../safety/safety-runtime.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 
@@ -162,9 +164,10 @@ function csvEscape(v) {
   return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
 }
 /** A06: 把当前网格结果写成文件，不重新执行 SQL */
-async function exportSnapshot() {
-  const cols = snapshotCols.value
-  const rows = snapshotRows.value
+async function exportSnapshot(colsIn, rowsIn) {
+  const cols = colsIn || snapshotCols.value
+  // SAFE05：导出出口脱敏（开关关时原样）
+  const rows = maskRowsForExit(cols, rowsIn || snapshotRows.value, 'export', loadPrivacy())
   let body = ''
   if (format.value === 'json') {
     body = JSON.stringify(rows.map(r => Object.fromEntries(cols.map((c, i) => [c, Array.isArray(r) ? r[i] : r?.[c]]))), null, 2)
@@ -180,7 +183,7 @@ async function exportSnapshot() {
     body = [cols.map(csvEscape).join(',')].concat(rows.map(r =>
       cols.map((c, i) => csvEscape(Array.isArray(r) ? r[i] : r?.[c])).join(','))).join('\n')
   }
-  await localWriteFile(exportPath.value, body)
+  await localWriteFile(exportPath.value, body, { skipPreview: true })
   return { rows: rows.length, bytes: new TextEncoder().encode(body).length, path: exportPath.value }
 }
 async function run() {
@@ -194,8 +197,20 @@ async function run() {
       let r
       if (exportKind.value === 'snapshot') {
         r = await exportSnapshot()
+      } else if (exportKind.value === 'table' && loadPrivacy().export) {
+        // 脱敏导出走前端取数+脱敏写文件（结果受单次行数上限截断时会提示）
+        const qual = (props.schema ? props.schema + '.' : '') + props.table
+        const res = await dbExecute(props.asset, 'SELECT * FROM ' + qual)
+        const first = Array.isArray(res) ? res[0] : res
+        r = await exportSnapshot(first?.columns || [], first?.rows || [])
+        if (first?.truncated) errors.value.push($t('结果已按单次查询行数上限截断，脱敏导出仅包含已取回行'))
       } else if (exportKind.value === 'table') {
         r = await dbExportTable(props.asset, props.schema, props.table, format.value, exportPath.value)
+      } else if (exportKind.value === 'query' && loadPrivacy().export) {
+        const res = await dbExecute(props.asset, props.sql)
+        const first = (Array.isArray(res) ? res : [res]).find(x => x?.columns?.length) || {}
+        r = await exportSnapshot(first.columns || [], first.rows || [])
+        if (first.truncated) errors.value.push($t('结果已按单次查询行数上限截断，脱敏导出仅包含已取回行'))
       } else if (exportKind.value === 'query') {
         r = await dbExportQuery(props.asset, props.sql, format.value, exportPath.value)
       } else {

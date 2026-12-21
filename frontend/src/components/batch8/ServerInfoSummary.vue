@@ -1,5 +1,5 @@
 <template>
-  <div class="summary hx-card">
+  <div class="summary lm-card">
     <div class="s-head">
       <span class="s-title"><v-icon size="16">mdi-server-network</v-icon>{{ name }}</span>
       <label class="realtime" :title="$t('实时刷新')"><input type="checkbox" v-model="realtime">{{ $t('实时') }}</label>
@@ -17,7 +17,7 @@
       <div><div class="muted lb"><v-icon size="13">mdi-download</v-icon> {{ $t('下载') }}</div><div class="mono">{{ netIn }}</div></div>
       <div><div class="muted lb"><v-icon size="13">mdi-upload</v-icon> {{ $t('上传') }}</div><div class="mono">{{ netOut }}</div></div>
     </div>
-    <button class="hx-btn s-more" @click="expanded=!expanded"><v-icon size="14">{{ expanded?'mdi-chevron-up':'mdi-chevron-down' }}</v-icon>{{ expanded?$t('收起详情'):$t('查看进程与磁盘详情') }}</button>
+    <button class="lm-btn s-more" @click="expanded=!expanded"><v-icon size="14">{{ expanded?'mdi-chevron-up':'mdi-chevron-down' }}</v-icon>{{ expanded?$t('收起详情'):$t('查看进程与磁盘详情') }}</button>
     <div v-if="expanded" class="s-detail">
       <div class="d-title">{{ $t('占用最高的进程') }}</div>
       <div v-for="p in procs" :key="p.pid" class="d-row"><span class="mono muted">{{ p.pid }}</span><span class="d-name">{{ p.name }}</span><span class="mono">{{ p.cpu }}%</span><span class="mono muted">{{ p.mem }}</span></div>

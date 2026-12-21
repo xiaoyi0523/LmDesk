@@ -546,7 +546,7 @@ mod tests {
         ];
         let target = vec![
             entry("a.txt", 10, 100, "h1"),
-            entry("b.txt", 25, 300, "hX"),
+            entry("b.txt", 25, 300, "h9"),
             entry("only-target.txt", 7, 100, "h4"),
         ];
         let plan = build_sync_plan(&source, &target, "one_way", true).unwrap();

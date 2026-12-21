@@ -4,10 +4,10 @@
       <v-icon size="40" color="var(--primary)">mdi-lock-outline</v-icon>
       <h3>{{ $t('LmDesk 已锁定') }}</h3>
       <p class="muted">{{ $t('输入锁屏密码解锁') }}</p>
-      <input v-model="pwd" type="password" class="hx-input" :class="{invalid:err}" :placeholder="$t('锁屏密码')"
+      <input v-model="pwd" type="password" class="lm-input" :class="{invalid:err}" :placeholder="$t('锁屏密码')"
              autocomplete="current-password" @input="err=''" @keyup.enter="unlock" ref="pwdInput">
       <p v-if="err" class="lock-err" role="alert">{{ err }}</p>
-      <button class="hx-btn primary lock-btn" :disabled="busy" @click="unlock">{{ busy ? $t('验证中…') : $t('解锁') }}</button>
+      <button class="lm-btn primary lock-btn" :disabled="busy" @click="unlock">{{ busy ? $t('验证中…') : $t('解锁') }}</button>
     </div>
   </div>
 </template>
@@ -127,7 +127,7 @@ defineExpose({ lockNow })
 .lock-mask{position:fixed;inset:0;z-index:4000;background:var(--bg);display:flex;align-items:center;justify-content:center}
 .lock-box{display:flex;flex-direction:column;align-items:center;gap:10px;width:300px;padding:28px;background:var(--surface);border:1px solid var(--border-soft);border-radius:10px;box-shadow:var(--shadow)}
 .lock-box h3{margin:0;font-size:16px}
-.lock-box .hx-input{width:100%}
+.lock-box .lm-input{width:100%}
 .lock-btn{width:100%}
 .lock-err{color:var(--danger);font-size:12px;margin:0}
 </style>

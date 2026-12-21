@@ -11,6 +11,7 @@ pub(crate) use lm_db::{ConnectionParams, DbDriver, QueryResult, TablePage, TreeN
 pub(crate) use serde::{Deserialize, Serialize};
 pub(crate) use tauri::{Emitter, Manager, State};
 
+pub mod crash_log;
 pub mod global_search;
 pub mod scan;
 pub mod settings_backend;
@@ -90,6 +91,8 @@ pub(crate) fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 pub fn run() {
+    // 崩溃日志：panic 时脱敏落盘到 ~/.lmdesk/logs/，不自动上传（设置页主动导出）
+    crash_log::install_panic_hook();
     // 命令层 State 与后端巡检任务共用同一份 AppState（字段均为 Arc，Clone 即共享）。
     // 窗口隐藏到托盘只是 hide，进程不退出：隧道/MCP/巡检都随 AppState 常驻。
     let app_state = AppState::new();
@@ -97,6 +100,11 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
+        // 自动更新：endpoint/pubkey 在 tauri.conf.json plugins.updater，
+        // 指向 GitHub Releases latest.json，签名校验后才安装；
+        // process 插件只开放 restart（更新装完重启，见 capabilities）。
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(app_state)
         .setup(move |app| {
             // 托盘图标：菜单「打开主窗口 / 退出」，左键点击打开主窗口。
@@ -212,6 +220,7 @@ pub fn run() {
             global_search::global_search,
             settings_backend::lock_config_get, settings_backend::lock_config_set, settings_backend::lock_password_clear,
             cli_apply, backup_schedule_apply, check_update,
+            crash_log::crash_log_list, crash_log::crash_log_read, crash_log::crash_log_export, crash_log::crash_log_clear, crash_log::crash_log_report_frontend,
             db_schema, db_sync_compare_schema, db_sync_compare_data, db_sync_execute,
             db_table_design, db_design_preview, db_design_apply, db_design_types,
             tunnel_list, tunnel_create, tunnel_update, tunnel_delete, tunnel_start, tunnel_stop, tunnel_status,

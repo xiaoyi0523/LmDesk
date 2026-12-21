@@ -5,11 +5,17 @@ import { rawOf } from '../../api/real.js'
 import { dockerContainerAction, dockerImagePull, dockerImageRemove, dockerNetworkCreate,
   dockerNetworkRemove, dockerVolumeCreate, dockerVolumeRemove } from '../../api/tauri.js'
 import { t as $t } from '../../locales/index.js'
+import { guardedWrite } from '../../api/write-guard.js'
+import { basePreview } from '../safety/safety.js'
 
 export function useDockerActions({ props, real, errMsg, busy, notice, checked, containerList, imageList, networks, volumes, selected, selectedImage, loadAll, fail }) {
   const confirmOpen = ref(false); const confirmTitle = ref(''); const confirmText = ref(''); const confirmDanger = ref(false)
   let confirmFn = null
-  function ask(title, text, danger, fn) { confirmTitle.value = title; confirmText.value = text; confirmDanger.value = danger; confirmFn = fn; confirmOpen.value = true }
+  function ask(title, text, danger, fn) {
+    // 真模式删除/停止走统一 ChangePreviewDialog，不再叠本地确认框
+    if (real.value) { fn(); return }
+    confirmTitle.value = title; confirmText.value = text; confirmDanger.value = danger; confirmFn = fn; confirmOpen.value = true
+  }
   function doConfirm() { confirmOpen.value = false; confirmFn && confirmFn() }
   const actionLabel = { start: $t('启动'), stop: $t('停止'), pause: $t('暂停'), unpause: $t('恢复'), restart: $t('重启') }
   function applyAction(c, action) {
@@ -29,7 +35,8 @@ export function useDockerActions({ props, real, errMsg, busy, notice, checked, c
   }
   function act(c, action) {
     const run = () => real.value ? realAction(c, action) : applyAction(c, action)
-    if (action === 'stop' || action === 'restart') ask($t('确认{0}容器', [actionLabel[action]]), $t('确认{0}容器 [{1}] 吗？', [actionLabel[action], c.name]), false, run)
+    // 真模式统一变更预览在 dockerContainerAction 内，模拟模式保留本地确认
+    if (!real.value && (action === 'stop' || action === 'restart')) ask($t('确认{0}容器', [actionLabel[action]]), $t('确认{0}容器 [{1}] 吗？', [actionLabel[action], c.name]), false, run)
     else run()
   }
   async function batchAction(action) {
@@ -49,8 +56,8 @@ export function useDockerActions({ props, real, errMsg, busy, notice, checked, c
     notice.value = $t('已批量{0} {1} 个容器（模拟）', [actionLabel[action], checked.value.size])
   }
   function askRemove(c) {
+    if (real.value) { realAction(c, 'remove'); return }
     ask($t('确认删除容器'), $t('确认删除容器[') + c.name + $t(']吗'), true, () => {
-      if (real.value) { realAction(c, 'remove'); return }
       containerList.value = containerList.value.filter(x => x.id !== c.id)
       if (selected.value?.id === c.id) selected.value = null
       notice.value = $t('已删除容器 ') + c.name + $t('（模拟）')

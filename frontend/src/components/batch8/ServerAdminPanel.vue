@@ -9,7 +9,7 @@
 
     <!-- SSH01 概览 + SSH Config 导入预览 -->
     <template v-if="tab === 'overview'">
-      <button class="hx-btn primary" :disabled="busy || !real" @click="loadOverview">{{ $t('刷新概览') }}</button>
+      <button class="lm-btn primary" :disabled="busy || !real" @click="loadOverview">{{ $t('刷新概览') }}</button>
       <div v-if="overview" class="kv">
         <div><span>{{ $t('主机') }}</span><b>{{ overview.hostname }}<template v-if="overview.fqdn">（{{ overview.fqdn }}）</template></b></div>
         <div><span>{{ $t('系统') }}</span><b>{{ overview.os_name }} · {{ overview.kernel }} · {{ overview.arch }}</b></div>
@@ -23,9 +23,9 @@
         <div v-for="n in overview.notes" :key="n" class="muted small">{{ n }}</div>
       </div>
       <div class="sec">{{ $t('导入 SSH Config（预览）') }}</div>
-      <textarea v-model="sshConfigText" class="hx-input area" rows="5"
+      <textarea v-model="sshConfigText" class="lm-input area" rows="5"
         :placeholder="$t('粘贴 ~/.ssh/config 内容，预览别名、端口、身份文件与冲突项')"></textarea>
-      <button class="hx-btn" :disabled="busy || !sshConfigText.trim()" @click="previewSshConfig">{{ $t('预览导入') }}</button>
+      <button class="lm-btn" :disabled="busy || !sshConfigText.trim()" @click="previewSshConfig">{{ $t('预览导入') }}</button>
       <div v-for="h in sshConfigHosts" :key="h.alias" class="row-card">
         <b>{{ h.alias }}</b><span class="muted">{{ h.user ? h.user + '@' : '' }}{{ h.hostname }}:{{ h.port }}</span>
         <span v-if="h.identity_file" class="muted mono">{{ h.identity_file }}</span>
@@ -37,8 +37,8 @@
     <!-- SSH02 systemd -->
     <template v-else-if="tab === 'systemd'">
       <div class="tools">
-        <button class="hx-btn primary" :disabled="busy || !real" @click="loadUnits">{{ $t('刷新服务') }}</button>
-        <input v-model="unitKw" class="hx-input grow" :placeholder="$t('筛选服务')">
+        <button class="lm-btn primary" :disabled="busy || !real" @click="loadUnits">{{ $t('刷新服务') }}</button>
+        <input v-model="unitKw" class="lm-input grow" :placeholder="$t('筛选服务')">
       </div>
       <div v-for="u in filteredUnits" :key="u.name" class="row-card">
         <div class="row-main">
@@ -48,12 +48,12 @@
         </div>
         <div class="muted small">{{ u.description }}</div>
         <div class="row-actions">
-          <button class="hx-btn sm" :disabled="busy" @click="unitAction(u, 'start')">{{ $t('启动') }}</button>
-          <button class="hx-btn sm" :disabled="busy" @click="unitAction(u, 'stop')">{{ $t('停止') }}</button>
-          <button class="hx-btn sm" :disabled="busy" @click="unitAction(u, 'restart')">{{ $t('重启') }}</button>
-          <button class="hx-btn sm" :disabled="busy" @click="unitAction(u, u.enabled_state === 'enabled' ? 'disable' : 'enable')">
+          <button class="lm-btn sm" :disabled="busy" @click="unitAction(u, 'start')">{{ $t('启动') }}</button>
+          <button class="lm-btn sm" :disabled="busy" @click="unitAction(u, 'stop')">{{ $t('停止') }}</button>
+          <button class="lm-btn sm" :disabled="busy" @click="unitAction(u, 'restart')">{{ $t('重启') }}</button>
+          <button class="lm-btn sm" :disabled="busy" @click="unitAction(u, u.enabled_state === 'enabled' ? 'disable' : 'enable')">
             {{ u.enabled_state === 'enabled' ? $t('取消自启') : $t('开机自启') }}</button>
-          <button class="hx-btn sm" :disabled="busy" @click="unitLogs(u)">{{ $t('日志') }}</button>
+          <button class="lm-btn sm" :disabled="busy" @click="unitLogs(u)">{{ $t('日志') }}</button>
         </div>
       </div>
       <pre v-if="unitLogText" class="log mono">{{ unitLogText }}</pre>
@@ -62,7 +62,7 @@
     <!-- SSH03 Crontab -->
     <template v-else-if="tab === 'cron'">
       <div class="tools">
-        <button class="hx-btn primary" :disabled="busy || !real" @click="loadCron">{{ $t('读取 Crontab') }}</button>
+        <button class="lm-btn primary" :disabled="busy || !real" @click="loadCron">{{ $t('读取 Crontab') }}</button>
         <span v-if="cron" class="muted">{{ $t('服务器时区') }} {{ cron.timezone }} · {{ cron.server_time }}</span>
       </div>
       <div v-for="(e, i) in cronEntries" :key="i" class="row-card">
@@ -70,11 +70,11 @@
         <span v-if="!e.entry.valid" class="bad">{{ e.entry.error }}</span>
         <span v-if="e.next_runs?.length" class="muted small">{{ $t('未来执行') }}：{{ e.next_runs.join('、') }}</span>
       </div>
-      <textarea v-model="cronDraft" class="hx-input area mono" rows="8"
+      <textarea v-model="cronDraft" class="lm-input area mono" rows="8"
         :placeholder="$t('编辑 crontab 内容，保存前先看差异；外部已修改时将阻止覆盖')"></textarea>
       <div class="tools">
-        <button class="hx-btn" :disabled="busy || !cron" @click="previewCron">{{ $t('预览差异') }}</button>
-        <button class="hx-btn primary" :disabled="busy || !cron" @click="writeCron">{{ $t('保存') }}</button>
+        <button class="lm-btn" :disabled="busy || !cron" @click="previewCron">{{ $t('预览差异') }}</button>
+        <button class="lm-btn primary" :disabled="busy || !cron" @click="writeCron">{{ $t('保存') }}</button>
       </div>
       <div v-if="cronDiff" class="diff mono">
         <div v-for="l in cronDiff.removed" :key="'r' + l" class="del">- {{ l }}</div>
@@ -85,12 +85,12 @@
 
     <!-- SSH04 日志追踪 -->
     <template v-else-if="tab === 'logs'">
-      <input v-model="logFiles" class="hx-input" :placeholder="$t('日志文件路径，多个用逗号分隔')">
+      <input v-model="logFiles" class="lm-input" :placeholder="$t('日志文件路径，多个用逗号分隔')">
       <div class="tools">
-        <input v-model="logKeyword" class="hx-input grow" :placeholder="$t('过滤关键词')">
+        <input v-model="logKeyword" class="lm-input grow" :placeholder="$t('过滤关键词')">
         <label class="chk"><input type="checkbox" v-model="logOnlyErrors">{{ $t('仅错误') }}</label>
-        <button class="hx-btn primary" :disabled="busy || !real" @click="loadLogs">{{ $t('追踪') }}</button>
-        <button class="hx-btn" :disabled="busy || !real || !logOffset" @click="resumeLogs">{{ $t('断线续读') }}</button>
+        <button class="lm-btn primary" :disabled="busy || !real" @click="loadLogs">{{ $t('追踪') }}</button>
+        <button class="lm-btn" :disabled="busy || !real || !logOffset" @click="resumeLogs">{{ $t('断线续读') }}</button>
       </div>
       <div class="log mono">
         <div v-for="(l, i) in logLines" :key="i">
@@ -105,18 +105,18 @@
     <!-- SSH05 tmux -->
     <template v-else-if="tab === 'tmux'">
       <div class="tools">
-        <button class="hx-btn primary" :disabled="busy || !real" @click="loadTmux">{{ $t('刷新会话') }}</button>
-        <input v-model="tmuxName" class="hx-input grow" :placeholder="$t('新会话名')">
-        <button class="hx-btn" :disabled="busy || !tmuxName.trim()" @click="tmuxAction('create')">{{ $t('新建') }}</button>
+        <button class="lm-btn primary" :disabled="busy || !real" @click="loadTmux">{{ $t('刷新会话') }}</button>
+        <input v-model="tmuxName" class="lm-input grow" :placeholder="$t('新会话名')">
+        <button class="lm-btn" :disabled="busy || !tmuxName.trim()" @click="tmuxAction('create')">{{ $t('新建') }}</button>
       </div>
       <div class="muted small">{{ $t('分离只断开客户端、任务继续运行；终止才结束会话。断网后重新连接点「重连」回到原会话') }}</div>
       <div v-for="s in tmuxSessions" :key="s.name" class="row-card">
         <div class="row-main"><b class="mono">{{ s.name }}</b>
           <span class="muted">{{ s.windows }} {{ $t('窗口') }} · {{ s.attached ? $t('已连接') : $t('已分离') }} · {{ s.created }}</span></div>
         <div class="row-actions">
-          <button class="hx-btn sm" @click="tmuxAttach(s)">{{ $t('重连') }}</button>
-          <button class="hx-btn sm" :disabled="busy" @click="tmuxAction('detach', s.name)">{{ $t('分离') }}</button>
-          <button class="hx-btn sm danger" :disabled="busy" @click="tmuxAction('kill', s.name)">{{ $t('终止') }}</button>
+          <button class="lm-btn sm" @click="tmuxAttach(s)">{{ $t('重连') }}</button>
+          <button class="lm-btn sm" :disabled="busy" @click="tmuxAction('detach', s.name)">{{ $t('分离') }}</button>
+          <button class="lm-btn sm danger" :disabled="busy" @click="tmuxAction('kill', s.name)">{{ $t('终止') }}</button>
         </div>
       </div>
     </template>
@@ -124,20 +124,20 @@
     <!-- SSH06 录制 -->
     <template v-else-if="tab === 'recording'">
       <div class="tools">
-        <button class="hx-btn" :class="{ primary: !recordingOn }" @click="toggleRecording">
+        <button class="lm-btn" :class="{ primary: !recordingOn }" @click="toggleRecording">
           {{ recordingOn ? $t('停止并保存录制') : $t('开始录制当前终端') }}</button>
-        <button class="hx-btn primary" :disabled="busy" @click="loadRecordings">{{ $t('刷新录制') }}</button>
-        <label class="chk">{{ $t('保留天数') }}<input v-model.number="retentionDays" type="number" class="hx-input num"></label>
-        <button class="hx-btn" :disabled="busy" @click="cleanupRecordings">{{ $t('清理过期') }}</button>
+        <button class="lm-btn primary" :disabled="busy" @click="loadRecordings">{{ $t('刷新录制') }}</button>
+        <label class="chk">{{ $t('保留天数') }}<input v-model.number="retentionDays" type="number" class="lm-input num"></label>
+        <button class="lm-btn" :disabled="busy" @click="cleanupRecordings">{{ $t('清理过期') }}</button>
       </div>
       <div class="muted small">{{ $t('录制默认不记录输入，输出中的密码/令牌自动脱敏；导出为 asciicast (.cast) 可回放') }}</div>
-      <input v-model="recordingKeyword" class="hx-input" :placeholder="$t('搜索录制内容关键词')">
+      <input v-model="recordingKeyword" class="lm-input" :placeholder="$t('搜索录制内容关键词')">
       <div v-for="r in recordings" :key="r.id" class="row-card">
         <div class="row-main"><b>{{ r.title || r.id }}</b>
           <span class="muted">{{ fmtTime(r.started_at) }} · {{ r.events }} {{ $t('事件') }} · {{ r.bytes }} B</span></div>
         <div class="row-actions">
-          <button class="hx-btn sm" :disabled="busy" @click="searchRecording(r)">{{ $t('搜索') }}</button>
-          <button class="hx-btn sm" :disabled="busy" @click="exportRecording(r)">{{ $t('导出') }}</button>
+          <button class="lm-btn sm" :disabled="busy" @click="searchRecording(r)">{{ $t('搜索') }}</button>
+          <button class="lm-btn sm" :disabled="busy" @click="exportRecording(r)">{{ $t('导出') }}</button>
         </div>
       </div>
       <pre v-if="recordingHits" class="log mono">{{ recordingHits }}</pre>
@@ -146,8 +146,8 @@
     <!-- SSH07 脚本库 -->
     <template v-else-if="tab === 'scripts'">
       <div class="tools">
-        <button class="hx-btn primary" :disabled="busy" @click="loadScripts">{{ $t('刷新脚本库') }}</button>
-        <select v-model="scriptCategory" class="hx-input">
+        <button class="lm-btn primary" :disabled="busy" @click="loadScripts">{{ $t('刷新脚本库') }}</button>
+        <select v-model="scriptCategory" class="lm-input">
           <option value="">{{ $t('全部分类') }}</option>
           <option v-for="c in scriptCategories" :key="c" :value="c">{{ c }}</option>
         </select>
@@ -156,28 +156,28 @@
         <div class="row-main"><b>{{ s.name }}</b><span class="muted">{{ s.category }} · v{{ s.version }}</span></div>
         <div class="muted small mono">{{ s.content.split('\n')[0] }}</div>
       </div>
-      <input v-model="scriptForm.name" class="hx-input" :placeholder="$t('脚本名称')">
-      <input v-model="scriptForm.category" class="hx-input" :placeholder="$t('分类')">
-      <textarea v-model="scriptForm.content" class="hx-input area mono" rows="6"
+      <input v-model="scriptForm.name" class="lm-input" :placeholder="$t('脚本名称')">
+      <input v-model="scriptForm.category" class="lm-input" :placeholder="$t('分类')">
+      <textarea v-model="scriptForm.content" class="lm-input area mono" rows="6"
         :placeholder="$t('脚本内容占位提示')"></textarea>
       <div v-for="p in scriptForm.params" :key="p.name" class="tools">
         <span class="mono">{{ p.name }}</span>
-        <input v-model="scriptValues[p.name]" class="hx-input grow" :type="p.secret ? 'password' : 'text'"
+        <input v-model="scriptValues[p.name]" class="lm-input grow" :type="p.secret ? 'password' : 'text'"
           :placeholder="(p.label || p.name) + (p.required ? ' *' : '')">
       </div>
       <div class="tools">
-        <button class="hx-btn" :disabled="busy" @click="saveScript">{{ $t('保存脚本') }}</button>
-        <button class="hx-btn" :disabled="busy || !scriptForm.id || !real" @click="previewScript">{{ $t('目标预览') }}</button>
+        <button class="lm-btn" :disabled="busy" @click="saveScript">{{ $t('保存脚本') }}</button>
+        <button class="lm-btn" :disabled="busy || !scriptForm.id || !real" @click="previewScript">{{ $t('目标预览') }}</button>
         <label class="chk"><input type="checkbox" v-model="stopOnFailure">{{ $t('失败停止') }}</label>
-        <button class="hx-btn primary" :disabled="busy || !scriptForm.id || !real" @click="runScript">{{ $t('在本机连接执行') }}</button>
+        <button class="lm-btn primary" :disabled="busy || !scriptForm.id || !real" @click="runScript">{{ $t('在本机连接执行') }}</button>
       </div>
       <pre v-if="scriptResult" class="log mono">{{ scriptResult }}</pre>
     </template>
 
     <!-- SSH08 软件与诊断 -->
     <template v-else-if="tab === 'diagnose'">
-      <button class="hx-btn primary" :disabled="busy || !real" @click="loadSoftware">{{ $t('软件清单与版本') }}</button>
-      <input v-model="softwareKw" class="hx-input" :placeholder="$t('筛选软件')">
+      <button class="lm-btn primary" :disabled="busy || !real" @click="loadSoftware">{{ $t('软件清单与版本') }}</button>
+      <input v-model="softwareKw" class="lm-input" :placeholder="$t('筛选软件')">
       <div class="log mono">
         <div v-for="item in filteredSoftware" :key="item.name + item.source">
           {{ item.name }} <span class="muted">{{ item.version }}（{{ item.source }}）</span>
@@ -185,12 +185,12 @@
       </div>
       <div class="sec">{{ $t('DNS 解析 / 服务连通性（由指定服务器发起）') }}</div>
       <div class="tools">
-        <input v-model="diagHost" class="hx-input grow" :placeholder="$t('主机名或 IP')">
-        <input v-model.number="diagPort" type="number" class="hx-input num" :placeholder="$t('端口')">
+        <input v-model="diagHost" class="lm-input grow" :placeholder="$t('主机名或 IP')">
+        <input v-model.number="diagPort" type="number" class="lm-input num" :placeholder="$t('端口')">
       </div>
       <div class="tools">
-        <button class="hx-btn" :disabled="busy || !real || !diagHost.trim()" @click="runDns">DNS</button>
-        <button class="hx-btn" :disabled="busy || !real || !diagHost.trim() || !diagPort" @click="runConnectivity">{{ $t('连通性') }}</button>
+        <button class="lm-btn" :disabled="busy || !real || !diagHost.trim()" @click="runDns">DNS</button>
+        <button class="lm-btn" :disabled="busy || !real || !diagHost.trim() || !diagPort" @click="runConnectivity">{{ $t('连通性') }}</button>
       </div>
       <pre v-if="diagResult" class="log mono">{{ diagResult }}</pre>
     </template>
@@ -385,8 +385,8 @@ async function runConnectivity() {
 .row-card{border:1px solid var(--border-soft);border-radius:8px;padding:7px 9px;display:flex;flex-direction:column;gap:3px}
 .row-main{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .row-actions{display:flex;gap:5px;flex-wrap:wrap}
-.hx-btn.sm{height:24px;min-width:0;padding:0 8px;font-size:11px}
-.hx-btn.danger{color:var(--danger)}
+.lm-btn.sm{height:24px;min-width:0;padding:0 8px;font-size:11px}
+.lm-btn.danger{color:var(--danger)}
 .log{max-height:300px;overflow:auto;background:var(--surface-2);border-radius:8px;padding:8px;white-space:pre-wrap;word-break:break-all;font-size:11px}
 .diff{border:1px solid var(--border-soft);border-radius:8px;padding:8px;font-size:11px}
 .diff .del{color:var(--danger)}

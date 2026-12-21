@@ -1,5 +1,5 @@
 <template>
-  <!-- 原版 /editor 实测：独立页，页签栏高30（× 图标 文件名，选中下划线），编辑器全区，无工具栏/状态栏，右键菜单操作 -->
+  <!-- 参考实现 /editor 实测：独立页，页签栏高30（× 图标 文件名，选中下划线），编辑器全区，无工具栏/状态栏，右键菜单操作 -->
   <div class="editor-page" @contextmenu.prevent="openCtx">
     <div class="editor-tabs">
       <button v-for="f in files" :key="f.name" class="etab" :class="{on:active===f}" @click="active=f">
@@ -17,7 +17,7 @@
         <div v-else class="editor-empty">
           <v-icon size="44" color="var(--muted)">mdi-file-document-outline</v-icon>
           <div>{{ $t('没有打开的文件') }}</div>
-          <button class="hx-btn primary" @click="newFile">{{ $t('新建文件') }}</button>
+          <button class="lm-btn primary" @click="newFile">{{ $t('新建文件') }}</button>
         </div>
       </div>
       <div v-if="splitDir && active" class="editor-pane">
@@ -25,7 +25,7 @@
                     :toolbar="false" @change="active.dirty=true" @save="save" />
       </div>
     </div>
-    <div v-if="ctx" class="hx-menu" :style="{left:ctx.x+'px',top:ctx.y+'px',minWidth:'190px'}" @click.stop>
+    <div v-if="ctx" class="lm-menu" :style="{left:ctx.x+'px',top:ctx.y+'px',minWidth:'190px'}" @click.stop>
       <div class="mi-head">{{ $t('操作') }}</div>
       <div class="mi" @click="ctxAct('refresh')"><v-icon size="15">mdi-refresh</v-icon>{{ $t('刷新') }}</div>
       <div class="mi" @click="ctxAct('copy')"><v-icon size="15">mdi-content-copy</v-icon>{{ $t('复制') }}</div>

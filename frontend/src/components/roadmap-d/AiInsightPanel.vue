@@ -5,14 +5,14 @@
         <span class="sp"></span>
         <span class="rh-sub">{{ $t('事实与推断分开；生成的 SQL 只填入不自动执行') }}</span>
       </div>
-      <textarea v-model="sql" class="hx-input" rows="3" style="width:100%"
+      <textarea v-model="sql" class="lm-input" rows="3" style="width:100%"
                 :placeholder="$t('粘贴要解释/优化的 SQL')"></textarea>
       <div class="rh-grid" style="margin-top:8px">
-        <textarea v-model="schema" class="hx-input" rows="3" :placeholder="$t('表结构（选定后才发送）')"></textarea>
-        <textarea v-model="plan" class="hx-input" rows="3" :placeholder="$t('执行计划 EXPLAIN 输出')"></textarea>
+        <textarea v-model="schema" class="lm-input" rows="3" :placeholder="$t('表结构（选定后才发送）')"></textarea>
+        <textarea v-model="plan" class="lm-input" rows="3" :placeholder="$t('执行计划 EXPLAIN 输出')"></textarea>
       </div>
       <div class="rh-row" style="margin-top:8px">
-        <button class="hx-btn primary" :disabled="!sql.trim()" @click="analyzeSql">{{ $t('组装诊断材料') }}</button>
+        <button class="lm-btn primary" :disabled="!sql.trim()" @click="analyzeSql">{{ $t('组装诊断材料') }}</button>
         <span v-if="insight" class="rh-sub">{{ $t('数据范围') }}：{{ insight.data_scope.join('；') }}</span>
       </div>
       <template v-if="insight">
@@ -29,8 +29,8 @@
           </div>
         </div>
         <div class="rh-row" style="margin-top:8px">
-          <button class="hx-btn" @click="$emit('send-to-model', insight)">{{ $t('确认范围后发送给模型') }}</button>
-          <button class="hx-btn" @click="showPrompt = !showPrompt">{{ showPrompt ? $t('收起提示词') : $t('查看提示词（已脱敏）') }}</button>
+          <button class="lm-btn" @click="$emit('send-to-model', insight)">{{ $t('确认范围后发送给模型') }}</button>
+          <button class="lm-btn" @click="showPrompt = !showPrompt">{{ showPrompt ? $t('收起提示词') : $t('查看提示词（已脱敏）') }}</button>
         </div>
         <pre v-if="showPrompt" class="rh-pre" style="margin-top:8px">{{ insight.system_prompt }}
 
@@ -45,7 +45,7 @@
         <div class="rh-kv">
           <span class="k">{{ fmtTime(c.window_from_ms) }} ~ {{ fmtTime(c.window_to_ms) }} · {{ c.kinds.join('/') }}</span>
           <span class="v">
-            <button v-for="id in c.evidence_ids" :key="id" class="hx-btn" @click="$emit('open-evidence', id)">{{ id }}</button>
+            <button v-for="id in c.evidence_ids" :key="id" class="lm-btn" @click="$emit('open-evidence', id)">{{ id }}</button>
           </span>
         </div>
         <div class="rh-sub">{{ c.judgment }}</div>
@@ -61,8 +61,8 @@
         </span>
       </div>
       <div v-if="!steps.length" class="rh-empty">{{ $t('暂无待审批步骤') }}</div>
-      <div v-else class="hx-grid-wrap">
-        <table class="hx-grid">
+      <div v-else class="lm-grid-wrap">
+        <table class="lm-grid">
           <thead><tr><th>{{ $t('目标') }}</th><th>{{ $t('动作') }}</th><th>{{ $t('影响范围') }}</th>
             <th>{{ $t('可恢复性') }}</th><th>{{ $t('审批') }}</th></tr></thead>
           <tbody>
@@ -70,7 +70,7 @@
               <td class="rh-mono">{{ s.target }}</td><td>{{ s.action }}</td>
               <td>{{ s.impact_scope }}</td><td>{{ s.recoverable }}</td>
               <td>
-                <select v-model="s.approval" class="hx-input" @change="refreshPlan">
+                <select v-model="s.approval" class="lm-input" @change="refreshPlan">
                   <option value="pending">{{ $t('待审批') }}</option>
                   <option value="approved">{{ $t('已批准') }}</option>
                   <option value="rejected">{{ $t('已拒绝') }}</option>
@@ -81,7 +81,7 @@
         </table>
       </div>
       <div class="rh-row" style="margin-top:8px">
-        <button class="hx-btn" :disabled="!steps.length" @click="approveAll">{{ $t('批准当前计划（绑定目标指纹）') }}</button>
+        <button class="lm-btn" :disabled="!steps.length" @click="approveAll">{{ $t('批准当前计划（绑定目标指纹）') }}</button>
         <span class="rh-sub">{{ $t('更换目标/动作/范围后原审批自动失效') }}</span>
       </div>
       <div v-if="planResult?.remaining?.length" class="rh-sub" style="margin-top:6px">
@@ -95,12 +95,12 @@
         <div v-for="m in materials" :key="m.id" class="rh-kv">
           <span class="k"><input v-model="m.selected" type="checkbox"> {{ m.title }}
             <span class="rh-sub">（{{ m.source }}）</span></span>
-          <span class="v"><button class="hx-btn danger" @click="removeMaterial(m.id)">{{ $t('移除材料') }}</button></span>
+          <span class="v"><button class="lm-btn danger" @click="removeMaterial(m.id)">{{ $t('移除材料') }}</button></span>
         </div>
         <div v-if="!materials.length" class="rh-empty">{{ $t('暂无材料；从结构/故障记录/巡检报告选定后生成') }}</div>
         <div class="rh-toolbar" style="margin-top:8px">
-          <input v-model="docTitle" class="hx-input wide" :placeholder="$t('文档标题')">
-          <button class="hx-btn primary" :disabled="!materials.some((m) => m.selected)" @click="generateDoc">{{ $t('生成文档') }}</button>
+          <input v-model="docTitle" class="lm-input wide" :placeholder="$t('文档标题')">
+          <button class="lm-btn primary" :disabled="!materials.some((m) => m.selected)" @click="generateDoc">{{ $t('生成文档') }}</button>
         </div>
         <pre v-if="doc" class="rh-pre rh-scroll" style="margin-top:8px">{{ doc }}</pre>
       </div>
@@ -112,11 +112,11 @@
             {{ health.summary.model_fallback ? $t('模型不可用：原始巡检兜底') : $t('模型摘要') }}
           </span>
         </div>
-        <button class="hx-btn primary" @click="summarize">{{ $t('生成摘要') }}</button>
+        <button class="lm-btn primary" @click="summarize">{{ $t('生成摘要') }}</button>
         <template v-if="health">
           <pre class="rh-pre" style="margin-top:8px">{{ health.summary.summary }}</pre>
           <div class="rh-sub" style="margin-top:6px">{{ $t('发送外部模型前的数据范围') }}：{{ health.summary.data_scope.join('；') }}</div>
-          <button class="hx-btn" style="margin-top:6px" @click="showPreview = !showPreview">
+          <button class="lm-btn" style="margin-top:6px" @click="showPreview = !showPreview">
             {{ showPreview ? $t('收起脱敏预览') : $t('查看脱敏预览') }}
           </button>
           <pre v-if="showPreview" class="rh-pre" style="margin-top:8px">{{ health.summary.redacted_preview }}</pre>

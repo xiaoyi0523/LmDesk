@@ -3,7 +3,7 @@
     <v-icon size="30" color="var(--danger)">mdi-alert-circle-outline</v-icon>
     <div class="title">{{ $t('页面加载失败') }}</div>
     <div class="muted detail">{{ friendlyError(error, $t('组件加载失败')) }}</div>
-    <button class="hx-btn primary" @click="retry && retry()">{{ $t('重新加载') }}</button>
+    <button class="lm-btn primary" @click="retry && retry()">{{ $t('重新加载') }}</button>
   </div>
 </template>
 <script setup>

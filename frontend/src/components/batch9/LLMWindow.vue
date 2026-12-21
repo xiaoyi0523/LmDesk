@@ -1,12 +1,12 @@
 <template>
-  <!-- Agent 独立页面（原版 LLMWindow：左侧历史栏 220 + 右侧会话区，占主内容区，非弹窗） -->
+  <!-- Agent 独立页面（参考实现 LLMWindow：左侧历史栏 220 + 右侧会话区，占主内容区，非弹窗） -->
   <div class="llm-window" :class="{panel, 'hist-collapsed': panel && histCollapsed}">
     <div class="llm-split">
-      <!-- 左：历史会话（原版 .llm-history 220px；面板态常显，收起用宽度过渡动画） -->
+      <!-- 左：历史会话（参考实现 .llm-history 220px；面板态常显，收起用宽度过渡动画） -->
       <aside class="llm-history" :class="{collapsed: panel && histCollapsed}">
         <div class="history-toolbar">
           <input v-model="kw" class="agents-filter-input" :placeholder="panel ? $t('搜索 Agent...') : $t('搜索会话...')">
-          <button class="hx-btn primary new-session-btn" @click="newSession">
+          <button class="lm-btn primary new-session-btn" @click="newSession">
             <v-icon size="15">mdi-plus</v-icon>{{ panel ? $t('新建 Agent') : $t('新建会话') }}
           </button>
         </div>
@@ -26,7 +26,7 @@
         </div>
         <div v-else-if="!panel && !real" class="token">{{ $t('浏览器本地保存会话') }}</div>
       </aside>
-      <!-- 右：会话区（原版 .session-panel grid 1fr/auto + .content-shell radius 8） -->
+      <!-- 右：会话区（参考实现 .session-panel grid 1fr/auto + .content-shell radius 8） -->
       <section class="ll-session">
         <button v-if="panel" class="hist-toggle" :title="histCollapsed ? $t('展开对话列表') : $t('收起对话列表')"
                 @click="histCollapsed=!histCollapsed">
@@ -34,10 +34,10 @@
         </button>
         <div v-if="panel" class="panel-tools">
           <span class="sp"></span>
-          <button class="hx-icon-btn" :title="$t('在对话中查找')" @click="findOpen=!findOpen"><v-icon size="16">mdi-magnify</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('开始新对话')" @click="newSession"><v-icon size="16">mdi-plus</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('在对话中查找')" @click="findOpen=!findOpen"><v-icon size="16">mdi-magnify</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('开始新对话')" @click="newSession"><v-icon size="16">mdi-plus</v-icon></button>
         </div>
-        <!-- 原版查找条：输入框 + Aa/整词/正则 + 0/0 + 上下 + 关闭 -->
+        <!-- 参考实现查找条：输入框 + Aa/整词/正则 + 0/0 + 上下 + 关闭 -->
         <div v-if="panel&&findOpen" class="find-bar">
           <div class="find-input">
             <input ref="findInput" v-model="findKw" placeholder="" @keyup.enter="findNext(1)">
@@ -46,26 +46,26 @@
             <button class="find-opt" :class="{on:findRegex}" :title="$t('正则表达式')" @click="findRegex=!findRegex">.*</button>
           </div>
           <span class="find-count">{{ findTotal?findIndex+1:0 }}/{{ findTotal }}</span>
-          <button class="hx-icon-btn" :title="$t('上一个')" :disabled="!findTotal" @click="findNext(-1)"><v-icon size="15">mdi-chevron-up</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('下一个')" :disabled="!findTotal" @click="findNext(1)"><v-icon size="15">mdi-chevron-down</v-icon></button>
-          <button class="hx-icon-btn find-close" :title="$t('关闭查找')" @click="findOpen=false;findKw=''"><v-icon size="15">mdi-close</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('上一个')" :disabled="!findTotal" @click="findNext(-1)"><v-icon size="15">mdi-chevron-up</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('下一个')" :disabled="!findTotal" @click="findNext(1)"><v-icon size="15">mdi-chevron-down</v-icon></button>
+          <button class="lm-icon-btn find-close" :title="$t('关闭查找')" @click="findOpen=false;findKw=''"><v-icon size="15">mdi-close</v-icon></button>
         </div>
         <div class="session-panel">
           <div class="card-container">
             <div class="content-shell">
               <div class="session-header">
                 <span class="session-title">{{ $t(activeSession?.title || '未命名会话') }}</span>
-                <span v-if="asset" class="hx-tag"><v-icon size="12">mdi-database-outline</v-icon>{{ asset.name }}</span>
-                <span v-if="isMock" class="hx-tag mock">{{ $t('模拟回复') }}</span>
+                <span v-if="asset" class="lm-tag"><v-icon size="12">mdi-database-outline</v-icon>{{ asset.name }}</span>
+                <span v-if="isMock" class="lm-tag mock">{{ $t('模拟回复') }}</span>
                 <span class="session-header-actions">
-                  <button class="hx-icon-btn" :title="$t('滚动至底部')" @click="scrollBottom"><v-icon size="16">mdi-arrow-down</v-icon></button>
+                  <button class="lm-icon-btn" :title="$t('滚动至底部')" @click="scrollBottom"><v-icon size="16">mdi-arrow-down</v-icon></button>
                 </span>
               </div>
-              <div v-if="!models.length && !loading" class="hx-msg warn no-model">
+              <div v-if="!models.length && !loading" class="lm-msg warn no-model">
                 <span>{{ $t('尚未配置 AI 模型，当前发送只会得到本地模拟回复。') }}</span>
-                <button class="hx-btn ghost sm" @click="goSettings">{{ $t('去设置页配置模型') }}</button>
+                <button class="lm-btn ghost sm" @click="goSettings">{{ $t('去设置页配置模型') }}</button>
               </div>
-              <div v-if="error" class="hx-msg warn no-model">{{ error }}</div>
+              <div v-if="error" class="lm-msg warn no-model">{{ error }}</div>
               <div ref="flow" class="conversation-body content-card flow">
                 <div v-if="!messages.length && !generating" class="empty-tip">
                   <template v-if="panel">{{ $t('开始新对话') }}</template>
@@ -99,7 +99,7 @@
                       <div v-else-if="m.streaming && !m.agent && !m.content" class="muted thinking">{{ $t('推理中') }}<span class="dots">…</span></div>
                       <div class="msg-acts message-meta">
                         <span v-if="m.usage" class="usage-one">{{ $t('用量 {0} tokens', [m.usage.total_tokens ?? m.usage.total ?? '']) }}</span>
-                        <button class="hx-icon-btn" :title="$t('复制全文')" @click="copyCode(m.id, m.content)">
+                        <button class="lm-icon-btn" :title="$t('复制全文')" @click="copyCode(m.id, m.content)">
                           <v-icon size="14">{{ copied===m.id ? 'mdi-check' : 'mdi-content-copy' }}</v-icon></button>
                       </div>
                     </div>
@@ -108,9 +108,9 @@
               </div>
             </div>
           </div>
-          <!-- 输入区（原版 .input-shell min-height 112 padding 12 16 radius 8） -->
+          <!-- 输入区（参考实现 .input-shell min-height 112 padding 12 16 radius 8） -->
           <div class="input-container">
-            <!-- @ 引用连接（原版：输入 @ 弹连接列表，图标+名称/路径） -->
+            <!-- @ 引用连接（参考实现：输入 @ 弹连接列表，图标+名称/路径） -->
             <div v-if="mentionOpen" class="mention-pop">
               <button v-for="(a,i) in mentionList" :key="a.id" class="mention-item" :class="{on:i===mentionIndex}"
                       @mouseenter="mentionIndex=i" @click="pickMention(a)">
@@ -128,7 +128,7 @@
                   <span class="mention-status">{{ e.status==='loading' ? $t('拉取表结构…') : e.status==='ready' ? $t('已带 ')+e.tables+$t(' 张表结构') : e.status==='error' ? $t('表结构拉取失败') : $t('仅连接信息') }}</span>
                   <button :title="$t('移除引用')" @click="removeMention(e.asset.id)"><v-icon size="13">mdi-close</v-icon></button>
                 </span>
-                <button v-if="mentionAssets.length>1" class="hx-btn ghost sm" @click="clearMentions">{{ $t('清除全部引用') }}</button>
+                <button v-if="mentionAssets.length>1" class="lm-btn ghost sm" @click="clearMentions">{{ $t('清除全部引用') }}</button>
               </div>
               <div v-if="attachments.length" class="attach-row">
                 <span v-for="(at,i) in attachments" :key="i" class="attach-chip">
@@ -695,9 +695,9 @@ onUnmounted(() => {
 })
 </script>
 <style scoped>
-/* 原版 LLMWindow-*.css / use-conversation-auto-scroll-*.css / Index-*.css 数值 */
+/* 参考实现 LLMWindow-*.css / use-conversation-auto-scroll-*.css / Index-*.css 数值 */
 .llm-window{height:100%;min-height:0;padding:0 8px 8px;background:var(--bg)}
-/* 原版 Agent 面板形态：左侧宽面板，顶部搜索/历史/+，底部输入卡 */
+/* 参考实现 Agent 面板形态：左侧宽面板，顶部搜索/历史/+，底部输入卡 */
 .llm-window.panel{padding:0;background:transparent}
 .llm-window.panel .ll-session{position:relative;flex-direction:column;background:var(--surface);border-radius:8px;min-width:0;padding-left:0}
 .llm-window.panel .session-header{display:none}
@@ -747,7 +747,7 @@ onUnmounted(() => {
 .session-title{min-width:0;max-width:min(720px,100%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   font-size:13px;line-height:1.35;font-weight:600;opacity:.72}
 .session-header-actions{display:inline-flex;align-items:center;gap:4px;flex-shrink:0;margin-left:auto}
-.hx-tag.mock{color:var(--warning)}
+.lm-tag.mock{color:var(--warning)}
 .no-model{display:flex;align-items:center;gap:10px;margin:8px 14px 0;flex:none}
 .conversation-body{position:relative;flex:1;min-height:0}
 .content-card{overflow-y:auto;overflow-anchor:none;padding:16px 32px}
@@ -763,7 +763,7 @@ onUnmounted(() => {
 .message-meta{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:6px;
   color:var(--muted);font-size:11px;line-height:1.5}
 .usage-one{font-size:11px}
-.hx-btn.sm{padding:0 8px;font-size:12px}
+.lm-btn.sm{padding:0 8px;font-size:12px}
 .thinking{padding-top:4px}
 .input-container{flex:0 0 auto;position:relative;z-index:2;min-width:0;background:transparent}
 .input-shell{display:flex;flex-direction:column;min-height:112px;padding:12px 16px;
@@ -783,7 +783,7 @@ onUnmounted(() => {
 .send-btn.is-stop{background:var(--warning);color:#fff}
 .hint{font-size:11px;margin-right:4px}
 
-/* ---- Agent 面板细节（原版量测：顶图标 28、开始新对话左距约 41、输入卡独立） ---- */
+/* ---- Agent 面板细节（参考实现量测：顶图标 28、开始新对话左距约 41、输入卡独立） ---- */
 .llm-window.panel .panel-tools{height:37px;padding:5px 12px 0 4px}
 .llm-window.panel .content-card{padding:12px 14px}
 .llm-window.panel .empty-tip{font-size:13px;margin:0;padding:0}
@@ -797,8 +797,8 @@ onUnmounted(() => {
 .llm-window.panel .toolbar-icon,.llm-window.panel .send-btn{width:28px;min-width:28px;height:28px}
 .llm-window.panel .usage-ring{margin-right:0}
 .llm-window.panel .sp{flex:1 1 0;min-width:2px}
-.panel-tools .hx-icon-btn{width:28px;height:28px;border-radius:8px}
-.panel-tools .hx-icon-btn.on{background:var(--active);color:var(--text)}
+.panel-tools .lm-icon-btn{width:28px;height:28px;border-radius:8px}
+.panel-tools .lm-icon-btn.on{background:var(--active);color:var(--text)}
 .find-bar{position:absolute;top:6px;right:12px;z-index:6;display:flex;align-items:center;gap:4px;
   background:var(--surface);border-radius:6px;box-shadow:var(--shadow);padding:6px 8px}
 .find-input{display:flex;align-items:center;gap:2px;border:1.5px solid var(--text);border-radius:4px;padding:0 4px 0 8px;height:32px}
@@ -861,7 +861,7 @@ onUnmounted(() => {
 .reasoning-body{white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--text-2);margin-top:6px;line-height:1.6}
 .send-btn:disabled{background:#D8D8DA;color:#fff}
 </style>
-<!-- 与 .hx-menu 同款：用 keyframes；并对 html.no-anim 放行（否则动画被压成 0） -->
+<!-- 与 .lm-menu 同款：用 keyframes；并对 html.no-anim 放行（否则动画被压成 0） -->
 <style>
 @keyframes silent-pop-in{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
 @keyframes silent-pop-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(8px) scale(.96)}}

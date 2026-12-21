@@ -6,22 +6,22 @@
 
 use super::*;
 
-/// 分段标记前缀 HX_。每段命令都带 `2>/dev/null`/`|| true` 容错：
+/// 分段标记前缀 LM_。每段命令都带 `2>/dev/null`/`|| true` 容错：
 /// 某段在目标机上不可用（如无 ss、无 thermal）不拖垮整次采集。
-pub const METRICS_COMMAND: &str = "echo HX_HOST; hostname 2>/dev/null; uname -sr 2>/dev/null; \
-echo HX_LOAD; cat /proc/loadavg 2>/dev/null; \
-echo HX_MEM; grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null; \
-echo HX_CPU; grep -c ^processor /proc/cpuinfo 2>/dev/null; grep '^cpu ' /proc/stat 2>/dev/null; grep -m1 'model name' /proc/cpuinfo 2>/dev/null; \
-echo HX_CORES; grep -E '^cpu[0-9]+ ' /proc/stat 2>/dev/null; \
-echo HX_DISK; df -kP / 2>/dev/null | tail -n 1; \
-echo HX_DISKS; df -kP 2>/dev/null | tail -n +2 | head -n 64; \
-echo HX_DISKIO; cat /proc/diskstats 2>/dev/null | head -n 64; \
-echo HX_UPTIME; cat /proc/uptime 2>/dev/null; \
-echo HX_NET; cat /proc/net/dev 2>/dev/null; \
-echo HX_TEMP; for z in /sys/class/thermal/thermal_zone*; do [ -r \"$z/temp\" ] && echo \"$(basename $z) $(cat $z/type 2>/dev/null) $(cat $z/temp 2>/dev/null)\"; done; \
-echo HX_CONN; (ss -tunap 2>/dev/null || netstat -tunap 2>/dev/null) | head -n 201; \
-echo HX_GPU; command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null; \
-echo HX_PROC; ps -eo pid,ppid,user,pcpu,pmem,rss,stat,comm --sort=-pcpu 2>/dev/null | head -n 51";
+pub const METRICS_COMMAND: &str = "echo LM_HOST; hostname 2>/dev/null; uname -sr 2>/dev/null; \
+echo LM_LOAD; cat /proc/loadavg 2>/dev/null; \
+echo LM_MEM; grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null; \
+echo LM_CPU; grep -c ^processor /proc/cpuinfo 2>/dev/null; grep '^cpu ' /proc/stat 2>/dev/null; grep -m1 'model name' /proc/cpuinfo 2>/dev/null; \
+echo LM_CORES; grep -E '^cpu[0-9]+ ' /proc/stat 2>/dev/null; \
+echo LM_DISK; df -kP / 2>/dev/null | tail -n 1; \
+echo LM_DISKS; df -kP 2>/dev/null | tail -n +2 | head -n 64; \
+echo LM_DISKIO; cat /proc/diskstats 2>/dev/null | head -n 64; \
+echo LM_UPTIME; cat /proc/uptime 2>/dev/null; \
+echo LM_NET; cat /proc/net/dev 2>/dev/null; \
+echo LM_TEMP; for z in /sys/class/thermal/thermal_zone*; do [ -r \"$z/temp\" ] && echo \"$(basename $z) $(cat $z/type 2>/dev/null) $(cat $z/temp 2>/dev/null)\"; done; \
+echo LM_CONN; (ss -tunap 2>/dev/null || netstat -tunap 2>/dev/null) | head -n 201; \
+echo LM_GPU; command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null; \
+echo LM_PROC; ps -eo pid,ppid,user,pcpu,pmem,rss,stat,comm --sort=-pcpu 2>/dev/null | head -n 51";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ServerMetrics {
@@ -156,9 +156,9 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
     for line in output.lines() {
         let line = line.trim();
         match line {
-            "HX_HOST" | "HX_LOAD" | "HX_MEM" | "HX_CPU" | "HX_CORES" | "HX_DISK"
-            | "HX_DISKS" | "HX_DISKIO" | "HX_UPTIME" | "HX_NET" | "HX_TEMP" | "HX_CONN"
-            | "HX_GPU" | "HX_PROC" => {
+            "LM_HOST" | "LM_LOAD" | "LM_MEM" | "LM_CPU" | "LM_CORES" | "LM_DISK"
+            | "LM_DISKS" | "LM_DISKIO" | "LM_UPTIME" | "LM_NET" | "LM_TEMP" | "LM_CONN"
+            | "LM_GPU" | "LM_PROC" => {
                 section = line;
                 continue;
             }
@@ -166,7 +166,7 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
             _ => {}
         }
         match section {
-            "HX_HOST" => {
+            "LM_HOST" => {
                 if m.hostname.is_none() {
                     m.hostname = Some(line.to_string());
                 } else if m.kernel.is_none() {
@@ -174,7 +174,7 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
                 }
                 seen_any = true;
             }
-            "HX_LOAD" => {
+            "LM_LOAD" => {
                 let mut it = line.split_whitespace();
                 if let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) {
                     m.load1 = a.parse().unwrap_or(0.0);
@@ -183,7 +183,7 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
                     seen_any = true;
                 }
             }
-            "HX_MEM" => {
+            "LM_MEM" => {
                 // 形如 "MemTotal:       16384000 kB"
                 if let Some((key, rest)) = line.split_once(':') {
                     let val: u64 = rest
@@ -204,7 +204,7 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
                     seen_any = true;
                 }
             }
-            "HX_CPU" => {
+            "LM_CPU" => {
                 if let Ok(n) = line.parse::<u32>() {
                     m.cpu_cores = n;
                     seen_any = true;
@@ -225,7 +225,7 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
                     }
                 }
             }
-            "HX_CORES" => {
+            "LM_CORES" => {
                 let mut it = line.split_whitespace();
                 if let Some(name) = it.next() {
                     if name.starts_with("cpu") && name.len() > 3 {
@@ -242,7 +242,7 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
                     }
                 }
             }
-            "HX_DISK" => {
+            "LM_DISK" => {
                 // df -kP: Filesystem 1024-blocks Used Available Capacity Mounted
                 let cols: Vec<&str> = line.split_whitespace().collect();
                 if cols.len() >= 5 {
@@ -252,7 +252,7 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
                     seen_any = true;
                 }
             }
-            "HX_DISKS" => {
+            "LM_DISKS" => {
                 let cols: Vec<&str> = line.split_whitespace().collect();
                 if cols.len() >= 6 {
                     if let (Ok(total), Ok(used), Ok(avail)) = (
@@ -275,7 +275,7 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
                     }
                 }
             }
-            "HX_DISKIO" => {
+            "LM_DISKIO" => {
                 // /proc/diskstats: major minor name reads merges sectors_read
                 // time_reading writes merges sectors_written time_writing
                 // ios_in_progress time_doing_io weighted_time
@@ -293,7 +293,7 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
                     seen_any = true;
                 }
             }
-            "HX_NET" => {
+            "LM_NET" => {
                 // /proc/net/dev: iface: rx_bytes rx_packets ... tx_bytes(第9列) ...
                 if let Some((name, rest)) = line.split_once(':') {
                     let cols: Vec<u64> = rest.split_whitespace().filter_map(|v| v.parse().ok()).collect();
@@ -308,7 +308,7 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
                     }
                 }
             }
-            "HX_TEMP" => {
+            "LM_TEMP" => {
                 // "thermal_zone0 x86_pkg_temp 45000"（毫摄氏度）
                 let cols: Vec<&str> = line.split_whitespace().collect();
                 if cols.len() >= 3 {
@@ -321,9 +321,9 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
                     }
                 }
             }
-            "HX_CONN" => conn_lines.push(line),
-            "HX_GPU" => gpu_lines.push(line),
-            "HX_PROC" => {
+            "LM_CONN" => conn_lines.push(line),
+            "LM_GPU" => gpu_lines.push(line),
+            "LM_PROC" => {
                 let t: Vec<&str> = line.split_whitespace().collect();
                 // 新格式: pid ppid user pcpu pmem rss stat comm...
                 // 旧格式: pid user pcpu pmem comm...
@@ -358,7 +358,7 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
                     }
                 }
             }
-            "HX_UPTIME" => {
+            "LM_UPTIME" => {
                 if let Some(v) = line.split_whitespace().next() {
                     m.uptime_secs = v.parse().unwrap_or(0.0);
                     seen_any = true;
@@ -529,10 +529,10 @@ impl SshConnection {
             .exec_command(&format!(
                 "if command -v lsof >/dev/null 2>&1; then lsof -F pcnafu -- {quoted} 2>/dev/null; \
                  elif command -v fuser >/dev/null 2>&1; then fuser {quoted} 2>&1; \
-                 else echo HX_NO_TOOL; fi"
+                 else echo LM_NO_TOOL; fi"
             ))
             .await?;
-        if out.stdout.contains("HX_NO_TOOL") {
+        if out.stdout.contains("LM_NO_TOOL") {
             return Ok(lm_monitor::FileHolderReport {
                 support: lm_monitor::Support::no(
                     "远程无 lsof/fuser（请在服务器安装 lsof 或 psmisc）",
@@ -558,7 +558,7 @@ impl SshConnection {
             .exec_command(
                 "command -v nvidia-smi >/dev/null 2>&1 && \
                  nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw \
-                 --format=csv,noheader,nounits 2>/dev/null || echo HX_NO_GPU",
+                 --format=csv,noheader,nounits 2>/dev/null || echo LM_NO_GPU",
             )
             .await?;
         let gpus = lm_monitor::parse_nvidia_smi(&out.stdout);
@@ -577,10 +577,10 @@ impl SshConnection {
     pub async fn collect_smart(&self) -> Result<lm_monitor::SmartReport> {
         let scan = self
             .exec_command(
-                "command -v smartctl >/dev/null 2>&1 && smartctl --scan -j 2>/dev/null || echo HX_NO_SMARTCTL",
+                "command -v smartctl >/dev/null 2>&1 && smartctl --scan -j 2>/dev/null || echo LM_NO_SMARTCTL",
             )
             .await?;
-        if scan.stdout.contains("HX_NO_SMARTCTL") {
+        if scan.stdout.contains("LM_NO_SMARTCTL") {
             return Ok(lm_monitor::SmartReport {
                 support: lm_monitor::Support::no(
                     "远程未找到 smartctl（请在服务器安装 smartmontools）",

@@ -4,52 +4,52 @@
       {{ $t('服务端筛选：条件在数据库全表执行（区别于当前页查找），唯一匹配行在末页也能查到；排序自动追加主键兜底，翻页顺序稳定。') }}
     </p>
     <div class="wbf-bar">
-      <select v-model="schema" class="hx-input" style="width:150px">
+      <select v-model="schema" class="lm-input" style="width:150px">
         <option value="">{{ $t('默认库') }}</option>
         <option v-for="db in schemas" :key="db" :value="db">{{ db }}</option>
       </select>
-      <input v-model="table" class="hx-input" style="width:170px" :placeholder="$t('表名')">
-      <input v-model="pkText" class="hx-input" style="width:170px" :placeholder="$t('主键列（逗号分隔，稳定排序）')">
-      <button class="hx-btn primary" :disabled="!table || loading" @click="search(1)">
+      <input v-model="table" class="lm-input" style="width:170px" :placeholder="$t('表名')">
+      <input v-model="pkText" class="lm-input" style="width:170px" :placeholder="$t('主键列（逗号分隔，稳定排序）')">
+      <button class="lm-btn primary" :disabled="!table || loading" @click="search(1)">
         <v-icon size="14">mdi-filter</v-icon>{{ $t('全表查询') }}
       </button>
-      <button class="hx-btn ghost" @click="addCondition">{{ $t('加条件') }}</button>
-      <button class="hx-btn ghost" @click="addSort">{{ $t('加排序') }}</button>
+      <button class="lm-btn ghost" @click="addCondition">{{ $t('加条件') }}</button>
+      <button class="lm-btn ghost" @click="addSort">{{ $t('加排序') }}</button>
       <span style="flex:1"></span>
-      <select class="hx-input" style="width:160px" @change="loadPreset">
+      <select class="lm-input" style="width:160px" @change="loadPreset">
         <option value="">{{ $t('保存的条件…') }}</option>
         <option v-for="p in presets" :key="p.id" :value="p.id">{{ p.name }}（{{ p.table }}）</option>
       </select>
-      <button class="hx-btn ghost" :disabled="!table" @click="savePreset">{{ $t('保存条件') }}</button>
+      <button class="lm-btn ghost" :disabled="!table" @click="savePreset">{{ $t('保存条件') }}</button>
     </div>
 
     <div v-for="(cond, i) in conditions" :key="'c' + i" class="wbf-row">
-      <input v-model="cond.column" class="hx-input" style="width:150px" :placeholder="$t('列名')">
-      <select v-model="cond.op" class="hx-input" style="width:120px">
+      <input v-model="cond.column" class="lm-input" style="width:150px" :placeholder="$t('列名')">
+      <select v-model="cond.op" class="lm-input" style="width:120px">
         <option v-for="op in OPS" :key="op.value" :value="op.value">{{ $t(op.label) }}</option>
       </select>
       <input v-if="!['is_null', 'is_not_null'].includes(cond.op)" v-model="cond.text"
-        class="hx-input" style="flex:1"
+        class="lm-input" style="flex:1"
         :placeholder="cond.op === 'in' ? $t('多个值逗号分隔') : cond.op === 'between' ? $t('起,止（如 2026-01-01,2026-01-31）') : $t('值')">
-      <button class="hx-btn ghost" @click="conditions.splice(i, 1)">×</button>
+      <button class="lm-btn ghost" @click="conditions.splice(i, 1)">×</button>
     </div>
     <div v-for="(sort, i) in sorts" :key="'s' + i" class="wbf-row">
       <span class="muted">{{ $t('排序') }}</span>
-      <input v-model="sort.column" class="hx-input" style="width:150px" :placeholder="$t('列名')">
-      <select v-model="sort.descending" class="hx-input" style="width:100px">
+      <input v-model="sort.column" class="lm-input" style="width:150px" :placeholder="$t('列名')">
+      <select v-model="sort.descending" class="lm-input" style="width:100px">
         <option :value="false">{{ $t('升序') }}</option>
         <option :value="true">{{ $t('降序') }}</option>
       </select>
-      <button class="hx-btn ghost" @click="sorts.splice(i, 1)">×</button>
+      <button class="lm-btn ghost" @click="sorts.splice(i, 1)">×</button>
     </div>
 
     <div v-if="error" class="wbf-msg err">{{ error }}</div>
     <template v-if="result">
       <div class="wbf-bar">
         <span>{{ $t('共 {0} 行', [result.page.total]) }} · {{ $t('第 {0} 页', [page]) }}</span>
-        <button class="hx-btn ghost" :disabled="page <= 1 || loading" @click="search(page - 1)">{{ $t('上一页') }}</button>
-        <button class="hx-btn ghost" :disabled="page * pageSize >= result.page.total || loading" @click="search(page + 1)">{{ $t('下一页') }}</button>
-        <select v-model.number="pageSize" class="hx-input" style="width:90px" @change="search(1)">
+        <button class="lm-btn ghost" :disabled="page <= 1 || loading" @click="search(page - 1)">{{ $t('上一页') }}</button>
+        <button class="lm-btn ghost" :disabled="page * pageSize >= result.page.total || loading" @click="search(page + 1)">{{ $t('下一页') }}</button>
+        <select v-model.number="pageSize" class="lm-input" style="width:90px" @change="search(1)">
           <option :value="20">20</option><option :value="50">50</option>
           <option :value="100">100</option><option :value="500">500</option>
         </select>

@@ -1,40 +1,40 @@
 <template>
-  <HxDialog ref="dlg" :title="$t('数据同步')" :width="1020" preview @close="$emit('close')">
+  <LmDialog ref="dlg" :title="$t('数据同步')" :width="1020" preview @close="$emit('close')">
     <div class="sync-top">
-      <label class="sync-field">{{ $t('源连接') }} <select v-model="sourceId" class="hx-input" @change="resetCompare">
+      <label class="sync-field">{{ $t('源连接') }} <select v-model="sourceId" class="lm-input" @change="resetCompare">
           <option value="">{{ $t('请选择…') }}</option>
           <option v-for="a in dbAssets" :key="a.id" :value="String(a.id)">{{ a.name }}（{{ a.type }}）</option>
         </select></label>
-      <button class="hx-icon-btn" :title="$t('交换源与目标')" style="margin-top:18px" @click="swap">
+      <button class="lm-icon-btn" :title="$t('交换源与目标')" style="margin-top:18px" @click="swap">
         <v-icon size="17">mdi-swap-horizontal</v-icon></button>
-      <label class="sync-field">{{ $t('目标连接') }} <select v-model="targetId" class="hx-input" @change="resetCompare">
+      <label class="sync-field">{{ $t('目标连接') }} <select v-model="targetId" class="lm-input" @change="resetCompare">
           <option value="">{{ $t('请选择…') }}</option>
           <option v-for="a in dbAssets" :key="a.id" :value="String(a.id)">{{ a.name }}（{{ a.type }}）</option>
         </select></label>
       <label class="sync-field" style="max-width:210px">{{ $t('库 / 模式') }} <span style="display:flex;gap:6px">
-          <input v-model="schema" class="hx-input" :placeholder="$t('如 order_db')" list="sync-schemas" @change="resetCompare">
+          <input v-model="schema" class="lm-input" :placeholder="$t('如 order_db')" list="sync-schemas" @change="resetCompare">
           <datalist id="sync-schemas"><option v-for="s in schemaList" :key="s" :value="s" /></datalist>
-          <button class="hx-btn" :disabled="!source || loadingSchemas" :title="$t('从源连接加载库列表')" @click="loadSchemas">{{ $t('加载') }}</button>
+          <button class="lm-btn" :disabled="!source || loadingSchemas" :title="$t('从源连接加载库列表')" @click="loadSchemas">{{ $t('加载') }}</button>
         </span></label>
     </div>
-    <div v-if="kindWarn" class="hx-msg warn" style="margin-top:10px">{{ kindWarn }}</div>
-    <div v-else-if="source && target" class="hx-msg" style="margin-top:10px"> {{ $t('将把「{0}」{1} 同步到「{2}」，执行前请核对勾选项。', [source.name, schema ? ' / ' + schema : '', target.name]) }}</div>
+    <div v-if="kindWarn" class="lm-msg warn" style="margin-top:10px">{{ kindWarn }}</div>
+    <div v-else-if="source && target" class="lm-msg" style="margin-top:10px"> {{ $t('将把「{0}」{1} 同步到「{2}」，执行前请核对勾选项。', [source.name, schema ? ' / ' + schema : '', target.name]) }}</div>
 
     <div style="display:flex;gap:10px;align-items:center;margin:14px 0 10px;flex-wrap:wrap">
-      <span class="hx-seg">
+      <span class="lm-seg">
         <button :class="{ on: mode === 'schema' }" @click="mode = 'schema'">{{ $t('结构同步') }}</button>
         <button :class="{ on: mode === 'data' }" @click="mode = 'data'">{{ $t('数据同步') }}</button>
       </span>
       <template v-if="mode === 'schema'">
-        <button class="hx-btn primary" :disabled="!canCompare || busy" @click="compareSchema">
+        <button class="lm-btn primary" :disabled="!canCompare || busy" @click="compareSchema">
           <v-icon size="15">mdi-compare-horizontal</v-icon>{{ busy ? $t('对比中…') : $t('开始对比') }}</button>
         <span v-if="schemaItems.length" class="muted">{{ $t('共 {0} 项差异，已勾选 {1} 项', [schemaItems.length, checkedSchema.length]) }}</span>
       </template>
       <template v-else>
-        <button class="hx-btn" :disabled="!source || busy" @click="loadTables">
+        <button class="lm-btn" :disabled="!source || busy" @click="loadTables">
           <v-icon size="15">mdi-table-search</v-icon>{{ $t('加载表列表') }}</button>
         <label class="sync-check"><input v-model="allowFullReplace" type="checkbox">{{ $t('无主键表整表覆盖') }}</label>
-        <button class="hx-btn primary" :disabled="!canCompare || !pickedTables.length || busy" @click="compareData">
+        <button class="lm-btn primary" :disabled="!canCompare || !pickedTables.length || busy" @click="compareData">
           <v-icon size="15">mdi-compare-horizontal</v-icon>{{ busy ? $t('对比中…') : $t('开始对比') }}</button>
         <span v-if="dataGroups.length" class="muted">{{ $t('已勾选 {0} 行变更', [checkedData.length]) }}</span>
       </template>
@@ -42,18 +42,18 @@
 
     <!-- 结构对比 -->
     <template v-if="mode === 'schema'">
-      <div v-if="schemaItems.length" class="hx-checks" style="margin-bottom:10px">
+      <div v-if="schemaItems.length" class="lm-checks" style="margin-bottom:10px">
         <span class="muted">{{ $t('分类筛选：') }}</span>
-        <button class="hx-btn" :class="{ primary: catFilter === '' }" @click="catFilter = ''">{{ $t('全部') }}</button>
-        <button v-for="c in categories" :key="c" class="hx-btn" :class="{ primary: catFilter === c }"
+        <button class="lm-btn" :class="{ primary: catFilter === '' }" @click="catFilter = ''">{{ $t('全部') }}</button>
+        <button v-for="c in categories" :key="c" class="lm-btn" :class="{ primary: catFilter === c }"
                 @click="catFilter = c">{{ catLabel(c) }}（{{ schemaItems.filter(i => i.category === c).length }}）</button>
         <span style="flex:1"></span>
-        <button class="hx-btn ghost" @click="toggleAllSchema(true)">{{ $t('全选') }}</button>
-        <button class="hx-btn ghost" @click="toggleAllSchema(false)">{{ $t('全不选') }}</button>
+        <button class="lm-btn ghost" @click="toggleAllSchema(true)">{{ $t('全选') }}</button>
+        <button class="lm-btn ghost" @click="toggleAllSchema(false)">{{ $t('全不选') }}</button>
         <label class="sync-check"><input v-model="showAllSql" type="checkbox">{{ $t('预览全部勾选 SQL') }}</label>
       </div>
       <div v-if="schemaItems.length" class="sync-split">
-        <div class="hx-grid-wrap sync-grid" style="flex:1.25;height:360px">
+        <div class="lm-grid-wrap sync-grid" style="flex:1.25;height:360px">
           <CanvasGrid :columns="schemaCols" :rows="sortedSchema" selectable :extra-row="false"
             :sort-key="schemaSort.key" :sort-dir="schemaSort.dir"
             :selected-indexes="schemaSelIdx" :active-index="schemaActiveIdx" :selection-highlight="false"
@@ -64,20 +64,20 @@
         </div>
         <div style="flex:1;min-width:0">
           <div class="sync-pane-h">{{ $t('SQL 预览') }}{{ showAllSql ? $t('（已勾选 {0} 项）', [checkedSchema.length]) : selItem ? ' · ' + selItem.table : '' }}</div>
-          <pre class="hx-sql mono" style="max-height:322px;border-radius:0 0 8px 8px">{{ previewSql || $t('选择左侧差异项查看 SQL') }}</pre>
+          <pre class="lm-sql mono" style="max-height:322px;border-radius:0 0 8px 8px">{{ previewSql || $t('选择左侧差异项查看 SQL') }}</pre>
         </div>
       </div>
-      <div v-else-if="comparedSchema" class="hx-msg ok">{{ $t('对比完成：源与目标结构一致，无差异。') }}</div>
+      <div v-else-if="comparedSchema" class="lm-msg ok">{{ $t('对比完成：源与目标结构一致，无差异。') }}</div>
       <div v-else class="muted" style="padding:18px 0">{{ $t('选择源、目标与库后点击「开始对比」。') }}</div>
     </template>
 
     <!-- 数据对比 -->
     <template v-else>
       <div v-if="tableList.length" style="margin-bottom:10px">
-        <div class="hx-checks" style="margin-bottom:8px">
+        <div class="lm-checks" style="margin-bottom:8px">
           <span class="muted">{{ $t('选择要对比的表（已选 {0} / {1}）：', [pickedTables.length, tableList.length]) }}</span>
-          <button class="hx-btn ghost" @click="pickedTables = [...tableList]">{{ $t('全选') }}</button>
-          <button class="hx-btn ghost" @click="pickedTables = []">{{ $t('清空') }}</button>
+          <button class="lm-btn ghost" @click="pickedTables = [...tableList]">{{ $t('全选') }}</button>
+          <button class="lm-btn ghost" @click="pickedTables = []">{{ $t('清空') }}</button>
         </div>
         <div class="sync-tables">
           <label v-for="t in tableList" :key="t" class="sync-table-chip" :class="{ on: pickedTables.includes(t) }">
@@ -85,14 +85,14 @@
         </div>
       </div>
       <div v-if="dataGroups.length" class="sync-split">
-        <div style="flex:1.25;min-width:0;max-height:380px;overflow:auto" class="hx-grid-wrap">
+        <div style="flex:1.25;min-width:0;max-height:380px;overflow:auto" class="lm-grid-wrap">
           <template v-for="g in dataGroups" :key="g.table">
             <div class="sync-group-h">
               <input type="checkbox" :checked="groupAllChecked(g)" @change="toggleGroup(g, $event.target.checked)">
               <v-icon size="15">mdi-table</v-icon><b>{{ g.table }}</b>
               <span class="muted">{{ g.primary_key?.length ? $t('主键 ') + g.primary_key.join(',') : $t('无主键') }} · {{ g.items.length }} {{ $t('行变更') }}</span>
             </div>
-            <div v-if="g.warning" class="hx-msg warn" style="margin:8px">{{ g.warning }}</div>
+            <div v-if="g.warning" class="lm-msg warn" style="margin:8px">{{ g.warning }}</div>
             <div v-if="g.items.length" class="sync-grid" :style="{ height: Math.min(g.items.length, 8) * 30 + 'px' }">
               <CanvasGrid :columns="dataCols" :rows="sortedGroupItems(g)" selectable hide-header :extra-row="false"
                 :selected-indexes="groupSelIdx(g)" :active-index="groupActiveIdx(g)" :selection-highlight="false"
@@ -104,33 +104,33 @@
         </div>
         <div style="flex:1;min-width:0">
           <div class="sync-pane-h">{{ $t('SQL 预览{0}', [selItem ? ' · ' + (selItem.table || '') : '']) }}</div>
-          <pre class="hx-sql mono" style="max-height:342px;border-radius:0 0 8px 8px">{{ selItem?.sql || $t('选择左侧行变更查看 SQL') }}</pre>
+          <pre class="lm-sql mono" style="max-height:342px;border-radius:0 0 8px 8px">{{ selItem?.sql || $t('选择左侧行变更查看 SQL') }}</pre>
         </div>
       </div>
-      <div v-else-if="comparedData" class="hx-msg ok">{{ $t('对比完成：所选表数据一致，无行变更。') }}</div>
+      <div v-else-if="comparedData" class="lm-msg ok">{{ $t('对比完成：所选表数据一致，无行变更。') }}</div>
       <div v-else class="muted" style="padding:18px 0">{{ $t('先加载表列表并勾选表，再点击「开始对比」。无主键表默认跳过，开启整表覆盖后全量替换。') }}</div>
     </template>
 
-    <div v-if="err" class="hx-msg warn" style="margin-top:12px">{{ err }}</div>
+    <div v-if="err" class="lm-msg warn" style="margin-top:12px">{{ err }}</div>
     <div v-if="progress" style="margin-top:14px">
       <div style="display:flex;justify-content:space-between;margin-bottom:6px">
         <span>{{ $t('正在执行同步…') }}</span><span class="muted">{{ progress.done }} / {{ progress.total }}</span></div>
-      <div class="hx-progress"><i :style="{ width: (progress.total ? progress.done / progress.total * 100 : 0) + '%' }"></i></div>
+      <div class="lm-progress"><i :style="{ width: (progress.total ? progress.done / progress.total * 100 : 0) + '%' }"></i></div>
     </div>
-    <div v-if="report" class="hx-msg" :class="{ ok: !report.failed?.length, warn: report.failed?.length }" style="margin-top:12px">
+    <div v-if="report" class="lm-msg" :class="{ ok: !report.failed?.length, warn: report.failed?.length }" style="margin-top:12px">
       <b>{{ $t('同步报告：') }}</b>{{ $t('共 {0} 项，成功 {1} 项，失败 {2} 项{3}', [report.total, report.success, report.failed?.length || 0, mockNote]) }} <div v-for="f in report.failed || []" :key="f.id" style="margin-top:6px">✕ {{ f.id }}：{{ f.error }}</div>
     </div>
     <template #footer>
       <span class="muted" style="margin-right:auto">{{ mode === 'schema' ? $t('已勾选 {0} 项结构变更', [checkedSchema.length]) : $t('已勾选 {0} 行数据变更', [checkedData.length]) }}</span>
-      <button class="hx-btn" :disabled="executing" @click="$refs.dlg.close()">{{ $t('关闭') }}</button>
-      <button class="hx-btn primary" :disabled="executing || !(mode === 'schema' ? checkedSchema.length : checkedData.length)"
+      <button class="lm-btn" :disabled="executing" @click="$refs.dlg.close()">{{ $t('关闭') }}</button>
+      <button class="lm-btn primary" :disabled="executing || !(mode === 'schema' ? checkedSchema.length : checkedData.length)"
               @click="execute"><v-icon size="15">mdi-table-sync</v-icon>{{ executing ? $t('执行中…') : $t('执行同步到目标') }}</button>
     </template>
-  </HxDialog>
+  </LmDialog>
 </template>
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import HxDialog from './HxDialog.vue'
+import LmDialog from './LmDialog.vue'
 import CanvasGrid from './CanvasGrid.vue'
 import { inTauriEnv, dbMetadata, dbSchema, dbSyncCompareSchema, dbSyncCompareData, dbSyncExecute, onEvent } from '../../api/tauri.js'
 import { flattenMeta } from '../../api/real.js'
@@ -307,18 +307,19 @@ onUnmounted(() => offProgress?.())
 async function execute() {
   const items = mode.value === 'schema' ? checkedSchema.value : checkedData.value
   if (!items.length) return
-  const delN = items.filter(i => isDestructive(i)).length
-  const safeN = items.length - delN
-  const detail = mode.value === 'data'
-    ? $t('（新增/更新 {0} · 删除/覆盖 {1}）', [safeN, delN])
-    : (delN ? $t('（含 {0} 项删除类）', [delN]) : '')
-  if (!confirm($t('确定把 {0} 项{1}变更同步到「{2}」{3}？{4}', [items.length, mode.value === 'schema' ? $t('结构') : $t('数据'), target.value.name, schema.value ? ' / ' + schema.value : '', detail]))) return
+  // SAFE02/03：删除/整表覆盖默认不勾选（对比时已处理），执行前统一变更预览
   executing.value = true; err.value = ''; report.value = null
   progress.value = { done: 0, total: items.length }
   try {
     if (real) {
       offProgress = await onEvent('sync-progress', p => { progress.value = { done: p.done, total: p.total } })
-      report.value = await dbSyncExecute(target.value.raw, items)
+      const { syncPreview } = await import('../safety/safety.js')
+      report.value = await dbSyncExecute(target.value.raw, items, {
+        schema: schema.value,
+        // 指纹失效：勾选/目标/库变化后旧预览不可确认
+        getCurrentPreview: () => syncPreview(target.value.raw,
+          mode.value === 'schema' ? checkedSchema.value : checkedData.value, schema.value),
+      })
     } else {
       for (let i = 0; i < items.length; i++) {
         await new Promise(r => setTimeout(r, 220)); progress.value = { done: i + 1, total: items.length }

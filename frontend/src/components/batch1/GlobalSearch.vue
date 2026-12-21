@@ -179,7 +179,7 @@ function close(){ open.value=false }
 onMounted(()=>{ nextTick(()=>inputEl.value?.focus()); loadReal() })
 </script>
 <style scoped>
-/* 原版实测：宽400 top84 输入行高52 无占位符/筛选/底栏，结果行约64 图标24 名称14 host等宽12 右侧日期+路径 */
+/* 参考实现实测：宽400 top84 输入行高52 无占位符/筛选/底栏，结果行约64 图标24 名称14 host等宽12 右侧日期+路径 */
 .gs-overlay{position:fixed;inset:0;background:rgba(0,0,0,.32);z-index:2000}
 .gs-dialog{position:absolute;top:84px;left:0;right:0;margin:0 auto;width:min(400px,94vw);
   background:var(--surface);color:var(--text);border-radius:6px;box-shadow:var(--shadow);overflow:hidden}

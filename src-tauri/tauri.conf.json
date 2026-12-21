@@ -39,6 +39,18 @@
       "icons/icon.icns",
       "icons/icon.ico",
       "icons/icon.png"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM4MkYyMjk3MDZBQjRFMjgKUldRb1Rxc0dseUl2T0tweUtQNjBRNFJzMmFIV2lvSWxIVnBJZk1samwvSFlKYVQrYkFrbWdkQncK",
+      "endpoints": [
+        "https://github.com/xiaoyi0523/LmDesk/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

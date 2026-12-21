@@ -1,6 +1,6 @@
 <template>
-  <HxDialog v-model="open" :title="$t('连接配置导入')" :width="480" :preview="preview" @close="emit('close')">
-    <HxField :label="$t('配置文件')" required>
+  <LmDialog v-model="open" :title="$t('连接配置导入')" :width="480" :preview="preview" @close="emit('close')">
+    <LmField :label="$t('配置文件')" required>
       <div class="drop" :class="{has:fileName}" @click="pick" @dragover.prevent @drop.prevent="onDrop">
         <v-icon size="26" :color="fileName?'var(--primary)':'var(--muted)'">{{ fileName?'mdi-file-check-outline':'mdi-file-upload-outline' }}</v-icon>
         <div v-if="fileName" class="fname mono">{{ fileName }}</div>
@@ -8,7 +8,7 @@
         <div class="muted tip">{{ $t('点击选择，或将 LmDesk-配置.json 拖到此处') }}</div>
         <input ref="fileInp" type="file" accept=".json,application/json" hidden @change="onPick" />
       </div>
-    </HxField>
+    </LmField>
     <div v-if="summary" class="summary">
       <template v-if="summary.encrypted">
         <v-icon size="15">mdi-lock-outline</v-icon><span><b>{{ $t('加密文件') }}</b>{{ $t('，需输入密码') }}</span>
@@ -16,34 +16,34 @@
       <template v-else>
         <span>{{ $t('检测到') }} <b>{{ summary.groups }}</b> {{ $t('个分组') }}</span><span class="dot">·</span><span><b>{{ summary.count }}</b> {{ $t('个连接') }}</span>
       </template>
-      <span v-if="!realEnv" class="hx-tag enc">{{ $t('浏览器模拟') }}</span>
+      <span v-if="!realEnv" class="lm-tag enc">{{ $t('浏览器模拟') }}</span>
     </div>
-    <HxField :label="$t('或粘贴 JSON')" :hint="$t('粘贴 asset_export 导出的 JSON 数组或加密信封')">
-      <textarea v-model="pasted" class="hx-input paste" rows="4" placeholder='[{"name":"…","kind":"mysql",…}]' @input="onPaste"></textarea>
-    </HxField>
-    <HxField :label="$t('加密密码')" :hint="summary?.encrypted?$t('该文件已加密，请输入导出时设置的密码；密码错误后端会明确报错'):$t('文件导出时设置了加密密码，请输入后导入；未加密可留空')">
+    <LmField :label="$t('或粘贴 JSON')" :hint="$t('粘贴 asset_export 导出的 JSON 数组或加密信封')">
+      <textarea v-model="pasted" class="lm-input paste" rows="4" placeholder='[{"name":"…","kind":"mysql",…}]' @input="onPaste"></textarea>
+    </LmField>
+    <LmField :label="$t('加密密码')" :hint="summary?.encrypted?$t('该文件已加密，请输入导出时设置的密码；密码错误后端会明确报错'):$t('文件导出时设置了加密密码，请输入后导入；未加密可留空')">
       <div class="pw">
-        <input v-model="password" class="hx-input" :type="show?'text':'password'" :placeholder="$t('请输入导出时设置的加密密码')" />
-        <button class="hx-icon-btn" :title="show?$t('隐藏'):$t('显示')" @click="show=!show">
+        <input v-model="password" class="lm-input" :type="show?'text':'password'" :placeholder="$t('请输入导出时设置的加密密码')" />
+        <button class="lm-icon-btn" :title="show?$t('隐藏'):$t('显示')" @click="show=!show">
           <v-icon size="16">{{ show?'mdi-eye-off':'mdi-eye' }}</v-icon></button>
       </div>
-    </HxField>
+    </LmField>
     <div v-if="msg" class="msg" :class="msgOk?'ok':'err'">
       <v-icon size="16">{{ msgOk?'mdi-check-circle':'mdi-alert-circle-outline' }}</v-icon>{{ msg }}</div>
     <template #footer>
-      <button class="hx-btn" @click="open=false">{{ $t('取消') }}</button>
-      <button class="hx-btn primary" :disabled="!jsonText||loading" @click="doImport">
+      <button class="lm-btn" @click="open=false">{{ $t('取消') }}</button>
+      <button class="lm-btn primary" :disabled="!jsonText||loading" @click="doImport">
         <v-icon size="15" :class="{spin:loading}">{{ loading?'mdi-loading':'mdi-import' }}</v-icon>
         {{ loading?$t('正在导入'):$t('导入') }}</button>
     </template>
-  </HxDialog>
+  </LmDialog>
 </template>
 <script setup>
 import { friendlyError } from '../../utils/errors.js'
 import { ref, computed } from 'vue'
-import HxDialog from '../shared/HxDialog.vue'
-import HxField from '../shared/HxField.vue'
-import { inTauriEnv, invoke } from '../../api/tauri.js'
+import LmDialog from '../shared/LmDialog.vue'
+import LmField from '../shared/LmField.vue'
+import { inTauriEnv, invoke, assetImport } from '../../api/tauri.js'
 import { t as $t } from '../../locales/index.js'
 defineProps({ asset:Object, preview:Boolean })
 const emit = defineEmits(['close','imported'])
@@ -98,7 +98,7 @@ async function doImport(){
   }
   loading.value=true
   try{
-    const n = await invoke('asset_import',{json:jsonText.value,password:password.value||null})
+    const n = await assetImport(jsonText.value, password.value || null)
     msgOk.value=true; msg.value=$t('导入成功，共 {0} 个连接已合并到连接库（按 id 覆盖）', [n])
     emit('imported', n)
   }catch(e){ msgOk.value=false; msg.value=friendlyError(e) } // 后端中文错误原样展示（密码错/需密码等）
@@ -118,6 +118,6 @@ async function doImport(){
 .msg.ok{color:var(--success);background:rgba(46,158,91,.1)}
 .msg.err{color:var(--danger);background:rgba(214,69,69,.09)}
 .spin{animation:sp 1s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}
-.hx-btn:disabled{opacity:.45;cursor:not-allowed}
+.lm-btn:disabled{opacity:.45;cursor:not-allowed}
 .paste{width:100%;resize:vertical;font-family:monospace;font-size:12px;padding:8px}
 </style>

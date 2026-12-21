@@ -26,7 +26,7 @@ export function useRedisDialogs({ real, errMsg, rawAsset, q, execLines, loadKeys
           const args = newKey.type === 'zset' ? items.map((m, i) => i + ' ' + q(m)).join(' ') : items.map(q).join(' ')
           await execLines([cmd + ' ' + q(name) + ' ' + args])
         }
-        if (newKey.ttl > 0) await execLines(['EXPIRE ' + q(name) + ' ' + Math.floor(newKey.ttl)])
+        if (newKey.ttl > 0) await execLines(['EXPIRE ' + q(name) + ' ' + Math.floor(newKey.ttl)], { skipPreview: true })
         addOpen.value = false
         Object.assign(newKey, { name: '', type: 'string', value: '', ttl: -1 })
         await loadKeys(true)
@@ -75,7 +75,9 @@ export function useRedisDialogs({ real, errMsg, rawAsset, q, execLines, loadKeys
     if (real.value) {
       errMsg.value = ''; let done = 0
       try {
-        for (const key of targets) { done += await redisDelete(rawAsset(), key) }
+        for (let i = 0; i < targets.length; i++) {
+          done += await redisDelete(rawAsset(), targets[i], { skipPreview: i > 0 })
+        }
         deleteOpen.value = false; checked.value = new Set()
         await loadKeys(true); loadDbs()
         notice.value = $t('删除成功，共删除 ') + done + $t(' 个键')

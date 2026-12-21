@@ -1,25 +1,25 @@
 <template>
   <div class="tm-root">
-    <div class="hx-toolbar tm-toolbar">
+    <div class="lm-toolbar tm-toolbar">
       <v-icon size="16">mdi-lan-connect</v-icon>
       <span class="muted">{{ $t('共 {0} 条隧道 · 运行中 {1} 条 · 状态每 3 秒自动刷新', [tunnels.length, runningCount]) }}</span>
       <span class="sp"></span>
-      <button class="hx-icon-btn" :title="$t('刷新')" :disabled="loading" @click="load">
+      <button class="lm-icon-btn" :title="$t('刷新')" :disabled="loading" @click="load">
         <v-icon size="16">mdi-refresh</v-icon>
       </button>
-      <button class="hx-btn primary" @click="openForm(null)">
+      <button class="lm-btn primary" @click="openForm(null)">
         <v-icon size="14">mdi-plus</v-icon>{{ $t('新增隧道') }}
       </button>
     </div>
 
-    <div v-if="err" class="hx-msg warn tm-msg">{{ err }}</div>
-    <div v-if="msg" class="hx-msg ok tm-msg">{{ msg }}</div>
-    <div v-if="!sshAssets.length && !loading" class="hx-msg warn tm-msg">
+    <div v-if="err" class="lm-msg warn tm-msg">{{ err }}</div>
+    <div v-if="msg" class="lm-msg ok tm-msg">{{ msg }}</div>
+    <div v-if="!sshAssets.length && !loading" class="lm-msg warn tm-msg">
       {{ $t('暂无 SSH 连接，隧道需要绑定一个 SSH 连接，请先在连接列表新建。') }}
     </div>
 
-    <div class="hx-grid-wrap tm-grid">
-      <table class="hx-grid">
+    <div class="lm-grid-wrap tm-grid">
+      <table class="lm-grid">
         <thead>
           <tr>
             <th>{{ $t('名称') }}</th>
@@ -44,7 +44,7 @@
               <b>{{ t.name }}</b>
               <div v-if="statusOf(t).error" class="tm-err">{{ statusOf(t).error }}</div>
             </td>
-            <td><span class="hx-tag">{{ KINDS[t.kind] || t.kind }}</span></td>
+            <td><span class="lm-tag">{{ KINDS[t.kind] || t.kind }}</span></td>
             <td class="mono">{{ statusOf(t).local_addr || bindText(t) }}</td>
             <td class="mono">{{ targetText(t) }}</td>
             <td>{{ sshName(t.ssh_asset_id) }}</td>
@@ -56,73 +56,73 @@
             <td class="mono">{{ fmtBytes(statusOf(t).stats?.bytes_up) }} / {{ fmtBytes(statusOf(t).stats?.bytes_down) }}</td>
             <td>{{ statusOf(t).stats?.connections ?? 0 }}</td>
             <td class="tm-ops">
-              <button v-if="statusOf(t).running" class="hx-btn ghost" @click="act(t, 'stop')">{{ $t('停止') }}</button>
-              <button v-else class="hx-btn ghost tm-start" @click="act(t, 'start')">{{ $t('启动') }}</button>
-              <button class="hx-btn ghost" @click="openForm(t)">{{ $t('编辑') }}</button>
-              <button v-if="confirmDel === t.id" class="hx-btn danger" @click="act(t, 'delete')">{{ $t('确认删除') }}</button>
-              <button v-else class="hx-btn ghost tm-del" @click="confirmDel = t.id">{{ $t('删除') }}</button>
+              <button v-if="statusOf(t).running" class="lm-btn ghost" @click="act(t, 'stop')">{{ $t('停止') }}</button>
+              <button v-else class="lm-btn ghost tm-start" @click="act(t, 'start')">{{ $t('启动') }}</button>
+              <button class="lm-btn ghost" @click="openForm(t)">{{ $t('编辑') }}</button>
+              <button v-if="confirmDel === t.id" class="lm-btn danger" @click="act(t, 'delete')">{{ $t('确认删除') }}</button>
+              <button v-else class="lm-btn ghost tm-del" @click="confirmDel = t.id">{{ $t('删除') }}</button>
             </td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <HxDialog v-if="formOpen" :title="editingId ? $t('编辑隧道') : $t('新增隧道')" :width="560" preview @close="formOpen = false">
+    <LmDialog v-if="formOpen" :title="editingId ? $t('编辑隧道') : $t('新增隧道')" :width="560" preview @close="formOpen = false">
       <div class="tm-form-grid">
-        <HxField :label="$t('名称')" required>
-          <input v-model="form.name" class="hx-input" :placeholder="$t('如：生产 MySQL 转发')">
-        </HxField>
-        <HxField :label="$t('类型')">
-          <select v-model="form.kind" class="hx-input">
+        <LmField :label="$t('名称')" required>
+          <input v-model="form.name" class="lm-input" :placeholder="$t('如：生产 MySQL 转发')">
+        </LmField>
+        <LmField :label="$t('类型')">
+          <select v-model="form.kind" class="lm-input">
             <option v-for="(label, v) in KINDS" :key="v" :value="v">{{ label }}</option>
           </select>
-        </HxField>
-        <HxField :label="$t('SSH 连接')" required>
-          <select v-model="form.ssh_asset_id" class="hx-input">
+        </LmField>
+        <LmField :label="$t('SSH 连接')" required>
+          <select v-model="form.ssh_asset_id" class="lm-input">
             <option value="">{{ $t('请选择…') }}</option>
             <option v-for="a in sshAssets" :key="a.id" :value="String(a.id)">
               {{ $t(a.name) }}{{ $t('（') }}{{ a.host }}:{{ a.port }}{{ $t('）') }}
             </option>
           </select>
-        </HxField>
+        </LmField>
         <div class="tm-port-row">
-          <HxField :label="form.kind === 'remote' ? $t('远程绑定主机') : $t('本地绑定主机')">
-            <input v-model="form.bind_host" class="hx-input mono">
-          </HxField>
-          <HxField :label="$t('绑定端口')" required>
-            <input v-model.number="form.bind_port" class="hx-input mono" type="number">
-          </HxField>
+          <LmField :label="form.kind === 'remote' ? $t('远程绑定主机') : $t('本地绑定主机')">
+            <input v-model="form.bind_host" class="lm-input mono">
+          </LmField>
+          <LmField :label="$t('绑定端口')" required>
+            <input v-model.number="form.bind_port" class="lm-input mono" type="number">
+          </LmField>
         </div>
         <div v-if="form.kind !== 'dynamic'" class="tm-port-row">
-          <HxField :label="$t('目标主机')" required
+          <LmField :label="$t('目标主机')" required
             :hint="form.kind === 'local' ? $t('从 SSH 服务器视角可达的地址') : $t('本机要转发到的地址')">
-            <input v-model="form.target_host" class="hx-input mono" placeholder="192.168.1.10">
-          </HxField>
-          <HxField :label="$t('目标端口')" required>
-            <input v-model.number="form.target_port" class="hx-input mono" type="number">
-          </HxField>
+            <input v-model="form.target_host" class="lm-input mono" placeholder="192.168.1.10">
+          </LmField>
+          <LmField :label="$t('目标端口')" required>
+            <input v-model.number="form.target_port" class="lm-input mono" type="number">
+          </LmField>
         </div>
-        <HxField v-else :label="$t('说明')">
+        <LmField v-else :label="$t('说明')">
           <div class="muted tm-hint">
             {{ $t('启动后本机 {0}:{1} 即为 SOCKS5 代理，流量经 SSH 服务器转发。', [form.bind_host || '127.0.0.1', form.bind_port || '']) }}
           </div>
-        </HxField>
+        </LmField>
       </div>
-      <div v-if="formErr" class="hx-msg warn" style="margin-top:8px">{{ formErr }}</div>
+      <div v-if="formErr" class="lm-msg warn" style="margin-top:8px">{{ formErr }}</div>
       <template #footer>
-        <button class="hx-btn" @click="formOpen = false">{{ $t('取消') }}</button>
-        <button class="hx-btn primary" :disabled="saving" @click="save">
+        <button class="lm-btn" @click="formOpen = false">{{ $t('取消') }}</button>
+        <button class="lm-btn primary" :disabled="saving" @click="save">
           {{ saving ? $t('保存中…') : $t('保存') }}
         </button>
       </template>
-    </HxDialog>
+    </LmDialog>
   </div>
 </template>
 
 <script setup>
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
-import HxDialog from './HxDialog.vue'
-import HxField from './HxField.vue'
+import LmDialog from './LmDialog.vue'
+import LmField from './LmField.vue'
 import { inTauriEnv, tunnelList, tunnelCreate, tunnelUpdate, tunnelDelete, tunnelStart, tunnelStop, tunnelStatus } from '../../api/tauri.js'
 import { loadAssets, mockTunnels, fmtBytes } from '../../api/tools.js'
 import { errText } from '../../utils/errors.js'

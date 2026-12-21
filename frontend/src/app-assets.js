@@ -62,7 +62,7 @@ async function resetVault(){
   }catch(e){ unlockErr.value=friendlyError(e,$t('重置失败')) }
   finally{ unlockBusy.value=false }
 }
-// ---- 配置编辑器（原版多页签形态，见 shared/AssetConfigEditor.vue） ----
+// ---- 配置编辑器（参考实现多页签形态，见 shared/AssetConfigEditor.vue） ----
 const typeKind = Object.fromEntries(Object.entries(kindType).map(([k,v])=>[v,k]))
 typeKind['MariaDB']='mysql'; typeKind['SFTP']='ftp'
 const editorState = ref(null) // {kind,typeLabel,initial,group,mockAsset}
@@ -111,7 +111,7 @@ async function saveFromEditor(payload, done){
 async function deleteAsset(asset){
   if(isBuiltinAsset(asset)) return // 内置本地终端不可删除
   if(asset?.raw){
-    await assetDelete(asset.raw.id)
+    await assetDelete(asset.raw.id, asset.raw)
     tabs.value = tabs.value.filter(t=>t.assetId!==asset.id)
     if(activeTab.value?.assetId===asset.id) activeTab.value = tabs.value[tabs.value.length-1]||null
     await loadRealAssets(keyword.value||null)

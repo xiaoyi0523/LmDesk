@@ -1,5 +1,5 @@
 <template>
-  <!-- Agent 执行过程（原版实测）：
+  <!-- Agent 执行过程（参考实现实测）：
        运行中过程头「执行过程」默认展开、操作集展开、正在调用行主题蓝；
        完成后折叠为「用时 X」，展开见思考过程 + 操作集（N 条 SQL / N 个其他操作）；
        fileChanges / chart 独立卡与正文在折叠时仍可见。 -->
@@ -88,7 +88,7 @@ function toggleOps(id) {
   closedOps.value = s
 }
 
-// 完成后自动折叠为「用时 X」（原版行为）；运行中计时每秒刷新
+// 完成后自动折叠为「用时 X」（参考实现行为）；运行中计时每秒刷新
 watch(() => props.state.status, (status, prev) => {
   if (prev === 'running' && status !== 'running') expanded.value = false
 })

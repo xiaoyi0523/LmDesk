@@ -29,11 +29,11 @@
       </div>
       <div v-else class="code-wrap">
         <div class="code-head">
-          <span class="hx-tag">{{ seg.lang || 'code' }}</span>
+          <span class="lm-tag">{{ seg.lang || 'code' }}</span>
           <span class="sp"></span>
-          <button class="hx-btn ghost sm" @click="copyCode(i, seg.code)">
+          <button class="lm-btn ghost sm" @click="copyCode(i, seg.code)">
             <v-icon size="13">{{ copied === i ? 'mdi-check' : 'mdi-content-copy' }}</v-icon>{{ $t('复制') }}</button>
-          <button class="hx-btn ghost sm" @click="fillCode(i, seg)">
+          <button class="lm-btn ghost sm" @click="fillCode(i, seg)">
             <v-icon size="13">mdi-arrow-down-bold-box-outline</v-icon>{{ filled === i ? $t('已填入编辑器') : $t('填入编辑器') }}</button>
         </div>
         <pre class="code mono">{{ seg.code }}</pre>
@@ -140,7 +140,7 @@ function fillCode(i, seg) { emit('fill', seg.code); filled.value = i }
 .sp{flex:1}
 .code{background:var(--terminal);border:1px solid var(--border-soft);border-radius:8px;padding:10px 13px;
   font-size:12px;line-height:1.6;overflow:auto;margin:0;white-space:pre-wrap}
-.hx-btn.sm{padding:0 8px;font-size:12px}
+.lm-btn.sm{padding:0 8px;font-size:12px}
 .md-p{margin:4px 0;white-space:pre-wrap;word-break:break-word}
 .md-h{margin:10px 0 6px;line-height:1.4}
 h3.md-h{font-size:16px}h4.md-h{font-size:14.5px}h5.md-h,h6.md-h{font-size:13px}

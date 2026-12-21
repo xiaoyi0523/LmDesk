@@ -15,7 +15,7 @@
 
       <!-- 右表单区 -->
       <div class="setting-body">
-        <!-- 外观 / 基础：应用预览 + 基础配置（原版设置页样式） -->
+        <!-- 外观 / 基础：应用预览 + 基础配置（参考实现设置页样式） -->
         <template v-if="active==='appearance'">
           <div class="appearance-basic-setting">
             <div class="appearance-preview">
@@ -72,7 +72,7 @@
           </div>
         </template>
 
-        <!-- 外观 / 终端：终端 + 文件列表预览，终端显示 / 文件列表显示（原版设置页样式） -->
+        <!-- 外观 / 终端：终端 + 文件列表预览，终端显示 / 文件列表显示（参考实现设置页样式） -->
         <template v-else-if="active==='appearance-terminal'">
           <div class="appearance-basic-setting terminal-appearance-setting">
             <div class="appearance-preview">
@@ -87,12 +87,14 @@
         <!-- AI 模型 / MCP：走后端 ai_* 命令，密钥绝不走通用 setting: 明文持久化 -->
         <AiSettings v-else-if="active==='ai-model'" section="model" />
         <AiSettings v-else-if="active==='ai-mcp'" section="mcp" />
+        <!-- 关于与更新：自动更新（GitHub Releases）+ 本地崩溃日志 -->
+        <UpdateCrashPanel v-else-if="active==='about'" />
         <SettingSections v-else :sections="currentSections" />
 
         <!-- 快捷键分区附加说明 -->
         <div v-if="active.startsWith('hotkey')" class="hotkey-foot">
           <div class="muted foot-note">{{ $t('点击右侧快捷键标签后按下新组合键即可修改，Esc 取消，Backspace/Delete 清除绑定。不同分组的相同快捷键按当前视图生效；改完即时生效。') }}</div>
-          <button class="hx-btn" @click="resetHotkeys">{{ $t('恢复默认快捷键') }}</button>
+          <button class="lm-btn" @click="resetHotkeys">{{ $t('恢复默认快捷键') }}</button>
         </div>
       </div>
     </div>
@@ -101,7 +103,7 @@
     <div v-if="infoModal" class="info-overlay" @click.self="infoModal=null">
       <div class="info-modal">
         <div class="info-head"><span>{{ infoModal.title }}</span>
-          <button class="hx-icon-btn" :title="$t('关闭')" @click="infoModal=null"><v-icon size="16">mdi-close</v-icon></button></div>
+          <button class="lm-icon-btn" :title="$t('关闭')" @click="infoModal=null"><v-icon size="16">mdi-close</v-icon></button></div>
         <div v-if="infoModal.loading" class="info-empty">{{ $t('检测中…') }}</div>
         <table v-else class="info-table">
           <thead><tr><th v-for="h in infoModal.head" :key="h">{{ h }}</th></tr></thead>
@@ -112,8 +114,8 @@
 
     <div class="setting-actions">
       <span class="tips">{{ note || $t('修改设置后如未生效，请重载页面或重启应用') }}</span>
-      <button class="hx-btn" @click="resetAll">{{ $t('恢复默认设置') }}</button>
-      <button class="hx-btn primary" :disabled="!dirty" @click="apply">{{ $t('应用（⌘+S）') }}</button>
+      <button class="lm-btn" @click="resetAll">{{ $t('恢复默认设置') }}</button>
+      <button class="lm-btn primary" :disabled="!dirty" @click="apply">{{ $t('应用（⌘+S）') }}</button>
       <span v-if="applied" class="applied"><v-icon size="15">mdi-check</v-icon>{{ $t('已应用') }}</span>
     </div>
   </div>
@@ -124,6 +126,7 @@ import { ref, reactive, computed, h, defineComponent, onMounted, onUnmounted } f
 import { inTauriEnv, invoke, settingGet, settingSet, appDataDir, clearCache, openDataDir } from '../../api/tauri.js'
 import { getSetting, setSetting } from '../../api/tools.js'
 import AiSettings from '../shared/AiSettings.vue'
+import UpdateCrashPanel from '../shared/UpdateCrashPanel.vue'
 import AppearancePreview from '../shared/AppearancePreview.vue'
 import TerminalFilePreview from '../shared/TerminalFilePreview.vue'
 import { healthState, HEALTH_INTERVAL_KEY, parseInterval, setHealthIntervalMinutes, checkAllHealth } from '../../api/health.js'
@@ -151,13 +154,13 @@ const realEnv = inTauriEnv()
 function applyThemeValue(v){
   const dark = v==='dark' || (v==='system' && matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.dataset.theme = dark?'dark':'light'
-  localStorage.setItem('hx-theme',dark?'dark':'light')
+  localStorage.setItem('lm-theme',dark?'dark':'light')
 }
 function applyAccentValue(c){
   document.documentElement.style.setProperty('--primary',c)
   document.documentElement.style.setProperty('--primary-soft',c+'1F')
   // 同步启动缓存：App 启动（连接库解锁前）先按缓存恢复，解锁后再读 accent 键校准
-  try{ localStorage.setItem('hx-accent',c) }catch{}
+  try{ localStorage.setItem('lm-accent',c) }catch{}
 }
 function persistKV(key,value){
   if(realEnv) return settingSet(key,typeof value==='string'?value:JSON.stringify(value)).catch(e=>{ note.value=$t('设置保存失败（连接库未解锁？）：')+e })
@@ -471,13 +474,13 @@ const SettingSections = defineComponent({
       setBinding(row.actionId,combo); stopCapture(row); refreshHotkeyRows()
       note.value=$t('「{0}」已改为 {1}，即时生效', [row.name, formatComboKeys(combo).join(' ')])
     }
-    /* 下拉框统一做成原版 SimpleSelect 的样式：当前值文字 + 下拉箭头，原生 select 透明覆盖 */
-    function hxSelect(options, value, disabled, onChange){
+    /* 下拉框统一做成参考实现 SimpleSelect 的样式：当前值文字 + 下拉箭头，原生 select 透明覆盖 */
+    function lmSelect(options, value, disabled, onChange){
       const current = options.find(o=>o.value===value)
-      return h('label',{class:['hx-select',{disabled}]},[
-        h('span',{class:'hx-select-label'}, current ? current.label : value),
-        h('span',{class:['mdi','mdi-chevron-down','hx-select-chevron'],'aria-hidden':'true'}),
-        h('select',{class:'hx-select-native',value,disabled,
+      return h('label',{class:['lm-select',{disabled}]},[
+        h('span',{class:'lm-select-label'}, current ? current.label : value),
+        h('span',{class:['mdi','mdi-chevron-down','lm-select-chevron'],'aria-hidden':'true'}),
+        h('select',{class:'lm-select-native',value,disabled,
           onChange:e=>onChange(e.target.value)},
           options.map(o=>h('option',{value:o.value},o.label))),
       ])
@@ -493,9 +496,9 @@ const SettingSections = defineComponent({
           ]),
         ])
       if (row.type==='theme-mode')
-        return hxSelect(themes.map(t=>({value:t.key,label:t.label})), theme.value, false, v=>setTheme(v))
+        return lmSelect(themes.map(t=>({value:t.key,label:t.label})), theme.value, false, v=>setTheme(v))
       if (row.type==='theme-color')
-        return hxSelect(palettes.map(p=>({value:p.value,label:p.label})), accent.value, false, v=>setAccent(v))
+        return lmSelect(palettes.map(p=>({value:p.value,label:p.label})), accent.value, false, v=>setAccent(v))
       if (row.type==='number')
         return h('input',{class:['ctl-input','number-input',{wide:row.wide}],type:'number',
           min:row.min,max:row.max,step:row.step,value:row.value,disabled:row.disabled,
@@ -505,7 +508,7 @@ const SettingSections = defineComponent({
           setSetting('query_history_retention_days',v).catch(e=>{ note.value=$t('保留设置保存失败：')+e }) }
         const presets = ['7','30','90','180','365']
         return h('div',{class:'setting-seg-stack'},[
-          h('div',{class:'hx-seg'},[
+          h('div',{class:'lm-seg'},[
             ...presets.map(d=>h('button',{type:'button',class:{on:row.value===d},onClick:()=>setVal(d)},d+$t(' 天'))),
             h('button',{type:'button',class:{on:row.value===''||row.value==='0'},onClick:()=>setVal('')},$t('永久')),
           ]),
@@ -532,7 +535,7 @@ const SettingSections = defineComponent({
               : $t('关闭窗口行为已保存为「{0}」（浏览器模拟，未写入桌面版设置）', [label])
           }).catch(e=>{ row.value = prev; note.value=$t('关闭窗口行为保存失败：')+e })
         }
-        return hxSelect(CLOSE_BEHAVIOR_OPTIONS, row.value, false, v=>setVal(v))
+        return lmSelect(CLOSE_BEHAVIOR_OPTIONS, row.value, false, v=>setVal(v))
       }
       if (row.type==='health-interval'){
         const setVal = v=>{
@@ -548,7 +551,7 @@ const SettingSections = defineComponent({
         }
         const presets = ['1','5','10','30']
         return h('div',{class:'setting-seg-stack'},[
-          h('div',{class:'hx-seg'},[
+          h('div',{class:'lm-seg'},[
             h('button',{type:'button',class:{on:row.value===''||row.value==='0'},onClick:()=>setVal('')},$t('关闭')),
             ...presets.map(m=>h('button',{type:'button',class:{on:row.value===m},onClick:()=>setVal(m)},m+$t(' 分钟'))),
           ]),
@@ -566,7 +569,7 @@ const SettingSections = defineComponent({
         ])
       }
       if (row.type==='select')
-        return hxSelect(row.options.map(o=>({value:o,label:$t(o)})), row.value, row.disabled,
+        return lmSelect(row.options.map(o=>({value:o,label:$t(o)})), row.value, row.disabled,
           v=>{row.value=v;markDirty(row)})
       if (row.type==='password')
         return h('span',{class:'ctl-pwd'},[
@@ -582,7 +585,7 @@ const SettingSections = defineComponent({
         return h('input',{class:'ctl-input',type:'text',value:row.value,disabled:row.disabled,
           onInput:e=>{row.value=e.target.value;markDirty(row)}})
       if (row.type==='button')
-        return h('button',{class:'hx-btn',onClick:async()=>{
+        return h('button',{class:'lm-btn',onClick:async()=>{
           if(row.action){ dispatchEvent(new CustomEvent('lmdesk:open-dialog',{detail:row.action})); note.value=$t('已打开')+row.name+$t('弹窗'); return }
           if(row.cmd==='healthCheckAll'){
             if(healthState.checkingAll){ note.value=$t('正在检测全部连接…'); return }
@@ -734,11 +737,11 @@ const SettingSections = defineComponent({
 :deep(.item.stack .item-head .setting-tip){text-align:left;white-space:normal;opacity:.65;line-height:1.4}
 :deep(.item.stack .item-body){display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 :deep(.setting-seg-stack){display:flex;flex-direction:column;align-items:flex-start;gap:8px;width:100%}
-:deep(.setting-seg-stack .hx-seg){display:inline-flex;align-items:stretch;flex-wrap:nowrap;height:28px;gap:0;border:1px solid var(--border-soft);border-radius:6px;overflow:hidden;background:var(--surface)}
-:deep(.setting-seg-stack .hx-seg button){display:inline-flex;align-items:center;justify-content:center;height:100%;padding:0 10px;line-height:1;font-size:12px;border:none;border-right:1px solid var(--border-soft);background:transparent;color:var(--text-2);cursor:pointer;box-sizing:border-box}
-:deep(.setting-seg-stack .hx-seg button:last-child){border-right:none}
-:deep(.setting-seg-stack .hx-seg button:hover){background:var(--hover)}
-:deep(.setting-seg-stack .hx-seg button.on){background:var(--primary);color:#fff}
+:deep(.setting-seg-stack .lm-seg){display:inline-flex;align-items:stretch;flex-wrap:nowrap;height:28px;gap:0;border:1px solid var(--border-soft);border-radius:6px;overflow:hidden;background:var(--surface)}
+:deep(.setting-seg-stack .lm-seg button){display:inline-flex;align-items:center;justify-content:center;height:100%;padding:0 10px;line-height:1;font-size:12px;border:none;border-right:1px solid var(--border-soft);background:transparent;color:var(--text-2);cursor:pointer;box-sizing:border-box}
+:deep(.setting-seg-stack .lm-seg button:last-child){border-right:none}
+:deep(.setting-seg-stack .lm-seg button:hover){background:var(--hover)}
+:deep(.setting-seg-stack .lm-seg button.on){background:var(--primary);color:#fff}
 :deep(.setting-seg-custom){display:inline-flex;align-items:center;gap:8px}
 :deep(.setting-seg-custom .ctl-input){width:84px}
 :deep(.setting-seg-custom .muted){font-size:12px;color:var(--muted)}
@@ -751,12 +754,12 @@ const SettingSections = defineComponent({
 :deep(.switch) input:checked + .track{background:color-mix(in srgb, var(--primary) 60%, transparent)}
 :deep(.switch) input:checked + .track::after{transform:translateX(16px);background:var(--primary)}
 :deep(.switch).disabled{opacity:.38;cursor:not-allowed}
-:deep(.hx-select){position:relative;display:inline-flex;align-items:center;gap:2px;min-width:0;max-width:240px;cursor:pointer;line-height:inherit}
-:deep(.hx-select-label){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:deep(.hx-select-chevron){flex:none;font-size:16px;color:var(--text);opacity:.9}
-:deep(.hx-select-native){position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:none;background:transparent;font-size:12.5px}
-:deep(.hx-select.disabled){opacity:.5;cursor:not-allowed}
-:deep(.hx-select.disabled .hx-select-native){cursor:not-allowed}
+:deep(.lm-select){position:relative;display:inline-flex;align-items:center;gap:2px;min-width:0;max-width:240px;cursor:pointer;line-height:inherit}
+:deep(.lm-select-label){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:deep(.lm-select-chevron){flex:none;font-size:16px;color:var(--text);opacity:.9}
+:deep(.lm-select-native){position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:none;background:transparent;font-size:12.5px}
+:deep(.lm-select.disabled){opacity:.5;cursor:not-allowed}
+:deep(.lm-select.disabled .lm-select-native){cursor:not-allowed}
 :deep(.ctl-input){border:1px solid var(--border-soft);background:var(--surface);border-radius:4px;height:29px;width:min(320px,100%);padding:0 8px;font-size:12.5px;outline:none}
 :deep(.ctl-input):focus{border-color:var(--primary)}
 :deep(.ctl-input):disabled{opacity:.5}
@@ -780,8 +783,8 @@ const SettingSections = defineComponent({
 :deep(.hotkey-warn){color:var(--muted);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hotkey-foot{display:flex;align-items:center;gap:12px}
 .hotkey-foot .foot-note{flex:1}
-.hotkey-foot .hx-btn{flex:none}
-/* 外观 / 基础：应用预览 + 基础字段（还原原版设置页） */
+.hotkey-foot .lm-btn{flex:none}
+/* 外观 / 基础：应用预览 + 基础字段（还原参考实现设置页） */
 .appearance-basic-setting{display:flex;flex-direction:column;gap:16px;height:100%;min-height:0}
 .appearance-preview{flex:0 1 510px;height:510px;min-height:280px;display:flex;min-width:0}
 .appearance-preview > *{flex:1;min-width:0}
@@ -814,7 +817,7 @@ const SettingSections = defineComponent({
 .info-table td{padding:6px 8px;border-bottom:1px solid var(--border-soft);word-break:break-all}
 .setting-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;height:52px;padding:0 16px}
 .setting-actions .tips{color:var(--muted);font-size:12px;margin-right:6px}
-.setting-actions .hx-btn.primary:disabled{opacity:.45;cursor:not-allowed}
+.setting-actions .lm-btn.primary:disabled{opacity:.45;cursor:not-allowed}
 .applied{display:inline-flex;align-items:center;gap:3px;color:var(--success);font-size:12.5px}
 @media (max-width:900px){
   :deep(.item-group){flex-direction:column}:deep(.item-col){width:100%;margin:0 0 10px}

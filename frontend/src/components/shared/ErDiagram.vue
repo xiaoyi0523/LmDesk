@@ -1,25 +1,25 @@
 <template>
   <div class="er-root">
-    <div class="hx-toolbar">
+    <div class="lm-toolbar">
       <v-icon size="16" color="#D64545">mdi-relation-many-to-many</v-icon><b>{{ $t('ER 图') }}</b>
-      <select v-if="schemas?.length" v-model="curSchema" class="hx-input" style="width:auto;min-width:130px" @change="load">
+      <select v-if="schemas?.length" v-model="curSchema" class="lm-input" style="width:auto;min-width:130px" @change="load">
         <option v-for="s in schemas" :key="s" :value="s">{{ s }}</option>
       </select>
-      <span v-else class="hx-tag">{{ curSchema || database || $t('默认库') }}</span>
+      <span v-else class="lm-tag">{{ curSchema || database || $t('默认库') }}</span>
       <span class="muted">{{ $t('{0} 张表 · {1} 条外键关系', [tables.length, edgeCount]) }}</span>
-      <span class="hx-vline"></span>
-      <button class="hx-btn ghost" :disabled="loading" @click="load"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
-      <button class="hx-btn ghost" @click="autoLayout(true)"><v-icon size="14">mdi-auto-fix</v-icon>{{ $t('自动布局') }}</button>
-      <button class="hx-btn ghost" @click="fit"><v-icon size="14">mdi-arrow-expand</v-icon>{{ $t('适应画布') }}</button>
-      <button class="hx-icon-btn" :title="$t('缩小')" @click="zoomBy(0.85)"><v-icon size="16">mdi-minus</v-icon></button>
+      <span class="lm-vline"></span>
+      <button class="lm-btn ghost" :disabled="loading" @click="load"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
+      <button class="lm-btn ghost" @click="autoLayout(true)"><v-icon size="14">mdi-auto-fix</v-icon>{{ $t('自动布局') }}</button>
+      <button class="lm-btn ghost" @click="fit"><v-icon size="14">mdi-arrow-expand</v-icon>{{ $t('适应画布') }}</button>
+      <button class="lm-icon-btn" :title="$t('缩小')" @click="zoomBy(0.85)"><v-icon size="16">mdi-minus</v-icon></button>
       <span class="muted" style="min-width:42px;text-align:center">{{ Math.round(view.k * 100) }}%</span>
-      <button class="hx-icon-btn" :title="$t('放大')" @click="zoomBy(1.18)"><v-icon size="16">mdi-plus</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('放大')" @click="zoomBy(1.18)"><v-icon size="16">mdi-plus</v-icon></button>
       <span class="sp"></span>
       <div class="er-search"><v-icon size="15">mdi-magnify</v-icon>
-        <input v-model="kw" class="hx-input" :placeholder="$t('搜索表（回车定位）')" @keyup.enter="locate"></div>
+        <input v-model="kw" class="lm-input" :placeholder="$t('搜索表（回车定位）')" @keyup.enter="locate"></div>
     </div>
-    <div v-if="err" class="hx-msg warn" style="margin:8px 12px 0">{{ $t('加载结构失败：{0}', [err]) }} <button class="hx-btn ghost" @click="load">{{ $t('重试') }}</button></div>
-    <div v-if="msg" class="hx-msg" :class="{ ok: msgOk, warn: !msgOk }" style="margin:8px 12px 0">{{ msg }}</div>
+    <div v-if="err" class="lm-msg warn" style="margin:8px 12px 0">{{ $t('加载结构失败：{0}', [err]) }} <button class="lm-btn ghost" @click="load">{{ $t('重试') }}</button></div>
+    <div v-if="msg" class="lm-msg" :class="{ ok: msgOk, warn: !msgOk }" style="margin:8px 12px 0">{{ msg }}</div>
     <div class="er-body">
       <div ref="canvasEl" class="er-canvas">
         <div v-if="loading" class="er-state">{{ $t('正在加载表结构…') }}</div>
@@ -64,8 +64,8 @@
           <v-icon size="16" color="#D64545">mdi-table-cog</v-icon><b>{{ selTable.name }}</b>
           <span class="muted">{{ $t('{0} 字段 · {1} 索引 · {2} 外键', [selTable.columns.length, selTable.indexes?.length || 0, selTable.foreign_keys?.length || 0]) }}</span>
           <span style="flex:1"></span>
-          <button class="hx-btn primary" @click="designerOpen = true"><v-icon size="14">mdi-pencil-outline</v-icon>{{ $t('设计表') }}</button>
-          <button class="hx-icon-btn" :title="$t('关闭面板')" @click="sel = ''"><v-icon size="16">mdi-close</v-icon></button>
+          <button class="lm-btn primary" @click="designerOpen = true"><v-icon size="14">mdi-pencil-outline</v-icon>{{ $t('设计表') }}</button>
+          <button class="lm-icon-btn" :title="$t('关闭面板')" @click="sel = ''"><v-icon size="16">mdi-close</v-icon></button>
         </div>
         <div class="er-panel-body">
           <div class="er-sec">{{ $t('字段') }}</div>
@@ -82,8 +82,8 @@
         <div class="er-panel-foot">
           <span class="muted">{{ selTable.name }}</span>
           <span style="flex:1"></span>
-          <button class="hx-btn" @click="sel = ''">{{ $t('关闭') }}</button>
-          <button class="hx-btn primary" @click="designerOpen = true"><v-icon size="14">mdi-pencil-outline</v-icon>{{ $t('设计表') }}</button>
+          <button class="lm-btn" @click="sel = ''">{{ $t('关闭') }}</button>
+          <button class="lm-btn primary" @click="designerOpen = true"><v-icon size="14">mdi-pencil-outline</v-icon>{{ $t('设计表') }}</button>
         </div>
       </aside>
     </div>

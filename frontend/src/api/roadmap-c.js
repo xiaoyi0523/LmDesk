@@ -4,6 +4,7 @@ import { invoke } from './invoke.js'
 import { guardedWrite } from './write-guard.js'
 import { t as $t } from '../locales/index.js'
 import { rawOf } from './real.js'
+import { basePreview } from '../components/safety/safety.js'
 
 // 写动作集合：命中才过守卫（evaluateWrite+任务+审计），只读动作直通
 const SSH_WRITE = new Set(['systemd_action', 'cron_write', 'tmux_action',
@@ -12,20 +13,34 @@ const FILE_WRITE = new Set(['resumable_copy', 'sync_execute_local', 'draft_autos
   'draft_restore', 'server_transfer_direct', 'server_transfer_relay'])
 const DOCKER_WRITE = new Set(['update_container', 'resources_apply', 'build_image',
   'container_upload', 'volume_backup', 'volume_restore'])
-const wrap = (asset, entrypoint, action, run) => guardedWrite(
-  { asset: rawOf(asset), entrypoint, action, title: $t('{0} · {1}', [action, asset?.name || '']) }, run)
+// SAFE02/03/06：写动作统一变更预览；这类动作无通用旧值快照，
+// 预览明示不可自动恢复（各面板自有恢复路径除外）
+const wrap = (asset, entrypoint, action, run, payload = {}) => guardedWrite(
+  { asset: rawOf(asset), entrypoint, action,
+    title: $t('{0} · {1}', [action, asset?.name || '']),
+    detail: JSON.stringify(payload).slice(0, 300),
+    riskAction: entrypoint === 'docker' ? 'docker_delete'
+      : entrypoint === 'file' ? 'file_replace' : 'terminal_command',
+    preview: basePreview(rawOf(asset) || {}, {
+      summary: $t('{0}：{1}', [action, JSON.stringify(payload).slice(0, 200)]),
+      changes: [{ field: action, before: null,
+        after: JSON.stringify(payload).slice(0, 240) }],
+      estimatedRows: null, filter: action + JSON.stringify(payload),
+    }),
+    recoverySupport: 'unsupported',
+    snapshot: { kind: 'unsupported', recoverable: false,
+      note: $t('该操作未保存通用快照，不可自动恢复') } }, run)
 export const sshAdmin = (asset, action, payload = {}) => {
   const run = () => invoke('ssh_admin', { asset: rawOf(asset), action, payload })
-  return SSH_WRITE.has(action) ? wrap(asset, 'terminal', action, run) : run()
+  return SSH_WRITE.has(action) ? wrap(asset, 'terminal', action, run, payload) : run()
 }
 export const fileRoadmap = (action, payload = {}) => {
   const run = () => invoke('file_roadmap', { action, payload })
-  return FILE_WRITE.has(action)
-    ? guardedWrite({ asset: {}, entrypoint: 'file', action, title: action }, run) : run()
+  return FILE_WRITE.has(action) ? wrap({}, 'file', action, run, payload) : run()
 }
 export const dockerRoadmap = (asset, action, payload = {}) => {
   const run = () => invoke('docker_roadmap', { asset: rawOf(asset), action, payload })
-  return DOCKER_WRITE.has(action) ? wrap(asset, 'docker', action, run) : run()
+  return DOCKER_WRITE.has(action) ? wrap(asset, 'docker', action, run, payload) : run()
 }
 
 // 传输设置（FILE02）：重试上限/带宽/并发，localStorage 持久化，面板与传输队列共用口径。

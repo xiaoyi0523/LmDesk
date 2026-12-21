@@ -2,6 +2,7 @@
 // Tauri 内走后端命令（roadmap_*，逻辑在 lm-monitor/lm-ai）；
 // 浏览器预览走本文件等价纯逻辑兜底并由组件标注，不冒充真采集。
 import { invoke, inTauriEnv } from './tauri.js'
+import { confirmTerminalCommand } from '../components/safety/safety-runtime.js'
 
 export const inTauri = () => inTauriEnv()
 
@@ -26,6 +27,9 @@ export async function diagCollect(asset, section) {
 }
 export async function diagKill(asset, sessionId, mode, expectedUser, expectedHost) {
   if (!inTauriEnv()) throw new Error('浏览器预览不能终止真实会话')
+  if (!(await confirmTerminalCommand(asset, `kill session ${sessionId} (${mode})`))) {
+    throw new Error('已取消，未执行')
+  }
   return invoke('roadmap_diag_kill', {
     asset, sessionId: String(sessionId), mode,
     expectedUser: expectedUser || null, expectedHost: expectedHost || null,

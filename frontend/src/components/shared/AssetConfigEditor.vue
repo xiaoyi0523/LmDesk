@@ -1,5 +1,5 @@
 <template>
-  <!-- 配置编辑器（原版多页签形态：标题 + small-tabs + 白卡两列字段 + 测试连接/保存文字按钮） -->
+  <!-- 配置编辑器（参考实现多页签形态：标题 + small-tabs + 白卡两列字段 + 测试连接/保存文字按钮） -->
   <Transition name="lm-pop" @after-leave="emit('close')"><div v-if="shown" class="lm-mask" @click.self="close">
     <div class="cfg-dialog" :style="{width:cfg.width+'px'}" role="dialog" :aria-label="cfg.title">
       <div class="cfg-head">
@@ -70,7 +70,7 @@
               </div>
               <div v-else-if="f.type==='note'" class="cfg-field span2 cfg-note">{{ f.text }}</div>
               <div v-else-if="f.type==='button'" class="cfg-field cfg-btn-row" :class="{span2:f.span===2}">
-                <button class="hx-btn" @click="onFieldButton(f)">{{ f.label }}</button>
+                <button class="lm-btn" @click="onFieldButton(f)">{{ f.label }}</button>
                 <span v-if="f.hint" class="cfg-hint inline">{{ f.hint }}</span>
               </div>
               <!-- 普通字段 -->
@@ -419,7 +419,7 @@ async function doSave() {
 }
 </script>
 <style scoped>
-/* 原版配置编辑器量测：弹窗圆角 6、标题 15/600、白卡 radius 6、small-tabs 高 24、
+/* 参考实现配置编辑器量测：弹窗圆角 6、标题 15/600、白卡 radius 6、small-tabs 高 24、
    字段两列 label 12 输入高 32 bg input-light radius 4、底栏文字按钮 */
 .lm-mask{position:fixed;inset:0;background:rgba(0,0,0,.32);display:flex;align-items:center;justify-content:center;z-index:210}
 html[data-theme="dark"] .lm-mask{background:rgba(0,0,0,.18)}

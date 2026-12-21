@@ -3,11 +3,12 @@
 // 目录选择说明，绝不 prompt 手输路径、不写死 ~/Downloads。
 import { inTauriEnv, settingGet, settingSet } from './tauri.js'
 import { t as $t } from '../locales/index.js'
+import { maskForCurrentExit } from '../components/safety/safety-runtime.js'
 
 export const ARCHIVE_RE = /\.(tar\.gz|tgz|tar\.bz2|tbz2?|tar\.xz|txz|tar|zip|gz|bz2|xz)$/i
 export const isArchive = (name) => ARCHIVE_RE.test(name || '')
 
-// 由保存名称扩展名识别压缩格式（原版压缩弹窗只有保存名称输入）
+// 由保存名称扩展名识别压缩格式（参考实现压缩弹窗只有保存名称输入）
 export function formatFromSaveName(name) {
   const n = String(name || '').trim().toLowerCase()
   if (/\.(tar\.gz|tgz)$/.test(n)) return 'tar.gz'
@@ -43,9 +44,10 @@ export const joinLocal = (dir, name) => {
 }
 
 export async function copyText(t) {
-  try { await navigator.clipboard.writeText(t); return true } catch {
+  const out = maskForCurrentExit(t, 'copy')
+  try { await navigator.clipboard.writeText(out); return true } catch {
     const ta = document.createElement('textarea')
-    ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0'
+    ta.value = out; ta.style.position = 'fixed'; ta.style.opacity = '0'
     document.body.appendChild(ta); ta.select()
     let ok = false
     try { ok = document.execCommand('copy') } catch { /* 剪贴板不可用 */ }

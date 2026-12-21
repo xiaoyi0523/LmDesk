@@ -15,7 +15,7 @@
           <input type="checkbox" v-model="freezeOrder">{{ $t('固定排序') }}</label>
         <span style="flex:1"></span>
         <span v-if="checked.size" class="mon-sub">{{ $t('已选 {0} 个', [checked.size]) }}</span>
-        <button class="hx-btn pr-kill" :disabled="!checked.size || killing" @click="killChecked">
+        <button class="lm-btn pr-kill" :disabled="!checked.size || killing" @click="killChecked">
           <v-icon size="14">mdi-close-circle-outline</v-icon>{{ killing ? $t('结束中…') : $t('结束进程') }}</button>
       </div>
       <div v-if="killErr" class="mon-note pr-err"><v-icon size="14">mdi-alert-circle-outline</v-icon><span>{{ killErr }}</span></div>

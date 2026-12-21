@@ -9,13 +9,13 @@
     <!-- DB10 XLSX 导入 -->
     <section v-if="tool === 'xlsx'">
       <div class="wbt-bar">
-        <input v-model="xlsx.path" class="hx-input mono" style="flex:1" :placeholder="$t('选择 .xlsx 文件')">
-        <button class="hx-btn" @click="pickXlsx">{{ $t('浏览…') }}</button>
-        <select v-if="xlsx.preview" v-model="xlsx.sheet" class="hx-input" style="width:160px" @change="applySheet">
+        <input v-model="xlsx.path" class="lm-input mono" style="flex:1" :placeholder="$t('选择 .xlsx 文件')">
+        <button class="lm-btn" @click="pickXlsx">{{ $t('浏览…') }}</button>
+        <select v-if="xlsx.preview" v-model="xlsx.sheet" class="lm-input" style="width:160px" @change="applySheet">
           <option v-for="s in xlsx.preview.sheets" :key="s.name" :value="s.name">{{ s.name }}（{{ s.rows }} {{ $t('行') }}）</option>
         </select>
-        <label>{{ $t('表头行') }} <input v-model.number="xlsx.headerRow" type="number" min="1" class="hx-input" style="width:64px"></label>
-        <input v-model="xlsx.table" class="hx-input" style="width:160px" :placeholder="$t('目标表名')">
+        <label>{{ $t('表头行') }} <input v-model.number="xlsx.headerRow" type="number" min="1" class="lm-input" style="width:64px"></label>
+        <input v-model="xlsx.table" class="lm-input" style="width:160px" :placeholder="$t('目标表名')">
       </div>
       <div v-if="xlsx.preview" class="wbt-grid-wrap" style="max-height:180px">
         <table class="wbt-grid">
@@ -30,19 +30,19 @@
       <div v-for="(m, i) in xlsx.mappings" :key="i" class="wbt-bar">
         <span class="muted">{{ $t('源列') }} {{ m.source_column }}</span>
         <span>→</span>
-        <input v-model="m.target_column" class="hx-input" style="width:150px" :placeholder="$t('目标列')">
-        <select v-model="m.target_type" class="hx-input" style="width:110px">
+        <input v-model="m.target_column" class="lm-input" style="width:150px" :placeholder="$t('目标列')">
+        <select v-model="m.target_type" class="lm-input" style="width:110px">
           <option value="text">{{ $t('文本') }}</option><option value="integer">{{ $t('整数') }}</option>
           <option value="number">{{ $t('小数') }}</option><option value="date">{{ $t('日期') }}</option>
           <option value="boolean">{{ $t('布尔') }}</option>
         </select>
         <label class="wbt-check"><input type="checkbox" v-model="m.nullable">{{ $t('可空') }}</label>
-        <input v-model="m.null_marker" class="hx-input" style="width:110px" :placeholder="$t('NULL 标记（如 \\N）')">
+        <input v-model="m.null_marker" class="lm-input" style="width:110px" :placeholder="$t('NULL 标记（如 \\N）')">
         <label class="wbt-check"><input type="checkbox" v-model="m.keep_empty_string">{{ $t('保留空字符串') }}</label>
       </div>
       <div class="wbt-bar">
-        <button class="hx-btn" :disabled="!xlsx.path || !xlsx.table" @click="runXlsxImport(false)">{{ $t('预览导入') }}</button>
-        <button class="hx-btn primary" :disabled="!xlsx.path || !xlsx.table" @click="runXlsxImport(true)">{{ $t('执行导入') }}</button>
+        <button class="lm-btn" :disabled="!xlsx.path || !xlsx.table" @click="runXlsxImport(false)">{{ $t('预览导入') }}</button>
+        <button class="lm-btn primary" :disabled="!xlsx.path || !xlsx.table" @click="runXlsxImport(true)">{{ $t('执行导入') }}</button>
         <span v-if="xlsx.report">{{ $t('成功 {0} 行，坏行 {1} 行', [xlsx.report.inserted, xlsx.report.bad_rows.length]) }}</span>
       </div>
       <div v-for="(bad, i) in xlsx.report?.bad_rows || []" :key="i" class="wbt-msg err">
@@ -54,14 +54,14 @@
     <!-- DB11 数据字典 -->
     <section v-else-if="tool === 'dictionary'">
       <div class="wbt-bar">
-        <select v-model="dict.schema" class="hx-input" style="width:160px">
+        <select v-model="dict.schema" class="lm-input" style="width:160px">
           <option value="">{{ $t('默认库') }}</option>
           <option v-for="db in schemas" :key="db" :value="db">{{ db }}</option>
         </select>
-        <select v-model="dict.format" class="hx-input" style="width:130px">
+        <select v-model="dict.format" class="lm-input" style="width:130px">
           <option value="markdown">Markdown</option><option value="html">HTML</option><option value="xlsx">Excel</option>
         </select>
-        <button class="hx-btn primary" @click="exportDictionary">{{ $t('导出数据字典') }}</button>
+        <button class="lm-btn primary" @click="exportDictionary">{{ $t('导出数据字典') }}</button>
       </div>
       <p class="muted">{{ $t('含表目录、字段、类型、默认值、主键、注释、索引与外键关系；Markdown/HTML 目录可跳转到表定义。') }}</p>
     </section>
@@ -69,14 +69,14 @@
     <!-- DB12 跨库迁移 -->
     <section v-else-if="tool === 'migrate'">
       <div class="wbt-bar">
-        <input v-model="mig.table" class="hx-input" style="width:160px" :placeholder="$t('源表名')">
+        <input v-model="mig.table" class="lm-input" style="width:160px" :placeholder="$t('源表名')">
         <span>→</span>
-        <select v-model="mig.targetId" class="hx-input" style="width:220px">
+        <select v-model="mig.targetId" class="lm-input" style="width:220px">
           <option value="">{{ $t('选择目标连接') }}</option>
           <option v-for="a in targetAssets" :key="a.id" :value="a.id">{{ a.name }}（{{ a.kind }}）</option>
         </select>
-        <input v-model="mig.targetSchema" class="hx-input" style="width:150px" :placeholder="$t('目标库/模式（可空）')">
-        <button class="hx-btn" :disabled="!mig.table || !mig.targetId" @click="planMigrate">{{ $t('生成迁移计划') }}</button>
+        <input v-model="mig.targetSchema" class="lm-input" style="width:150px" :placeholder="$t('目标库/模式（可空）')">
+        <button class="lm-btn" :disabled="!mig.table || !mig.targetId" @click="planMigrate">{{ $t('生成迁移计划') }}</button>
       </div>
       <template v-if="mig.plan">
         <div class="wbt-grid-wrap" style="max-height:220px">
@@ -96,7 +96,7 @@
           <label v-if="mig.plan.needs_decision" class="wbt-check">
             <input type="checkbox" v-model="mig.confirm">{{ $t('已确认待决定项的降级处理') }}
           </label>
-          <button class="hx-btn primary" :disabled="mig.plan.needs_decision && !mig.confirm" @click="runMigrate">
+          <button class="lm-btn primary" :disabled="mig.plan.needs_decision && !mig.confirm" @click="runMigrate">
             {{ $t('执行迁移并核对') }}
           </button>
         </div>
@@ -110,12 +110,12 @@
     <!-- DB14 测试数据 -->
     <section v-else-if="tool === 'testdata'">
       <div class="wbt-bar">
-        <input v-model="td.table" class="hx-input" style="width:160px" :placeholder="$t('表名')">
-        <label>{{ $t('行数') }} <input v-model.number="td.count" type="number" min="1" max="10000" class="hx-input" style="width:80px"></label>
-        <label>{{ $t('随机种子') }} <input v-model.number="td.seed" type="number" class="hx-input" style="width:100px"></label>
-        <button class="hx-btn" :disabled="!td.table" @click="previewTestdata">{{ $t('预览') }}</button>
-        <button class="hx-btn primary" :disabled="!td.table" @click="applyTestdata">{{ $t('生成并插入') }}</button>
-        <button class="hx-btn" :disabled="!td.cleanupSql" @click="cleanupTestdata">{{ $t('清理本批数据') }}</button>
+        <input v-model="td.table" class="lm-input" style="width:160px" :placeholder="$t('表名')">
+        <label>{{ $t('行数') }} <input v-model.number="td.count" type="number" min="1" max="10000" class="lm-input" style="width:80px"></label>
+        <label>{{ $t('随机种子') }} <input v-model.number="td.seed" type="number" class="lm-input" style="width:100px"></label>
+        <button class="lm-btn" :disabled="!td.table" @click="previewTestdata">{{ $t('预览') }}</button>
+        <button class="lm-btn primary" :disabled="!td.table" @click="applyTestdata">{{ $t('生成并插入') }}</button>
+        <button class="lm-btn" :disabled="!td.cleanupSql" @click="cleanupTestdata">{{ $t('清理本批数据') }}</button>
       </div>
       <p class="muted">{{ $t('固定种子可重复生成；外键自动取被引用表已有值；唯一列与主键不重复。') }}</p>
       <div v-if="td.preview" class="wbt-grid-wrap" style="max-height:220px">
@@ -135,17 +135,17 @@
     <!-- DB15 批量编辑 -->
     <section v-else-if="tool === 'batch'">
       <div class="wbt-bar">
-        <input v-model="batch.table" class="hx-input" style="width:160px" :placeholder="$t('表名')">
-        <input v-model="batch.pkText" class="hx-input" style="width:160px" :placeholder="$t('主键列（逗号分隔）')">
-        <button class="hx-btn" :disabled="!batch.table || !batch.pkText" @click="loadBatch">{{ $t('加载当前页') }}</button>
+        <input v-model="batch.table" class="lm-input" style="width:160px" :placeholder="$t('表名')">
+        <input v-model="batch.pkText" class="lm-input" style="width:160px" :placeholder="$t('主键列（逗号分隔）')">
+        <button class="lm-btn" :disabled="!batch.table || !batch.pkText" @click="loadBatch">{{ $t('加载当前页') }}</button>
         <span class="muted">{{ $t('变更 {0} 行', [batch.changeset.rows.length]) }}</span>
-        <button class="hx-btn" :disabled="!batch.changeset.rows.length" @click="previewBatch">{{ $t('预览 UPDATE') }}</button>
-        <button class="hx-btn primary" :disabled="!batch.changeset.rows.length" @click="applyBatch">{{ $t('应用变更') }}</button>
+        <button class="lm-btn" :disabled="!batch.changeset.rows.length" @click="previewBatch">{{ $t('预览 UPDATE') }}</button>
+        <button class="lm-btn primary" :disabled="!batch.changeset.rows.length" @click="applyBatch">{{ $t('应用变更') }}</button>
       </div>
       <div class="wbt-bar">
-        <textarea v-model="batch.paste" class="hx-input mono" rows="2" style="flex:1"
+        <textarea v-model="batch.paste" class="lm-input mono" rows="2" style="flex:1"
           :placeholder="$t('粘贴 TSV/CSV 到当前页（跳过主键列，超出当前页的行不猜测）')"></textarea>
-        <button class="hx-btn" :disabled="!batch.rows.length" @click="pasteBatch">{{ $t('粘贴应用') }}</button>
+        <button class="lm-btn" :disabled="!batch.rows.length" @click="pasteBatch">{{ $t('粘贴应用') }}</button>
       </div>
       <div v-if="batch.columns.length" class="wbt-grid-wrap" style="max-height:280px">
         <table class="wbt-grid">
@@ -157,7 +157,7 @@
                   @change="editCell(ri, ci, $event.target.value)">
                 <span v-else>{{ cell ?? 'NULL' }}</span>
               </td>
-              <td><button class="hx-btn ghost" @click="revertBatchRow(ri)">{{ $t('撤回行') }}</button></td>
+              <td><button class="lm-btn ghost" @click="revertBatchRow(ri)">{{ $t('撤回行') }}</button></td>
             </tr>
           </tbody>
         </table>
@@ -169,26 +169,26 @@
     <!-- DB07 业务库备份 -->
     <section v-else-if="tool === 'backup'">
       <div class="wbt-bar">
-        <input v-model="backup.dir" class="hx-input mono" style="flex:1" :placeholder="$t('备份目录')">
-        <button class="hx-btn" @click="pickBackupDir">{{ $t('浏览…') }}</button>
-        <input v-model="backup.tables" class="hx-input" style="width:180px" :placeholder="$t('指定表（逗号分隔，空为整库）')">
+        <input v-model="backup.dir" class="lm-input mono" style="flex:1" :placeholder="$t('备份目录')">
+        <button class="lm-btn" @click="pickBackupDir">{{ $t('浏览…') }}</button>
+        <input v-model="backup.tables" class="lm-input" style="width:180px" :placeholder="$t('指定表（逗号分隔，空为整库）')">
         <label class="wbt-check"><input type="checkbox" v-model="backup.structure">{{ $t('结构') }}</label>
         <label class="wbt-check"><input type="checkbox" v-model="backup.data">{{ $t('数据') }}</label>
-        <button class="hx-btn primary" :disabled="!backup.dir" @click="createBackup">{{ $t('立即备份') }}</button>
-        <button class="hx-btn" :disabled="!backup.dir" @click="listBackups">{{ $t('刷新列表') }}</button>
+        <button class="lm-btn primary" :disabled="!backup.dir" @click="createBackup">{{ $t('立即备份') }}</button>
+        <button class="lm-btn" :disabled="!backup.dir" @click="listBackups">{{ $t('刷新列表') }}</button>
       </div>
       <div v-for="m in backup.manifests" :key="m.id" class="wbt-bar wbt-backup-row">
         <span>{{ m.asset_name }} · {{ m.engine }} · {{ new Date(m.created_at * 1000).toLocaleString() }}</span>
         <span class="muted">{{ (m.size / 1024).toFixed(1) }} KB · {{ $t('校验') }} {{ m.checksum.slice(0, 8) }}
           · {{ m.table_rows.map(([t, n]) => t + ':' + n).join(' ') }}</span>
         <span style="flex:1"></span>
-        <button class="hx-btn" @click="restoreBackup(m)">{{ $t('恢复到当前连接') }}</button>
+        <button class="lm-btn" @click="restoreBackup(m)">{{ $t('恢复到当前连接') }}</button>
       </div>
       <div class="wbt-bar">
         <span>{{ $t('备份计划') }}：</span>
-        <label>{{ $t('每') }} <input v-model.number="backup.intervalHours" type="number" min="1" class="hx-input" style="width:64px"> {{ $t('小时') }}</label>
-        <label>{{ $t('保留') }} <input v-model.number="backup.retain" type="number" min="1" class="hx-input" style="width:64px"> {{ $t('份') }}</label>
-        <button class="hx-btn" :disabled="!backup.dir" @click="savePlan">{{ $t('保存计划') }}</button>
+        <label>{{ $t('每') }} <input v-model.number="backup.intervalHours" type="number" min="1" class="lm-input" style="width:64px"> {{ $t('小时') }}</label>
+        <label>{{ $t('保留') }} <input v-model.number="backup.retain" type="number" min="1" class="lm-input" style="width:64px"> {{ $t('份') }}</label>
+        <button class="lm-btn" :disabled="!backup.dir" @click="savePlan">{{ $t('保存计划') }}</button>
         <span class="muted">{{ $t('打开工作台时自动执行到期计划并按保留份数清理') }}</span>
       </div>
       <div v-if="backup.message" class="wbt-msg">{{ backup.message }}</div>
@@ -197,15 +197,15 @@
     <!-- DB08 连接库恢复 -->
     <section v-else-if="tool === 'store'">
       <div class="wbt-bar">
-        <input v-model="store.path" class="hx-input mono" style="flex:1" :placeholder="$t('选择连接库备份文件')">
-        <button class="hx-btn" @click="pickStore">{{ $t('浏览…') }}</button>
-        <input v-model="store.password" type="password" class="hx-input" style="width:180px" :placeholder="$t('备份主密码')">
-        <button class="hx-btn" :disabled="!store.path || !store.password" @click="previewStore">{{ $t('验证并预览') }}</button>
+        <input v-model="store.path" class="lm-input mono" style="flex:1" :placeholder="$t('选择连接库备份文件')">
+        <button class="lm-btn" @click="pickStore">{{ $t('浏览…') }}</button>
+        <input v-model="store.password" type="password" class="lm-input" style="width:180px" :placeholder="$t('备份主密码')">
+        <button class="lm-btn" :disabled="!store.path || !store.password" @click="previewStore">{{ $t('验证并预览') }}</button>
       </div>
       <template v-if="store.preview">
         <p>{{ $t('备份含 {0} 个连接', [store.preview.asset_count]) }}：{{ store.preview.asset_names.join('、') }}</p>
         <p class="muted">{{ $t('恢复将替换当前连接库并用备份主密码解锁；恢复前自动备份当前连接库，失败可还原。') }}</p>
-        <button class="hx-btn primary" @click="restoreStore">{{ $t('确认恢复连接库') }}</button>
+        <button class="lm-btn primary" @click="restoreStore">{{ $t('确认恢复连接库') }}</button>
       </template>
       <div v-if="store.message" class="wbt-msg">{{ store.message }}</div>
     </section>

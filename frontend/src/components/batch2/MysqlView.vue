@@ -1,10 +1,10 @@
 <template>
 <div class="root">
-  <div v-if="real&&connErr" class="msg warn" style="margin:8px 12px 0">{{ $t('连接失败：{0}', [connErr]) }}<button class="hx-btn ghost" @click="connectReal">{{ $t('重试') }}</button></div>
-  <div v-if="designerMsg" class="msg warn" style="margin:8px 12px 0">{{ designerMsg }}<button class="hx-btn ghost" @click="designerMsg=''">{{ $t('关闭') }}</button></div>
+  <div v-if="real&&connErr" class="msg warn" style="margin:8px 12px 0">{{ $t('连接失败：{0}', [connErr]) }}<button class="lm-btn ghost" @click="connectReal">{{ $t('重试') }}</button></div>
+  <div v-if="designerMsg" class="msg warn" style="margin:8px 12px 0">{{ designerMsg }}<button class="lm-btn ghost" @click="designerMsg=''">{{ $t('关闭') }}</button></div>
   <div v-if="real&&connecting" class="msg" style="margin:8px 12px 0">{{ $t('正在连接并加载元数据…') }}</div>
 
-  <!-- 表/视图/序列/存储过程列表（原版：工具栏 + 网格，无内嵌树/页签） -->
+  <!-- 表/视图/序列/存储过程列表（参考实现：工具栏 + 网格，无内嵌树/页签） -->
   <template v-if="isListTab">
     <div class="toolbar">
       <button v-if="!currentCat" class="tbtn green" @click="openQuery"><v-icon size="15">mdi-table-search</v-icon>{{ $t('新建查询') }}</button>
@@ -17,7 +17,7 @@
         <button :class="{on:viewMode==='list'}" :title="$t('列表视图')" @click="viewMode='list'"><v-icon size="15">mdi-format-list-bulleted</v-icon></button>
         <button :class="{on:viewMode==='grid'}" :title="$t('网格视图')" @click="viewMode='grid'"><v-icon size="15">mdi-view-grid-outline</v-icon></button>
       </div>
-      <input ref="searchInput" v-model="kw" class="hx-input list-search" :placeholder="$t('名称/注释 (')+hotkeyLabel('find')+')'">
+      <input ref="searchInput" v-model="kw" class="lm-input list-search" :placeholder="$t('名称/注释 (')+hotkeyLabel('find')+')'">
       <DdlPopover :open="ddlOpen" :text="ddlText" title="DDL" @close="ddlOpen=false" @copy="copyText(ddlText,$t('DDL 已复制'))">
         <button class="tbtn plain" :class="{on:ddlOpen}" :title="$t('查看 DDL (Ctrl+Alt+S)')" @click="toggleDdl"><v-icon size="15">mdi-code-tags</v-icon>DDL <span class="hotkey">(Ctrl+Alt+S)</span></button>
       </DdlPopover>
@@ -37,11 +37,11 @@
               @row-dblclick="r => openData(r)" @row-contextmenu="(r, i, e) => openCtx(e, r)" /></div>
   </template>
 
-  <!-- 查询（原版实测：action-bar 高48，[连接][库] 运行全部/执行计划/AI/格式化/压缩/导出/保存，编辑器空开，底部 sql-info 高30） -->
+  <!-- 查询（参考实现实测：action-bar 高48，[连接][库] 运行全部/执行计划/AI/格式化/压缩/导出/保存，编辑器空开，底部 sql-info 高30） -->
   <template v-else-if="tab===$t('查询')">
     <div class="toolbar query-bar">
-      <select class="hx-input qsel" :value="props.asset?.name"><option>{{ props.asset?.name }}</option></select>
-      <select v-model="db" class="hx-input qsel" @change="pickDb(db)"><option v-for="d in dbs" :key="d">{{ d }}</option></select>
+      <select class="lm-input qsel" :value="props.asset?.name"><option>{{ props.asset?.name }}</option></select>
+      <select v-model="db" class="lm-input qsel" @change="pickDb(db)"><option v-for="d in dbs" :key="d">{{ d }}</option></select>
       <button class="tbtn teal" @click="run"><v-icon size="15">mdi-arrow-right-drop-circle-outline</v-icon>{{ $t('运行全部') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
       <button class="tbtn blue" @click="explain"><v-icon size="15">mdi-cog-play-outline</v-icon>{{ $t('执行计划') }}</button>
       <button class="tbtn plain" @click="showAiSql=true"><v-icon size="15">mdi-creation-outline</v-icon>AI</button>
@@ -56,49 +56,49 @@
         <textarea ref="sqlEditor" v-model="sql" class="code" spellcheck="false" @input="complete.refresh" @keydown="complete.onKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div>
       <template v-if="resultRows.length||queryError">
         <div class="pane-h"><v-icon size="15">mdi-table</v-icon>{{ $t('结果') }} <span class="muted" style="font-weight:400">{{ resultRows.length }} {{ $t('行') }}{{ real?'':$t(' · 耗时 12 ms') }}</span>
-          <span style="flex:1"></span><button class="hx-btn ghost" @click="openTransfer('export','query')">{{ $t('导出结果') }}</button></div>
+          <span style="flex:1"></span><button class="lm-btn ghost" @click="openTransfer('export','query')">{{ $t('导出结果') }}</button></div>
         <div v-if="queryError" class="msg warn" style="margin:8px 12px">{{ queryError }}</div>
         <div v-else class="grid-wrap" style="flex:1"><CanvasGrid :columns="resultGridCols" :rows="resultRows" /></div>
       </template>
     </div>
     <div class="pagerbar sql-info">
-      <button class="hx-icon-btn" :title="$t('查询历史')" @click="tab=$t('查询历史')"><v-icon size="14">mdi-history</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('查询历史')" @click="tab=$t('查询历史')"><v-icon size="14">mdi-history</v-icon></button>
       <span class="sp"></span>
       <span>{{ $t('限制查询数量：') }}</span>
       <select v-model="limitSel" class="page-size"><option value="无限制">{{ $t('无限制') }}</option><option>100</option><option>1000</option><option>10000</option></select>
     </div>
   </template>
 
-  <!-- 表数据（原版：提交/回滚工具栏 + 双行表头 + 行号栏 + 底部页码栏） -->
+  <!-- 表数据（参考实现：提交/回滚工具栏 + 双行表头 + 行号栏 + 底部页码栏） -->
   <template v-else-if="tab===$t('数据')">
     <div class="toolbar">
       <button class="tbtn blue" :title="$t('提交')" @click="commitPending"><v-icon size="15">mdi-check-circle-outline</v-icon>{{ $t('提交') }}</button>
       <button class="tbtn red" :title="$t('回滚')" @click="rollbackPending"><v-icon size="15">mdi-undo-variant</v-icon>{{ $t('回滚') }}</button>
-      <button class="hx-icon-btn" :title="$t('刷新 (F5)')" @click="refreshData"><v-icon size="16">mdi-refresh</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('添加记录 (Ctrl+Insert)')" @click="onAddRow"><v-icon size="16">mdi-plus</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('删除记录 (Backspace)')" @click="delRow"><v-icon size="16">mdi-minus</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('克隆数据 (Ctrl+Shift+C)')" @click="cloneRow"><v-icon size="16">mdi-content-copy</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('撤销 (Ctrl+Z)')" :disabled="!hasPending" @click="rollbackPending"><v-icon size="16">mdi-undo</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('刷新 (F5)')" @click="refreshData"><v-icon size="16">mdi-refresh</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('添加记录 (Ctrl+Insert)')" @click="onAddRow"><v-icon size="16">mdi-plus</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('删除记录 (Backspace)')" @click="delRow"><v-icon size="16">mdi-minus</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('克隆数据 (Ctrl+Shift+C)')" @click="cloneRow"><v-icon size="16">mdi-content-copy</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('撤销 (Ctrl+Z)')" :disabled="!hasPending" @click="rollbackPending"><v-icon size="16">mdi-undo</v-icon></button>
       <span class="vline"></span>
-      <button class="hx-icon-btn" :title="$t('导出')" @click="openTransfer('export','table')"><v-icon size="16">mdi-export</v-icon></button>
-      <button class="hx-icon-btn" :class="{on:filterCol!==null}" :title="filterCol!==null?$t('关闭筛选'):$t('筛选')" @click="focusFilter"><v-icon size="16">{{ filterCol!==null?'mdi-close':'mdi-filter-outline' }}</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('排序')" @click="sortDataBy(0)"><v-icon size="16">mdi-sort-variant</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('导入')" @click="openTransfer('import','csv')"><v-icon size="16">mdi-import</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('设计表')" @click="openDesignerSel"><v-icon size="16">mdi-table-cog</v-icon></button>
-      <button class="hx-icon-btn" :title="columnView?$t('行式视图'):$t('列式视图 (Ctrl+Alt+V)')" @click="columnView=!columnView"><v-icon size="16">{{ columnView?'mdi-view-sequential-outline':'mdi-view-column-outline' }}</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('导出')" @click="openTransfer('export','table')"><v-icon size="16">mdi-export</v-icon></button>
+      <button class="lm-icon-btn" :class="{on:filterCol!==null}" :title="filterCol!==null?$t('关闭筛选'):$t('筛选')" @click="focusFilter"><v-icon size="16">{{ filterCol!==null?'mdi-close':'mdi-filter-outline' }}</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('排序')" @click="sortDataBy(0)"><v-icon size="16">mdi-sort-variant</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('导入')" @click="openTransfer('import','csv')"><v-icon size="16">mdi-import</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('设计表')" @click="openDesignerSel"><v-icon size="16">mdi-table-cog</v-icon></button>
+      <button class="lm-icon-btn" :title="columnView?$t('行式视图'):$t('列式视图 (Ctrl+Alt+V)')" @click="columnView=!columnView"><v-icon size="16">{{ columnView?'mdi-view-sequential-outline':'mdi-view-column-outline' }}</v-icon></button>
       <span class="sp"></span>
       <span v-if="dataMsg" class="data-msg">{{ dataMsg }}</span>
       <DdlPopover :open="ddlOpen" :text="ddlText" title="DDL" @close="ddlOpen=false" @copy="copyText(ddlText,$t('DDL 已复制'))">
         <button class="tbtn plain" :class="{on:ddlOpen}" :title="$t('查看 DDL (Ctrl+Alt+S)')" @click="toggleDdl"><v-icon size="15">mdi-code-tags</v-icon>DDL <span class="hotkey">(Ctrl+Alt+S)</span></button>
       </DdlPopover>
-      <button class="hx-icon-btn" :title="$t('数据同步')" @click="openSync"><v-icon size="16">mdi-table-sync</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('数据库工作台')" @click="openWorkbench"><v-icon size="16">mdi-view-dashboard-outline</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('查询历史')" @click="tab=$t('查询历史')"><v-icon size="16">mdi-history</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('数据同步')" @click="openSync"><v-icon size="16">mdi-table-sync</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('数据库工作台')" @click="openWorkbench"><v-icon size="16">mdi-view-dashboard-outline</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('查询历史')" @click="tab=$t('查询历史')"><v-icon size="16">mdi-history</v-icon></button>
     </div>
     <div v-if="filterCol!==null" class="filter-bar">
       <span>{{ $t('筛选 {0} 包含', [dataCols[filterCol]]) }}</span>
-      <input ref="filterInput" v-model="filterText" class="hx-input" :placeholder="$t('输入筛选值，Esc 清除')" @keyup.esc="clearFilter">
-      <button class="hx-btn ghost" @click="clearFilter">{{ $t('清除') }}</button>
+      <input ref="filterInput" v-model="filterText" class="lm-input" :placeholder="$t('输入筛选值，Esc 清除')" @keyup.esc="clearFilter">
+      <button class="lm-btn ghost" @click="clearFilter">{{ $t('清除') }}</button>
       <span class="muted">{{ $t('当前页内筛选') }}</span>
     </div>
     <div v-if="columnView" class="grid-wrap"><CanvasGrid :columns="columnGridCols" :rows="columnGridRows"
@@ -117,8 +117,8 @@
               @input-row-change="(ci, v) => { if (draft) draft[ci] = v }"
               @row-contextmenu="(r, di, e, ci) => r && r._idx !== undefined && openDataCtx(e, r._idx, ci >= 0 ? ci : 0)" /></div>
     <div class="pagerbar">
-      <button class="hx-icon-btn" :title="$t('刷新')" @click="refreshData"><v-icon size="14">mdi-refresh</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('导出')" @click="openTransfer('export','table')"><v-icon size="14">mdi-export</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('刷新')" @click="refreshData"><v-icon size="14">mdi-refresh</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('导出')" @click="openTransfer('export','table')"><v-icon size="14">mdi-export</v-icon></button>
       <span class="sp"></span>
       <span>{{ $t('已选择{0}条,当前第{1}条,共{2}条,共{3}页', [selData===null?0:1, selData===null?0:selData+1, totalRows, totalPages]) }}</span>
       <span class="pager-sep"></span>
@@ -141,7 +141,7 @@
 
   <template v-else-if="tab===$t('实时信息')">
    <template v-if="real">
-   <div class="toolbar"><b>{{ $t('实时信息') }}</b><button class="hx-btn ghost" :disabled="infoSets.realtime?.loading" @click="loadInfo('realtime')"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button><span class="muted" v-if="infoSets.realtime?.loading">{{ $t('加载中…') }}</span></div>
+   <div class="toolbar"><b>{{ $t('实时信息') }}</b><button class="lm-btn ghost" :disabled="infoSets.realtime?.loading" @click="loadInfo('realtime')"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button><span class="muted" v-if="infoSets.realtime?.loading">{{ $t('加载中…') }}</span></div>
    <div v-if="infoSets.realtime?.err" class="msg warn" style="margin:12px">{{ $t('加载失败：{0}', [infoSets.realtime.err]) }}</div>
    <div v-else style="flex:1;min-height:0;overflow:auto">
      <template v-for="(s,si) in (infoSets.realtime?.sets||[])" :key="si">
@@ -154,7 +154,7 @@
  </template>
    <div v-if="!real" style="padding:16px;overflow:auto">
      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px">
-       <div v-for="m in metrics" :key="m.label" class="hx-card" style="padding:14px 16px">
+       <div v-for="m in metrics" :key="m.label" class="lm-card" style="padding:14px 16px">
          <div class="muted" style="display:flex;gap:6px;align-items:center"><v-icon size="16">{{ m.icon }}</v-icon>{{ m.label }}</div>
          <div style="font-size:23px;font-weight:650;margin:5px 0">{{ m.value }}<span class="muted" style="font-size:12px;font-weight:400"> {{ m.unit }}</span></div>
          <div class="bar"><i :style="{width:m.percent+'%'}"></i></div><div class="small-note" style="margin-top:6px">{{ m.sub }}</div>
@@ -169,7 +169,7 @@
 
   <template v-else-if="tab===$t('账号')">
    <template v-if="real">
-   <div class="toolbar"><b>{{ $t('账号') }}</b><button class="hx-btn ghost" :disabled="infoSets.users?.loading" @click="loadInfo('users')"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button><span class="muted" v-if="infoSets.users?.loading">{{ $t('加载中…') }}</span></div>
+   <div class="toolbar"><b>{{ $t('账号') }}</b><button class="lm-btn ghost" :disabled="infoSets.users?.loading" @click="loadInfo('users')"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button><span class="muted" v-if="infoSets.users?.loading">{{ $t('加载中…') }}</span></div>
    <div v-if="infoSets.users?.err" class="msg warn" style="margin:12px">{{ $t('加载失败：{0}', [infoSets.users.err]) }}</div>
    <div v-else style="flex:1;min-height:0;overflow:auto">
      <template v-for="(s,si) in (infoSets.users?.sets||[])" :key="si">
@@ -180,14 +180,14 @@
      <div v-if="!infoSets.users?.loading && !(infoSets.users?.sets||[]).length" class="muted" style="margin:12px">{{ $t('暂无数据，点击刷新加载') }}</div>
    </div>
  </template>
-   <div v-if="!real" class="toolbar"><button class="hx-btn primary" @click="fillSql(&quot;CREATE USER 'new_user'@'%' IDENTIFIED BY 'change_me';&quot;,$t('已填入建账号语句，改好后点运行'))"><v-icon size="15">mdi-account-plus-outline</v-icon>{{ $t('新建账号') }}</button><span class="muted">{{ $t('共 6 个账号') }}</span></div>
+   <div v-if="!real" class="toolbar"><button class="lm-btn primary" @click="fillSql(&quot;CREATE USER 'new_user'@'%' IDENTIFIED BY 'change_me';&quot;,$t('已填入建账号语句，改好后点运行'))"><v-icon size="15">mdi-account-plus-outline</v-icon>{{ $t('新建账号') }}</button><span class="muted">{{ $t('共 6 个账号') }}</span></div>
    <div v-if="!real" class="grid-wrap"><table class="grid"><thead><tr><th>{{ $t('账号') }}</th><th>{{ $t('主机') }}</th><th>{{ $t('认证插件') }}</th><th>{{ $t('全局权限') }}</th><th>{{ $t('锁定') }}</th><th>{{ $t('操作') }}</th></tr></thead>
-   <tbody><tr v-for="a in accounts" :key="a.name+a.host"><td><v-icon size="15" style="vertical-align:-3px;margin-right:5px">mdi-account-outline</v-icon><b>{{a.name}}</b></td><td class="mono">{{a.host}}</td><td class="mono">{{a.plugin}}</td><td>{{a.priv}}</td><td>{{a.locked}}</td><td><button class="hx-btn ghost" @click="fillSql(`SHOW GRANTS FOR '${a.name}'@'${a.host}';`,$t('已填入查看权限语句，点运行查看'))">{{ $t('编辑权限') }}</button><button class="hx-btn ghost" style="color:var(--danger)" @click="fillSql(`DROP USER '${a.name}'@'${a.host}';`,$t('已填入删除账号语句，确认后点运行'))">{{ $t('删除') }}</button></td></tr></tbody></table></div>
+   <tbody><tr v-for="a in accounts" :key="a.name+a.host"><td><v-icon size="15" style="vertical-align:-3px;margin-right:5px">mdi-account-outline</v-icon><b>{{a.name}}</b></td><td class="mono">{{a.host}}</td><td class="mono">{{a.plugin}}</td><td>{{a.priv}}</td><td>{{a.locked}}</td><td><button class="lm-btn ghost" @click="fillSql(`SHOW GRANTS FOR '${a.name}'@'${a.host}';`,$t('已填入查看权限语句，点运行查看'))">{{ $t('编辑权限') }}</button><button class="lm-btn ghost" style="color:var(--danger)" @click="fillSql(`DROP USER '${a.name}'@'${a.host}';`,$t('已填入删除账号语句，确认后点运行'))">{{ $t('删除') }}</button></td></tr></tbody></table></div>
   </template>
 
   <template v-else-if="tab===$t('索引')">
    <template v-if="real">
-   <div class="toolbar"><b>{{ $t('索引{0}', [sel ? ' · ' + sel.name : '']) }}</b><button class="hx-btn ghost" :disabled="infoSets.indexes?.loading" @click="loadInfo('indexes')"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button><span class="muted" v-if="infoSets.indexes?.loading">{{ $t('加载中…') }}</span></div>
+   <div class="toolbar"><b>{{ $t('索引{0}', [sel ? ' · ' + sel.name : '']) }}</b><button class="lm-btn ghost" :disabled="infoSets.indexes?.loading" @click="loadInfo('indexes')"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button><span class="muted" v-if="infoSets.indexes?.loading">{{ $t('加载中…') }}</span></div>
    <div v-if="infoSets.indexes?.err" class="msg warn" style="margin:12px">{{ $t('加载失败：{0}', [infoSets.indexes.err]) }}</div>
    <div v-else style="flex:1;min-height:0;overflow:auto">
      <template v-for="(s,si) in (infoSets.indexes?.sets||[])" :key="si">
@@ -205,7 +205,7 @@
     <div style="flex:1;min-height:0;padding:0 12px"><QueryHistory :asset="props.asset" rerun-mode="fill" @fill-sql="onFillSql" /></div>
   </template>
 
-  <div v-if="ctxMenu" class="hx-menu" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop>
+  <div v-if="ctxMenu" class="lm-menu" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop>
     <div class="mi disabled">{{ $t('操作') }}</div><div class="sep"></div>
     <div v-for="m in ctxMenu.items" :key="m.action" class="mi" @click="ctxAction(m.action)">
       <v-icon size="15">{{ m.icon }}</v-icon>{{ m.label }}<span v-if="m.hotkey" class="mi-hotkey">{{ m.hotkey }}</span>
@@ -681,7 +681,7 @@ function onObjPin(e){
   emitState()
 }
 const { openCtx, openDataCtx, ctxAction } = useMysqlMenus({ sel, checked, dirState, hotkeyLabel, ctxMenu, columnView, highlighted, lockedCols, selectCell, pinned, pinRow, openData, openDesigner, openQuery, createDirPrompt, saveDirs, toast, real, db, execWrite, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, tab, rows, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, fillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs })
-// ---- 与主框架同步：面板库树 / 面包屑 / 页签标签（原版模型） ----
+// ---- 与主框架同步：面板库树 / 面包屑 / 页签标签（参考实现模型） ----
 function objectsForCat(label){
   let list=[]
   if(label===$t('表')) list=rows.value.filter(r=>r._kind!=='view'&&r.engine!=='VIEW')
@@ -830,8 +830,8 @@ textarea.code{flex:1;min-width:0;border:0;outline:none;resize:none;padding:8px 1
 .seg{display:inline-flex;height:24px;border:1px solid var(--input-border);border-radius:4px;background:var(--input-bg);overflow:hidden}
 .seg button{padding:0 11px;font-size:12px;color:var(--muted);background:var(--surface-2)}
 .seg button.on{background:var(--primary);color:#fff}
-select.hx-input{width:auto;min-width:130px}
-select.hx-input.full{width:100%}
+select.lm-input{width:auto;min-width:130px}
+select.lm-input.full{width:100%}
 .small-note{color:var(--muted);font-size:11px;line-height:1.6}
 
 

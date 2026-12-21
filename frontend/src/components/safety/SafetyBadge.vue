@@ -6,7 +6,7 @@
     </span>
     <span v-if="grant" class="sb-grant">{{ grantRemainingText(grant, now) }}</span>
     <button v-if="isProduction(env) && !readonly && decision !== 'allowed_by_grant'"
-      class="hx-btn ghost sb-act" @click="emit('request-grant')">{{ $t('临时授权写入') }}</button>
+      class="lm-btn ghost sb-act" @click="emit('request-grant')">{{ $t('临时授权写入') }}</button>
   </span>
 </template>
 <script setup>

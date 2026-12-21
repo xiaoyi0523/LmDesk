@@ -4,41 +4,41 @@
       <div class="title">
         <v-icon size="18" color="#2496ED">mdi-docker</v-icon>
         <span>Docker Compose</span>
-        <span class="hx-tag pro">{{ $t('专业版生效') }}</span>
+        <span class="lm-tag pro">{{ $t('专业版生效') }}</span>
         <template v-if="real">
-          <input v-model="filePath" class="hx-input mono compose-file-select" :placeholder="$t('compose 文件路径，如 /opt/app/docker-compose.yml')" @keyup.enter="loadFile">
-          <button class="hx-btn" :disabled="loading || !filePath.trim()" @click="loadFile"><v-icon size="15">mdi-folder-open-outline</v-icon>{{ loading ? $t('载入中…') : $t('载入') }}</button>
+          <input v-model="filePath" class="lm-input mono compose-file-select" :placeholder="$t('compose 文件路径，如 /opt/app/docker-compose.yml')" @keyup.enter="loadFile">
+          <button class="lm-btn" :disabled="loading || !filePath.trim()" @click="loadFile"><v-icon size="15">mdi-folder-open-outline</v-icon>{{ loading ? $t('载入中…') : $t('载入') }}</button>
         </template>
-        <select v-else v-model="file" class="hx-input compose-file-select" @change="loadFile">
+        <select v-else v-model="file" class="lm-input compose-file-select" @change="loadFile">
           <option v-for="f in files" :key="f" :value="f">{{ f }}</option>
         </select>
         <span v-if="dirty" class="dirty-dot" :title="$t('未保存')"></span>
       </div>
       <div class="btn-group">
-        <button class="hx-btn" :disabled="saving || (!dirty && !real)" @click="save"><v-icon size="15">mdi-content-save-outline</v-icon>{{ saving ? $t('保存中…') : $t('保存') }}</button>
-        <button class="hx-btn primary" :disabled="running" @click="run('up')"><v-icon size="15">mdi-play-circle-outline</v-icon>up</button>
-        <button class="hx-btn" :disabled="running" @click="run('down')"><v-icon size="15">mdi-power</v-icon>down</button>
-        <button class="hx-btn" :disabled="running" @click="run('restart')"><v-icon size="15">mdi-restart</v-icon>restart</button>
-        <button class="hx-btn" :disabled="running" @click="run('stop')"><v-icon size="15">mdi-stop-circle-outline</v-icon>stop</button>
-        <button class="hx-btn" :disabled="running" @click="run('pull')"><v-icon size="15">mdi-download-box-outline</v-icon>pull</button>
+        <button class="lm-btn" :disabled="saving || (!dirty && !real)" @click="save"><v-icon size="15">mdi-content-save-outline</v-icon>{{ saving ? $t('保存中…') : $t('保存') }}</button>
+        <button class="lm-btn primary" :disabled="running" @click="run('up')"><v-icon size="15">mdi-play-circle-outline</v-icon>up</button>
+        <button class="lm-btn" :disabled="running" @click="run('down')"><v-icon size="15">mdi-power</v-icon>down</button>
+        <button class="lm-btn" :disabled="running" @click="run('restart')"><v-icon size="15">mdi-restart</v-icon>restart</button>
+        <button class="lm-btn" :disabled="running" @click="run('stop')"><v-icon size="15">mdi-stop-circle-outline</v-icon>stop</button>
+        <button class="lm-btn" :disabled="running" @click="run('pull')"><v-icon size="15">mdi-download-box-outline</v-icon>pull</button>
       </div>
     </div>
 
     <div class="compose-target-note">{{ $t('Compose 操作走本机 Docker CLI 当前上下文，与上方所选远程 Docker 连接无关。') }}</div>
-    <div class="docker-compose-editor-container hx-card">
+    <div class="docker-compose-editor-container lm-card">
       <div ref="editorEl" class="code-editor"></div>
     </div>
 
     <div class="divider" :title="$t('拖动调整日志高度')" @mousedown="startDrag"></div>
 
-    <div class="log-view hx-card" :style="{ height: logHeight + 'px' }">
+    <div class="log-view lm-card" :style="{ height: logHeight + 'px' }">
       <div class="log-head">
         <span><v-icon size="15">mdi-text-box-outline</v-icon> {{ $t('执行日志') }}</span>
         <span v-if="running" class="muted">{{ $t('正在执行 docker compose {0}…', [currentCmd]) }}</span>
         <span v-else-if="lastResult" class="muted">{{ lastResult }}</span>
         <span class="spacer"></span>
-        <button class="hx-btn sm-btn" :disabled="!running" @click="cancelRun">{{ $t('取消') }}</button>
-        <button class="hx-icon-btn" :title="$t('清空日志')" @click="logs = []"><v-icon size="15">mdi-trash-can-outline</v-icon></button>
+        <button class="lm-btn sm-btn" :disabled="!running" @click="cancelRun">{{ $t('取消') }}</button>
+        <button class="lm-icon-btn" :title="$t('清空日志')" @click="logs = []"><v-icon size="15">mdi-trash-can-outline</v-icon></button>
       </div>
       <div ref="logBody" class="log-body mono">
         <div v-for="(l, i) in logs" :key="i" :class="l.kind">{{ l.text }}</div>
@@ -328,7 +328,7 @@ onUnmounted(() => { removeEventListener('lmdesk:hotkey', onEditorHotkey); timers
 .compose-file-select{width:300px;margin-left:8px;letter-spacing:0}
 .dirty-dot{width:8px;height:8px;border-radius:50%;background:var(--warning)}
 .btn-group{display:flex;gap:0}
-.btn-group .hx-btn{margin-left:10px}
+.btn-group .lm-btn{margin-left:10px}
 .docker-compose-editor-container{overflow:hidden;width:95%;margin:8px auto 0;flex:1;min-height:180px}
 .code-editor{height:100%}
 .code-editor :deep(.cm-editor){height:100%}

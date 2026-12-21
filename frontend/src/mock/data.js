@@ -52,11 +52,11 @@ export const assetGroups = mockOnly([
   ]},
 ])
 export const allAssets = assetGroups.flatMap(g => g.assets)
-// 原版「数据库」子菜单顺序（Kingbase/Oracle/达梦按用户决定移除；Cassandra 为 LmDesk 自有类型附末尾）
+// 参考实现「数据库」子菜单顺序（Kingbase/Oracle/达梦按用户决定移除；Cassandra 为 LmDesk 自有类型附末尾）
 export const dbTypes = ['Redis','MySQL','MariaDB','PostgreSQL','Elasticsearch','MongoDB','SQLServer','ClickHouse','SQLite','Doris','StarRocks','DuckDB','TDengine','Cassandra']
-// 原版右键「新建连接」子菜单顺序（VNC 按用户决定移除；SFTP 为 LmDesk 自有类型附末尾）
+// 参考实现右键「新建连接」子菜单顺序（VNC 按用户决定移除；SFTP 为 LmDesk 自有类型附末尾）
 export const connTypes = ['本地终端','SSH','SSH隧道','Telnet','串口','Docker','SFTP']
-// 原版面板「创建连接」菜单的远程连接子菜单（VNC 已移除）
+// 参考实现面板「创建连接」菜单的远程连接子菜单（VNC 已移除）
 export const remoteTypes = ['SSH','SSH隧道','Telnet','串口']
 export const typeIcon = { MySQL:'mdi-database', MariaDB:'mdi-database', PostgreSQL:'mdi-elephant', Redis:'mdi-database-outline', MongoDB:'mdi-leaf', Elasticsearch:'mdi-magnify', SQLServer:'mdi-database-cog', ClickHouse:'mdi-chart-bar', SQLite:'mdi-feather', Doris:'mdi-database-search', StarRocks:'mdi-star-four-points', DuckDB:'mdi-duck', TDengine:'mdi-chart-timeline-variant', Cassandra:'mdi-eye-outline', SSH:'mdi-console', 'SSH隧道':'mdi-transit-connection-variant', SFTP:'mdi-folder-network', Docker:'mdi-docker', Telnet:'mdi-lan-connect', '串口':'mdi-serial-port', '本地终端':'mdi-console', '资源监控':'mdi-pulse', Serial:'mdi-serial-port', 'Local terminal':'mdi-console', 'Resource Monitor':'mdi-pulse' }
 export const typeColor = {
@@ -67,7 +67,7 @@ export const typeColor = {
   '串口':'#8B5CF6', '本地终端':'#374151', '资源监控':'#3671E8',
   Serial:'#8B5CF6', 'Local terminal':'#374151', 'Resource Monitor':'#3671E8',
 }
-export const viewByType = { MySQL:'MysqlView', MariaDB:'MysqlView', PostgreSQL:'DbOriginalView', SQLServer:'DbOriginalView', SQLite:'DbOriginalView', DuckDB:'DbOriginalView', ClickHouse:'DbOriginalView', MongoDB:'DbOriginalView', Elasticsearch:'DbOriginalView', Cassandra:'DbOriginalView', Doris:'DbOriginalView', StarRocks:'DbOriginalView', TDengine:'DbOriginalView', Redis:'RedisView', Docker:'DockerView', SSH:'ShellView', 'SSH隧道':'ShellView', SFTP:'Ftp', Telnet:'TelnetView', '串口':'SerialView', '本地终端':'LocalTerminalView', '资源监控':'MonitorView', Serial:'SerialView', 'Local terminal':'LocalTerminalView', 'Resource Monitor':'MonitorView' }
+export const viewByType = { MySQL:'MysqlView', MariaDB:'MysqlView', PostgreSQL:'DbGenericView', SQLServer:'DbGenericView', SQLite:'DbGenericView', DuckDB:'DbGenericView', ClickHouse:'DbGenericView', MongoDB:'DbGenericView', Elasticsearch:'DbGenericView', Cassandra:'DbGenericView', Doris:'DbGenericView', StarRocks:'DbGenericView', TDengine:'DbGenericView', Redis:'RedisView', Docker:'DockerView', SSH:'ShellView', 'SSH隧道':'ShellView', SFTP:'Ftp', Telnet:'TelnetView', '串口':'SerialView', '本地终端':'LocalTerminalView', '资源监控':'MonitorView', Serial:'SerialView', 'Local terminal':'LocalTerminalView', 'Resource Monitor':'MonitorView' }
 export const databases = mockOnly([
   'information_schema','mysql','order_db','user_db','report_db','payment_db','inventory_db',
   'performance_schema','sys','analytics','warehouse','log_db',

@@ -1,4 +1,4 @@
-// RedisView Blob 格式查看/编辑（原版 BlobDataView advanced 形态，原 RedisView.vue 内联拆出，逻辑逐字保留）。
+// RedisView Blob 格式查看/编辑（参考实现 BlobDataView advanced 形态，原 RedisView.vue 内联拆出，逻辑逐字保留）。
 import { ref, computed } from 'vue'
 import { friendlyError } from '../../utils/errors.js'
 import { redisGetFormatted, redisSetFormatted } from '../../api/tauri.js'

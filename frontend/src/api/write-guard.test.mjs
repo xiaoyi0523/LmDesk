@@ -69,3 +69,29 @@ test('定时 tick：首次只记基线，到期触发一次且不重复', async 
   const audits = await auditList({ entrypoint: 'schedule' })
   assert.ok(audits.some(r => r.target === '每日巡检提醒'))
 })
+
+test('SAFE02/06 预览取消无写入；确认后写前快照落盘并随结果更新', async () => {
+  const { listSnapshots } = await import('../components/safety/safety-runtime.js')
+  const { sqlPreview } = await import('../components/safety/safety.js')
+  let ran = false
+  await assert.rejects(
+    guardedWrite({ asset: testAsset, entrypoint: 'table', action: '提交表格修改',
+      riskAction: 'table_edit',
+      preview: sqlPreview(testAsset, 'UPDATE users SET status = 1'),
+      snapshot: { kind: 'table', table: 'users', before: [], after: [], restoreSql: ['SELECT 1'] } },
+      async () => { ran = true }, { confirmFn: () => false }),
+    /已取消/)
+  assert.equal(ran, false)
+  const before = listSnapshots().length
+  const out = await guardedWrite({ asset: testAsset, entrypoint: 'redis',
+    action: '覆盖 Redis 数据', riskAction: 'redis_overwrite',
+    preview: sqlPreview(testAsset, 'SET k v'),
+    snapshot: { kind: 'redis-string', key: 'k', before: 'old', after: 'v', existed: true } },
+    async () => 'done', { confirmFn: () => true })
+  assert.equal(out, 'done')
+  const snaps = listSnapshots()
+  assert.equal(snaps.length, before + 1)
+  assert.equal(snaps[0].kind, 'redis-string')
+  assert.equal(snaps[0].status, 'completed')
+  assert.equal(snaps[0].before, 'old')
+})

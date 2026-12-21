@@ -45,7 +45,7 @@
       <div class="mon-card ov-fill">
         <div class="mon-card-h"><v-icon size="15">mdi-format-list-numbered</v-icon>{{ $t('占用最高的进程') }}
           <span class="sp"></span>
-          <button class="hx-btn ghost ov-more" @click="$emit('goto','processes')">{{ $t('全部进程') }}<v-icon size="13">mdi-chevron-right</v-icon></button>
+          <button class="lm-btn ghost ov-more" @click="$emit('goto','processes')">{{ $t('全部进程') }}<v-icon size="13">mdi-chevron-right</v-icon></button>
         </div>
         <table class="mon-table ov-top">
           <thead><tr><th>{{ $t('进程') }}</th><th class="num">PID</th><th class="num">CPU</th><th class="num">{{ $t('内存') }}</th></tr></thead>

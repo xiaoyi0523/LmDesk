@@ -9,13 +9,15 @@
         <div v-if="preview.database">{{ $t('库') }}：{{ preview.database }}
           <template v-if="preview.schema"> / {{ preview.schema }}</template>
           <template v-if="preview.table"> / {{ preview.table }}</template></div>
+        <div v-if="preview.summary" class="cp-summary">{{ masked(preview.summary) }}</div>
         <table v-if="preview.changes?.length" class="cp-table">
           <thead><tr><th>{{ $t('字段') }}</th><th>{{ $t('修改前') }}</th><th>{{ $t('修改后') }}</th></tr></thead>
           <tbody><tr v-for="c in preview.changes" :key="c.field">
-            <td>{{ c.field }}</td><td>{{ c.before ?? 'NULL' }}</td><td>{{ c.after ?? 'NULL' }}</td>
+            <td>{{ c.field }}</td><td>{{ c.before == null ? 'NULL' : masked(c.before, c.field) }}</td><td>{{ c.after == null ? 'NULL' : masked(c.after, c.field) }}</td>
           </tr></tbody>
         </table>
         <div v-if="preview.deleteCount">{{ $t('删除 {0} 行', [preview.deleteCount]) }}</div>
+        <div v-else-if="preview.deleteCount === null" class="warn">{{ $t('删除行数未知') }}</div>
         <div :class="{ warn: preview.estimatedRows == null }">{{ estimatedRowsLabel(preview) }}</div>
         <div v-if="stale" class="warn">{{ $t('目标或筛选条件已变化，旧预览已失效，请重新预览') }}</div>
         <div v-else-if="needsReconfirm" class="warn">{{ $t('影响范围较大或未知，请再次确认') }}</div>
@@ -29,8 +31,8 @@
         <input type="checkbox" v-model="checked"> {{ $t('我已核对目标与影响范围') }}
       </label>
       <div class="cp-actions">
-        <button class="hx-btn" @click="cancel">{{ $t('取消') }}</button>
-        <button class="hx-btn danger" :disabled="!canConfirm" @click="confirm">{{ $t('确认执行') }}</button>
+        <button class="lm-btn" @click="cancel">{{ $t('取消') }}</button>
+        <button class="lm-btn danger" :disabled="!canConfirm" @click="confirm">{{ $t('确认执行') }}</button>
       </div>
     </div>
   </div>
@@ -39,7 +41,8 @@
 import { computed, ref, watch } from 'vue'
 import { t as $t } from '../../locales/index.js'
 import { confirmSpec, estimatedRowsLabel, previewNeedsReconfirm, previewStale,
-  RECOVERY_NOTES, defaultProtectionPolicy } from './safety.js'
+  RECOVERY_NOTES, defaultProtectionPolicy, maskCell } from './safety.js'
+import { loadPrivacy } from './safety-runtime.js'
 const props = defineProps({
   open: { type: Boolean, default: false }, action: { type: String, default: 'sql_write' },
   env: { type: String, default: '' }, target: { type: String, default: '' },
@@ -58,6 +61,11 @@ const needsReconfirm = computed(() => !!(props.preview
   && previewNeedsReconfirm(props.preview, props.policy)))
 const canConfirm = computed(() => checked.value && !stale.value
   && (!spec.value.requireTypedConfirm || typed.value === props.preview?.assetName))
+// SAFE05：预览按屏幕出口脱敏展示，原值只进快照不回显
+function masked(v, field) {
+  const policy = loadPrivacy()
+  return maskCell(field, v, 'screen', policy)
+}
 function confirm() { if (canConfirm.value) emit('confirm') }
 function cancel() { emit('cancel') } // 取消即无写入（SAFE03）
 </script>
@@ -73,6 +81,7 @@ function cancel() { emit('cancel') } // 取消即无写入（SAFE03）
 .cp-table{width:100%;border-collapse:collapse}
 .cp-table th,.cp-table td{border-bottom:1px solid var(--border);padding:4px 6px;text-align:left}
 .warn{color:var(--danger,#d64545)}
+.cp-summary{word-break:break-all;color:var(--text-2)}
 .cp-note{margin-top:10px;color:var(--text-2)}
 .cp-typed,.cp-check{display:flex;flex-direction:column;gap:6px;margin-top:12px}
 .cp-check{flex-direction:row;align-items:center}

@@ -6,13 +6,13 @@
         <span class="rh-sub">{{ $t('连接以引用方式加入多项目，不复制凭据；删项目不删连接') }}</span>
       </div>
       <div class="rh-toolbar">
-        <input v-model="newProjectName" class="hx-input mid" :placeholder="$t('新项目名')" style="width:160px">
-        <button class="hx-btn primary" @click="addProject">{{ $t('新建项目') }}</button>
-        <div class="hx-seg">
+        <input v-model="newProjectName" class="lm-input mid" :placeholder="$t('新项目名')" style="width:160px">
+        <button class="lm-btn primary" @click="addProject">{{ $t('新建项目') }}</button>
+        <div class="lm-seg">
           <button v-for="p in store.projects" :key="p.id" :class="{ on: currentId === p.id }"
                   @click="currentId = p.id">{{ p.name }}</button>
         </div>
-        <button v-if="current" class="hx-btn danger" @click="deleteProject">{{ $t('删除项目（只移除关联）') }}</button>
+        <button v-if="current" class="lm-btn danger" @click="deleteProject">{{ $t('删除项目（只移除关联）') }}</button>
       </div>
       <div v-if="error" class="rh-note" style="margin-top:8px">{{ error }}</div>
     </div>
@@ -21,18 +21,18 @@
       <div class="rh-sec">
         <div class="rh-sec-h"><v-icon size="15">mdi-link-variant</v-icon>{{ current.name }} · {{ $t('连接引用') }}</div>
         <div class="rh-toolbar">
-          <select v-model="linkDraft.asset_id" class="hx-input">
+          <select v-model="linkDraft.asset_id" class="lm-input">
             <option value="">{{ $t('选择连接') }}</option>
             <option v-for="a in assets" :key="a.id" :value="a.id">{{ a.name }}（{{ a.kind }}）</option>
           </select>
-          <select v-model="linkDraft.env" class="hx-input">
+          <select v-model="linkDraft.env" class="lm-input">
             <option>{{ $t('生产') }}</option><option>{{ $t('测试') }}</option><option>{{ $t('开发') }}</option>
           </select>
-          <input v-model="linkDraft.role" class="hx-input" :placeholder="$t('角色（主库/从库/API 服务器）')" style="width:190px">
-          <button class="hx-btn primary" :disabled="!linkDraft.asset_id" @click="link">{{ $t('引用连接') }}</button>
+          <input v-model="linkDraft.role" class="lm-input" :placeholder="$t('角色（主库/从库/API 服务器）')" style="width:190px">
+          <button class="lm-btn primary" :disabled="!linkDraft.asset_id" @click="link">{{ $t('引用连接') }}</button>
         </div>
-        <div v-if="resolved.length" class="hx-grid-wrap" style="margin-top:8px">
-          <table class="hx-grid">
+        <div v-if="resolved.length" class="lm-grid-wrap" style="margin-top:8px">
+          <table class="lm-grid">
             <thead><tr><th>{{ $t('连接') }}</th><th>{{ $t('环境') }}</th><th>{{ $t('角色') }}</th><th>{{ $t('最新目标') }}</th><th></th></tr></thead>
             <tbody>
               <tr v-for="r in resolved" :key="r.asset_id + r.env">
@@ -40,7 +40,7 @@
                 <td><span class="rh-tag">{{ r.env }}</span></td>
                 <td>{{ r.role }}</td>
                 <td class="rh-mono">{{ r.target_label }}</td>
-                <td><button class="hx-btn" @click="unlink(r)">{{ $t('移除引用') }}</button></td>
+                <td><button class="lm-btn" @click="unlink(r)">{{ $t('移除引用') }}</button></td>
               </tr>
             </tbody>
           </table>
@@ -54,8 +54,8 @@
             <span class="sp"></span><span class="rh-sub">{{ $t('恢复不自动重跑命令') }}</span>
           </div>
           <div class="rh-row">
-            <button class="hx-btn" @click="saveSession">{{ $t('保存当前标签/草稿/布局') }}</button>
-            <button class="hx-btn primary" @click="restore">{{ $t('恢复上次会话') }}</button>
+            <button class="lm-btn" @click="saveSession">{{ $t('保存当前标签/草稿/布局') }}</button>
+            <button class="lm-btn primary" @click="restore">{{ $t('恢复上次会话') }}</button>
           </div>
           <div v-if="restorePlan">
             <div v-for="t in restorePlan.tabs" :key="t.tab.id" class="rh-kv">
@@ -63,7 +63,7 @@
               <span class="v">
                 <span v-if="t.reconnect_available" class="rh-tag ok">{{ $t('可重连') }}</span>
                 <span v-else class="rh-tag warn">{{ $t('连接已不存在，仅恢复草稿') }}</span>
-                <button v-if="t.reconnect_available" class="hx-btn" @click="$emit('reconnect', t.tab)">{{ $t('重连') }}</button>
+                <button v-if="t.reconnect_available" class="lm-btn" @click="$emit('reconnect', t.tab)">{{ $t('重连') }}</button>
               </span>
             </div>
             <div v-if="restorePlan.tabs.some((t) => t.tab.sql_draft)" class="rh-sub">
@@ -75,28 +75,28 @@
         <div class="rh-sec">
           <div class="rh-sec-h"><v-icon size="15">mdi-graph-outline</v-icon>{{ $t('显式关联') }}</div>
           <div class="rh-toolbar">
-            <select v-model="relDraft.kind" class="hx-input">
+            <select v-model="relDraft.kind" class="lm-input">
               <option value="database_host">{{ $t('数据库 → 宿主机') }}</option>
               <option value="container_service">{{ $t('容器 → 服务/宿主机') }}</option>
               <option value="backup_target">{{ $t('备份 → 目标') }}</option>
             </select>
-            <input v-model="relDraft.from_id" class="hx-input mid" :placeholder="$t('来源 id')">
-            <input v-model="relDraft.to_id" class="hx-input mid" :placeholder="$t('目标 id')">
-            <button class="hx-btn primary" :disabled="!relDraft.from_id || !relDraft.to_id" @click="addRelation">{{ $t('添加关联') }}</button>
+            <input v-model="relDraft.from_id" class="lm-input mid" :placeholder="$t('来源 id')">
+            <input v-model="relDraft.to_id" class="lm-input mid" :placeholder="$t('目标 id')">
+            <button class="lm-btn primary" :disabled="!relDraft.from_id || !relDraft.to_id" @click="addRelation">{{ $t('添加关联') }}</button>
           </div>
           <div v-for="(r, i) in store.relations" :key="i" class="rh-kv">
             <span class="k">{{ relationLabel(r.kind) }}</span>
             <span class="v rh-mono">{{ r.from_id }} → {{ r.to_id }}</span>
           </div>
           <div class="rh-toolbar" style="margin-top:8px">
-            <input v-model="jumpDbId" class="hx-input" :placeholder="$t('慢查询的数据库连接 id')" style="width:170px">
-            <button class="hx-btn" :disabled="!jumpDbId" @click="jump">{{ $t('从慢查询跳转') }}</button>
+            <input v-model="jumpDbId" class="lm-input" :placeholder="$t('慢查询的数据库连接 id')" style="width:170px">
+            <button class="lm-btn" :disabled="!jumpDbId" @click="jump">{{ $t('从慢查询跳转') }}</button>
           </div>
           <div v-if="jumpResult" class="rh-sub">
             {{ $t('宿主机') }}：{{ jumpResult.host_asset_ids.join(', ') || $t('无关联') }} ·
             {{ $t('容器日志') }}：{{ jumpResult.container_ids.join(', ') || $t('无关联') }} ·
             {{ $t('时间窗') }} {{ fmtTime(jumpResult.window_from_ms) }} ~ {{ fmtTime(jumpResult.window_to_ms) }}
-            <button class="hx-btn" @click="$emit('jump', jumpResult)">{{ $t('打开同时段指标与日志') }}</button>
+            <button class="lm-btn" @click="$emit('jump', jumpResult)">{{ $t('打开同时段指标与日志') }}</button>
           </div>
         </div>
       </div>
@@ -106,11 +106,11 @@
           <span class="sp"></span><span class="rh-sub">{{ $t('连接/表/脚本/文档/任务，结果带项目与环境') }}</span>
         </div>
         <div class="rh-toolbar">
-          <input v-model="query" class="hx-input wide" :placeholder="$t('搜索关键词')" @input="search">
+          <input v-model="query" class="lm-input wide" :placeholder="$t('搜索关键词')" @input="search">
           <label class="rh-label"><input v-model="onlyCurrent" type="checkbox" @change="search"> {{ $t('仅当前项目') }}</label>
         </div>
-        <div v-if="hits.length" class="hx-grid-wrap" style="margin-top:8px">
-          <table class="hx-grid">
+        <div v-if="hits.length" class="lm-grid-wrap" style="margin-top:8px">
+          <table class="lm-grid">
             <thead><tr><th>{{ $t('结果') }}</th><th>{{ $t('类型') }}</th><th>{{ $t('项目') }}</th><th>{{ $t('环境') }}</th><th>{{ $t('收藏') }}</th></tr></thead>
             <tbody>
               <tr v-for="h in hits" :key="h.item.id">
@@ -118,7 +118,7 @@
                 <td>{{ kindLabel(h.item.kind) }}</td>
                 <td>{{ h.item.project_name }}</td>
                 <td><span class="rh-tag">{{ h.item.env || '-' }}</span></td>
-                <td><button class="hx-btn ghost" @click="toggleFavorite(h.item.id)">{{ h.favorite ? '★' : '☆' }}</button></td>
+                <td><button class="lm-btn ghost" @click="toggleFavorite(h.item.id)">{{ h.favorite ? '★' : '☆' }}</button></td>
               </tr>
             </tbody>
           </table>

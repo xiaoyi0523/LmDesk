@@ -33,7 +33,7 @@
           <span><kbd class="key">Enter</kbd> {{ $t('打开') }}</span>
           <span><kbd class="key">Esc</kbd> {{ $t('关闭') }}</span>
           <span class="spacer"></span>
-          <button class="hx-btn ghost" @click="clearAll">{{ $t('清空历史') }}</button>
+          <button class="lm-btn ghost" @click="clearAll">{{ $t('清空历史') }}</button>
           <span v-if="picked" class="picked">{{ $t('已打开：{0}', [picked]) }}</span>
         </div>
       </div>

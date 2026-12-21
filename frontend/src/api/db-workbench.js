@@ -1,5 +1,25 @@
 // 数据库工作台 API（路线图 DB01–DB15）：命令封装 + 纯逻辑辅助。
 import { invoke } from './tauri.js'
+import { guardedWrite } from './write-guard.js'
+import { basePreview } from '../components/safety/safety.js'
+import { t as $t } from '../locales/index.js'
+
+// SAFE02/03/06：工作台写入口统一预览确认；无通用旧值快照的明示不可恢复
+function wbGuard(asset, action, summary, run, extra = {}) {
+  return guardedWrite({
+    asset: asset || {}, entrypoint: 'table', action, title: action,
+    detail: summary, riskAction: extra.riskAction || 'table_edit',
+    preview: basePreview(asset || {}, {
+      database: extra.database || asset?.database || '', table: extra.table || '',
+      summary, changes: extra.changes || [],
+      estimatedRows: extra.estimatedRows ?? null,
+      deleteCount: extra.deleteCount ?? 0, filter: summary,
+    }),
+    recoverySupport: extra.recoverySupport || 'unsupported',
+    snapshot: extra.snapshot || { kind: 'unsupported', recoverable: false,
+      note: $t('该操作未保存通用快照，不可自动恢复') },
+  }, run, { skipPreview: !!extra.skipPreview })
+}
 
 export const wbQueryStart = (asset, request) => invoke('wb_query_start', { asset, request })
 export const wbQueryStatus = (taskId) => invoke('wb_query_status', { taskId })
@@ -26,39 +46,66 @@ export const wbExplain = (asset, sql, analyze) => invoke('wb_explain', { asset, 
 export const wbExplainCompare = (asset, sqlBefore, sqlAfter, analyze) =>
   invoke('wb_explain_compare', { asset, sqlBefore, sqlAfter, analyze: !!analyze })
 export const wbXlsxPreview = (path) => invoke('wb_xlsx_preview', { path })
-export const wbXlsxImport = (asset, path, sheetName, headerRow, mappings, schema, table, apply) =>
-  invoke('wb_xlsx_import', { asset, path, sheetName, headerRow, mappings, schema: schema || null, table, apply: !!apply })
+export const wbXlsxImport = (asset, path, sheetName, headerRow, mappings, schema, table, apply, opts = {}) => {
+  const run = () => invoke('wb_xlsx_import', { asset, path, sheetName, headerRow, mappings, schema: schema || null, table, apply: !!apply })
+  return apply ? wbGuard(asset, '导入 XLSX', $t('从 {0} 导入到表 {1}', [path, table]), run,
+    { database: schema, table, skipPreview: opts.skipPreview }) : run()
+}
 export const wbXlsxExport = (sheetName, columns, rows, textColumns, dateColumns, path) =>
   invoke('wb_xlsx_export', { sheetName, columns, rows, textColumns, dateColumns, path })
 export const wbDictionaryExport = (asset, schema, format, path) =>
   invoke('wb_dictionary_export', { asset, schema: schema || null, format, path })
 export const wbMigratePlan = (source, schema, table, target, targetSchema) =>
   invoke('wb_migrate_plan', { source, schema: schema || null, table, target, targetSchema: targetSchema || null })
-export const wbMigrateExecute = (source, schema, table, target, targetSchema, replace, confirmDecisions) =>
-  invoke('wb_migrate_execute', {
-    source, schema: schema || null, table, target, targetSchema: targetSchema || null,
-    replace: !!replace, confirmDecisions: !!confirmDecisions,
-  })
+export const wbMigrateExecute = (source, schema, table, target, targetSchema, replace, confirmDecisions, opts = {}) =>
+  wbGuard(target, '跨库迁移',
+    $t('迁移表 {0} 到目标连接{1}', [table, replace ? $t('（整表覆盖，默认不选）') : '']),
+    () => invoke('wb_migrate_execute', {
+      source, schema: schema || null, table, target, targetSchema: targetSchema || null,
+      replace: !!replace, confirmDecisions: !!confirmDecisions,
+    }), { database: targetSchema, table, riskAction: 'sync',
+      deleteCount: replace ? null : 0, skipPreview: opts.skipPreview })
 export const wbTestdataPreview = (asset, schema, table, count, seed, rules) =>
   invoke('wb_testdata_preview', { asset, schema: schema || null, table, count, seed, rules })
-export const wbTestdataApply = (asset, schema, table, count, seed, rules) =>
-  invoke('wb_testdata_apply', { asset, schema: schema || null, table, count, seed, rules })
-export const wbTestdataCleanup = (asset, cleanupSql) => invoke('wb_testdata_cleanup', { asset, cleanupSql })
+export const wbTestdataApply = (asset, schema, table, count, seed, rules, opts = {}) =>
+  wbGuard(asset, '生成测试数据', $t('向表 {0} 生成 {1} 行测试数据', [table, count]),
+    () => invoke('wb_testdata_apply', { asset, schema: schema || null, table, count, seed, rules }),
+    { database: schema, table, estimatedRows: count, skipPreview: opts.skipPreview })
+export const wbTestdataCleanup = (asset, cleanupSql, opts = {}) =>
+  wbGuard(asset, '清理测试数据', $t('执行清理 SQL：{0}', [String(cleanupSql).slice(0, 200)]),
+    () => invoke('wb_testdata_cleanup', { asset, cleanupSql }),
+    { riskAction: 'delete_rows', deleteCount: null, skipPreview: opts.skipPreview })
 export const wbBatchEditPreview = (asset, schema, table, changeset) =>
   invoke('wb_batch_edit_preview', { asset, schema: schema || null, table, changeset })
-export const wbBatchEditApply = (asset, schema, table, changeset) =>
-  invoke('wb_batch_edit_apply', { asset, schema: schema || null, table, changeset })
+export const wbBatchEditApply = (asset, schema, table, changeset, opts = {}) => {
+  const rows = changeset?.rows || []
+  const changes = rows.flatMap(r => (r.changes || []).map(c => ({
+    field: c.column, before: c.old_value ?? null, after: c.new_value ?? null })))
+  return wbGuard(asset, '提交表格修改',
+    $t('批量编辑表 {0}：{1} 行、{2} 处修改', [table, rows.length, changes.length]),
+    () => invoke('wb_batch_edit_apply', { asset, schema: schema || null, table, changeset }),
+    { database: schema, table, changes, estimatedRows: rows.length,
+      recoverySupport: 'snapshot_restore',
+      snapshot: { kind: 'table-changeset', table, database: schema || '',
+        before: rows, after: changes, changeset, recoverable: true },
+      skipPreview: opts.skipPreview })
+}
 export const wbBackupCreate = (asset, schema, scope, dir) =>
   invoke('wb_backup_create', { asset, schema: schema || null, scope, dir })
 export const wbBackupList = (dir) => invoke('wb_backup_list', { dir })
-export const wbBackupRestore = (asset, dir, manifestId) =>
-  invoke('wb_backup_restore', { asset, dir, manifestId })
+export const wbBackupRestore = (asset, dir, manifestId, opts = {}) =>
+  wbGuard(asset, '恢复业务库备份', $t('从 {0} 恢复备份 {1}（覆盖当前数据）', [dir, manifestId]),
+    () => invoke('wb_backup_restore', { asset, dir, manifestId }),
+    { riskAction: 'sync', deleteCount: null, skipPreview: opts.skipPreview })
 export const wbBackupPlansList = () => invoke('wb_backup_plans_list')
 export const wbBackupPlanSave = (plan) => invoke('wb_backup_plan_save', { plan })
 export const wbBackupPlanDelete = (id) => invoke('wb_backup_plan_delete', { id })
 export const wbBackupRunDue = () => invoke('wb_backup_run_due')
 export const wbStoreBackupPreview = (path, password) => invoke('wb_store_backup_preview', { path, password })
-export const wbStoreRestore = (path, password) => invoke('wb_store_restore', { path, password })
+export const wbStoreRestore = (path, password, opts = {}) =>
+  wbGuard({}, '恢复连接库', $t('从 {0} 恢复本地连接库（替换当前连接与设置）', [path]),
+    () => invoke('wb_store_restore', { path, password }),
+    { riskAction: 'file_replace', skipPreview: opts.skipPreview })
 
 // ---- 纯逻辑（单测覆盖） ----
 

@@ -1,6 +1,6 @@
-//! AI 工具集定义（33 个，与原版 Agent 工具卡标签同名）与审批分类。
+//! AI 工具集定义（33 个，与参考实现 Agent 工具卡标签同名）与审批分类。
 //!
-//! 命名对齐原版：`list_db_objects` / `db_table_ddl` / `execute_sql` /
+//! 命名对齐参考实现：`list_db_objects` / `db_table_ddl` / `execute_sql` /
 //! `redis_command`、`bash` / `bashOutput` / `killShell`、文件
 //! `read` / `write` / `edit` / `delete` / `glob` / `grep` / `ls`、
 //! `webSearch` / `webfetch`、SCP、SSH 隧道、Docker、`render_chart` 等。

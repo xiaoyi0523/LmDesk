@@ -1,13 +1,13 @@
 <template>
 
-<HxDialog ref="dlg" :title="$t('复制表')" :width="640" :preview="preview" @close="$emit('close')">
+<LmDialog ref="dlg" :title="$t('复制表')" :width="640" :preview="preview" @close="$emit('close')">
   <template v-if="step==='begin'">
     <div style="padding:0 4px">
       <div class="target-row">
-        <HxField :label="$t('源表')"><select v-model="form.source" class="hx-input full"><option v-for="t in tables" :key="t.name" :value="t.name">{{ t.name }}（{{ t.comment }}）</option></select></HxField>
-        <HxField :label="$t('目标表名')"><input v-model="form.target" class="hx-input mono"></HxField>
-        <HxField :label="$t('目标连接')"><select v-model="form.conn" class="hx-input full"><option value="订单库 MySQL">{{ $t('订单库 MySQL') }}</option><option value="测试 MySQL">{{ $t('测试 MySQL') }}</option><option>ERP SQLServer</option></select></HxField>
-        <HxField :label="$t('目标数据库')"><select v-model="form.db" class="hx-input full"><option>order_db</option><option>user_db</option><option>report_db</option></select></HxField>
+        <LmField :label="$t('源表')"><select v-model="form.source" class="lm-input full"><option v-for="t in tables" :key="t.name" :value="t.name">{{ t.name }}（{{ t.comment }}）</option></select></LmField>
+        <LmField :label="$t('目标表名')"><input v-model="form.target" class="lm-input mono"></LmField>
+        <LmField :label="$t('目标连接')"><select v-model="form.conn" class="lm-input full"><option value="订单库 MySQL">{{ $t('订单库 MySQL') }}</option><option value="测试 MySQL">{{ $t('测试 MySQL') }}</option><option>ERP SQLServer</option></select></LmField>
+        <LmField :label="$t('目标数据库')"><select v-model="form.db" class="lm-input full"><option>order_db</option><option>user_db</option><option>report_db</option></select></LmField>
       </div>
       <div class="checks" style="margin-top:4px">
         <label><input type="checkbox" v-model="form.struct">{{ $t('表结构') }}</label>
@@ -28,16 +28,16 @@
     <div class="log" style="margin-top:12px">{{ logText }}</div>
   </template>
   <template #footer>
-    <button class="hx-btn" @click="$refs.dlg.close()">{{ step==='begin' ? $t('取消') : (done ? $t('完成') : $t('中断传输')) }}</button>
-    <button v-if="step==='begin'" class="hx-btn primary" @click="start"><v-icon size="15">mdi-content-copy</v-icon>{{ $t('开始复制') }}</button>
+    <button class="lm-btn" @click="$refs.dlg.close()">{{ step==='begin' ? $t('取消') : (done ? $t('完成') : $t('中断传输')) }}</button>
+    <button v-if="step==='begin'" class="lm-btn primary" @click="start"><v-icon size="15">mdi-content-copy</v-icon>{{ $t('开始复制') }}</button>
   </template>
-</HxDialog>
+</LmDialog>
 </template>
 <script setup>
 
 import { ref, reactive, computed } from 'vue'
-import HxDialog from '../shared/HxDialog.vue'
-import HxField from '../shared/HxField.vue'
+import LmDialog from '../shared/LmDialog.vue'
+import LmField from '../shared/LmField.vue'
 
 import { tables } from '../../mock/data.js'
 import { t as $t } from '../../locales/index.js'
@@ -97,8 +97,8 @@ textarea.code{flex:1;min-width:0;border:0;outline:none;resize:none;padding:10px 
 .seg{display:inline-flex;border:1px solid var(--border-soft);border-radius:6px;overflow:hidden}
 .seg button{padding:4px 11px;color:var(--muted);background:var(--surface-2)}
 .seg button.on{background:var(--primary);color:#fff}
-select.hx-input{width:auto;min-width:130px}
-select.hx-input.full{width:100%}
+select.lm-input{width:auto;min-width:130px}
+select.lm-input.full{width:100%}
 .small-note{color:var(--muted);font-size:11.5px;line-height:1.6}
 
 .target-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}

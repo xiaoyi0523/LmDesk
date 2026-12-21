@@ -1,13 +1,13 @@
 <template>
 
-<HxDialog ref="dlg" :title="$t('删除表确认')" :width="520" :preview="preview" @close="$emit('close')">
+<LmDialog ref="dlg" :title="$t('删除表确认')" :width="520" :preview="preview" @close="$emit('close')">
   <div class="del-nav">
     <v-icon size="16" color="#E48E00">mdi-database</v-icon><span>{{ $t('订单库 MySQL') }}</span>
     <v-icon size="14" color="var(--muted)">mdi-slash-forward</v-icon>
     <v-icon size="16" color="#E48E00">mdi-database-outline</v-icon><span>order_db</span>
     <v-icon size="14" color="var(--muted)">mdi-slash-forward</v-icon>
     <v-icon size="16" color="#E48E00">mdi-table</v-icon><b>orders</b>
-    <span class="hx-tag" style="color:var(--danger);border-color:rgba(214,69,69,.4)">{{ $t('生产环境') }}</span>
+    <span class="lm-tag" style="color:var(--danger);border-color:rgba(214,69,69,.4)">{{ $t('生产环境') }}</span>
   </div>
   <div class="msg warn" style="margin:14px 0">
     <v-icon size="16" style="vertical-align:-3px">mdi-alert-outline</v-icon> {{ $t('即将删除表') }} <b class="mono">orders</b>{{ $t('（982,310 行 · 482 MB），此操作不可恢复。建议先备份或改名保留。') }} </div>
@@ -16,20 +16,20 @@
     <label><input type="radio" v-model="mode" value="rename">{{ $t('改名保留（RENAME TO orders_bak_20261220）') }}</label>
     <label><input type="radio" v-model="mode" value="truncate">{{ $t('仅清空数据（TRUNCATE）') }}</label>
   </div>
-  <HxField :label="$t('输入表名确认')" :hint="$t('请输入 orders 以启用删除按钮')">
-    <input v-model="confirmText" class="hx-input mono" placeholder="orders"></HxField>
+  <LmField :label="$t('输入表名确认')" :hint="$t('请输入 orders 以启用删除按钮')">
+    <input v-model="confirmText" class="lm-input mono" placeholder="orders"></LmField>
   <div v-if="msg" class="msg ok">{{ msg }}</div>
   <template #footer>
-    <button class="hx-btn" @click="$refs.dlg.close()">{{ $t('取消') }}</button>
-    <button class="hx-btn danger" :disabled="confirmText!=='orders'" @click="msg=$t('已执行：')+sqlText">{{ $t('确定删除') }}</button>
+    <button class="lm-btn" @click="$refs.dlg.close()">{{ $t('取消') }}</button>
+    <button class="lm-btn danger" :disabled="confirmText!=='orders'" @click="msg=$t('已执行：')+sqlText">{{ $t('确定删除') }}</button>
   </template>
-</HxDialog>
+</LmDialog>
 </template>
 <script setup>
 
 import { ref, reactive, computed } from 'vue'
-import HxDialog from '../shared/HxDialog.vue'
-import HxField from '../shared/HxField.vue'
+import LmDialog from '../shared/LmDialog.vue'
+import LmField from '../shared/LmField.vue'
 import { t as $t } from '../../locales/index.js'
 defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
 defineEmits(['close'])
@@ -77,8 +77,8 @@ textarea.code{flex:1;min-width:0;border:0;outline:none;resize:none;padding:10px 
 .seg{display:inline-flex;border:1px solid var(--border-soft);border-radius:6px;overflow:hidden}
 .seg button{padding:4px 11px;color:var(--muted);background:var(--surface-2)}
 .seg button.on{background:var(--primary);color:#fff}
-select.hx-input{width:auto;min-width:130px}
-select.hx-input.full{width:100%}
+select.lm-input{width:auto;min-width:130px}
+select.lm-input.full{width:100%}
 .small-note{color:var(--muted);font-size:11.5px;line-height:1.6}
 
 .del-nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12.5px;padding:10px 12px;background:var(--surface-2);border:1px solid var(--border-soft);border-radius:8px}

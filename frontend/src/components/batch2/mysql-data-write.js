@@ -4,6 +4,7 @@ import { dbExecute } from '../../api/tauri.js'
 import { rawOf, quoteIdent, sqlLiteral } from '../../api/real.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
+import { buildTableBatch } from './table-write-safety.js'
 
 export function useMysqlDataWrite({ props, real, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, qualName, loadPage, logHook }) {
   const boolLit = v => (v ? 'TRUE' : 'FALSE')
@@ -102,18 +103,35 @@ export function useMysqlDataWrite({ props, real, dataCols, dataRows, selData, ed
       return row ? { r, row:[...row] } : null
     }).filter(Boolean)
     const draftSnap = draft.value ? [...draft.value] : null
+    // SAFE02/05/06：整批一次预览+快照（首个写携带，其余 skipPreview）；
+    // 脱敏值混入直接拦截不提交
+    let batch
+    try {
+      batch = buildTableBatch({ asset, qualName, cols: dataCols.value,
+        edits, deletes, draft: draftSnap, qi, whereClause })
+    } catch (e) { dataMsg.value = e.message; return }
+    let firstWrite = true
+    const writeOpts = () => {
+      const o = firstWrite
+        ? { entrypoint: 'table', riskAction: deletes.length && !edits.length ? 'delete_rows' : 'table_edit',
+            preview: batch.preview, snapshot: batch.snapshot,
+            recoverySupport: batch.snapshot.recoverable ? 'snapshot_restore' : 'unsupported' }
+        : { entrypoint: 'table', skipPreview: true, skipSnapshot: true }
+      firstWrite = false
+      return o
+    }
     let ok=0, fail=0
 
     for(const e of edits){
       const w=await confirmLocate(e.row,$t('更新'),asset); if(!w){ fail++; break }
       const sql='UPDATE '+qualName()+' SET '+qi(dataCols.value[e.c])+' = '+(e.v===''?'NULL':sqlLiteral(e.v))+' WHERE '+w
-      if(!await execWrite(sql,$t('更新单元格'),{ asset, skipReload:true, requireAffected:true })){ fail++; break }
+      if(!await execWrite(sql,$t('更新单元格'),{ asset, skipReload:true, requireAffected:true, ...writeOpts() })){ fail++; break }
       const next={...pendingEdits.value}; delete next[e.key]; pendingEdits.value=next; ok++
     }
     for(const d of deletes){
       if(fail) break
       const w=await confirmLocate(d.row,$t('删除'),asset); if(!w){ fail++; break }
-      if(!await execWrite('DELETE FROM '+qualName()+' WHERE '+w,$t('删除行'),{ asset, skipReload:true, requireAffected:true })){ fail++; break }
+      if(!await execWrite('DELETE FROM '+qualName()+' WHERE '+w,$t('删除行'),{ asset, skipReload:true, requireAffected:true, ...writeOpts() })){ fail++; break }
       const set=new Set(pendingDelete.value); set.delete(d.r); pendingDelete.value=set; ok++
     }
     if(draftSnap && !fail){
@@ -121,7 +139,7 @@ export function useMysqlDataWrite({ props, real, dataCols, dataRows, selData, ed
       const sqlText=entries.length
         ? 'INSERT INTO '+qualName()+' ('+entries.map(([c])=>qi(c)).join(', ')+') VALUES ('+entries.map(([,v])=>sqlLiteral(v)).join(', ')+')'
         : 'INSERT INTO '+qualName()+' () VALUES ()'
-      if(await execWrite(sqlText,$t('新增行'),{ asset, skipReload:true })){ draft.value=null; ok++ }
+      if(await execWrite(sqlText,$t('新增行'),{ asset, skipReload:true, ...writeOpts() })){ draft.value=null; ok++ }
       else fail++
     }
     await loadPage(page.value)

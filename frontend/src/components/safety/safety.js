@@ -35,7 +35,7 @@ export const grantRemainingText = (grant, now = Date.now()) => {
 
 // SAFE02 变更预览：estimatedRows=null 为未知，绝不显示 0；指纹变化即失效
 export function previewFingerprint(p) {
-  const parts = [p.assetId, p.database, p.schema, p.table, p.filter, p.deleteCount,
+  const parts = [p.assetId, p.database, p.schema, p.table, p.filter, p.deleteCount, p.summary,
     ...(p.changes || []).map(c => `${c.field}=${c.before ?? ''}->${c.after ?? ''}`)]
   let h = 0xcbf29ce484222325n
   for (const b of new TextEncoder().encode(parts.join('\x1f'))) {
@@ -49,7 +49,7 @@ export const estimatedRowsLabel = (p) =>
 export function previewNeedsReconfirm(p, policy) {
   if (policy.confirmRowThreshold > 0 && p.estimatedRows != null
     && p.estimatedRows > policy.confirmRowThreshold) return true
-  return p.estimatedRows == null && (p.deleteCount || 0) > 0
+  return p.estimatedRows == null && ((p.deleteCount || 0) > 0 || p.deleteCount === null)
 }
 
 // SAFE03 高风险统一确认：删除/覆盖默认不勾选，取消即无写入
@@ -58,9 +58,14 @@ export const RISK_ACTIONS = {
   redis_overwrite: '覆盖 Redis 数据', file_replace: '替换文件',
   container_delete: '删除容器', ai_tool: '执行 AI 工具',
   drop_object: '删除对象', truncate: '清空表', delete_rows: '删除数据',
+  terminal_command: '执行终端命令', connection_delete: '删除连接',
+  transfer_overwrite: '传输文件（同名将覆盖）', docker_delete: '删除 Docker 对象',
+  container_stop: '停止/重启容器', file_delete: '删除文件', file_rename: '重命名文件',
+  restore_snapshot: '恢复变更前快照',
 }
 const DESTRUCTIVE = new Set(['redis_overwrite', 'file_replace', 'container_delete',
-  'drop_object', 'truncate', 'delete_rows'])
+  'drop_object', 'truncate', 'delete_rows', 'connection_delete', 'docker_delete',
+  'file_delete', 'transfer_overwrite', 'terminal_command'])
 export function confirmSpec(action, env, target) {
   return {
     action, title: `${$t(RISK_ACTIONS[action] || action)}：${target}`, target,
@@ -122,4 +127,128 @@ export function recoveryPlan(support, snapshots, expectedAfter, current) {
   }
   const uniq = [...new Set(conflicts)].sort()
   return { support, snapshots, conflicts: uniq, canRestore: support !== 'unsupported' && !uniq.length }
+}
+
+// SAFE05 文本级脱敏：任意文本（复制/导出/AI/审计/预览）扫描手机号、邮箱、
+// 身份证、银行卡与 password/token/secret/api_key 赋值；字段级走 maskForExit。
+const MASK_PATTERNS = [
+  // 键值赋值先行，避免值被后续规则部分命中后残留
+  [/((?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|authorization|密码|令牌)\s*[:=]\s*["']?)([^\s"',;}\]]+)/gi,
+    (m, head, v) => head + maskValue(v)],
+  [/([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, '$1***$2'],
+  [/\b([1-9]\d{5})(\d{8})(\d{3}[\dXx])\b/g, (m, a, b, c) => a + '*'.repeat(8) + c.slice(-1)],
+  [/(?<!\d)(1[3-9]\d)(\d{4})(\d{4})(?!\d)/g, '$1****$3'],
+  [/(?<!\d)(\d{4})[\s-]?(\d{4})[\s-]?(\d{4})[\s-]?(\d{4,7})(?!\d)/g,
+    (m, a, b, c, d) => a + ' **** **** ' + d.slice(-4)],
+]
+export function maskText(text) {
+  let out = String(text ?? '')
+  for (const [re, rep] of MASK_PATTERNS) out = out.replace(re, rep)
+  return out
+}
+/** 单元格脱敏（单次）：敏感字段按值脱敏，其余按文本扫描 */
+export function maskCell(field, value, exit, policy) {
+  if (!policy?.[exit]) return String(value ?? '')
+  return isSensitiveField(field) ? maskValue(value) : maskText(value)
+}
+export function maskTextForExit(text, exit, policy) {
+  return policy?.[exit] ? maskText(text) : String(text ?? '')
+}
+/** 行集脱敏：cols 为列名数组，rows 为数组行或对象行；返回新行不改原数据 */
+export function maskRowsForExit(cols, rows, exit, policy) {
+  if (!policy?.[exit]) return rows
+  return (rows || []).map(row => Array.isArray(row)
+    ? row.map((v, i) => (v == null || typeof v === 'object')
+      ? v : maskCell(cols?.[i], v, exit, policy))
+    : Object.fromEntries(Object.entries(row || {}).map(([k, v]) =>
+      [k, (v == null || typeof v === 'object') ? v : maskCell(k, v, exit, policy)])))
+}
+export const isMaskedValue = (field, original, candidate) =>
+  String(candidate ?? '').includes('*') && String(candidate) !== String(original ?? '')
+  && (maskValue(original) === candidate || maskText(original) === candidate)
+
+// SAFE03 终端/sshExec 危险命令分类：dangerous 必须确认，write 走守卫确认，
+// read 直通。交互式终端在回车提交时用同一分类拦截（见 safety-runtime）。
+const DANGEROUS_CMD = [
+  [/\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)\b/i, 'rm -rf 递归强制删除'],
+  [/\brm\s+-[a-z]*r\b[^|;]*\s(\/|~|\/\*|\$HOME)(\s|$)/i, '删除根目录 / 家目录'],
+  [/\bmkfs(\.\w+)?\b/i, 'mkfs 格式化文件系统'],
+  [/\bdd\b[^|;]*\bof=\/dev\//i, 'dd 直接写设备'],
+  [/\b(shutdown|poweroff|halt|reboot|init\s+[06])\b/i, '关机 / 重启'],
+  [/\bchmod\s+(-R\s+)?0?777\b/i, 'chmod 777 放开全部权限'],
+  [/\b(curl|wget)\b[^|;]*\|\s*(sudo\s+)?(ba)?sh\b/i, '下载脚本直接管道执行'],
+  [/(^|[;&|]\s*)>\s*\/dev\/(sd|nvme|hd)/i, '重定向写入磁盘设备'],
+  [/\bDROP\s+(TABLE|DATABASE)\b/i, 'DROP 删除表 / 库'],
+  [/\bTRUNCATE\s+TABLE\b/i, 'TRUNCATE 清空表'],
+  [/\bDELETE\s+FROM\s+\S+\s*(;|$)/i, 'DELETE 无 WHERE 全表删除'],
+  [/\bkill(all)?\s+-9\b/i, 'kill -9 强制杀进程'],
+  [/\b(userdel|groupdel)\b/i, '删除用户 / 组'],
+  [/\biptables\s+-F\b/i, '清空防火墙规则'],
+  [/:\(\)\s*\{\s*:\|:&\s*\}\s*;/, 'Fork 炸弹'],
+  [/\bdocker\s+(rm|rmi|volume\s+rm|network\s+rm|system\s+prune|container\s+prune|image\s+prune)\b/i, 'Docker 删除/清理'],
+  [/\bFLUSHALL\b|\bFLUSHDB\b/i, 'Redis 清空数据'],
+]
+const WRITE_CMD = /^\s*(sudo\s+)?(rm|mv|cp|mkdir|rmdir|touch|chmod|chown|ln|tee|systemctl\s+(start|stop|restart|enable|disable)|service\s+\S+\s+(start|stop|restart)|kill|pkill|docker\s+(stop|restart|kill|exec|cp)|sed\s+-i|truncate|shred)\b/i
+export function classifyCommand(cmd) {
+  const text = String(cmd || '')
+  const hits = DANGEROUS_CMD.filter(([re]) => re.test(text)).map(([, label]) => $t(label))
+  if (hits.length) return { level: 'dangerous', hits }
+  const write = text.split(/[;&|]+/).some(seg => WRITE_CMD.test(seg) || /[^>]>[^>]/.test(seg))
+  return { level: write ? 'write' : 'read', hits: [] }
+}
+
+// SAFE02 预览构建：estimatedRows=null 表示未知（不显示零）；
+// changes 的 before/after 在弹窗按屏幕脱敏展示，原值只进快照。
+const clip = (v, n = 300) => {
+  const s = v == null ? null : String(v)
+  return s && s.length > n ? s.slice(0, n) + '…' : s
+}
+export function basePreview(asset, extra = {}) {
+  return {
+    assetId: String(asset?.id ?? ''), assetName: asset?.name || '',
+    env: assetEnvOf(asset), database: asset?.database || '', schema: '', table: '',
+    changes: [], deleteCount: 0, estimatedRows: null, filter: '', summary: '',
+    ...extra,
+  }
+}
+export function sqlPreview(asset, sql, extra = {}) {
+  const text = String(sql || '').trim()
+  const verb = (text.match(/^[a-zA-Z]+/) || [''])[0].toUpperCase()
+  const tableM = text.match(/\b(?:from|into|update|table|join)\s+["`[]?([\w.]+)/i)
+  const noWhere = /\b(delete|update)\b/i.test(text) && !/\bwhere\b/i.test(text)
+  return basePreview(asset, {
+    table: extra.table || (tableM ? tableM[1] : ''),
+    database: extra.database || asset?.database || '',
+    schema: extra.schema || '',
+    summary: extra.summary || `${verb || $t('写入')} ${clip(text, 220)}`,
+    changes: extra.changes || [{ field: $t('语句摘要'), before: null, after: clip(text, 220) }],
+    deleteCount: extra.deleteCount ?? (verb === 'DELETE' ? null : 0),
+    estimatedRows: extra.estimatedRows ?? null,
+    filter: extra.filter ?? text,
+    ...(noWhere ? { summary: (extra.summary || clip(text, 180)) + $t('（无 WHERE，作用于全表）') } : {}),
+  })
+}
+export function syncPreview(asset, items, schema = '') {
+  const list = items || []
+  const del = list.filter(i => /drop|delete|full_replace/.test(String(i.category || i.action || ''))).length
+  const tables = [...new Set(list.map(i => i.table).filter(Boolean))]
+  return basePreview(asset, {
+    database: schema || asset?.database || '', table: tables.slice(0, 6).join(', '),
+    summary: $t('同步 {0} 项到目标连接（删除/覆盖 {1} 项）', [list.length, del]),
+    changes: list.slice(0, 30).map(i => ({
+      field: `${i.table || ''} ${i.category || i.action || ''}`.trim(),
+      before: null, after: clip(i.description || i.sql, 160),
+    })),
+    deleteCount: del, estimatedRows: list.length,
+    filter: list.map(i => i.id).join(','),
+  })
+}
+
+// SAFE06 快照冲突：当前值既不等于执行后预期、也不等于原值 => 后续被改过
+export function snapshotConflicts(snapshot, current) {
+  if (!snapshot || current === undefined) return []
+  const cur = typeof current === 'string' ? current : JSON.stringify(current ?? null)
+  const after = typeof snapshot.after === 'string' ? snapshot.after : JSON.stringify(snapshot.after ?? null)
+  const before = typeof snapshot.before === 'string' ? snapshot.before : JSON.stringify(snapshot.before ?? null)
+  return (cur !== after && cur !== before) ? [snapshot.key || snapshot.table || snapshot.path || 'value'] : []
 }

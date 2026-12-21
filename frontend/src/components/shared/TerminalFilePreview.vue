@@ -15,7 +15,7 @@
         </div>
       </div>
 
-      <!-- 分隔条（原版可拖动的 middle-fold-btn） -->
+      <!-- 分隔条（参考实现可拖动的 middle-fold-btn） -->
       <div class="split-divider">
         <span class="drag-handle"><span class="mdi mdi-chevron-right" aria-hidden="true"></span></span>
       </div>
@@ -65,7 +65,7 @@
 </template>
 
 <script setup>
-// 设置 → 外观 → 终端：照原版设置页的「SSH 终端 + 远程文件」分栏预览实现。
+// 设置 → 外观 → 终端：照参考实现设置页的「SSH 终端 + 远程文件」分栏预览实现。
 // 纯展示组件：终端字体/字号/行高/间距、高亮增强、条纹背景、远程文件显示列、显示隐藏文件会随设置实时变化。
 import { computed } from 'vue'
 import { t as $t } from '../../locales/index.js'
@@ -76,7 +76,7 @@ const props = defineProps({
 const cfg = computed(() => props.settings || {})
 const path = '/srv/app'
 
-/* 终端模拟输出配色对齐原版：提示符用户/主机绿、路径蓝、命令默认、选项橙、
+/* 终端模拟输出配色对齐参考实现：提示符用户/主机绿、路径蓝、命令默认、选项橙、
    ls 输出时间绿、普通文件权限橙、目录/软链蓝、可执行文件绿、其余默认。 */
 const P = t => ({ t, c: 'tok-prompt' })
 const X = t => ({ t, c: 'tok-punct' })
@@ -182,7 +182,7 @@ function fileIcon(f) {
   if (f.hidden) return 'mdi-file-outline'
   return 'mdi-file-document-outline'
 }
-/* 文件图标配色取自原版：文件夹黄 / 可执行绿 / 文档蓝 / 未知浅灰蓝 */
+/* 文件图标配色取自参考实现：文件夹黄 / 可执行绿 / 文档蓝 / 未知浅灰蓝 */
 function iconColor(f) {
   if (f.dir) return 'var(--pv-icon-folder)'
   if (f.link || f.exe) return 'var(--pv-icon-exec)'

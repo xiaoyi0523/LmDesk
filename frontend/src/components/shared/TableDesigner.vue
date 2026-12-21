@@ -1,15 +1,15 @@
 <template>
-  <HxDialog ref="dlg" :title="(isNew ? $t('新建表') : $t('设计表 · ') + table) + '（' + kindLabel + '）'" :width="1080" @close="emit('close')">
+  <LmDialog ref="dlg" :title="(isNew ? $t('新建表') : $t('设计表 · ') + table) + '（' + kindLabel + '）'" :width="1080" @close="emit('close')">
     <div class="td-top">
-      <label class="td-f" style="flex:1.2">{{ $t('表名') }}<input v-model="design.name" class="hx-input mono" :placeholder="$t('如 orders')"></label>
-      <label class="td-f" style="flex:.8">{{ $t('模式 / 数据库') }}<input v-model="design.schema" class="hx-input mono" :placeholder="$t('默认')"></label>
-      <label v-if="kind === 'tdengine'" class="td-f" style="flex:.8">{{ $t('表类型') }} <select v-model="design.tdengine_mode" class="hx-input">
+      <label class="td-f" style="flex:1.2">{{ $t('表名') }}<input v-model="design.name" class="lm-input mono" :placeholder="$t('如 orders')"></label>
+      <label class="td-f" style="flex:.8">{{ $t('模式 / 数据库') }}<input v-model="design.schema" class="lm-input mono" :placeholder="$t('默认')"></label>
+      <label v-if="kind === 'tdengine'" class="td-f" style="flex:.8">{{ $t('表类型') }} <select v-model="design.tdengine_mode" class="lm-input">
           <option value="super">{{ $t('超级表') }}</option><option value="normal">{{ $t('普通表') }}</option>
         </select></label>
-      <span v-if="!real" class="hx-tag" style="align-self:flex-end;margin-bottom:6px">{{ $t('浏览器模拟') }}</span>
+      <span v-if="!real" class="lm-tag" style="align-self:flex-end;margin-bottom:6px">{{ $t('浏览器模拟') }}</span>
     </div>
-    <div v-if="loadErr" class="hx-msg warn" style="margin-bottom:10px">{{ $t('读取表结构失败：{0}', [loadErr]) }} <button class="hx-btn ghost" @click="load">{{ $t('重试') }}</button></div>
-    <div v-if="loading" class="hx-msg" style="margin-bottom:10px">{{ $t('正在读取表结构…') }}</div>
+    <div v-if="loadErr" class="lm-msg warn" style="margin-bottom:10px">{{ $t('读取表结构失败：{0}', [loadErr]) }} <button class="lm-btn ghost" @click="load">{{ $t('重试') }}</button></div>
+    <div v-if="loading" class="lm-msg" style="margin-bottom:10px">{{ $t('正在读取表结构…') }}</div>
     <div class="td-tabs">
       <button v-for="t in tabs" :key="t" :class="{ on: tab === t }" @click="tab = t">{{ t }}
         <span v-if="t === $t('索引') && design.indexes.length" class="cnt">{{ design.indexes.length }}</span>
@@ -22,7 +22,7 @@
     <div v-if="tab === $t('字段')" class="td-pane">
       <template v-for="sec in columnSections" :key="sec.key">
         <div class="td-sec"><b>{{ sec.title }}</b><span class="muted">{{ sec.hint }}</span><span style="flex:1"></span>
-          <button class="hx-btn ghost" @click="addColumn(sec.key)"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加') }}{{ sec.key === 'tags' ? $t('标签') : $t('字段') }}</button></div>
+          <button class="lm-btn ghost" @click="addColumn(sec.key)"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加') }}{{ sec.key === 'tags' ? $t('标签') : $t('字段') }}</button></div>
         <div class="td-grid-wrap" :style="{ height: gridHeight(sec.key) + 'px' }">
           <CanvasGrid :columns="designerCols(sec.key)" :rows="design[sec.key]" row-number :gutter-width="34"
             :row-height="34" :sortable="false" bordered cell-select editable edit-on-click :extra-row="false"
@@ -38,13 +38,13 @@
     <!-- 索引 -->
     <div v-else-if="tab === $t('索引')" class="td-pane">
       <div class="td-sec"><b>{{ $t('索引') }}</b><span class="muted">{{ $t('勾选字段组成索引列，顺序即勾选列表顺序') }}</span><span style="flex:1"></span>
-        <button class="hx-btn ghost" @click="addIndex"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加索引') }}</button></div>
+        <button class="lm-btn ghost" @click="addIndex"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加索引') }}</button></div>
       <div v-for="(ix, i) in design.indexes" :key="ix._id" class="td-card">
         <div class="td-card-row">
-          <label class="td-f" style="flex:1.4">{{ $t('索引名') }}<input v-model="ix.name" class="hx-input mono" :placeholder="$t('如 idx_orders_user')"></label>
-          <label class="td-f" style="flex:.6">{{ $t('类型') }}<select v-model="ix.unique" class="hx-input">
+          <label class="td-f" style="flex:1.4">{{ $t('索引名') }}<input v-model="ix.name" class="lm-input mono" :placeholder="$t('如 idx_orders_user')"></label>
+          <label class="td-f" style="flex:.6">{{ $t('类型') }}<select v-model="ix.unique" class="lm-input">
             <option :value="false">{{ $t('普通索引') }}</option><option :value="true">{{ $t('唯一索引') }}</option></select></label>
-          <button class="hx-icon-btn" :title="$t('删除索引')" style="color:var(--danger);align-self:flex-end;margin-bottom:3px"
+          <button class="lm-icon-btn" :title="$t('删除索引')" style="color:var(--danger);align-self:flex-end;margin-bottom:3px"
                   @click="design.indexes.splice(i, 1)"><v-icon size="16">mdi-delete-outline</v-icon></button>
         </div>
         <div class="td-checks">
@@ -59,17 +59,17 @@
 
     <!-- 外键 -->
     <div v-else-if="tab === $t('外键')" class="td-pane">
-      <div v-if="noFk" class="hx-msg">{{ $t('当前数据库（{0}）不支持外键约束，关联关系请在应用层维护；如需加速关联查询可改用索引。', [kindLabel]) }}</div>
+      <div v-if="noFk" class="lm-msg">{{ $t('当前数据库（{0}）不支持外键约束，关联关系请在应用层维护；如需加速关联查询可改用索引。', [kindLabel]) }}</div>
       <template v-else>
         <div class="td-sec"><b>{{ $t('外键') }}</b><span style="flex:1"></span>
-          <button class="hx-btn ghost" @click="addFk"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加外键') }}</button></div>
+          <button class="lm-btn ghost" @click="addFk"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加外键') }}</button></div>
         <div v-for="(fk, i) in design.foreign_keys" :key="fk._id" class="td-card">
           <div class="td-card-row">
-            <label class="td-f" style="flex:1.2">{{ $t('外键名') }}<input v-model="fk.name" class="hx-input mono" :placeholder="$t('如 fk_orders_user')"></label>
-            <label class="td-f" style="flex:1">{{ $t('引用表') }}<input v-model="fk.ref_table" class="hx-input mono" :placeholder="$t('如 users')"></label>
-            <label class="td-f" style="flex:1">{{ $t('引用列（逗号分隔，可手输）') }}<input v-model="fk._refText" class="hx-input mono"
+            <label class="td-f" style="flex:1.2">{{ $t('外键名') }}<input v-model="fk.name" class="lm-input mono" :placeholder="$t('如 fk_orders_user')"></label>
+            <label class="td-f" style="flex:1">{{ $t('引用表') }}<input v-model="fk.ref_table" class="lm-input mono" :placeholder="$t('如 users')"></label>
+            <label class="td-f" style="flex:1">{{ $t('引用列（逗号分隔，可手输）') }}<input v-model="fk._refText" class="lm-input mono"
               :placeholder="$t('如 id')" @input="fk.ref_columns = splitList(fk._refText)"></label>
-            <button class="hx-icon-btn" :title="$t('删除外键')" style="color:var(--danger);align-self:flex-end;margin-bottom:3px"
+            <button class="lm-icon-btn" :title="$t('删除外键')" style="color:var(--danger);align-self:flex-end;margin-bottom:3px"
                     @click="design.foreign_keys.splice(i, 1)"><v-icon size="16">mdi-delete-outline</v-icon></button>
           </div>
           <div class="td-checks"><span class="muted">{{ $t('本表列：') }}</span>
@@ -78,9 +78,9 @@
             <span v-if="!namedColumns.length" class="muted">{{ $t('先在「字段」页签添加字段') }}</span>
           </div>
           <div class="td-card-row">
-            <label class="td-f" style="flex:1">ON DELETE<select v-model="fk.on_delete" class="hx-input">
+            <label class="td-f" style="flex:1">ON DELETE<select v-model="fk.on_delete" class="lm-input">
               <option v-for="a in fkActions" :key="a">{{ a }}</option></select></label>
-            <label class="td-f" style="flex:1">ON UPDATE<select v-model="fk.on_update" class="hx-input">
+            <label class="td-f" style="flex:1">ON UPDATE<select v-model="fk.on_update" class="lm-input">
               <option v-for="a in fkActions" :key="a">{{ a }}</option></select></label>
           </div>
         </div>
@@ -92,34 +92,34 @@
     <!-- 表选项 -->
     <div v-else-if="tab === $t('表选项')" class="td-pane">
       <div class="td-form">
-        <label class="td-f">{{ $t('表名') }}<input v-model="design.name" class="hx-input mono"></label>
-        <label class="td-f">{{ $t('模式 / 数据库') }}<input v-model="design.schema" class="hx-input mono" :placeholder="$t('默认')"></label>
-        <label class="td-f" style="grid-column:1/-1">{{ $t('表注释') }}<input v-model="design.comment" class="hx-input" :placeholder="$t('表的用途说明')"></label>
+        <label class="td-f">{{ $t('表名') }}<input v-model="design.name" class="lm-input mono"></label>
+        <label class="td-f">{{ $t('模式 / 数据库') }}<input v-model="design.schema" class="lm-input mono" :placeholder="$t('默认')"></label>
+        <label class="td-f" style="grid-column:1/-1">{{ $t('表注释') }}<input v-model="design.comment" class="lm-input" :placeholder="$t('表的用途说明')"></label>
         <template v-if="kind === 'mysql' || kind === 'doris' || kind === 'starrocks'">
-          <label class="td-f">{{ $t('存储引擎') }}<input v-model="design.engine" class="hx-input mono" list="td-engines"></label>
-          <label class="td-f">{{ $t('字符集') }}<input v-model="design.charset" class="hx-input mono" list="td-charsets"></label>
-          <label class="td-f">{{ $t('排序规则') }}<input v-model="design.collation" class="hx-input mono" :placeholder="$t('如 utf8mb4_general_ci')"></label>
+          <label class="td-f">{{ $t('存储引擎') }}<input v-model="design.engine" class="lm-input mono" list="td-engines"></label>
+          <label class="td-f">{{ $t('字符集') }}<input v-model="design.charset" class="lm-input mono" list="td-charsets"></label>
+          <label class="td-f">{{ $t('排序规则') }}<input v-model="design.collation" class="lm-input mono" :placeholder="$t('如 utf8mb4_general_ci')"></label>
           <datalist id="td-engines"><option value="InnoDB" /><option value="MyISAM" /><option value="MEMORY" /></datalist>
           <datalist id="td-charsets"><option value="utf8mb4" /><option value="utf8" /><option value="latin1" /><option value="gbk" /></datalist>
         </template>
         <template v-if="kind === 'clickhouse'">
-          <label class="td-f">{{ $t('引擎') }}<input v-model="design.engine" class="hx-input mono" list="td-ch-engines" placeholder="MergeTree"></label>
-          <label class="td-f">{{ $t('ORDER BY（排序键，逗号分隔）') }}<input v-model="design.order_by" class="hx-input mono" :placeholder="$t('如 id')"></label>
-          <label class="td-f">{{ $t('PARTITION BY（分区，可空）') }}<input v-model="design.partition_by" class="hx-input mono" :placeholder="$t('如 toYYYYMM(created_at)')"></label>
+          <label class="td-f">{{ $t('引擎') }}<input v-model="design.engine" class="lm-input mono" list="td-ch-engines" placeholder="MergeTree"></label>
+          <label class="td-f">{{ $t('ORDER BY（排序键，逗号分隔）') }}<input v-model="design.order_by" class="lm-input mono" :placeholder="$t('如 id')"></label>
+          <label class="td-f">{{ $t('PARTITION BY（分区，可空）') }}<input v-model="design.partition_by" class="lm-input mono" :placeholder="$t('如 toYYYYMM(created_at)')"></label>
           <datalist id="td-ch-engines"><option value="MergeTree" /><option value="ReplacingMergeTree" />
             <option value="SummingMergeTree" /><option value="AggregatingMergeTree" /><option value="Log" /></datalist>
         </template>
         <template v-if="kind === 'doris' || kind === 'starrocks'">
-          <label class="td-f">{{ $t('数据模型') }}<select v-model="design.model" class="hx-input">
+          <label class="td-f">{{ $t('数据模型') }}<select v-model="design.model" class="lm-input">
             <option value="DUPLICATE">{{ $t('明细模型（DUPLICATE）') }}</option>
             <option value="AGGREGATE">{{ $t('聚合模型（AGGREGATE）') }}</option>
             <option value="UNIQUE">{{ $t('主键模型（UNIQUE）') }}</option></select></label>
-          <label class="td-f">{{ $t('分布列（逗号分隔）') }}<input v-model="distText" class="hx-input mono" :placeholder="$t('如 id')"></label>
-          <label class="td-f">{{ $t('桶数（Buckets）') }}<input v-model="design.buckets" type="number" min="1" class="hx-input mono"></label>
-          <label class="td-f">{{ $t('副本数') }}<input v-model="design.replication" type="number" min="1" class="hx-input mono"></label>
+          <label class="td-f">{{ $t('分布列（逗号分隔）') }}<input v-model="distText" class="lm-input mono" :placeholder="$t('如 id')"></label>
+          <label class="td-f">{{ $t('桶数（Buckets）') }}<input v-model="design.buckets" type="number" min="1" class="lm-input mono"></label>
+          <label class="td-f">{{ $t('副本数') }}<input v-model="design.replication" type="number" min="1" class="lm-input mono"></label>
         </template>
         <template v-if="kind === 'tdengine'">
-          <label class="td-f">{{ $t('表类型') }}<select v-model="design.tdengine_mode" class="hx-input">
+          <label class="td-f">{{ $t('表类型') }}<select v-model="design.tdengine_mode" class="lm-input">
             <option value="super">{{ $t('超级表') }}</option><option value="normal">{{ $t('普通表') }}</option></select></label>
         </template>
       </div>
@@ -132,25 +132,25 @@
       <div class="td-sec"><b>{{ $t('SQL 预览') }}</b>
         <span class="muted">{{ real ? $t('由后端按当前设计实时生成') : $t('浏览器模拟生成，仅供预览') }}</span>
         <span style="flex:1"></span><span v-if="previewing" class="muted">{{ $t('生成中…') }}</span></div>
-      <div v-if="errors.length" class="hx-msg warn" style="margin-bottom:10px">
+      <div v-if="errors.length" class="lm-msg warn" style="margin-bottom:10px">
         <div v-for="e in errors" :key="e">{{ e }}</div></div>
-      <div v-for="(w, i) in preview.warnings" :key="'w' + i" class="hx-msg" style="margin-bottom:8px">{{ w }}</div>
-      <div v-if="previewErr" class="hx-msg warn">{{ $t('生成预览失败：{0}', [previewErr]) }}</div>
+      <div v-for="(w, i) in preview.warnings" :key="'w' + i" class="lm-msg" style="margin-bottom:8px">{{ w }}</div>
+      <div v-if="previewErr" class="lm-msg warn">{{ $t('生成预览失败：{0}', [previewErr]) }}</div>
       <template v-else-if="preview.statements.length">
-        <pre v-for="(s, i) in preview.statements" :key="i" class="hx-sql mono" style="margin-bottom:8px">{{ s }}</pre>
+        <pre v-for="(s, i) in preview.statements" :key="i" class="lm-sql mono" style="margin-bottom:8px">{{ s }}</pre>
       </template>
       <div v-else-if="!errors.length" class="empty-box">{{ isNew ? $t('填写表名与字段后这里会生成建表 SQL') : $t('暂无变更，修改字段 / 索引 / 外键 / 表选项后这里会生成变更 SQL') }}</div>
     </div>
 
-    <div v-if="applyErr" class="hx-msg warn" style="margin-top:10px">{{ $t('执行失败：{0}', [applyErr]) }}</div>
-    <div v-else-if="notice" class="hx-msg" style="margin-top:10px">{{ notice }}</div>
+    <div v-if="applyErr" class="lm-msg warn" style="margin-top:10px">{{ $t('执行失败：{0}', [applyErr]) }}</div>
+    <div v-else-if="notice" class="lm-msg" style="margin-top:10px">{{ notice }}</div>
     <template #footer>
       <span class="muted" style="margin-right:auto">
         {{ errors.length ? errors[0] : preview.statements.length ? $t('将执行 ') + preview.statements.length + $t(' 条语句') : isNew ? $t('填写完整后可执行') : $t('暂无变更') }}
         <template v-if="!real"> {{ $t('· 浏览器模拟，执行不写数据库') }}</template></span>
-      <button class="hx-btn" :disabled="applying" @click="$refs.dlg.close()">{{ $t('取消') }}</button>
-      <button class="hx-btn" @click="tab = $t('SQL 预览')">{{ $t('查看 SQL') }}</button>
-      <button class="hx-btn primary" :disabled="applying || loading || !!loadErr" @click="apply">
+      <button class="lm-btn" :disabled="applying" @click="$refs.dlg.close()">{{ $t('取消') }}</button>
+      <button class="lm-btn" @click="tab = $t('SQL 预览')">{{ $t('查看 SQL') }}</button>
+      <button class="lm-btn primary" :disabled="applying || loading || !!loadErr" @click="apply">
         {{ applying ? $t('执行中…') : isNew ? $t('创建表') : $t('确认执行') }}</button>
     </template>
     <Teleport to="body">
@@ -161,18 +161,18 @@
         <button style="color:var(--danger)" @click="ctxAct('del')"><v-icon size="15">mdi-delete-outline</v-icon>{{ $t('删除字段') }}</button>
       </div>
     </Teleport>
-  </HxDialog>
+  </LmDialog>
 </template>
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
-import HxDialog from './HxDialog.vue'
+import LmDialog from './LmDialog.vue'
 import CanvasGrid from './CanvasGrid.vue'
 import { dbTableDesign, dbDesignPreview, dbDesignApply, dbDesignTypes, inTauriEnv } from '../../api/tauri.js'
 import { rawOf } from '../../api/real.js'
 import { typeKind } from '../../api/tools.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
-const dlg = ref(null) // HxDialog ref：内部关闭先退场再 emit close
+const dlg = ref(null) // LmDialog ref：内部关闭先退场再 emit close
 
 const props = defineProps({ asset: { type: Object, default: null }, schema: { type: String, default: '' },
   table: { type: String, default: '' }, kind: { type: String, default: '' } })

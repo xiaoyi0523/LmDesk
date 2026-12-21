@@ -1,52 +1,52 @@
 <template>
-  <HxDialog ref="dlg" :title="$t('AI 写 SQL')" :width="640" @close="$emit('close')">
+  <LmDialog ref="dlg" :title="$t('AI 写 SQL')" :width="640" @close="$emit('close')">
     <div class="ai-dlg">
       <div class="row muted">
-        <span class="hx-tag"><v-icon size="12">mdi-database-outline</v-icon>{{ asset?.name || $t('当前连接') }}</span>
-        <span v-if="database" class="hx-tag">{{ database }}</span>
-        <span v-if="dialect" class="hx-tag">{{ dialect }}</span>
+        <span class="lm-tag"><v-icon size="12">mdi-database-outline</v-icon>{{ asset?.name || $t('当前连接') }}</span>
+        <span v-if="database" class="lm-tag">{{ database }}</span>
+        <span v-if="dialect" class="lm-tag">{{ dialect }}</span>
         <span class="sp"></span>
-        <select v-if="models.length" v-model="modelId" class="hx-input model-sel" :title="$t('选择模型')">
+        <select v-if="models.length" v-model="modelId" class="lm-input model-sel" :title="$t('选择模型')">
           <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name || m.model }}</option>
         </select>
       </div>
-      <div v-if="!models.length" class="hx-msg warn"> {{ $t('尚未配置 AI 模型，当前为本地模拟生成。') }} <button class="hx-btn ghost sm" @click="goAiSettings">{{ $t('去设置页配置模型') }}</button>
+      <div v-if="!models.length" class="lm-msg warn"> {{ $t('尚未配置 AI 模型，当前为本地模拟生成。') }} <button class="lm-btn ghost sm" @click="goAiSettings">{{ $t('去设置页配置模型') }}</button>
       </div>
       <label class="lb">{{ $t('用自然语言描述你想查什么') }}</label>
-      <textarea v-model="requirement" class="hx-input req" rows="3"
+      <textarea v-model="requirement" class="lm-input req" rows="3"
         :placeholder="$t('例如：统计近 7 天每天的订单量和总金额，只看已支付的，按日期倒序')"
         @keydown.enter.exact.prevent="generate"></textarea>
       <div class="row">
-        <button v-if="generating" class="hx-btn danger" @click="stop"><v-icon size="14">mdi-stop</v-icon>{{ $t('停止生成') }}</button>
-        <button v-else class="hx-btn primary" :disabled="!requirement.trim()" @click="generate">
+        <button v-if="generating" class="lm-btn danger" @click="stop"><v-icon size="14">mdi-stop</v-icon>{{ $t('停止生成') }}</button>
+        <button v-else class="lm-btn primary" :disabled="!requirement.trim()" @click="generate">
           <v-icon size="14">mdi-creation-outline</v-icon>{{ output ? $t('重新生成') : $t('生成 SQL') }}</button>
         <span class="muted hint">{{ schemaNote }}</span>
       </div>
-      <div v-if="error" class="hx-msg warn">{{ error }}</div>
+      <div v-if="error" class="lm-msg warn">{{ error }}</div>
       <template v-if="output">
-        <label class="lb">{{ $t('生成结果') }}<span v-if="isMock" class="hx-tag mock">{{ $t('模拟') }}</span></label>
+        <label class="lb">{{ $t('生成结果') }}<span v-if="isMock" class="lm-tag mock">{{ $t('模拟') }}</span></label>
         <pre class="code mono">{{ output }}</pre>
         <div class="row foot">
           <span class="muted hint">{{ $t('只填入编辑器，不会自动执行，请检查后再运行') }}</span>
           <span class="sp"></span>
-          <button class="hx-btn" :disabled="!sqlOut" @click="copy"><v-icon size="14">{{ copied ? 'mdi-check' : 'mdi-content-copy' }}</v-icon>{{ $t('复制 SQL') }}</button>
-          <button class="hx-btn primary" :disabled="!sqlOut || generating" @click="fill">
+          <button class="lm-btn" :disabled="!sqlOut" @click="copy"><v-icon size="14">{{ copied ? 'mdi-check' : 'mdi-content-copy' }}</v-icon>{{ $t('复制 SQL') }}</button>
+          <button class="lm-btn primary" :disabled="!sqlOut || generating" @click="fill">
             <v-icon size="14">mdi-arrow-down-bold-box-outline</v-icon>{{ $t('填入编辑器') }}</button>
         </div>
       </template>
     </div>
-  </HxDialog>
+  </LmDialog>
 </template>
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import HxDialog from './HxDialog.vue'
+import LmDialog from './LmDialog.vue'
 import { dbSchema } from '../../api/tauri.js'
 import { isReal, rawOf } from '../../api/real.js'
 import { mockSchema } from '../../api/tools.js'
 import { aiModelsList, pickModel, createChatStream, extractSql, schemaToContext, goAiSettings } from '../../api/ai.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
-const dlg = ref(null) // HxDialog ref：内部关闭先退场再 emit close
+const dlg = ref(null) // LmDialog ref：内部关闭先退场再 emit close
 
 const props = defineProps({ asset: { type: Object, default: null }, database: { type: String, default: '' }, dialect: { type: String, default: '' } })
 const emit = defineEmits(['close', 'fill'])
@@ -110,8 +110,8 @@ async function copy() { try { await navigator.clipboard.writeText(sqlOut.value);
 .req{line-height:1.55}
 .hint{font-size:11.5px}
 .code{background:var(--terminal);border:1px solid var(--border-soft);border-radius:8px;padding:10px 13px;font-size:12px;line-height:1.6;overflow:auto;max-height:260px;white-space:pre-wrap;margin:0}
-.hx-btn.sm{padding:2px 8px;font-size:12px}
-.hx-btn:disabled{opacity:.45;cursor:default}
-.hx-tag.mock{color:var(--warning)}
+.lm-btn.sm{padding:2px 8px;font-size:12px}
+.lm-btn:disabled{opacity:.45;cursor:default}
+.lm-tag.mock{color:var(--warning)}
 .foot{margin-top:2px}
 </style>

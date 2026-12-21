@@ -32,8 +32,8 @@
 
 <script setup>
 /*
- * CanvasGrid —— Canvas 数据网格（对齐原版 AdvancedTable 规格）
- * 原版 CSS（hexhub-macos-arm64 前端拆解 AdvancedTable-*.css）：
+ * CanvasGrid —— Canvas 数据网格（对齐参考实现 AdvancedTable 规格）
+ * 参考实现 CSS（参考实现拆解包 前端拆解 AdvancedTable-*.css）：
  *   表头高 30px、字号 12px、th-bg 底；斑马纹 tr-striped-bg（偶数行）；
  *   选中 selected-list-bg / selected-font-color；边框 .5px border-light-color；
  *   排序按钮 absolute right:8px top:4px、图标 14px、asc 时 rotateX(180deg)；
@@ -48,7 +48,7 @@
  *     chip:{bg,fg,h?,pad?,mono?}, icons:[{name,color,size}] },
  *   value?(row)=>raw, headerIcons?: [{icon,action,title}] | (col)=>[...] }]
  * rows: 对象数组（按 key 取值）或数组行（key 为列下标数字）。
- * 事件兼容 HxTable：row-click(row,index,event,colIndex) / row-dblclick /
+ * 事件兼容 LmTable：row-click(row,index,event,colIndex) / row-dblclick /
  *   row-contextmenu(row,index,event,colIndex) / selection(indexes)；
  * 另：cell-click / cell-edit({row,index,colIndex,key,value,oldValue}) /
  *   sort({key,dir,colIndex}) / header-action({action,colIndex,column,event}) /
@@ -63,7 +63,7 @@ import { t as $t } from '../../locales/index.js'
 const props = defineProps({
   columns: { type: Array, required: true },
   rows: { type: Array, default: () => [] },
-  selectable: Boolean,                 // 复选框列（34px，同 HxTable）
+  selectable: Boolean,                 // 复选框列（34px，同 LmTable）
   rowNumber: Boolean,                  // 行号列
   gutterWidth: { type: Number, default: 38 },
   rowOffset: { type: Number, default: 0 },   // 行号起始偏移（分页）
@@ -79,13 +79,13 @@ const props = defineProps({
   activeCol: { type: Number, default: undefined },
   cellSelect: Boolean,                 // 单元格选中（表数据页：蓝底单元格+gutter ●）
   bordered: Boolean,                   // 纵向单元格边框 .5px
-  fill: { type: Boolean, default: true }, // 总宽不足时撑满视口（原版 CanvasTable 余宽均分）
-  fitWidth: Boolean, // 总宽超出时等比缩放撑满（原版 AdvancedTable table-layout:fixed width:100%）
+  fill: { type: Boolean, default: true }, // 总宽不足时撑满视口（参考实现 CanvasTable 余宽均分）
+  fitWidth: Boolean, // 总宽超出时等比缩放撑满（参考实现 AdvancedTable table-layout:fixed width:100%）
   emptyText: { type: String, default: $t('暂无数据') },
   editedCells: { type: [Object, Set], default: null }, // {'行:列':任意} 或 Set<'行:列'>，下标为显示行
   deletedRows: { type: [Array, Set], default: null },
   inputRow: { type: Object, default: null }, // { index, values:[], placeholders:[] }
-  cellPad: { type: Number, default: 7 }, // 原版 CanvasTable 单元格文字 x+7
+  cellPad: { type: Number, default: 7 }, // 参考实现 CanvasTable 单元格文字 x+7
   headerBg: { type: String, default: 'th' }, // th=--th-bg(AdvancedTable) card=--card-bg(CanvasTable)
   headerDividerInset: { type: Number, default: -1 }, // >=0 时分隔线上下内缩该值(CanvasTable)，-1=AdvancedTable 65%高
   roundRowScroll: { type: Boolean, default: true },
@@ -96,7 +96,7 @@ const props = defineProps({
   extraRow: { type: Boolean, default: true }, // 底部占位行；小表关掉避免多余滚动条
   highlightRows: { type: [Array, Set], default: null }, // 显示行下标高亮（行高亮）
   lockedCols: { type: Number, default: 0 }, // 左侧冻结列数（列锁定，横滚不移）
-  stripeMode: { type: String, default: 'odd' }, // odd=下标奇数(Advanced/Canvas) third=每3行(SimpleDataTable nth-child(3n)/6n) // 原版滚动按行高取整
+  stripeMode: { type: String, default: 'odd' }, // odd=下标奇数(Advanced/Canvas) third=每3行(SimpleDataTable nth-child(3n)/6n) // 参考实现滚动按行高取整
   rowDrag: Boolean, // 行拖出（文件列表）；Shift 仍走框选
 })
 const emit = defineEmits(['row-click', 'row-dblclick', 'row-contextmenu', 'selection',
@@ -114,7 +114,7 @@ const editing = ref(null) // {r,c,val,old}
 const userWidths = ref({}) // key -> px（拖动后）
 const internalSort = ref({ key: undefined, dir: 1 })
 const cursorResize = ref(false)
-const rightSel = ref(-1) // 右键行描边（原版 right-selected）
+const rightSel = ref(-1) // 右键行描边（参考实现 right-selected）
 
 const headerH = computed(() => props.hideHeader ? 0 : (props.headerHeight || (props.columns.some(c => c.sub) ? 40 : 30)))
 const checkW = computed(() => props.selectable ? 34 : 0)
@@ -141,7 +141,7 @@ const baseWidths = computed(() => props.columns.map(c => {
   return null // flex
 }))
 const colWidths = computed(() => {
-  const base = baseWidths.value.map(w => w ?? 120) // 原版 CanvasTable 列宽默认 120
+  const base = baseWidths.value.map(w => w ?? 120) // 参考实现 CanvasTable 列宽默认 120
   const total = gutterW.value + base.reduce((a, b) => a + b, 0)
   const avail = viewportW.value
   if (props.fitWidth && avail && total > avail) {
@@ -150,7 +150,7 @@ const colWidths = computed(() => {
   }
   if (!props.fill || !avail || total >= avail) return base
   const extra = avail - total
-  // 原版 CanvasTable：余宽平均分给每一列
+  // 参考实现 CanvasTable：余宽平均分给每一列
   const each = extra / base.length
   return base.map(w => w + each)
 })
@@ -160,7 +160,7 @@ const colX = computed(() => { // 内容坐标（含 gutter）
   return xs
 })
 const totalWidth = computed(() => Math.max(viewportW.value, gutterW.value + colWidths.value.reduce((a, b) => a + b, 0)))
-const totalHeight = computed(() => headerH.value + (display.value.length + (props.extraRow ? 1 : 0)) * props.rowHeight) // 原版多留一行占位
+const totalHeight = computed(() => headerH.value + (display.value.length + (props.extraRow ? 1 : 0)) * props.rowHeight) // 参考实现多留一行占位
 
 const selectedSet = computed(() => props.selectedIndexes !== undefined
   ? new Set(props.selectedIndexes) : internalSel.value)
@@ -230,7 +230,7 @@ function draw() {
     if (hoverRow.value === di && !isSel) { ctx.fillStyle = theme.hoverBg; ctx.fillRect(0, y, w, rh) }
     if (highlightSet.value.has(di) && !(isSel && !props.cellSelect)) { ctx.fillStyle = theme.rowHighlight; ctx.fillRect(0, y, w, rh) }
     const deleted = deletedSet.value.has(di)
-    if (rightSel.value === di) { // 原版 right-selected：选中虚线/未选中实线描边
+    if (rightSel.value === di) { // 参考实现 right-selected：选中虚线/未选中实线描边
       ctx.save(); ctx.strokeStyle = theme.borderSoft; ctx.setLineDash(isSel ? [2, 2] : [])
       ctx.strokeRect(.5, y + .5, Math.max(0, w - 1), rh - 1); ctx.restore()
     }
@@ -334,7 +334,7 @@ function draw() {
     const toolW = tools.length * 20
     const showSort = props.sortable && col.sortable !== false && !tools.length &&
       (props.sortIconMode === 'always' || (props.sortIconMode === 'sorted' && (isSorted || hoverCol.value === ci)))
-    const reserve = toolW + (showSort ? 22 : 0) // 原版表头文字预留 22
+    const reserve = toolW + (showSort ? 22 : 0) // 参考实现表头文字预留 22
     ctx.save(); ctx.beginPath(); ctx.rect(Math.max(x, gutterW.value), 0, cw, hh); ctx.clip()
     ctx.font = fontOf(isSorted ? '700 ' : props.headerBg === 'card' ? '600 ' : '400 ') // Canvas表头600 / Advanced表头400
     ctx.fillStyle = isSorted ? theme.text : theme.text2
@@ -347,7 +347,7 @@ function draw() {
     }
     // 表头工具图标（筛选/排序等）
     tools.forEach((t, ti) => {
-      const ix = x + cw - 5 - (tools.length - ti) * 20 + 2 // 原版 sort right:5 / filter right:25
+      const ix = x + cw - 5 - (tools.length - ti) * 20 + 2 // 参考实现 sort right:5 / filter right:25
       const g = glyph(t.icon)
       if (g) {
         ctx.font = '13px "Material Design Icons"'
@@ -356,7 +356,7 @@ function draw() {
       }
       headerZones.push({ x: ix - 2 + (ci < lockedCount.value ? sl : 0), w: 20, ci, action: t.action, title: t.title })
     })
-    // 排序箭头：原版 right:8px、图标 14px；asc 上箭头 / desc 下箭头，未排序 unfold
+    // 排序箭头：参考实现 right:8px、图标 14px；asc 上箭头 / desc 下箭头，未排序 unfold
     if (showSort) {
       const g = glyph(isSorted ? (sd > 0 ? 'mdi-chevron-up' : 'mdi-chevron-down') : 'mdi-unfold-more-horizontal')
       if (g) {
@@ -367,7 +367,7 @@ function draw() {
       }
     }
     ctx.restore()
-    // 列分隔线：原版 .line 内线 1px、65% 高、opacity .3；hover 拖动区时整高
+    // 列分隔线：参考实现 .line 内线 1px、65% 高、opacity .3；hover 拖动区时整高
     const lx = Math.round(x + cw) + .5
     if (lx > gutterW.value && lx < w) {
       ctx.strokeStyle = theme.borderSoft; ctx.lineWidth = 1; ctx.beginPath()
@@ -382,7 +382,7 @@ function draw() {
     }
   }
   ctx.fillStyle = theme.borderSoft; ctx.fillRect(0, hh - .5, w, .5)
-  // 左右边框 .5px（原版 container border-left/right）
+  // 左右边框 .5px（参考实现 container border-left/right）
   ctx.fillRect(0, 0, .5, h); ctx.fillRect(w - .5, 0, .5, h)
 
   if (lockedCount.value && sl > 0) paintLocked(ctx, w, h, st, hh, rh, rows, sel, act, start, end)
@@ -642,7 +642,7 @@ function onMouseDown(e) {
   }
   addEventListener('mousemove', move); addEventListener('mouseup', up)
 }
-/* 拖动框选（原版 AdvancedTable/CanvasTable：移动 >3px 进入框选，边缘自动滚动）
+/* 拖动框选（参考实现 AdvancedTable/CanvasTable：移动 >3px 进入框选，边缘自动滚动）
  * rowDrag 开启时：非 Shift 拖行为文件拖出；Shift 仍框选 */
 function startDragSelect(e) {
   if (e.button !== 0) return

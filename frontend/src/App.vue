@@ -36,6 +36,7 @@
       </div>
     </header>
     <TransferPanel :open="transferPanelOpen.open" @close="transferPanelOpen.open=false" />
+    <SafetyConfirmHost />
     <LockScreen />
     <div class="main">
       <!-- 左侧图标栏 -->
@@ -47,7 +48,7 @@
         <button class="rail-btn" :title="$t('添加快捷项')" @click.stop="openQuickAddMenu($event)"><v-icon size="18">mdi-plus</v-icon></button>
       </nav>
       <!-- 连接面板 -->
-      <aside v-if="route==='home' && showAssets" class="asset-panel hx-card" :class="{'ai-panel':panelMode==='ai','monitor-panel':panelMode==='monitor'}">
+      <aside v-if="route==='home' && showAssets" class="asset-panel lm-card" :class="{'ai-panel':panelMode==='ai','monitor-panel':panelMode==='monitor'}">
         <component v-if="panelMode==='ai'" :is="aiPanelComp" panel :assets="allFlatAssets" />
         <MonitorPanel v-if="panelMode==='monitor'" :assets="allFlatAssets" @open="openMonitor" />
         <div v-if="panelMode!=='ai' && panelMode!=='monitor'" class="asset-head">
@@ -88,7 +89,7 @@
             <span class="spinner"></span>{{ $t('正在加载连接…') }} </div>
           <div v-else-if="!filteredGroups.length" class="asset-empty">
             <template v-if="keyword.trim() || onlyFavorite || activeTag || envFilter || healthFilter!=='all' || category==='favorite'"> {{ $t('未找到匹配当前筛选的连接') }}<br>
-              <button class="hx-btn" style="margin-top:10px" @click="keyword='';onlyFavorite=false;activeTag='';envFilter='';healthFilter='all';category='all'">{{ $t('清除筛选') }}</button>
+              <button class="lm-btn" style="margin-top:10px" @click="keyword='';onlyFavorite=false;activeTag='';envFilter='';healthFilter='all';category='all'">{{ $t('清除筛选') }}</button>
             </template>
             <template v-else>{{ $t('暂无数据，在此鼠标右键可创建连接') }}</template>
           </div>
@@ -154,7 +155,7 @@
         </div>
       </aside>
       <!-- 内容区 -->
-      <section class="content hx-card" :class="{plain:route!=='home'}">
+      <section class="content lm-card" :class="{plain:route!=='home'}">
         <template v-if="route==='home'">
           <div class="tabs-bar" :class="{multiline:settingBool('general/标签/多行标签'),shrink:settingBool('general/标签/自动缩略标签')}">
             <button class="tab list-tab" :class="{on:!activeTab||activeTab.hidden}" @click="listTabClick"><v-icon size="14">mdi-format-list-bulleted</v-icon>{{ $t('列表') }}<span class="tab-chev" :title="$t('最近视图')" @click.stop="openRecentViews($event)"><v-icon size="14">mdi-chevron-down</v-icon></span></button>
@@ -185,8 +186,8 @@
       </section>
     </div>
     <!-- 右键/顶栏菜单（Transition 负责进出场；顶栏入口再次点击可关闭） -->
-    <Transition name="hx-menu">
-      <div v-if="menu" :key="menu.kind||'ctx'" class="hx-menu" :style="{left:menu.x+'px',top:menu.y+'px',minWidth:(menu.width||200)+'px',width:menu.width?menu.width+'px':undefined,transformOrigin:menu.origin||'top left'}" @click.stop>
+    <Transition name="lm-menu">
+      <div v-if="menu" :key="menu.kind||'ctx'" class="lm-menu" :style="{left:menu.x+'px',top:menu.y+'px',minWidth:(menu.width||200)+'px',width:menu.width?menu.width+'px':undefined,transformOrigin:menu.origin||'top left'}" @click.stop>
         <template v-for="(m,i) in menu.items" :key="i">
           <div v-if="m.sep" class="sep"></div>
           <div v-else class="mi" :class="{disabled:m.disabled}" @mouseenter="m.submenu?openSubmenu(m,$event):submenu=null" @click="menuClick(m)">
@@ -197,8 +198,8 @@
         </template>
       </div>
     </Transition>
-    <Transition name="hx-menu">
-      <div v-if="submenu" class="hx-menu" :style="{left:submenu.x+'px',top:submenu.y+'px',minWidth:(submenu.width||200)+'px',width:(submenu.width||200)+'px'}" @click.stop>
+    <Transition name="lm-menu">
+      <div v-if="submenu" class="lm-menu" :style="{left:submenu.x+'px',top:submenu.y+'px',minWidth:(submenu.width||200)+'px',width:(submenu.width||200)+'px'}" @click.stop>
         <template v-for="(s,i) in submenu.items" :key="i">
           <div v-if="s==='—'" class="sep"></div>
           <div v-else class="mi" @click="submenuClick(s)">
@@ -211,45 +212,45 @@
       <div class="lm-dialog">
         <h3>{{ vaultExists ? $t('解锁连接库') : $t('创建连接库') }}</h3>
         <p class="muted">{{ vaultExists ? $t('请输入创建时设置的主密码') : $t('首次使用将以此主密码创建加密连接库') }}</p>
-        <input v-model="masterPassword" type="password" class="hx-input" :class="{invalid:unlockErr}" :placeholder="$t('主密码')" autocomplete="current-password" @input="unlockErr=''" @keyup.enter="doUnlock">
+        <input v-model="masterPassword" type="password" class="lm-input" :class="{invalid:unlockErr}" :placeholder="$t('主密码')" autocomplete="current-password" @input="unlockErr=''" @keyup.enter="doUnlock">
         <p v-if="unlockErr" class="lm-err" role="alert">{{ unlockErr }}</p>
         <p v-if="vaultExists" class="muted" style="font-size:12px;margin:0">
-          <button type="button" class="hx-btn ghost" style="padding:0;height:auto;min-width:0" :disabled="unlockBusy" @click="resetVault">{{ $t('忘记主密码？重置连接库') }}</button>
+          <button type="button" class="lm-btn ghost" style="padding:0;height:auto;min-width:0" :disabled="unlockBusy" @click="resetVault">{{ $t('忘记主密码？重置连接库') }}</button>
         </p>
         <div class="lm-actions">
-          <button class="hx-btn" :disabled="unlockBusy" @click="unlockOpen=false">{{ $t('稍后') }}</button>
-          <button class="hx-btn primary" :disabled="unlockBusy" @click="doUnlock">{{ unlockBusy ? $t('解锁中…') : (vaultExists ? $t('解锁') : $t('创建并解锁')) }}</button>
+          <button class="lm-btn" :disabled="unlockBusy" @click="unlockOpen=false">{{ $t('稍后') }}</button>
+          <button class="lm-btn primary" :disabled="unlockBusy" @click="doUnlock">{{ unlockBusy ? $t('解锁中…') : (vaultExists ? $t('解锁') : $t('创建并解锁')) }}</button>
         </div>
       </div>
     </div></Transition>
     <AssetConfigEditor v-if="editorState" :kind="editorState.kind" :type-label="editorState.typeLabel"
       :initial="editorState.initial" :group="editorState.group" :ssh-assets="sshAssetOptions"
       @close="editorState=null" @save="saveFromEditor" />
-    <!-- 目录（原版：请输入目录名称 小弹窗） -->
+    <!-- 目录（参考实现：请输入目录名称 小弹窗） -->
     <Transition name="lm-pop"><div v-if="dirDialogOpen" class="lm-mask" @click.self="dirDialogOpen=false">
       <div class="lm-dialog dir-dialog">
         <h3>{{ $t('请输入目录名称') }}</h3>
-        <input ref="dirNameInput" v-model="dirName" class="hx-input" :placeholder="$t('目录名称')" @keyup.enter="createDirectory">
+        <input ref="dirNameInput" v-model="dirName" class="lm-input" :placeholder="$t('目录名称')" @keyup.enter="createDirectory">
         <div class="lm-actions">
-          <button class="hx-btn" @click="dirDialogOpen=false">{{ $t('取消') }}</button>
-          <button class="hx-btn primary" :disabled="!dirName.trim()" @click="createDirectory">{{ $t('确定') }}</button>
+          <button class="lm-btn" @click="dirDialogOpen=false">{{ $t('取消') }}</button>
+          <button class="lm-btn primary" :disabled="!dirName.trim()" @click="createDirectory">{{ $t('确定') }}</button>
         </div>
       </div>
     </div></Transition>
-    <!-- 批量导入（原版右键更多：通过文本批量导入SSH / 批量创建 Docker 连接） -->
+    <!-- 批量导入（参考实现右键更多：通过文本批量导入SSH / 批量创建 Docker 连接） -->
     <Transition name="lm-pop"><div v-if="batchDialog" class="lm-mask" @click.self="batchDialog=null">
       <div class="lm-dialog wide">
         <h3>{{ batchDialog.title }}</h3>
         <p class="muted" style="font-size:12px">{{ batchDialog.hint }}</p>
-        <textarea v-model="batchText" class="hx-input batch-text" rows="8" :placeholder="batchDialog.ph"></textarea>
+        <textarea v-model="batchText" class="lm-input batch-text" rows="8" :placeholder="batchDialog.ph"></textarea>
         <p v-if="batchErr" class="lm-err" role="alert">{{ batchErr }}</p>
         <div class="lm-actions">
-          <button class="hx-btn" @click="batchDialog=null">{{ $t('取消') }}</button>
-          <button class="hx-btn primary" :disabled="!batchText.trim()||batchBusy" @click="doBatchCreate">{{ batchBusy?$t('创建中…'):$t('确定') }}</button>
+          <button class="lm-btn" @click="batchDialog=null">{{ $t('取消') }}</button>
+          <button class="lm-btn primary" :disabled="!batchText.trim()||batchBusy" @click="doBatchCreate">{{ batchBusy?$t('创建中…'):$t('确定') }}</button>
         </div>
       </div>
     </div></Transition>
-    <!-- 添加快捷连接（原版：请选择资产 选择器） -->
+    <!-- 添加快捷连接（参考实现：请选择资产 选择器） -->
     <Transition name="lm-pop"><div v-if="quickPickOpen" class="quick-pick">
       <div class="qp-head">{{ $t('请选择连接') }}</div>
       <div class="qp-card">
@@ -270,13 +271,13 @@
     <component v-if="searchComp" :is="searchComp" preview @close="searchComp=null" @select="onSearchSelect" />
     <component v-if="historyComp" :is="historyComp" preview @close="historyComp=null" @select="onHistorySelect" />
     <TunnelManager v-if="tunnelOpen" @close="tunnelOpen=false" />
-    <HxDialog v-if="queryHistoryOpen" :title="$t('查询历史')" :width="980" preview @close="queryHistoryOpen=false">
+    <LmDialog v-if="queryHistoryOpen" :title="$t('查询历史')" :width="980" preview @close="queryHistoryOpen=false">
       <div style="height:min(66vh,620px)"><QueryHistory @fill-sql="onHistoryFill" /></div>
-    </HxDialog>
+    </LmDialog>
     <SyncDialog v-if="syncAsset" :source-asset="syncAsset" :assets="allFlatAssets" @close="syncAsset=null" />
-    <HxDialog v-model="hubOpen" :title="$t('任务与诊断')" :width="980">
+    <LmDialog v-model="hubOpen" :title="$t('任务与诊断')" :width="980">
       <RoadmapHub :asset="activeTab?.asset || null" :assets="allFlatAssets" :initial-tab="hubTab" />
-    </HxDialog>
+    </LmDialog>
     <LocalServiceScan v-if="scanOpen" :existing="groups.flatMap(g=>g.assets)" @close="scanOpen=false" @imported="onScanImported" />
     <Transition name="lm-pop"><div v-if="tagEditAsset" class="lm-mask">
       <div class="lm-dialog wide">
@@ -288,8 +289,8 @@
           <span v-if="!tagDraft.length" class="muted">{{ $t('暂无标签，在下方添加') }}</span>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
-          <input v-model="newTagName" class="hx-input" :placeholder="$t('新标签名，如 生产 / 核心')" maxlength="16" @keyup.enter="addTagDraft">
-          <button class="hx-btn" :disabled="!newTagName.trim()" @click="addTagDraft">{{ $t('添加') }}</button>
+          <input v-model="newTagName" class="lm-input" :placeholder="$t('新标签名，如 生产 / 核心')" maxlength="16" @keyup.enter="addTagDraft">
+          <button class="lm-btn" :disabled="!newTagName.trim()" @click="addTagDraft">{{ $t('添加') }}</button>
         </div>
         <div style="display:flex;gap:7px;align-items:center">
           <span class="muted" style="font-size:12px">{{ $t('颜色') }}</span>
@@ -304,34 +305,34 @@
         </div>
         <p v-if="tagErr" class="lm-err" role="alert">{{ tagErr }}</p>
         <div class="lm-actions">
-          <button class="hx-btn" :disabled="tagSaving" @click="tagEditAsset=null">{{ $t('取消') }}</button>
-          <button class="hx-btn primary" :disabled="tagSaving" @click="saveTags">{{ tagSaving?$t('保存中…'):$t('保存标签') }}</button>
+          <button class="lm-btn" :disabled="tagSaving" @click="tagEditAsset=null">{{ $t('取消') }}</button>
+          <button class="lm-btn primary" :disabled="tagSaving" @click="saveTags">{{ tagSaving?$t('保存中…'):$t('保存标签') }}</button>
         </div>
       </div>
     </div></Transition>
     <Transition name="lm-pop"><div v-if="quickCmdFormOpen" class="lm-mask">
       <div class="lm-dialog">
         <h3>{{ quickCmdForm.id ? $t('编辑快捷命令') : $t('创建快捷命令') }}</h3>
-        <label>{{ $t('名称') }}<input ref="quickNameInput" v-model="quickCmdForm.name" class="hx-input" :placeholder="$t('如：查看磁盘占用')"></label>
-        <label>{{ $t('命令') }}<input v-model="quickCmdForm.command" class="hx-input" :placeholder="$t('如：df -h')" @keyup.enter="saveQuickCmd"></label>
+        <label>{{ $t('名称') }}<input ref="quickNameInput" v-model="quickCmdForm.name" class="lm-input" :placeholder="$t('如：查看磁盘占用')"></label>
+        <label>{{ $t('命令') }}<input v-model="quickCmdForm.command" class="lm-input" :placeholder="$t('如：df -h')" @keyup.enter="saveQuickCmd"></label>
         <p class="muted" style="font-size:12px">{{ $t('保存在本机浏览器存储；点击快捷命令复制到剪贴板，在终端粘贴执行。') }}</p>
         <div class="lm-actions">
-          <button class="hx-btn" @click="quickCmdFormOpen=false">{{ $t('取消') }}</button>
-          <button class="hx-btn primary" :disabled="!quickCmdForm.name.trim()||!quickCmdForm.command.trim()" @click="saveQuickCmd">{{ $t('保存') }}</button>
+          <button class="lm-btn" @click="quickCmdFormOpen=false">{{ $t('取消') }}</button>
+          <button class="lm-btn primary" :disabled="!quickCmdForm.name.trim()||!quickCmdForm.command.trim()" @click="saveQuickCmd">{{ $t('保存') }}</button>
         </div>
       </div>
     </div></Transition>
-    <!-- 问题反馈（原版帮助子菜单：提交您的问题或建议 表单） -->
+    <!-- 问题反馈（参考实现帮助子菜单：提交您的问题或建议 表单） -->
     <Transition name="lm-pop"><div v-if="feedbackOpen" class="lm-mask" @click.self="feedbackOpen=false">
       <div class="lm-dialog wide feedback-dialog">
         <h3 class="feedback-title">{{ $t('提交您的问题或建议') }}</h3>
         <p class="muted" style="font-size:12px;text-align:center">{{ $t('您在使用过程中遇到的任何问题，请务必告诉我们') }}</p>
-        <label>{{ $t('联系邮箱(用于接收后续通知)*') }}<input v-model="feedbackEmail" class="hx-input" placeholder="you@example.com"></label>
-        <label>{{ $t('问题内容*') }}<textarea v-model="feedbackText" class="hx-input" rows="6" :placeholder="$t('请描述问题或建议')"></textarea></label>
+        <label>{{ $t('联系邮箱(用于接收后续通知)*') }}<input v-model="feedbackEmail" class="lm-input" placeholder="you@example.com"></label>
+        <label>{{ $t('问题内容*') }}<textarea v-model="feedbackText" class="lm-input" rows="6" :placeholder="$t('请描述问题或建议')"></textarea></label>
         <div class="feedback-contact"><span>{{ $t('官方客服微信') }}</span><span class="muted">{{ $t('官方邮箱: support@lmdesk.cn') }}</span></div>
         <div class="lm-actions">
-          <button class="hx-btn" @click="feedbackOpen=false">{{ $t('取消') }}</button>
-          <button class="hx-btn primary" @click="submitFeedback">{{ $t('提交') }}</button>
+          <button class="lm-btn" @click="feedbackOpen=false">{{ $t('取消') }}</button>
+          <button class="lm-btn primary" @click="submitFeedback">{{ $t('提交') }}</button>
         </div>
       </div>
     </div></Transition>
@@ -340,8 +341,8 @@
         <h3>{{ confirmBox.title }}</h3>
         <p class="muted">{{ confirmBox.msg }}</p>
         <div class="lm-actions">
-          <button class="hx-btn" @click="confirmBox=null">{{ $t('取消') }}</button>
-          <button class="hx-btn" :class="{danger:!confirmBox.plain}" @click="confirmBox.ok();confirmBox=null">{{ $t('确定') }}</button>
+          <button class="lm-btn" @click="confirmBox=null">{{ $t('取消') }}</button>
+          <button class="lm-btn" :class="{danger:!confirmBox.plain}" @click="confirmBox.ok();confirmBox=null">{{ $t('确定') }}</button>
         </div>
       </div>
     </div></Transition>
@@ -355,8 +356,8 @@
         <label class="close-ask-opt"><input v-model="closeAskChoice" type="radio" value="quit">{{ $t('彻底退出') }}</label>
         <label class="close-ask-opt"><input v-model="closeAskRemember" type="checkbox">{{ $t('记住选择（下次不再询问）') }}</label>
         <div class="lm-actions">
-          <button class="hx-btn" @click="closeAskOpen=false">{{ $t('取消') }}</button>
-          <button class="hx-btn primary" @click="confirmCloseAsk">{{ $t('确定') }}</button>
+          <button class="lm-btn" @click="closeAskOpen=false">{{ $t('取消') }}</button>
+          <button class="lm-btn primary" @click="confirmCloseAsk">{{ $t('确定') }}</button>
         </div>
       </div>
     </div></Transition>
@@ -372,8 +373,9 @@
 import { ref, reactive, computed, shallowRef, watch, nextTick } from 'vue'
 import { assetGroups, typeIcon, typeColor } from './mock/data.js'
 import { inTauriEnv } from './api/tauri.js'
-import HxDialog from './components/shared/HxDialog.vue'
+import LmDialog from './components/shared/LmDialog.vue'
 import TransferPanel from './components/shared/TransferPanel.vue'
+import SafetyConfirmHost from './components/safety/SafetyConfirmHost.vue'
 import LockScreen from './components/shared/LockScreen.vue'
 import { transferPanelOpen } from './api/transfers.js'
 import AssetConfigEditor from './components/shared/AssetConfigEditor.vue'
@@ -559,7 +561,7 @@ const { route, aiPanelComp, routeComponent } =
 .asset-row .health-dot{cursor:default}
 /* 悬停提示：与 Tooltip 组件同款样式（tooltip-element/body/arrow） */
 .health-tip-body{white-space:pre-line}
-.hx-icon-btn:disabled{opacity:.55;cursor:not-allowed}
+.lm-icon-btn:disabled{opacity:.55;cursor:not-allowed}
 .asset-tag{display:inline-flex;align-items:center;gap:4px;flex:none;padding:0 6px;border-radius:8px;
   border:1px solid;font-size:10.5px;line-height:16px;max-width:76px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .asset-tag.big{padding:2px 9px;font-size:12px;line-height:20px;max-width:none}
@@ -610,10 +612,10 @@ const { route, aiPanelComp, routeComponent } =
 .asset-state{display:flex;flex-direction:column;align-items:center;gap:10px;padding:56px 16px;color:var(--muted);font-size:12.5px}
 .spinner{width:22px;height:22px;border-radius:50%;border:3px solid var(--border-soft);border-top-color:var(--primary);animation:lm-spin .8s linear infinite}
 @keyframes lm-spin{to{transform:rotate(360deg)}}
-.hx-input.invalid{border-color:var(--danger)}
-.hx-input.invalid:focus{border-color:var(--danger);box-shadow:inset 0 0 0 2px var(--danger)}
+.lm-input.invalid{border-color:var(--danger)}
+.lm-input.invalid:focus{border-color:var(--danger);box-shadow:inset 0 0 0 2px var(--danger)}
 .field-err{color:var(--danger);font-size:12px;line-height:25px}
-.hx-btn:disabled{opacity:.55;cursor:not-allowed}
+.lm-btn:disabled{opacity:.55;cursor:not-allowed}
 .content{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--tab-bg)}
 .content.plain{background:transparent;border:none;border-radius:0}
 .tabs-bar{display:flex;align-items:stretch;gap:4px;height:32px;flex:none;padding:0;border-bottom:1px solid var(--border-soft);overflow-x:auto;scrollbar-width:none}
@@ -648,14 +650,14 @@ html[data-theme="dark"] .lm-mask{background:rgba(0,0,0,.18)}
 .lm-actions{display:flex;align-items:center;gap:8px;justify-content:flex-end;min-height:36px;padding-top:4px}
 .close-ask-opt{flex-direction:row !important;align-items:center;gap:7px !important;cursor:pointer;font-size:13px}
 .lm-err{color:var(--danger);font-size:12px;white-space:pre-wrap}
-.hx-btn.danger{background:var(--danger);color:#fff;border-color:var(--danger)}
+.lm-btn.danger{background:var(--danger);color:#fff;border-color:var(--danger)}
 .mi-hotkey{margin-left:auto;font-size:11px;opacity:.65}
 .lm-toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--text);color:var(--bg);
   padding:8px 16px;border-radius:6px;font-size:13px;z-index:300;box-shadow:var(--shadow);max-width:80vw}
 
 .dir-dialog{width:350px}
 .batch-text{width:100%;resize:vertical;font-family:var(--mono);font-size:12px;line-height:1.7;padding:8px 10px;box-sizing:border-box}
-/* 添加快捷连接选择器（原版 400x500 左下浮层） */
+/* 添加快捷连接选择器（参考实现 400x500 左下浮层） */
 .quick-pick{position:fixed;left:36px;bottom:14px;width:400px;max-width:calc(100vw - 72px);height:500px;max-height:calc(100vh - 90px);
   background:var(--surface-2);border-radius:6px;box-shadow:var(--shadow);z-index:210;display:flex;flex-direction:column;padding:14px 16px 8px}
 .qp-head{font-size:15px;font-weight:600;padding-bottom:10px}

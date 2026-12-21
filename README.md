@@ -196,7 +196,7 @@ docs/images/       README 截图
 
 ### 发版
 
-更新 `CHANGELOG.md` 对应版本段落，推送 `v*` tag，GitHub Actions 自动打包 macOS / Windows / Linux 三端并发布 Release，更新日志从 CHANGELOG 提取。
+更新 `CHANGELOG.md` 对应版本段落，推送 `v*` tag，GitHub Actions 自动打包 macOS / Windows / Linux 三端并发布 Release，更新日志从 CHANGELOG 提取。应用内自动更新走 GitHub Releases 的 `latest.json`（签名验签后安装），崩溃日志只存本地、设置页可导出；CI 签名 Secret 配置与说明见 [docs/自动更新与崩溃日志.md](docs/自动更新与崩溃日志.md)。
 
 ### 贡献
 

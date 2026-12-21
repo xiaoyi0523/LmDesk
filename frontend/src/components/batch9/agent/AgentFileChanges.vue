@@ -1,5 +1,5 @@
 <template>
-  <!-- 文件变更独立卡（原版实测）：N files changed +a -d，逐文件行带撤销与展开 diff；
+  <!-- 文件变更独立卡（参考实现实测）：N files changed +a -d，逐文件行带撤销与展开 diff；
        过程折叠时仍可见。 -->
   <div class="files-card">
     <div class="files-head">

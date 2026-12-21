@@ -5,6 +5,7 @@
 import { inTauriEnv, invoke, onEvent} from './tauri.js'
 import { getSetting, setSetting, setPendingFill} from './tools.js'
 import { t as $t } from '../locales/index.js'
+import { maskForCurrentExit } from '../components/safety/safety-runtime.js'
 
 export const aiReal = () => inTauriEnv()
 const uid = (p) => p + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
@@ -324,6 +325,10 @@ function mockAgentScript(messages) {
 // onAgentEvent 收工具/图表/文件变更/审批等事件（thinking/text 仍走
 // onReasoning/onDelta，避免重复）。messages 的 user 项可带 images:[dataURL]
 export function createChatStream({ modelId, scene = 'general', presetId = null, messages = [], context = null, onDelta, onUsage, onReasoning, onAgentEvent } = {}) {
+// SAFE05 发送给 AI 出口：消息与上下文按 ai 策略脱敏后再发出（本地历史存原文）
+messages = (messages || []).map(m => m?.content
+  ? { ...m, content: maskForCurrentExit(m.content, 'ai') } : m)
+context = context ? maskForCurrentExit(context, 'ai') : context
 const requestId = uid('req')
 const useMock = !aiReal()
 if (aiReal() && !modelId) throw new Error($t('尚未配置 AI 模型，请先在设置中配置模型'))

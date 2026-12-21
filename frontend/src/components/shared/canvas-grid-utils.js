@@ -1,5 +1,7 @@
 // CanvasGrid 纯工具：比较/取值、主题变量读取、MDI 字形、文本省略、
-// 颜色解析、单元格规格、复选框绘制（原 CanvasGrid.vue 内联拆出）。
+// 颜色解析、单元格规格、复选框绘制（由 CanvasGrid.vue 内联拆出）。
+import { maskCell } from '../safety/safety.js'
+import { loadPrivacy } from '../safety/safety-runtime.js'
 
 
 export function cmpVal(a, b) {
@@ -73,17 +75,23 @@ export function resolveColor(c) {
   }
   return c
 }
-export function cellSpec(row, col, di) {
+export function cellSpec(row, col, di, exit = 'screen') {
+  // SAFE05：屏幕展示默认脱敏，复制走 copy 出口；原值不被改写，
+  // 编辑入口读 rawVal 原值，脱敏值禁存由提交侧拦截
+  const mask = (text) => {
+    const policy = loadPrivacy()
+    return maskCell(col.title || col.key, text, exit, policy)
+  }
   if (col.format) {
     const f = col.format(row, di)
-    if (f && typeof f === 'object') return f
-    return { text: f == null ? '' : String(f) }
+    if (f && typeof f === 'object') return f.text ? { ...f, text: mask(String(f.text)) } : f
+    return { text: f == null ? '' : mask(String(f)) }
   }
   const v = rawVal(row, col)
   if (v === null || v === undefined) return { text: 'NULL', null: true }
   if (typeof v === 'boolean') return { text: String(v), bool: true }
-  if (typeof v === 'object') return { text: JSON.stringify(v) }
-  return { text: String(v), num: typeof v === 'number' }
+  if (typeof v === 'object') return { text: mask(JSON.stringify(v)) }
+  return { text: mask(String(v)), num: typeof v === 'number' }
 }
 export function drawCheckbox(ctx, cx, cy, state, theme) { // state: 0 空 1 选中 2 半选
   const s = 18, x = cx - s / 2, y = cy - s / 2

@@ -115,7 +115,7 @@ export async function loadAppSettings() {
     const blob = JSON.parse(localStorage.getItem('lmdesk-settings') || '{}')
     for (const k of Object.keys(SETTING_DEFAULTS))
       if (('setting:' + k) in blob) appSettings[k] = blob['setting:' + k]
-    // 旧默认 12px → 原版终端 13px（仅当仍是历史默认值时迁移）
+    // 旧默认 12px → 参考实现终端 13px（仅当仍是历史默认值时迁移）
     const sizeKey = 'appearance-terminal/终端显示/终端字号'
     if (appSettings[sizeKey] === '12px' && !blob['setting:appearance-terminal/终端显示/_sizeMigrated13']) {
       appSettings[sizeKey] = '13px'

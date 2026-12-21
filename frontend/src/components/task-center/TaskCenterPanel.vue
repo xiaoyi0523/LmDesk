@@ -2,20 +2,20 @@
   <!-- TASK01-04 任务中心：详情/暂停/取消/重试（只展示真支持的操作）+ 定时任务 -->
   <div class="rh-panel">
     <div class="rh-toolbar">
-      <input v-model="project" class="hx-input mid" :placeholder="$t('按项目过滤')">
-      <select v-model="status" class="hx-input">
+      <input v-model="project" class="lm-input mid" :placeholder="$t('按项目过滤')">
+      <select v-model="status" class="lm-input">
         <option value="">{{ $t('全部状态') }}</option>
         <option v-for="(label, k) in TASK_STATUS" :key="k" :value="k">{{ $t(label) }}</option>
       </select>
-      <button class="hx-btn" @click="refresh">{{ $t('刷新') }}</button>
-      <button class="hx-btn" @click="clearHistory">{{ $t('清理历史') }}</button>
+      <button class="lm-btn" @click="refresh">{{ $t('刷新') }}</button>
+      <button class="lm-btn" @click="clearHistory">{{ $t('清理历史') }}</button>
     </div>
     <div v-if="unknownWrites.length" class="rh-warn">
       {{ $t('有 {0} 个写入任务结果未知，请先核对目标数据，禁止直接重试', [unknownWrites.length]) }}
     </div>
     <div v-if="error" class="rh-warn">{{ error }}</div>
-    <div class="hx-grid-wrap rh-scroll">
-      <table class="hx-grid">
+    <div class="lm-grid-wrap rh-scroll">
+      <table class="lm-grid">
         <thead><tr><th>{{ $t('任务') }}</th><th>{{ $t('来源/项目') }}</th><th>{{ $t('目标') }}</th>
           <th>{{ $t('状态') }}</th><th>{{ $t('进度') }}</th><th>{{ $t('开始/耗时') }}</th><th>{{ $t('操作') }}</th></tr></thead>
         <tbody>
@@ -33,9 +33,9 @@
               <template v-else>—</template></td>
             <td>{{ fmtTime(task.startedAt || task.started_at) }}<div class="rh-sub">{{ durationText(task) }}</div></td>
             <td class="rh-row">
-              <button v-if="acts(task).includes('pause')" class="hx-btn ghost" @click="doPause(task)">{{ $t('暂停') }}</button>
-              <button v-if="acts(task).includes('cancel')" class="hx-btn ghost" @click="doCancel(task)">{{ $t('取消') }}</button>
-              <button v-if="acts(task).includes('retry')" class="hx-btn ghost" @click="emit('retry', task)">{{ $t('重试') }}</button>
+              <button v-if="acts(task).includes('pause')" class="lm-btn ghost" @click="doPause(task)">{{ $t('暂停') }}</button>
+              <button v-if="acts(task).includes('cancel')" class="lm-btn ghost" @click="doCancel(task)">{{ $t('取消') }}</button>
+              <button v-if="acts(task).includes('retry')" class="lm-btn ghost" @click="emit('retry', task)">{{ $t('重试') }}</button>
               <span v-else-if="retryBlockReason(task) && task.status === 'unknown'" class="rh-sub">
                 {{ retryBlockReason(task) }}</span>
             </td>
@@ -50,36 +50,36 @@
         <span class="k">{{ s.name }} · {{ s.kind }} · {{ s.enabled ? $t('已启用') : $t('已停用') }}</span>
         <span class="v">
           <span class="rh-sub">{{ $t('下次执行') }}：{{ nextText(s) }}</span>
-          <button class="hx-btn ghost" @click="removeSchedule(s)">{{ $t('删除') }}</button>
+          <button class="lm-btn ghost" @click="removeSchedule(s)">{{ $t('删除') }}</button>
         </span>
       </div>
       <div class="rh-toolbar" style="margin-top:8px">
-        <input v-model="form.name" class="hx-input mid" :placeholder="$t('名称')">
-        <select v-model="form.kind" class="hx-input">
+        <input v-model="form.name" class="lm-input mid" :placeholder="$t('名称')">
+        <select v-model="form.kind" class="lm-input">
           <option value="interval">{{ $t('每 N 分钟') }}</option>
           <option value="daily">{{ $t('每天') }}</option>
           <option value="weekly">{{ $t('每周') }}</option>
         </select>
         <input v-if="form.kind === 'interval'" v-model.number="form.interval_minutes"
-          type="number" min="1" class="hx-input narrow" :placeholder="$t('分钟')">
+          type="number" min="1" class="lm-input narrow" :placeholder="$t('分钟')">
         <template v-else>
           <input v-if="form.kind === 'weekly'" v-model.number="form.weekday" type="number"
-            min="0" max="6" class="hx-input narrow" :title="$t('星期（0=周日）')">
-          <input v-model.number="form.hour" type="number" min="0" max="23" class="hx-input narrow">
-          <input v-model.number="form.minute" type="number" min="0" max="59" class="hx-input narrow">
+            min="0" max="6" class="lm-input narrow" :title="$t('星期（0=周日）')">
+          <input v-model.number="form.hour" type="number" min="0" max="23" class="lm-input narrow">
+          <input v-model.number="form.minute" type="number" min="0" max="59" class="lm-input narrow">
         </template>
-        <select v-model="form.missed" class="hx-input">
+        <select v-model="form.missed" class="lm-input">
           <option value="skip">{{ $t('错过跳过') }}</option>
           <option value="run_once">{{ $t('错过补跑一次') }}</option>
           <option value="run_all">{{ $t('错过全部补跑') }}</option>
         </select>
-        <select v-model="form.concurrency" class="hx-input">
+        <select v-model="form.concurrency" class="lm-input">
           <option value="skip_if_running">{{ $t('运行中跳过') }}</option>
           <option value="queue">{{ $t('排队') }}</option>
           <option value="allow_parallel">{{ $t('允许并发') }}</option>
         </select>
         <label class="rh-label"><input type="checkbox" v-model="form.notify_on_failure"> {{ $t('失败通知') }}</label>
-        <button class="hx-btn primary" @click="addSchedule">{{ $t('添加') }}</button>
+        <button class="lm-btn primary" @click="addSchedule">{{ $t('添加') }}</button>
       </div>
     </div>
   </div>

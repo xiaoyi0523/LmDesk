@@ -28,7 +28,7 @@ const panelMode = ref('assets') // assets 连接列表 / quick 快捷命令 / mo
 const category = ref('all') // all/favorite/console/db/docker：rail 分类过滤
 const dbKindTypes = ['MySQL','MariaDB','PostgreSQL','SQLite','Redis','DuckDB','SQLServer','MongoDB','ClickHouse','Elasticsearch','Cassandra','Doris','StarRocks','TDengine']
 const consoleTypes = ['SSH','SFTP','FTP','Telnet',$t('串口'),$t('本地终端')]
-// 原版模型：rail 只切换左侧面板（Agent/连接分类/快捷命令），右侧标签内容区不变；
+// 参考实现模型：rail 只切换左侧面板（Agent/连接分类/快捷命令），右侧标签内容区不变；
 // 再点当前面板的 rail 收起面板。设置/编辑器/监控等独立页时，点 rail 先回到主页再切面板。
 function openAiPanel(){
   panelMode.value='ai'; showAssets.value=true; railActive.value='ai'
@@ -76,7 +76,7 @@ function railOn(r){
   if(r.key==='monitor') return panelMode.value==='monitor'
   return panelMode.value==='assets' && category.value===r.key
 }
-// ---- 数据库面板树（原版：连接展开库、库展开分类，右侧内容由标签决定） ----
+// ---- 数据库面板树（参考实现：连接展开库、库展开分类，右侧内容由标签决定） ----
 const dbTrees = ref({}) // assetId -> {dbs,db,cats,cat,expanded,expandedDbs,breadcrumb}
 const breadcrumb = computed(()=> activeTab.value ? (dbTrees.value[activeTab.value.assetId]?.breadcrumb||[]) : [])
 const sshTab = computed(()=> activeTab.value && dbTrees.value[activeTab.value.assetId]?.ssh ? activeTab.value : null)
@@ -178,7 +178,7 @@ function toggleCatExpand(row){
   if(opening) dbNav(row.assetId,{db:row.db,cat:row.cat.label})
 }
 function openDbMenu(e,row){
-  // 原版补丁站实测：库节点右键为通用编辑菜单（操作/复制/粘贴/搜索/剪切/全选）
+  // 参考实现补丁站实测：库节点右键为通用编辑菜单（操作/复制/粘贴/搜索/剪切/全选）
   menu.value={x:Math.min(e.clientX,innerWidth-220),y:Math.min(e.clientY,innerHeight-260),asset:null,group:null,dbRow:row,items:[
     {label:$t('操作'),disabled:true},{sep:true},
     {label:$t('复制'),icon:'mdi-content-copy',action:'dbCopyName'},

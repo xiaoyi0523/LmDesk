@@ -1,46 +1,46 @@
 <template>
   <div class="qh-root">
-    <div class="hx-toolbar" style="padding-left:0;padding-right:0">
+    <div class="lm-toolbar" style="padding-left:0;padding-right:0">
       <v-icon size="16">mdi-history</v-icon><b>{{ $t('查询历史') }}</b>
       <div class="qh-search"><v-icon size="15">mdi-magnify</v-icon>
-        <input v-model="search" class="hx-input" :placeholder="$t('搜索 SQL')" @input="debouncedLoad"></div>
-      <select v-model="assetFilter" class="hx-input" style="width:auto;min-width:150px" @change="load">
+        <input v-model="search" class="lm-input" :placeholder="$t('搜索 SQL')" @input="debouncedLoad"></div>
+      <select v-model="assetFilter" class="lm-input" style="width:auto;min-width:150px" @change="load">
         <option value="">{{ $t('全部连接') }}</option>
         <option v-for="a in assets" :key="a.id" :value="String(a.id)">{{ a.name }}</option>
       </select>
       <label class="qh-check"><input v-model="onlyFavorite" type="checkbox" @change="load">{{ $t('只看收藏') }}</label>
-      <button class="hx-icon-btn" :title="$t('刷新')" :disabled="loading" @click="load"><v-icon size="16">mdi-refresh</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('刷新')" :disabled="loading" @click="load"><v-icon size="16">mdi-refresh</v-icon></button>
       <span class="sp"></span>
       <span class="muted">{{ $t('共 {0} 条', [rows.length]) }}</span>
-      <button class="hx-btn ghost" @click="retentionOpen = !retentionOpen">
+      <button class="lm-btn ghost" @click="retentionOpen = !retentionOpen">
         <v-icon size="14">mdi-clock-outline</v-icon>{{ $t('保留设置') }}</button>
-      <button class="hx-btn ghost" style="color:var(--danger)" :disabled="!rows.length" @click="clearOpen = true">
+      <button class="lm-btn ghost" style="color:var(--danger)" :disabled="!rows.length" @click="clearOpen = true">
         <v-icon size="14">mdi-delete-sweep-outline</v-icon>{{ $t('清空') }}</button>
     </div>
     <div v-if="retentionOpen" class="qh-retention">
       <span>{{ $t('历史保留天数：') }}</span>
-      <span class="hx-seg">
+      <span class="lm-seg">
         <button v-for="d in [7, 30, 90, 180, 365]" :key="d" :class="{ on: retention === String(d) }"
                 @click="retention = String(d)">{{ $t('{0} 天', [d]) }}</button>
         <button :class="{ on: retention === '' || retention === '0' }" @click="retention = ''">{{ $t('永久') }}</button>
       </span>
-      <span>{{ $t('自定义') }} <input v-model="customDays" type="number" min="1" class="hx-input mono"
+      <span>{{ $t('自定义') }} <input v-model="customDays" type="number" min="1" class="lm-input mono"
           style="width:86px;display:inline-block" :placeholder="$t('天数')"
           @input="retention = customDays ? String(customDays) : retention"> {{ $t('天') }}</span>
-      <button class="hx-btn primary" :disabled="retentionSaving" @click="saveRetention">{{ $t('保存') }}</button>
-      <button class="hx-btn" :disabled="retentionSaving" @click="cleanupNow">{{ $t('立即清理过期') }}</button>
+      <button class="lm-btn primary" :disabled="retentionSaving" @click="saveRetention">{{ $t('保存') }}</button>
+      <button class="lm-btn" :disabled="retentionSaving" @click="cleanupNow">{{ $t('立即清理过期') }}</button>
       <span class="muted">{{ $t('收藏的历史不会被过期清理；0 / 空 = 永久保留') }}</span>
     </div>
-    <div v-if="err" class="hx-msg warn" style="margin:10px 0">{{ err }}</div>
-    <div v-if="msg" class="hx-msg ok" style="margin:10px 0">{{ msg }}</div>
+    <div v-if="err" class="lm-msg warn" style="margin:10px 0">{{ err }}</div>
+    <div v-if="msg" class="lm-msg ok" style="margin:10px 0">{{ msg }}</div>
     <div class="qh-list">
       <div v-if="loading" class="qh-state">{{ $t('加载中…') }}</div>
       <div v-else-if="!rows.length" class="qh-state">{{ $t('暂无查询历史') }}{{ search || onlyFavorite || assetFilter ? $t('（当前筛选下）') : '' }}</div>
       <div v-for="r in rows" :key="r.id" class="qh-item" :class="{ open: expandedId === r.id }">
         <div class="qh-row" @click="expandedId = expandedId === r.id ? '' : r.id">
-          <button class="hx-icon-btn" :title="r.favorite ? $t('取消收藏') : $t('收藏')" @click.stop="toggleFavorite(r)">
+          <button class="lm-icon-btn" :title="r.favorite ? $t('取消收藏') : $t('收藏')" @click.stop="toggleFavorite(r)">
             <v-icon size="16" :color="r.favorite ? '#E8B93C' : undefined">{{ r.favorite ? 'mdi-star' : 'mdi-star-outline' }}</v-icon></button>
-          <span class="hx-tag">{{ r.kind || 'query' }}</span>
+          <span class="lm-tag">{{ r.kind || 'query' }}</span>
           <span class="qh-asset">{{ r.asset_name || r.asset_id }}</span>
           <span class="qh-sql mono">{{ oneLine(r.sql) }}</span>
           <span class="muted qh-meta">{{ r.duration_ms != null ? r.duration_ms + ' ms' : '' }}</span>
@@ -49,13 +49,13 @@
           <v-icon size="15">{{ expandedId === r.id ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
         </div>
         <div v-if="expandedId === r.id" class="qh-detail">
-          <pre class="hx-sql mono">{{ r.sql }}</pre>
-          <div v-if="r.error" class="hx-msg warn" style="margin-top:8px">{{ r.error }}</div>
+          <pre class="lm-sql mono">{{ r.sql }}</pre>
+          <div v-if="r.error" class="lm-msg warn" style="margin-top:8px">{{ r.error }}</div>
           <template v-if="replay(r)">
             <div class="qh-sec">{{ $t('结果回放') }}<span class="muted" style="font-weight:400">
               · {{ replay(r).rows.length }} {{ $t('行') }}{{ replay(r).truncated ? $t('（仅显示前 100 行）') : '' }}
               {{ replay(r).affected != null ? $t('· 影响 {0} 行', [replay(r).affected]) : '' }}</span></div>
-            <div v-if="replay(r).columns.length" class="hx-grid-wrap qh-grid"
+            <div v-if="replay(r).columns.length" class="lm-grid-wrap qh-grid"
                  :style="{ height: 30 + Math.min(replay(r).rows.length, 8) * 30 + 'px' }">
               <CanvasGrid :columns="replayCols(r)" :rows="sortedReplayRows(r)" :extra-row="false"
                 :sort-key="replaySort[r.id]?.key" :sort-dir="replaySort[r.id]?.dir || 1"
@@ -64,35 +64,36 @@
                 @row-contextmenu="(row, i, e) => copyCell(row, e)" />
             </div>
           </template>
-          <div v-if="runResult[r.id]" class="hx-msg" :class="{ ok: runResult[r.id].ok, warn: !runResult[r.id].ok }" style="margin-top:8px">
+          <div v-if="runResult[r.id]" class="lm-msg" :class="{ ok: runResult[r.id].ok, warn: !runResult[r.id].ok }" style="margin-top:8px">
             {{ runResult[r.id].text }}</div>
           <div class="qh-actions">
-            <button class="hx-btn" @click="copySql(r)"><v-icon size="14">mdi-content-copy</v-icon>{{ $t('复制 SQL') }}</button>
-            <button class="hx-btn" @click="$emit('fill-sql', r.sql, false, r)">{{ $t('填回查询编辑器') }}</button>
-            <button class="hx-btn primary" :disabled="runningId === r.id" @click="rerun(r)">
+            <button class="lm-btn" @click="copySql(r)"><v-icon size="14">mdi-content-copy</v-icon>{{ $t('复制 SQL') }}</button>
+            <button class="lm-btn" @click="$emit('fill-sql', r.sql, false, r)">{{ $t('填回查询编辑器') }}</button>
+            <button class="lm-btn primary" :disabled="runningId === r.id" @click="rerun(r)">
               <v-icon size="14">mdi-play</v-icon>{{ runningId === r.id ? $t('执行中…') : $t('重新执行') }}</button>
             <span style="flex:1"></span>
-            <button class="hx-btn ghost" style="color:var(--danger)" @click="remove(r)">
+            <button class="lm-btn ghost" style="color:var(--danger)" @click="remove(r)">
               <v-icon size="14">mdi-delete-outline</v-icon>{{ $t('删除') }}</button>
           </div>
         </div>
       </div>
     </div>
-    <HxDialog v-if="clearOpen" :title="$t('清空查询历史')" :width="420" preview @close="clearOpen = false">
+    <LmDialog v-if="clearOpen" :title="$t('清空查询历史')" :width="420" preview @close="clearOpen = false">
       <p class="muted" style="line-height:1.7">{{ $t('确定清空查询历史吗？此操作不可恢复。') }}</p>
       <label class="qh-check" style="margin-top:10px"><input v-model="keepFavorites" type="checkbox">{{ $t('保留收藏的历史') }}</label>
       <template #footer>
-        <button class="hx-btn" @click="clearOpen = false">{{ $t('取消') }}</button>
-        <button class="hx-btn danger" @click="clearAll">{{ $t('确定清空') }}</button>
+        <button class="lm-btn" @click="clearOpen = false">{{ $t('取消') }}</button>
+        <button class="lm-btn danger" @click="clearAll">{{ $t('确定清空') }}</button>
       </template>
-    </HxDialog>
+    </LmDialog>
   </div>
 </template>
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
-import HxDialog from './HxDialog.vue'
+import LmDialog from './LmDialog.vue'
 import CanvasGrid from './CanvasGrid.vue'
 import { inTauriEnv, dbExecute, historyList, historyDelete, historyClear, historySetFavorite, historyCleanup } from '../../api/tauri.js'
+import { copyMasked } from '../safety/safety-runtime.js'
 import { fmtCell } from '../../api/real.js'
 import { loadAssets, DB_KINDS, mockHistory, getSetting, setSetting, fmtTime } from '../../api/tools.js'
 import { errText } from '../../utils/errors.js'
@@ -185,7 +186,7 @@ function sortedReplayRows(r) {
 }
 async function copyCell(row) {
   if (!row) return
-  try { await navigator.clipboard.writeText(row.map(fmtCell).join('\t')); msg.value = $t('已复制该行') } catch {}
+  try { await copyMasked(row.map(fmtCell).join('\t')); msg.value = $t('已复制该行') } catch {}
 }
 async function toggleFavorite(r) {
   const next = !r.favorite
@@ -212,7 +213,7 @@ async function clearAll() {
   } catch (e) { err.value = $t('清空失败：') + errText(e) }
 }
 async function copySql(r) {
-  try { await navigator.clipboard.writeText(r.sql); msg.value = $t('SQL 已复制') }
+  try { await copyMasked(r.sql); msg.value = $t('SQL 已复制') }
   catch { msg.value = $t('复制失败，请手动选择 SQL 复制') }
 }
 async function rerun(r) {

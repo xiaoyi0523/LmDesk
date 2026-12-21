@@ -3,6 +3,7 @@
 use super::*;
 
 mod basic;
+mod crash_log;
 mod commands;
 mod mcp;
 mod assets;

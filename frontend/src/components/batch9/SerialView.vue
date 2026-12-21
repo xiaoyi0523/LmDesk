@@ -1,6 +1,6 @@
 <template>
-  <!-- 原版形态（2026-12-21 实测）：无顶栏/工具栏，条纹终端全区；功能全在右键菜单。
-       串口真功能（HEX/行尾/快捷指令/端口枚举）原版菜单未见，收进菜单底部 -->
+  <!-- 参考实现形态（2026-12-21 实测）：无顶栏/工具栏，条纹终端全区；功能全在右键菜单。
+       串口真功能（HEX/行尾/快捷指令/端口枚举）参考实现菜单未见，收进菜单底部 -->
   <div class="sv" @contextmenu.prevent="openMenu" @keydown="onKey">
     <div class="term-wrap" :class="splitDir">
       <div ref="term" class="term mono" :class="{striped:stripedOn,bell:bellFlash}" :style="termStyle" @click="focusInput" @mouseup="onMouseUpCopy">
@@ -16,12 +16,12 @@
     <div v-if="pasteAsk" class="paste-mask" @click.self="pasteAsk=null">
       <div class="paste-dialog"><div class="paste-title">{{ $t('粘贴多行文本（{0} 行）', [pasteAsk.split('\n').length]) }}</div>
         <pre class="paste-preview">{{ pasteAsk.slice(0,600) }}</pre>
-        <div class="paste-foot"><button class="hx-btn" @click="pasteAsk=null">{{ $t('取消') }}</button>
-          <button class="hx-btn" @click="confirmPaste('line')">{{ $t('逐行发送') }}</button>
-          <button class="hx-btn primary" @click="confirmPaste('direct')">{{ $t('直接粘贴') }}</button></div></div>
+        <div class="paste-foot"><button class="lm-btn" @click="pasteAsk=null">{{ $t('取消') }}</button>
+          <button class="lm-btn" @click="confirmPaste('line')">{{ $t('逐行发送') }}</button>
+          <button class="lm-btn primary" @click="confirmPaste('direct')">{{ $t('直接粘贴') }}</button></div></div>
     </div>
     <div v-if="note" class="term-notice">{{ note }}</div>
-    <div v-if="ctxMenu" class="hx-menu" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop>
+    <div v-if="ctxMenu" class="lm-menu" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop>
       <div class="mi disabled">{{ $t('操作') }}</div><div class="sep"></div>
       <template v-for="(m,i) in menuItems" :key="i">
         <div v-if="m.sep" class="sep"></div>
@@ -29,7 +29,7 @@
           <v-icon size="15">{{ m.icon }}</v-icon><span>{{ m.label }}</span>
           <span v-if="m.key" class="sub">{{ m.key }}</span>
           <v-icon v-if="m.sub" size="14" class="sub-arrow">mdi-chevron-right</v-icon>
-          <div v-if="m.sub" class="hx-submenu">
+          <div v-if="m.sub" class="lm-submenu">
             <div v-for="s in m.sub" :key="s.label" class="mi" @click.stop="menuAct(s)">
               <v-icon size="14">{{ s.checked?'mdi-check':'mdi-blank' }}</v-icon><span>{{ s.label }}</span>
             </div>
@@ -47,6 +47,7 @@ import { openWebSearch } from '../../api/search-engines.js'
 import { getAppSetting, settingBool, settingNum, onSettingsChange } from '../../api/app-settings.js'
 import SerialView from './SerialView.vue'
 import { t as $t } from '../../locales/index.js'
+import { confirmTerminalCommand, copyMasked } from '../safety/safety-runtime.js'
 const props = defineProps({ asset: Object, preview: Boolean, embedded: Boolean })
 const real = computed(()=>isReal(props.asset))
 const ports = ref([]), selectedPort = ref(''), busy = ref(false)
@@ -108,7 +109,7 @@ function logLines(texts){
 function onMouseUpCopy(){
   if(!settingBool('ssh/终端/选中即复制')) return
   const sel=String(getSelection()||'')
-  if(sel) navigator.clipboard?.writeText(sel).catch(()=>{})
+  if(sel) copyMasked(sel).catch(()=>{})
 }
 
 const lines = ref(isReal(props.asset) ? [] : [
@@ -267,8 +268,11 @@ async function sendReal(t){
     lines.value.push({ dir:'rx', ts:ts(), text:$t('[serial] 发送失败：')+e }); flash($t('发送失败'))
   }finally{ busy.value=false; scroll(); nextTick(focusInput) }
 }
-function send(cmd){
+async function send(cmd){
   const t = (cmd ?? draft.value).trim(); if(!t || !connected.value || busy.value) return
+  if(real.value && !(await confirmTerminalCommand(rawOf(props.asset), t))){
+    flash($t('已取消，未执行')); return
+  }
   draft.value = ''; sec += 2
   lines.value.push({ dir:'tx', ts:ts(), text:t }); scroll()
   if(real.value){ sendReal(t); return }
@@ -333,9 +337,9 @@ watch(()=>props.asset?.id, ()=>{ emitState()
 .term-notice{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:var(--text);color:var(--bg);
   padding:7px 14px;border-radius:4px;font-size:12px;box-shadow:var(--shadow);z-index:50}
 .sub-arrow{color:var(--muted)}
-.hx-menu .mi{position:relative;overflow:visible}
-.hx-menu .mi.danger{color:var(--danger)}
-.hx-submenu{display:none;position:absolute;left:100%;top:-5px;min-width:150px;background:var(--menu-bg);
+.lm-menu .mi{position:relative;overflow:visible}
+.lm-menu .mi.danger{color:var(--danger)}
+.lm-submenu{display:none;position:absolute;left:100%;top:-5px;min-width:150px;background:var(--menu-bg);
   border:.5px solid var(--border-soft);border-radius:6px;box-shadow:var(--shadow-menu);padding:5px 4px;z-index:1}
-.hx-menu .mi:hover .hx-submenu{display:block}
+.lm-menu .mi:hover .lm-submenu{display:block}
 </style>

@@ -9,7 +9,7 @@ export function createSettingPages() {
   const realEnv = inTauriEnv()
   const nav = [
     { title:'外观', items:[{key:'appearance',label:$t('基础')},{key:'appearance-terminal',label:$t('终端')}] },
-    { title:'通用', items:[{key:'general',label:$t('基础')},{key:'ssh',label:$t('SSH/终端')},{key:'database',label:$t('数据库')},{key:'cli',label:'CLI'}] },
+    { title:'通用', items:[{key:'general',label:$t('基础')},{key:'ssh',label:$t('SSH/终端')},{key:'database',label:$t('数据库')},{key:'cli',label:'CLI'},{key:'about',label:$t('关于与更新')}] },
     { title:'AI', items:[{key:'ai-model',label:$t('模型配置')},{key:'ai-mcp',label:'MCP'},{key:'ai-search',label:$t('自定义搜索引擎')}] },
     { title:'快捷键', items:[{key:'hotkey-basic',label:$t('基础')},{key:'hotkey-editor',label:$t('编辑器')},{key:'hotkey-ssh',label:$t('SSH/终端')},{key:'hotkey-db',label:$t('数据库')},{key:'hotkey-docker',label:'Docker'}] },
     { title:'储存仓库', items:[{key:'storage',label:$t('储存仓库')}] },

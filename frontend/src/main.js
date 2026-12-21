@@ -9,6 +9,10 @@ import './styles/theme.css'
 import App from './App.vue'
 import { i18n, setLocale, codeOf, currentLocale } from './locales/index.js'
 import { appSettings, onSettingsChange } from './api/app-settings.js'
+import { installCrashReporting } from './api/crash-report.js'
+
+// 前端崩溃收集：error/unhandledrejection/Vue 错误落本地盘，不自动上传
+const vueErrorHandler = installCrashReporting()
 
 const vuetify = createVuetify({ components: { VIcon }, theme: { defaultTheme: 'light' } })
 
@@ -26,4 +30,6 @@ onSettingsChange((key) => {
 const Root = defineComponent({
   setup: () => () => h(App, { key: localeKey.value }),
 })
-createApp(Root).use(vuetify).use(i18n).mount('#app')
+const app = createApp(Root).use(vuetify).use(i18n)
+app.config.errorHandler = vueErrorHandler
+app.mount('#app')

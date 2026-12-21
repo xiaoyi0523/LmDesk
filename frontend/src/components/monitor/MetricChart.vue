@@ -125,16 +125,16 @@ function draw() {
   })
   if (hover.value >= 0) {
     const n = Math.max(2, props.series[0]?.data.length || 2)
-    const hx = padL + hover.value / (n - 1) * (plotW - 2) + 1
+    const hoverX = padL + hover.value / (n - 1) * (plotW - 2) + 1
     ctx.strokeStyle = dark ? 'rgba(255,255,255,.35)' : 'rgba(0,0,0,.3)'
     ctx.setLineDash([3, 3])
-    ctx.beginPath(); ctx.moveTo(hx, 2); ctx.lineTo(hx, plotH - 2); ctx.stroke()
+    ctx.beginPath(); ctx.moveTo(hoverX, 2); ctx.lineTo(hoverX, plotH - 2); ctx.stroke()
     // 十字游标：各系列交点圆点
     props.series.forEach((s, si) => {
       const v = s.data[hover.value]
       if (v === null || v === undefined) return
       const yy = plotH - 3 - Math.max(0, Math.min(1, v / vmax)) * (plotH - 8)
-      ctx.beginPath(); ctx.arc(hx, yy, 3, 0, Math.PI * 2)
+      ctx.beginPath(); ctx.arc(hoverX, yy, 3, 0, Math.PI * 2)
       ctx.fillStyle = si === 0 ? mainColor.value : (s.color || '#2ea36b'); ctx.fill()
       ctx.strokeStyle = dark ? '#1A1B1D' : '#fff'; ctx.lineWidth = 1.2; ctx.stroke()
     })

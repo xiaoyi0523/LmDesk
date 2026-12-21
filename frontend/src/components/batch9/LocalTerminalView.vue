@@ -1,5 +1,5 @@
 <template>
-  <!-- 原版形态（2026-12-21 实测）：条纹终端全区、面包屑=连接名、右键菜单见下。
+  <!-- 参考实现形态（2026-12-21 实测）：条纹终端全区、面包屑=连接名、右键菜单见下。
        桌面版走真 PTY（local_terminal_* 命令，Shell/工作路径/初始命令真生效）；
        浏览器预览无后端时降级模拟 Shell。文件面板与本地文件列表联动：
        点目录真 cd、点文件把路径填入终端、「打开目录」在系统文件管理器打开。 -->
@@ -35,15 +35,15 @@
     <div v-if="inputBox" class="cmd-mask" @click.self="inputBox = false">
       <div class="cmd-dialog">
         <div class="cmd-title">{{ $t('输入命令') }}</div>
-        <input ref="boxInp" v-model="boxDraft" class="hx-input mono" spellcheck="false"
+        <input ref="boxInp" v-model="boxDraft" class="lm-input mono" spellcheck="false"
           :placeholder="$t('输入要执行的命令，回车发送')" @keydown.enter="runBox" @keydown.esc="inputBox = false">
         <div class="cmd-actions">
-          <button class="hx-btn" @click="inputBox = false">{{ $t('取消') }}</button>
-          <button class="hx-btn primary" @click="runBox">{{ $t('发送') }}</button>
+          <button class="lm-btn" @click="inputBox = false">{{ $t('取消') }}</button>
+          <button class="lm-btn primary" @click="runBox">{{ $t('发送') }}</button>
         </div>
       </div>
     </div>
-    <div v-if="ctxMenu" class="hx-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }" @click.stop>
+    <div v-if="ctxMenu" class="lm-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }" @click.stop>
       <div class="mi disabled">{{ $t('操作') }}</div><div class="sep"></div>
       <template v-for="(m, i) in menuItems" :key="i">
         <div v-if="m.sep" class="sep"></div>
@@ -68,6 +68,8 @@ import {
 } from '../../api/tauri.js'
 import { getAppSetting, settingBool, settingNum, onSettingsChange, fontStack } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
+import { createLineTracker, confirmTerminalCommand, copyMasked }
+  from '../safety/safety-runtime.js'
 
 const props = defineProps({ asset: Object, preview: Boolean, embedded: Boolean })
 const name = computed(() => props.asset?.name || $t('本地终端'))
@@ -139,7 +141,11 @@ function cdCommand(path) {
   if (s.includes('powershell') || s.includes('pwsh')) return `Set-Location -LiteralPath ${quoteForShell(path)}\r`
   return `cd ${quoteForShell(path)}\r`
 }
-function sendInput(data) {
+async function sendInput(data) {
+  if (real.value && /[\r\n]/.test(data)
+    && !(await confirmTerminalCommand(rawOf(props.asset), data.replace(/[\r\n]+/g, '; ')))) {
+    flash($t('已取消，未执行')); return false
+  }
   if (real.value) {
     if (!sessionId) { flash($t('终端未连接')); return false }
     localTerminalWrite(sessionId, data).catch(e => flash($t('发送失败：') + e))
@@ -167,7 +173,7 @@ async function openPanelDir() {
   try { await localTerminalOpenDir(dir) } catch (e) { flash($t('打开目录失败：') + e) }
 }
 
-// ---- 右键菜单（原版项序）----
+// ---- 右键菜单（参考实现项序）----
 const menuItems = computed(() => [
   { label: $t('复制'), icon: 'mdi-content-copy', key: 'Ctrl+Shift+C', act: copySel },
   { label: $t('粘贴'), icon: 'mdi-content-paste', key: 'Ctrl+Shift+V', act: pasteText },
@@ -194,7 +200,7 @@ function runBox() {
 async function copySel() {
   const sel = term?.getSelection() || ''
   try {
-    await navigator.clipboard.writeText(sel || term?.buffer.active.getLine(0)?.translateToString() || '')
+    await copyMasked(sel || term?.buffer.active.getLine(0)?.translateToString() || '')
     flash(sel ? $t('已复制选中文本') : $t('没有选中文本'))
   } catch { flash($t('浏览器未授权写入剪贴板')) }
 }
@@ -282,13 +288,27 @@ function onMockData(d) {
   else if (d >= ' ' && !d.startsWith('\x1b')) { line += d; term.write(d) }
 }
 
-function onData(d) {
+const lineTracker = createLineTracker()
+let dangerPending = false
+async function onData(d) {
   if (!connected.value) {
     if (!connecting.value && d && !d.startsWith('\x1b')) reconnect()
     return
   }
   if (real.value) {
-    if (sessionId) localTerminalWrite(sessionId, d).catch(e => flash($t('发送失败：') + e))
+    if (!sessionId || dangerPending) return
+    // SAFE03：回车提交时分类当前行，危险/写命令确认后才发回车
+    const submitted = lineTracker.feed(d)
+    if (d === '\r' && submitted?.trim()) {
+      dangerPending = true
+      const ok = await confirmTerminalCommand(rawOf(props.asset), submitted.trim())
+      dangerPending = false
+      if (!ok) {
+        localTerminalWrite(sessionId, '\x03').catch(() => {})
+        flash($t('已取消，未执行')); return
+      }
+    }
+    localTerminalWrite(sessionId, d).catch(e => flash($t('发送失败：') + e))
   } else onMockData(d)
 }
 function onTermKey(e) {
@@ -430,7 +450,7 @@ onUnmounted(() => {
 .fp-size{color:var(--muted);font-size:11px;flex:none}
 .fp-empty{padding:16px;text-align:center;color:var(--muted);font-size:12px}
 .term-notice{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:7px 14px;border-radius:4px;font-size:12px;box-shadow:var(--shadow);z-index:50;white-space:nowrap}
-.hx-menu .mi.danger{color:var(--danger)}
+.lm-menu .mi.danger{color:var(--danger)}
 .cmd-mask{position:fixed;inset:0;background:rgba(0,0,0,.32);display:flex;align-items:center;justify-content:center;z-index:200}
 .cmd-dialog{width:min(640px,90vw);background:var(--surface);border-radius:8px;box-shadow:var(--shadow);padding:16px;display:flex;flex-direction:column;gap:12px}
 .cmd-title{font-size:13px;font-weight:600}

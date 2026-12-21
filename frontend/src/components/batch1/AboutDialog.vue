@@ -1,6 +1,6 @@
 <template>
-  <!-- 原版关于弹窗实测：宽约400，标题20，信息行14/21左对齐，官网链接，客服微信居中，右下「关闭」文字钮 -->
-  <HxDialog v-model="open" :width="400" hide-close :preview="preview" @close="emit('close')">
+  <!-- 参考实现关于弹窗实测：宽约400，标题20，信息行14/21左对齐，官网链接，客服微信居中，右下「关闭」文字钮 -->
+  <LmDialog v-model="open" :width="400" hide-close :preview="preview" @close="emit('close')">
     <div class="about">
       <div class="about-name">LmDesk</div>
       <div class="about-line">{{ $t('环境: {0}', [env]) }}</div>
@@ -14,13 +14,13 @@
       <div v-if="note" class="about-note">{{ note }}</div>
     </div>
     <template #footer>
-      <button class="hx-btn ghost" @click="open=false">{{ $t('关闭') }}</button>
+      <button class="lm-btn ghost" @click="open=false">{{ $t('关闭') }}</button>
     </template>
-  </HxDialog>
+  </LmDialog>
 </template>
 <script setup>
 import { ref, onMounted } from 'vue'
-import HxDialog from '../shared/HxDialog.vue'
+import LmDialog from '../shared/LmDialog.vue'
 import { inTauriEnv, appInfo } from '../../api/tauri.js'
 import { t as $t } from '../../locales/index.js'
 defineProps({ asset:Object, preview:Boolean })

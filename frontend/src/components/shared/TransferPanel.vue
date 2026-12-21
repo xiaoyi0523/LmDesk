@@ -1,5 +1,5 @@
 <template>
-  <!-- 原版传输面板：528×474 浮层，五状态页签 + 名称/连接/状态/信息 表 -->
+  <!-- 参考实现传输面板：528×474 浮层，五状态页签 + 名称/连接/状态/信息 表 -->
   <Transition name="tp-pop">
     <div v-if="open" class="tp-mask" @click.self="emit('close')">
       <div class="tp-panel">

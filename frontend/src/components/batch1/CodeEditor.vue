@@ -1,12 +1,12 @@
 <template>
   <div class="code-editor-wrap">
     <div v-if="toolbar" class="ce-toolbar">
-      <select v-model="lang" class="hx-input lang-sel" @change="rebuild">
+      <select v-model="lang" class="lm-input lang-sel" @change="rebuild">
         <option v-for="o in LANGUAGE_OPTIONS" :key="o.v" :value="o.v">{{ o.label }}</option>
       </select>
-      <button class="hx-btn ghost" :title="$t('格式化')" @click="format"><v-icon size="15">mdi-format-align-left</v-icon>{{ $t('格式化') }}</button>
-      <button class="hx-btn ghost" :title="$t('查找')" @click="find"><v-icon size="15">mdi-magnify</v-icon>{{ $t('查找') }}</button>
-      <button class="hx-btn ghost" :title="wrap?$t('关闭自动换行'):$t('自动换行')" @click="toggleWrap">
+      <button class="lm-btn ghost" :title="$t('格式化')" @click="format"><v-icon size="15">mdi-format-align-left</v-icon>{{ $t('格式化') }}</button>
+      <button class="lm-btn ghost" :title="$t('查找')" @click="find"><v-icon size="15">mdi-magnify</v-icon>{{ $t('查找') }}</button>
+      <button class="lm-btn ghost" :title="wrap?$t('关闭自动换行'):$t('自动换行')" @click="toggleWrap">
         <v-icon size="15">mdi-wrap</v-icon>{{ wrap?$t('换行开'):$t('换行关') }}</button>
       <span class="spacer"></span>
       <span class="muted mono pos">Ln {{ cursor.line }}, Col {{ cursor.col }}</span>
@@ -15,25 +15,25 @@
     <div v-if="panel" class="ce-panel">
       <template v-if="panel==='goto'">
         <span class="muted">{{ $t('跳转到行') }}</span>
-        <input ref="gotoRef" v-model.number="gotoLine" type="number" min="1" class="hx-input ce-panel-input" @keyup.enter="doGoto" @keyup.esc="panel=''">
-        <button class="hx-btn sm-btn" @click="doGoto">{{ $t('跳转') }}</button>
+        <input ref="gotoRef" v-model.number="gotoLine" type="number" min="1" class="lm-input ce-panel-input" @keyup.enter="doGoto" @keyup.esc="panel=''">
+        <button class="lm-btn sm-btn" @click="doGoto">{{ $t('跳转') }}</button>
       </template>
       <template v-else>
-        <input ref="findRef" v-model="findText" class="hx-input ce-panel-input wide" :placeholder="$t('查找')" @keyup.enter="findNext" @keyup.esc="panel=''">
+        <input ref="findRef" v-model="findText" class="lm-input ce-panel-input wide" :placeholder="$t('查找')" @keyup.enter="findNext" @keyup.esc="panel=''">
         <span class="muted">{{ findText ? (matchCount ? (matchIdx+1)+' / '+matchCount : $t('无匹配')) : '' }}</span>
-        <button class="hx-icon-btn" :title="$t('上一个')" @click="findPrev"><v-icon size="15">mdi-chevron-up</v-icon></button>
-        <button class="hx-icon-btn" :title="$t('下一个')" @click="findNext"><v-icon size="15">mdi-chevron-down</v-icon></button>
+        <button class="lm-icon-btn" :title="$t('上一个')" @click="findPrev"><v-icon size="15">mdi-chevron-up</v-icon></button>
+        <button class="lm-icon-btn" :title="$t('下一个')" @click="findNext"><v-icon size="15">mdi-chevron-down</v-icon></button>
         <template v-if="panel==='replace' && !readonly">
-          <input v-model="replaceText" class="hx-input ce-panel-input wide" :placeholder="$t('替换为')" @keyup.enter="replaceOne">
-          <button class="hx-btn sm-btn" @click="replaceOne">{{ $t('替换') }}</button>
-          <button class="hx-btn sm-btn" @click="replaceAll">{{ $t('全部替换') }}</button>
+          <input v-model="replaceText" class="lm-input ce-panel-input wide" :placeholder="$t('替换为')" @keyup.enter="replaceOne">
+          <button class="lm-btn sm-btn" @click="replaceOne">{{ $t('替换') }}</button>
+          <button class="lm-btn sm-btn" @click="replaceAll">{{ $t('全部替换') }}</button>
         </template>
       </template>
       <span class="spacer"></span>
-      <button class="hx-icon-btn" :title="$t('关闭')" @click="panel=''"><v-icon size="15">mdi-close</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('关闭')" @click="panel=''"><v-icon size="15">mdi-close</v-icon></button>
     </div>
     <div class="code-editor-container" :class="{loading}">
-      <span v-if="readonly" class="hx-tag readonly-badge">{{ $t('只读') }}</span>
+      <span v-if="readonly" class="lm-tag readonly-badge">{{ $t('只读') }}</span>
       <div ref="host" class="ce-host"></div>
     </div>
   </div>

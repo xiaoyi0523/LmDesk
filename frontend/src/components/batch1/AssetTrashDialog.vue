@@ -1,11 +1,11 @@
 <template>
-  <HxDialog v-model="open" :title="$t('连接回收站')" :width="560" :preview="preview" @close="emit('close')">
+  <LmDialog v-model="open" :title="$t('连接回收站')" :width="560" :preview="preview" @close="emit('close')">
     <div class="head-row">
       <span class="muted">{{ $t('删除的连接先进入回收站，恢复后回到连接列表；彻底删除不可恢复。') }}</span>
-      <span v-if="!realEnv" class="hx-tag">{{ $t('浏览器模拟数据') }}</span>
+      <span v-if="!realEnv" class="lm-tag">{{ $t('浏览器模拟数据') }}</span>
     </div>
     <div v-if="err" class="msg err"><v-icon size="16">mdi-alert-circle-outline</v-icon>{{ err }}
-      <button class="hx-btn" @click="load">{{ $t('重试') }}</button></div>
+      <button class="lm-btn" @click="load">{{ $t('重试') }}</button></div>
     <div v-if="msg" class="msg ok"><v-icon size="16">mdi-check-circle</v-icon>{{ msg }}</div>
     <div v-if="loading" class="empty"><v-icon size="18" class="spin">mdi-loading</v-icon>{{ $t('正在加载回收站…') }}</div>
     <div v-else-if="!items.length" class="empty">
@@ -22,13 +22,13 @@
         <span class="c-time">{{ fmtTime(a.deleted_at) }}</span>
         <span class="c-act">
           <template v-if="confirmPurgeId===a.id">
-            <button class="hx-btn danger" :disabled="busyId===a.id" @click="purge(a)">{{ $t('确认彻底删除') }}</button>
-            <button class="hx-btn" :disabled="busyId===a.id" @click="confirmPurgeId=null">{{ $t('取消') }}</button>
+            <button class="lm-btn danger" :disabled="busyId===a.id" @click="purge(a)">{{ $t('确认彻底删除') }}</button>
+            <button class="lm-btn" :disabled="busyId===a.id" @click="confirmPurgeId=null">{{ $t('取消') }}</button>
           </template>
           <template v-else>
-            <button class="hx-btn" :disabled="!!busyId" @click="restore(a)">
+            <button class="lm-btn" :disabled="!!busyId" @click="restore(a)">
               <v-icon size="14">mdi-restore</v-icon>{{ $t('恢复') }}</button>
-            <button class="hx-btn" :disabled="!!busyId" @click="confirmPurgeId=a.id">
+            <button class="lm-btn" :disabled="!!busyId" @click="confirmPurgeId=a.id">
               <v-icon size="14">mdi-delete-forever-outline</v-icon>{{ $t('彻底删除') }}</button>
           </template>
         </span>
@@ -38,22 +38,22 @@
       <v-icon size="16">mdi-alert-circle-outline</v-icon> {{ $t('确定清空回收站吗？其中 {0} 个连接将被彻底删除，不可恢复。', [items.length]) }} </div>
     <template #footer>
       <template v-if="confirmEmpty">
-        <button class="hx-btn" :disabled="emptying" @click="confirmEmpty=false">{{ $t('取消') }}</button>
-        <button class="hx-btn danger" :disabled="emptying" @click="emptyTrash">
+        <button class="lm-btn" :disabled="emptying" @click="confirmEmpty=false">{{ $t('取消') }}</button>
+        <button class="lm-btn danger" :disabled="emptying" @click="emptyTrash">
           <v-icon size="15" :class="{spin:emptying}">{{ emptying?'mdi-loading':'mdi-delete-forever' }}</v-icon>{{ $t('确认清空') }}</button>
       </template>
       <template v-else>
-        <button class="hx-btn danger footer-left" :disabled="!items.length||!!busyId" @click="confirmEmpty=true">
+        <button class="lm-btn danger footer-left" :disabled="!items.length||!!busyId" @click="confirmEmpty=true">
           <v-icon size="15">mdi-delete-sweep-outline</v-icon>{{ $t('清空回收站') }}</button>
-        <button class="hx-btn" @click="close">{{ $t('关闭') }}</button>
+        <button class="lm-btn" @click="close">{{ $t('关闭') }}</button>
       </template>
     </template>
-  </HxDialog>
+  </LmDialog>
 </template>
 <script setup>
 import { friendlyError } from '../../utils/errors.js'
 import { ref, onMounted } from 'vue'
-import HxDialog from '../shared/HxDialog.vue'
+import LmDialog from '../shared/LmDialog.vue'
 import { inTauriEnv, assetTrashList, assetRestore, assetPurge, assetEmptyTrash } from '../../api/tauri.js'
 import { t as $t } from '../../locales/index.js'
 defineProps({ asset:Object, preview:Boolean })
@@ -90,7 +90,7 @@ async function load(){
   finally{ loading.value = false }
 }
 onMounted(load)
-function close(){ open.value=false } // 退场后 HxDialog @close 转发
+function close(){ open.value=false } // 退场后 LmDialog @close 转发
 async function afterChange(text){
   msg.value = text; err.value=''; confirmPurgeId.value=null
   emit('changed')
@@ -112,7 +112,7 @@ async function purge(a){
     msg.value = $t('已彻底删除「{0}」（浏览器模拟，未写入连接库）', [a.name]); emit('changed'); return
   }
   busyId.value = a.id
-  try{ await assetPurge(a.id); await afterChange($t('已彻底删除「{0}」', [a.name])) }
+  try{ await assetPurge(a.id, a); await afterChange($t('已彻底删除「{0}」', [a.name])) }
   catch(e){ err.value = $t('彻底删除失败：')+friendlyError(e) }
   finally{ busyId.value = null }
 }
@@ -124,7 +124,7 @@ async function emptyTrash(){
   }
   emptying.value = true
   try{
-    const n = await assetEmptyTrash()
+    const n = await assetEmptyTrash(items.value.length)
     confirmEmpty.value = false
     await afterChange($t('已清空回收站，共彻底删除 {0} 个连接', [n ?? 0]))
   }catch(e){ err.value = $t('清空回收站失败：')+friendlyError(e) }
@@ -133,7 +133,7 @@ async function emptyTrash(){
 </script>
 <style scoped>
 .head-row{display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:12.5px}
-.head-row .hx-tag{margin-left:auto;flex:none}
+.head-row .lm-tag{margin-left:auto;flex:none}
 .list{border:1px solid var(--border-soft);border-radius:8px;overflow:hidden}
 .row{display:flex;align-items:center;gap:10px;padding:8px 12px;font-size:12.5px;border-bottom:1px solid var(--border-soft)}
 .row:last-child{border-bottom:none}
@@ -148,8 +148,8 @@ async function emptyTrash(){
 .msg{display:flex;align-items:center;gap:7px;border-radius:6px;padding:8px 10px;font-size:12.5px;margin-bottom:12px}
 .msg.ok{color:var(--success);background:rgba(46,158,91,.1)}
 .msg.err{color:var(--danger);background:rgba(214,69,69,.09)}
-.msg .hx-btn{margin-left:auto}
+.msg .lm-btn{margin-left:auto}
 .footer-left{margin-right:auto}
-.hx-btn:disabled{opacity:.45;cursor:not-allowed}
+.lm-btn:disabled{opacity:.45;cursor:not-allowed}
 .spin{animation:sp 1s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}
 </style>

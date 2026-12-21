@@ -19,7 +19,7 @@
         <span class="tb-status">{{ $t('已选择 {0} 个项目', [selectedCount]) }}<span v-if="notice" class="notice"> · {{ notice }}</span></span>
         <span class="spacer"></span>
         <span class="vline"></span>
-        <input v-model="filter" class="hx-input filter-input" :placeholder="filterPlaceholder">
+        <input v-model="filter" class="lm-input filter-input" :placeholder="filterPlaceholder">
       </div>
 
       <div class="grid-wrap cg-host" @contextmenu.prevent="openMenu($event, tab, null)">
@@ -42,17 +42,17 @@
         <span class="spacer"></span>
         <span v-if="notice" class="notice">{{ notice }}</span>
         <span class="detail-actions">
-          <button class="hx-icon-btn" :title="$t('停止')" :disabled="selected.state !== 'running'" @click="act(selected, 'stop')"><v-icon size="16" color="#D64545">mdi-stop-circle-outline</v-icon></button>
-          <button class="hx-icon-btn" :title="selected.state === 'paused' ? $t('恢复') : $t('暂停')" :disabled="selected.state !== 'running' && selected.state !== 'paused'" @click="act(selected, selected.state === 'paused' ? 'unpause' : 'pause')"><v-icon size="16">mdi-pause</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('启动')" :disabled="selected.state === 'running'" @click="act(selected, 'start')"><v-icon size="16" color="#2E9E5B">mdi-play</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('重启')" @click="act(selected, 'restart')"><v-icon size="16" color="#E8A13C">mdi-restart</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('容器日志')" @click="openLog(selected)"><v-icon size="16" color="#2E9E8B">mdi-text-box-outline</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('容器控制台')" @click="openConsole(selected)"><v-icon size="16" color="#3671E8">mdi-console</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('删除')" @click="askRemove(selected)"><v-icon size="16" color="#D64545">mdi-delete-outline</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('停止')" :disabled="selected.state !== 'running'" @click="act(selected, 'stop')"><v-icon size="16" color="#D64545">mdi-stop-circle-outline</v-icon></button>
+          <button class="lm-icon-btn" :title="selected.state === 'paused' ? $t('恢复') : $t('暂停')" :disabled="selected.state !== 'running' && selected.state !== 'paused'" @click="act(selected, selected.state === 'paused' ? 'unpause' : 'pause')"><v-icon size="16">mdi-pause</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('启动')" :disabled="selected.state === 'running'" @click="act(selected, 'start')"><v-icon size="16" color="#2E9E5B">mdi-play</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('重启')" @click="act(selected, 'restart')"><v-icon size="16" color="#E8A13C">mdi-restart</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('容器日志')" @click="openLog(selected)"><v-icon size="16" color="#2E9E8B">mdi-text-box-outline</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('容器控制台')" @click="openConsole(selected)"><v-icon size="16" color="#3671E8">mdi-console</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('删除')" @click="askRemove(selected)"><v-icon size="16" color="#D64545">mdi-delete-outline</v-icon></button>
         </span>
       </div>
       <div class="seg-row">
-        <div class="hx-seg">
+        <div class="lm-seg">
           <button v-for="t in detailTabs.slice(0, 3)" :key="t.key" :class="{ on: detailTab === t.key }" @click="detailTab = t.key">{{ t.label }}</button>
           <button v-if="detailTab === 'log'" class="on">{{ $t('容器日志') }}</button>
           <button v-if="detailTab === 'console'" class="on">{{ $t('容器控制台') }}</button>
@@ -78,7 +78,7 @@
         <div v-else-if="detailTab === 'trend'" class="trend">
           <div class="trend-chart">
             <div class="trend-title">CPU <b>{{ real ? (statsInfo ? statsInfo.cpuPct + '%' : '-') : selected.cpu }}</b>
-              <button v-if="real" class="hx-btn sm-btn" :disabled="statsLoading" @click="loadStats()"><v-icon size="13">mdi-refresh</v-icon>{{ statsLoading ? $t('拉取中…') : $t('刷新 stats') }}</button></div>
+              <button v-if="real" class="lm-btn sm-btn" :disabled="statsLoading" @click="loadStats()"><v-icon size="13">mdi-refresh</v-icon>{{ statsLoading ? $t('拉取中…') : $t('刷新 stats') }}</button></div>
             <div v-if="(real ? cpuHist : cpuTrend).length" class="bars"><i v-for="(v, i) in (real ? cpuHist : cpuTrend)" :key="i" :style="{ height: Math.min(100, v) + '%' }" :title="v + '%'"></i></div>
             <div v-else class="muted small">{{ statsErr || $t('暂无采样，点刷新 stats 拉取') }}</div>
           </div>
@@ -93,12 +93,12 @@
         <pre v-else-if="detailTab === 'inspect'" class="inspect mono" v-html="inspectHtml"></pre>
         <div v-else-if="detailTab === 'log'" class="log-view">
           <div class="log-tools">
-            <input v-model="logFilter" class="hx-input log-filter" :placeholder="$t('过滤日志')">
+            <input v-model="logFilter" class="lm-input log-filter" :placeholder="$t('过滤日志')">
             <label><input type="checkbox" v-model="logWrap"> {{ $t('允许换行') }}</label>
             <label><input type="checkbox" v-model="logAuto"> {{ $t('自动刷新') }}</label>
             <label><input type="checkbox" v-model="logTime"> {{ $t('追加时间') }}</label>
             <label><input type="checkbox" v-model="logLineNo"> {{ $t('显示行号') }}</label>
-            <button class="hx-btn sm-btn" @click="downloadLogs"><v-icon size="13">mdi-download</v-icon>{{ $t('下载日志') }}</button>
+            <button class="lm-btn sm-btn" @click="downloadLogs"><v-icon size="13">mdi-download</v-icon>{{ $t('下载日志') }}</button>
           </div>
           <div class="log-body mono" :class="{ wrap: logWrap }">
             <div v-for="(l, i) in filteredLogs" :key="i" class="log-row">
@@ -110,15 +110,15 @@
         <div v-show="detailTab === 'console'" class="console-view">
           <div class="log-tools">
             <span class="muted">Shell</span>
-            <select v-model="shellCmd" class="hx-input shell-sel" :title="$t('exec shell（连接时生效）')"><option>/bin/sh</option><option>/bin/bash</option></select>
-            <input v-model="consoleUser" class="hx-input user-input" :placeholder="$t('用户名或 UID')" :title="$t('exec 用户（连接时生效）')">
+            <select v-model="shellCmd" class="lm-input shell-sel" :title="$t('exec shell（连接时生效）')"><option>/bin/sh</option><option>/bin/bash</option></select>
+            <input v-model="consoleUser" class="lm-input user-input" :placeholder="$t('用户名或 UID')" :title="$t('exec 用户（连接时生效）')">
             <label><input type="checkbox" v-model="privileged"> {{ $t('特权模式') }}</label>
             <template v-if="real">
-              <button v-if="!execConnected" class="hx-btn primary sm-btn" :disabled="execConnecting" @click="connectConsole">{{ execConnecting ? $t('连接中…') : $t('连接') }}</button>
-              <button v-else class="hx-btn sm-btn" @click="disconnectExec">{{ $t('断开') }}</button>
+              <button v-if="!execConnected" class="lm-btn primary sm-btn" :disabled="execConnecting" @click="connectConsole">{{ execConnecting ? $t('连接中…') : $t('连接') }}</button>
+              <button v-else class="lm-btn sm-btn" @click="disconnectExec">{{ $t('断开') }}</button>
               <span class="muted">{{ execConnected ? $t('已连接（docker exec）') : $t('未连接') }}</span>
             </template>
-            <button v-else class="hx-btn primary sm-btn" @click="connectConsole">{{ $t('连接') }}</button>
+            <button v-else class="lm-btn primary sm-btn" @click="connectConsole">{{ $t('连接') }}</button>
           </div>
           <div v-if="real" ref="execHost" class="exec-host"></div>
           <div v-else class="log-body mono">
@@ -139,12 +139,12 @@
         <span class="spacer"></span>
         <span v-if="notice" class="notice">{{ notice }}</span>
         <span class="detail-actions">
-          <button class="hx-icon-btn" :title="$t('启动容器')" @click="openCreateContainer(selectedImage)"><v-icon size="16" color="#2E9E5B">mdi-play</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('添加新标签')" @click="openTag"><v-icon size="16">mdi-tag-outline</v-icon></button>
-          <button class="hx-icon-btn" title="Push" @click="openPush(selectedImage)"><v-icon size="16">mdi-upload-box-outline</v-icon></button>
-          <button class="hx-icon-btn" title="Pull" @click="repullImage(selectedImage)"><v-icon size="16">mdi-download-box-outline</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('导出镜像')" @click="openExport(selectedImage)"><v-icon size="16">mdi-export</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('删除')" @click="removeImage(selectedImage)"><v-icon size="16" color="#D64545">mdi-delete-outline</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('启动容器')" @click="openCreateContainer(selectedImage)"><v-icon size="16" color="#2E9E5B">mdi-play</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('添加新标签')" @click="openTag"><v-icon size="16">mdi-tag-outline</v-icon></button>
+          <button class="lm-icon-btn" title="Push" @click="openPush(selectedImage)"><v-icon size="16">mdi-upload-box-outline</v-icon></button>
+          <button class="lm-icon-btn" title="Pull" @click="repullImage(selectedImage)"><v-icon size="16">mdi-download-box-outline</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('导出镜像')" @click="openExport(selectedImage)"><v-icon size="16">mdi-export</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('删除')" @click="removeImage(selectedImage)"><v-icon size="16" color="#D64545">mdi-delete-outline</v-icon></button>
         </span>
       </div>
       <div class="detail-scroll">
@@ -160,7 +160,7 @@
     </div>
 
     <!-- 右键菜单 -->
-    <div v-if="ctxMenu" class="hx-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }" @click.stop>
+    <div v-if="ctxMenu" class="lm-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }" @click.stop>
       <template v-for="(m, i) in ctxMenu.items" :key="i">
         <div v-if="m.sep" class="menu-sep"></div>
         <div v-else class="mi" :class="{ disabled: m.disabled }" @click="!m.disabled && ctxAction(m.action)">
@@ -170,96 +170,96 @@
       </template>
     </div>
 
-    <HxDialog v-model="confirmOpen" :title="confirmTitle" :width="420">
+    <LmDialog v-model="confirmOpen" :title="confirmTitle" :width="420">
       <p class="confirm-text">{{ confirmText }}</p>
       <template #footer>
-        <button class="hx-btn" @click="confirmOpen = false">{{ $t('取消') }}</button>
-        <button class="hx-btn" :class="{ danger: confirmDanger, primary: !confirmDanger }" @click="doConfirm">{{ $t('确定') }}</button>
+        <button class="lm-btn" @click="confirmOpen = false">{{ $t('取消') }}</button>
+        <button class="lm-btn" :class="{ danger: confirmDanger, primary: !confirmDanger }" @click="doConfirm">{{ $t('确定') }}</button>
       </template>
-    </HxDialog>
-    <HxDialog v-model="pullOpen" :title="$t('拉取镜像')" :width="460">
+    </LmDialog>
+    <LmDialog v-model="pullOpen" :title="$t('拉取镜像')" :width="460">
       <p class="confirm-text muted">{{ $t('拉取卡住时，可清理未使用镜像后重试。') }}</p>
-      <label class="dlg-label">{{ $t('镜像名称') }}<input v-model="pullName" class="hx-input mono" placeholder="nginx:latest" @keyup.enter="doPull"></label>
-      <label class="dlg-label">{{ $t('自定义仓库') }}<input v-model="pullRegistry" class="hx-input mono" :placeholder="$t('可选，如 registry.example.com')"></label>
+      <label class="dlg-label">{{ $t('镜像名称') }}<input v-model="pullName" class="lm-input mono" placeholder="nginx:latest" @keyup.enter="doPull"></label>
+      <label class="dlg-label">{{ $t('自定义仓库') }}<input v-model="pullRegistry" class="lm-input mono" :placeholder="$t('可选，如 registry.example.com')"></label>
       <template #footer>
-        <button class="hx-btn" @click="pullOpen = false">{{ $t('取消') }}</button>
-        <button class="hx-btn primary" :disabled="!pullName.trim() || busy" @click="doPull">{{ busy ? $t('拉取中…') : $t('拉取镜像') }}</button>
+        <button class="lm-btn" @click="pullOpen = false">{{ $t('取消') }}</button>
+        <button class="lm-btn primary" :disabled="!pullName.trim() || busy" @click="doPull">{{ busy ? $t('拉取中…') : $t('拉取镜像') }}</button>
       </template>
-    </HxDialog>
-    <HxDialog v-model="renameDlg.open" :title="$t('重命名容器')" :width="420">
-      <label class="dlg-label">{{ $t('新名称') }}<input v-model="renameDlg.name" class="hx-input mono" @keyup.enter="doRenameContainer"></label>
+    </LmDialog>
+    <LmDialog v-model="renameDlg.open" :title="$t('重命名容器')" :width="420">
+      <label class="dlg-label">{{ $t('新名称') }}<input v-model="renameDlg.name" class="lm-input mono" @keyup.enter="doRenameContainer"></label>
       <template #footer>
-        <button class="hx-btn" @click="renameDlg.open = false">{{ $t('取消') }}</button>
-        <button class="hx-btn primary" :disabled="!renameDlg.name.trim() || busy" @click="doRenameContainer">{{ busy ? $t('重命名中…') : $t('确定') }}</button>
+        <button class="lm-btn" @click="renameDlg.open = false">{{ $t('取消') }}</button>
+        <button class="lm-btn primary" :disabled="!renameDlg.name.trim() || busy" @click="doRenameContainer">{{ busy ? $t('重命名中…') : $t('确定') }}</button>
       </template>
-    </HxDialog>
-    <HxDialog v-model="nameDlg.open" :title="nameDlg.title" :width="420">
+    </LmDialog>
+    <LmDialog v-model="nameDlg.open" :title="nameDlg.title" :width="420">
       <p class="confirm-text">{{ nameDlg.kind === 'network' ? $t('网络名称（bridge 驱动）') : $t('数据卷名称（local 驱动）') }}</p>
-      <input v-model="nameDlg.name" class="hx-input mono" :placeholder="nameDlg.kind === 'network' ? 'my-net' : 'my-vol'" @keyup.enter="doCreateNamed">
+      <input v-model="nameDlg.name" class="lm-input mono" :placeholder="nameDlg.kind === 'network' ? 'my-net' : 'my-vol'" @keyup.enter="doCreateNamed">
       <template #footer>
-        <button class="hx-btn" @click="nameDlg.open = false">{{ $t('取消') }}</button>
-        <button class="hx-btn primary" :disabled="!nameDlg.name.trim() || busy" @click="doCreateNamed">{{ busy ? $t('创建中…') : $t('创建') }}</button>
+        <button class="lm-btn" @click="nameDlg.open = false">{{ $t('取消') }}</button>
+        <button class="lm-btn primary" :disabled="!nameDlg.name.trim() || busy" @click="doCreateNamed">{{ busy ? $t('创建中…') : $t('创建') }}</button>
       </template>
-    </HxDialog>
-    <HxDialog v-model="pruneOpen" :title="$t('确认删除未使用镜像')" :width="420">
+    </LmDialog>
+    <LmDialog v-model="pruneOpen" :title="$t('确认删除未使用镜像')" :width="420">
       <p class="confirm-text">{{ $t('请确认是否删除所有未使用镜像') }}</p>
       <template #footer>
-        <button class="hx-btn" @click="pruneOpen = false">{{ $t('取消') }}</button>
-        <button class="hx-btn danger" :disabled="busy" @click="doPruneImages">{{ $t('确定') }}</button>
+        <button class="lm-btn" @click="pruneOpen = false">{{ $t('取消') }}</button>
+        <button class="lm-btn danger" :disabled="busy" @click="doPruneImages">{{ $t('确定') }}</button>
       </template>
-    </HxDialog>
-    <HxDialog v-model="pruneVolOpen" :title="$t('确认清除未使用数据卷')" :width="440">
+    </LmDialog>
+    <LmDialog v-model="pruneVolOpen" :title="$t('确认清除未使用数据卷')" :width="440">
       <p class="confirm-text">{{ $t('清除未被任何容器使用的数据卷（卷内数据一并删除）') }}</p>
       <label class="chk-line"><input type="checkbox" v-model="pruneVolAll"> {{ $t('包含命名卷（不勾选仅清匿名卷）') }}</label>
       <template #footer>
-        <button class="hx-btn" @click="pruneVolOpen = false">{{ $t('取消') }}</button>
-        <button class="hx-btn danger" :disabled="busy" @click="doPruneVolumes">{{ $t('确定') }}</button>
+        <button class="lm-btn" @click="pruneVolOpen = false">{{ $t('取消') }}</button>
+        <button class="lm-btn danger" :disabled="busy" @click="doPruneVolumes">{{ $t('确定') }}</button>
       </template>
-    </HxDialog>
-    <HxDialog v-model="formDlg.open" :title="formDlg.title" :width="formDlg.kind === 'create' ? 520 : 460">
+    </LmDialog>
+    <LmDialog v-model="formDlg.open" :title="formDlg.title" :width="formDlg.kind === 'create' ? 520 : 460">
       <div class="form-grid">
         <template v-if="formDlg.kind === 'commit'">
-          <label>{{ $t('仓库名') }}<input v-model="formDlg.repo" class="hx-input mono" placeholder="myrepo/web"></label>
-          <label>{{ $t('标签') }}<input v-model="formDlg.tag" class="hx-input mono" placeholder="latest"></label>
-          <label>{{ $t('提交说明') }}<input v-model="formDlg.comment" class="hx-input" :placeholder="$t('可选')"></label>
-          <label>{{ $t('作者') }}<input v-model="formDlg.author" class="hx-input" :placeholder="$t('可选')"></label>
+          <label>{{ $t('仓库名') }}<input v-model="formDlg.repo" class="lm-input mono" placeholder="myrepo/web"></label>
+          <label>{{ $t('标签') }}<input v-model="formDlg.tag" class="lm-input mono" placeholder="latest"></label>
+          <label>{{ $t('提交说明') }}<input v-model="formDlg.comment" class="lm-input" :placeholder="$t('可选')"></label>
+          <label>{{ $t('作者') }}<input v-model="formDlg.author" class="lm-input" :placeholder="$t('可选')"></label>
           <label class="chk-line"><input type="checkbox" v-model="formDlg.pause"> {{ $t('提交时暂停容器') }}</label>
         </template>
         <template v-else-if="formDlg.kind === 'tag'">
-          <label>{{ $t('新仓库名') }}<input v-model="formDlg.repo" class="hx-input mono" placeholder="myrepo/nginx"></label>
-          <label>{{ $t('新标签') }}<input v-model="formDlg.tag" class="hx-input mono" placeholder="v2"></label>
+          <label>{{ $t('新仓库名') }}<input v-model="formDlg.repo" class="lm-input mono" placeholder="myrepo/nginx"></label>
+          <label>{{ $t('新标签') }}<input v-model="formDlg.tag" class="lm-input mono" placeholder="v2"></label>
         </template>
         <template v-else-if="formDlg.kind === 'push'">
-          <label>{{ $t('镜像（仓库:标签）') }}<input v-model="formDlg.image" class="hx-input mono"></label>
-          <label>{{ $t('仓库地址（可选）') }}<input v-model="formDlg.server" class="hx-input mono" placeholder="registry.example.com"></label>
-          <label>{{ $t('用户名（可选）') }}<input v-model="formDlg.username" class="hx-input mono" autocomplete="off"></label>
-          <label>{{ $t('密码 / Token（可选）') }}<input v-model="formDlg.password" type="password" class="hx-input mono" autocomplete="new-password"></label>
+          <label>{{ $t('镜像（仓库:标签）') }}<input v-model="formDlg.image" class="lm-input mono"></label>
+          <label>{{ $t('仓库地址（可选）') }}<input v-model="formDlg.server" class="lm-input mono" placeholder="registry.example.com"></label>
+          <label>{{ $t('用户名（可选）') }}<input v-model="formDlg.username" class="lm-input mono" autocomplete="off"></label>
+          <label>{{ $t('密码 / Token（可选）') }}<input v-model="formDlg.password" type="password" class="lm-input mono" autocomplete="new-password"></label>
           <p class="muted small">{{ $t('不填认证则用 daemon 本机已登录凭证（docker login）。') }}</p>
         </template>
         <template v-else-if="formDlg.kind === 'export' || formDlg.kind === 'import'">
           <label>{{ formDlg.kind === 'export' ? $t('导出 tar 路径') : $t('导入 tar 路径') }}
-            <span class="path-row"><input v-model="formDlg.path" class="hx-input mono" placeholder="/path/to/image.tar">
-            <button class="hx-btn" @click="pickTarPath">{{ $t('选择…') }}</button></span></label>
+            <span class="path-row"><input v-model="formDlg.path" class="lm-input mono" placeholder="/path/to/image.tar">
+            <button class="lm-btn" @click="pickTarPath">{{ $t('选择…') }}</button></span></label>
         </template>
         <template v-else-if="formDlg.kind === 'create'">
-          <label>{{ $t('镜像') }}<input v-model="formDlg.image" class="hx-input mono"></label>
-          <label>{{ $t('容器名称（可选）') }}<input v-model="formDlg.name" class="hx-input mono" placeholder="web-2"></label>
-          <label>{{ $t('端口映射（每行一条，宿主:容器[/udp]）') }}<textarea v-model="formDlg.ports" class="hx-input mono" rows="2" placeholder="8080:80"></textarea></label>
-          <label>{{ $t('环境变量（每行 KEY=value）') }}<textarea v-model="formDlg.env" class="hx-input mono" rows="2" placeholder="TZ=Asia/Shanghai"></textarea></label>
-          <label>{{ $t('卷挂载（每行 卷名或宿主路径:容器路径[:ro]）') }}<textarea v-model="formDlg.volumes" class="hx-input mono" rows="2" placeholder="data:/data:ro"></textarea></label>
-          <label>{{ $t('启动命令（可选，空格拆分，支持引号）') }}<input v-model="formDlg.command" class="hx-input mono" placeholder="nginx -g 'daemon off;'"></label>
-          <label>{{ $t('重启策略') }}<select v-model="formDlg.restart" class="hx-input">
+          <label>{{ $t('镜像') }}<input v-model="formDlg.image" class="lm-input mono"></label>
+          <label>{{ $t('容器名称（可选）') }}<input v-model="formDlg.name" class="lm-input mono" placeholder="web-2"></label>
+          <label>{{ $t('端口映射（每行一条，宿主:容器[/udp]）') }}<textarea v-model="formDlg.ports" class="lm-input mono" rows="2" placeholder="8080:80"></textarea></label>
+          <label>{{ $t('环境变量（每行 KEY=value）') }}<textarea v-model="formDlg.env" class="lm-input mono" rows="2" placeholder="TZ=Asia/Shanghai"></textarea></label>
+          <label>{{ $t('卷挂载（每行 卷名或宿主路径:容器路径[:ro]）') }}<textarea v-model="formDlg.volumes" class="lm-input mono" rows="2" placeholder="data:/data:ro"></textarea></label>
+          <label>{{ $t('启动命令（可选，空格拆分，支持引号）') }}<input v-model="formDlg.command" class="lm-input mono" placeholder="nginx -g 'daemon off;'"></label>
+          <label>{{ $t('重启策略') }}<select v-model="formDlg.restart" class="lm-input">
             <option value="no">no</option><option value="always">always</option>
             <option value="unless-stopped">unless-stopped</option><option value="on-failure">on-failure</option>
           </select></label>
         </template>
       </div>
       <template #footer>
-        <button class="hx-btn" @click="formDlg.open = false">{{ $t('取消') }}</button>
-        <button class="hx-btn primary" :disabled="busy" @click="submitFormDlg">{{ busy ? $t('执行中…') : $t('确定') }}</button>
+        <button class="lm-btn" @click="formDlg.open = false">{{ $t('取消') }}</button>
+        <button class="lm-btn primary" :disabled="busy" @click="submitFormDlg">{{ busy ? $t('执行中…') : $t('确定') }}</button>
       </template>
-    </HxDialog>
-    <HxDialog v-model="volDlg.open" :title="$t('数据卷文件 · ') + volDlg.name" :width="560">
+    </LmDialog>
+    <LmDialog v-model="volDlg.open" :title="$t('数据卷文件 · ') + volDlg.name" :width="560">
       <div class="vol-path mono muted">{{ volDlg.mountpoint || volDlg.name }}{{ volDlg.path ? '/' + volDlg.path : '' }}<span v-if="volDlg.via"> · {{ volDlg.via }}</span></div>
       <div v-if="volDlg.err" class="stats-err">{{ volDlg.err }}</div>
       <table v-else class="dv-table vol-table"><thead><tr><th>{{ $t('名称') }}</th><th style="width:90px">{{ $t('类型') }}</th><th style="width:110px">{{ $t('大小') }}</th></tr></thead>
@@ -272,11 +272,11 @@
           <tr v-if="!volDlg.entries.length && !volDlg.loading"><td colspan="3" class="empty">{{ $t('此目录为空') }}</td></tr>
           <tr v-if="volDlg.loading"><td colspan="3" class="empty">{{ $t('加载中…') }}</td></tr>
         </tbody></table>
-      <template #footer><button class="hx-btn" @click="volDlg.open = false">{{ $t('关闭') }}</button></template>
-    </HxDialog>
+      <template #footer><button class="lm-btn" @click="volDlg.open = false">{{ $t('关闭') }}</button></template>
+    </LmDialog>
     <div v-if="composeOpen" class="compose-overlay">
       <div class="compose-head"><span>{{ $t('编辑 Docker-Compose 文件') }}</span><span class="spacer"></span>
-        <button class="hx-icon-btn" @click="composeOpen = false"><v-icon size="16">mdi-close</v-icon></button></div>
+        <button class="lm-icon-btn" @click="composeOpen = false"><v-icon size="16">mdi-close</v-icon></button></div>
       <div class="compose-body"><DockerComposeEditor :asset="asset" /></div>
     </div>
   </div>
@@ -289,16 +289,17 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import HxDialog from '../shared/HxDialog.vue'
+import LmDialog from '../shared/LmDialog.vue'
 import MetricCards from '../shared/MetricCards.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import DockerAdvancedPanel from './DockerAdvancedPanel.vue'
 import { containers, images } from '../../mock/data.js'
 import { isReal, rawOf } from '../../api/real.js'
 import { dockerContainerLogs, dockerStats, dockerExecOpen, dockerExecWrite,
-  dockerExecResize, dockerExecClose, onEvent, invoke } from '../../api/tauri.js'
+  dockerExecResize, dockerExecClose, onEvent, invoke, dockerRenameContainer } from '../../api/tauri.js'
 import DockerComposeEditor from './DockerComposeEditor.vue'
 import { t as $t } from '../../locales/index.js'
+import { createLineTracker, confirmTerminalCommand } from '../safety/safety-runtime.js'
 import { useDockerData } from './docker-data.js'
 import { useDockerActions } from './docker-actions.js'
 import { useDockerForms } from './docker-forms.js'
@@ -519,7 +520,18 @@ function ensureExecTerm() {
     allowTransparency: true, theme: execTermTheme() })
   execFit = new FitAddon(); execTerm.loadAddon(execFit)
   execTerm.open(execHost.value); execFit.fit()
-  execTerm.onData(d => { if (execSession) dockerExecWrite(execSession, d).catch(e => { errMsg.value = $t('控制台发送失败：') + friendlyError(e) }) })
+  const execTracker = createLineTracker(); let execPending = false
+  execTerm.onData(async d => {
+    if (!execSession || execPending) return
+    const submitted = execTracker.feed(d)
+    if (d === '\r' && submitted?.trim()) {
+      execPending = true
+      const ok = await confirmTerminalCommand(rawOf(props.asset), submitted.trim())
+      execPending = false
+      if (!ok) { dockerExecWrite(execSession, '\x03').catch(() => {}); return }
+    }
+    dockerExecWrite(execSession, d).catch(e => { errMsg.value = $t('控制台发送失败：') + friendlyError(e) })
+  })
   execTerm.onResize(({ cols, rows }) => { if (execSession) dockerExecResize(execSession, cols, rows).catch(() => {}) })
   execRo = new ResizeObserver(() => { try { execFit.fit() } catch {} }); execRo.observe(execHost.value)
 }
@@ -620,7 +632,7 @@ async function doRenameContainer() {
   }
   busy.value = true; errMsg.value = ''
   try {
-    await invoke('docker_rename_container', { asset: rawOf(props.asset), id: c.id, newName: name })
+    await dockerRenameContainer(rawOf(props.asset), c.id, name)
     renameDlg.value.open = false
     await loadAll()
     notice.value = $t('已重命名容器为 ') + name
@@ -790,19 +802,19 @@ const { dockerGridRows, dockerSelIdx, dockerGridCols, onDockerRowClick, onDocker
 .st-paused{background:#FBF0DC;color:#C47B12}.st-restarting,.st-created{background:#E3EEFC;color:#3671E8}
 .grey-chip{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:4px;background:rgba(120,120,120,.14);color:var(--text-2);font-size:11px}
 .empty{text-align:center;color:var(--muted);padding:28px!important}
-.hx-icon-btn.sm{width:24px;height:24px}
+.lm-icon-btn.sm{width:24px;height:24px}
 .detail-page{flex:1;min-height:0;display:flex;flex-direction:column;margin:8px;border:1px solid var(--border-soft);border-radius:6px;overflow:hidden}
 .detail-head{flex:none;display:flex;align-items:flex-start;gap:10px;padding:14px 16px 10px;border-bottom:1px solid var(--border-soft);background:var(--surface-2)}
 .detail-name{font-size:20px;font-weight:900;line-height:1.25}
 .detail-id{font-size:12px;margin-top:3px;display:flex;gap:5px;align-items:center}
 .detail-actions{display:inline-flex;border:1px solid var(--input-border);border-radius:4px;overflow:hidden;background:var(--surface)}
-.detail-actions .hx-icon-btn{width:38px;height:32px;border-radius:0}
-.detail-actions .hx-icon-btn+.hx-icon-btn{border-left:1px solid var(--border-soft)}
-.detail-actions .hx-icon-btn:disabled{opacity:.4}
+.detail-actions .lm-icon-btn{width:38px;height:32px;border-radius:0}
+.detail-actions .lm-icon-btn+.lm-icon-btn{border-left:1px solid var(--border-soft)}
+.detail-actions .lm-icon-btn:disabled{opacity:.4}
 .seg-row{flex:none;display:flex;justify-content:center;padding:10px 0 2px}
-.hx-seg{display:inline-flex;align-items:center;height:auto;border:1px solid var(--input-border);border-radius:6px;overflow:hidden;background:var(--surface-2);padding:2px}
-.hx-seg button{display:inline-flex;align-items:center;justify-content:center;height:26px;padding:0 16px;line-height:1;font-size:12px;color:var(--text-2);border-radius:4px;background:transparent}
-.hx-seg button.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.lm-seg{display:inline-flex;align-items:center;height:auto;border:1px solid var(--input-border);border-radius:6px;overflow:hidden;background:var(--surface-2);padding:2px}
+.lm-seg button{display:inline-flex;align-items:center;justify-content:center;height:26px;padding:0 16px;line-height:1;font-size:12px;color:var(--text-2);border-radius:4px;background:transparent}
+.lm-seg button.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.12)}
 .detail-scroll{flex:1;min-height:0;overflow:auto;padding:12px 16px 18px}
 .info-cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 .info-card{border:1px solid var(--border-soft);border-radius:6px;overflow:hidden}
@@ -836,7 +848,7 @@ const { dockerGridRows, dockerSelIdx, dockerGridCols, onDockerRowClick, onDocker
 .console-line{display:flex;gap:8px;align-items:center}
 .console-line input{flex:1;border:none;outline:none;background:transparent;font-size:12px}
 .prompt{color:var(--primary)}
-.hx-menu{position:fixed;z-index:80}
+.lm-menu{position:fixed;z-index:80}
 .menu-sep{height:1px;background:var(--border-soft);margin:4px 8px}
 .mi-hotkey{margin-left:auto;font-size:11px;opacity:.65;padding-left:18px}
 .confirm-text{margin:4px 0 12px;line-height:1.6}

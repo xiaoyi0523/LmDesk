@@ -74,7 +74,7 @@ const isSqlTool = (tool, args) => {
   return /sql|query|execute_sql|run_query/.test(n) || !!(args && (args.sql || args.query || args.statement))
 }
 
-/** 原版行首灰字前缀：Tool / Shell / Search / Edit / SQL / Table DDL / SSH Tunnel。 */
+/** 参考实现行首灰字前缀：Tool / Shell / Search / Edit / SQL / Table DDL / SSH Tunnel。 */
 export function toolPrefix(tool, cardType, status, explicit) {
   if (explicit) return explicit
   const n = String(tool || '').toLowerCase()
@@ -400,7 +400,7 @@ export function applyAgentEvent(state, raw, opts = {}) {
       break
     }
     case 'fileChanges': {
-      // 多次编辑事件合并进同一张独立卡（原版形态），同路径累加/更新
+      // 多次编辑事件合并进同一张独立卡（参考实现形态），同路径累加/更新
       const files = normalizeFiles(src)
       const id = ev.id || 'fileChanges'
       const existing = state.blocks.find((b) => b.id === id)
@@ -508,7 +508,7 @@ export function groupBlocks(blocks) {
   return groups
 }
 
-/** 操作集摘要计数：SQL 条数 + 其他操作数（原版「1 条 SQL，1 个其他操作」）。 */
+/** 操作集摘要计数：SQL 条数 + 其他操作数（参考实现「1 条 SQL，1 个其他操作」）。 */
 export function opSummary(cards) {
   const sql = (cards || []).filter((c) => c.isSql).length
   return { sql, other: (cards || []).length - sql, total: (cards || []).length }

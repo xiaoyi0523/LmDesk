@@ -90,19 +90,19 @@ async fn copy_with_progress_chunks_and_unknown_total() {
 #[test]
 fn parse_metrics_sample() {
     let sample = "\
-HX_LOAD
+LM_LOAD
 0.52 0.58 0.59 2/1234 5678
-HX_MEM
+LM_MEM
 MemTotal:       16384000 kB
 MemAvailable:    8192000 kB
 SwapTotal:       2097152 kB
 SwapFree:        2097152 kB
-HX_CPU
+LM_CPU
 8
 cpu  1000 20 500 8000 100 0 50 0 0 0
-HX_DISK
+LM_DISK
 /dev/sda1       102400000 51200000 51200000      50% /
-HX_UPTIME
+LM_UPTIME
 123456.78 987654.32
 ";
     let m = parse_metrics(sample).unwrap();
@@ -371,27 +371,27 @@ for (json, want) in [
 fn parse_metrics_boundaries() {
 // 空 / 只有段头 / 无有效段
 assert!(parse_metrics("").is_err());
-assert!(parse_metrics("HX_LOAD\nHX_MEM\n").is_err());
+assert!(parse_metrics("LM_LOAD\nLM_MEM\n").is_err());
 assert!(parse_metrics("0.1 0.2 0.3").is_err(), "无段头不算有效");
 // 只有一段也行，其余字段为 0；坏数字按 0 处理
-let m = parse_metrics("HX_LOAD\nbad numbers here\n").unwrap();
+let m = parse_metrics("LM_LOAD\nbad numbers here\n").unwrap();
 assert_eq!(m.load1, 0.0);
 assert_eq!(m.mem_total_kb, 0);
 assert_eq!(m.mem_used_percent, 0.0);
 // MemAvailable > MemTotal 时 used 不下溢
-let m = parse_metrics("HX_MEM\nMemTotal: 1000 kB\nMemAvailable: 2000 kB\nMemFree: 500 kB\n").unwrap();
+let m = parse_metrics("LM_MEM\nMemTotal: 1000 kB\nMemAvailable: 2000 kB\nMemFree: 500 kB\n").unwrap();
 assert_eq!(m.mem_used_percent, 0.0);
 // CPU 行不足 4 列忽略；核数行与 cpu 行可共存
-let m = parse_metrics("HX_CPU\n4\ncpu  1 2 3\n").unwrap();
+let m = parse_metrics("LM_CPU\n4\ncpu  1 2 3\n").unwrap();
 assert_eq!(m.cpu_cores, 4);
 assert_eq!(m.cpu_total_jiffies, 0);
 // 磁盘行列数不足忽略；未知段内容忽略
-let m = parse_metrics("HX_DISK\n/dev/sda1 100\nHX_UNKNOWN\nwhatever\nHX_UPTIME\n42.5 1.0\n").unwrap();
+let m = parse_metrics("LM_DISK\n/dev/sda1 100\nLM_UNKNOWN\nwhatever\nLM_UPTIME\n42.5 1.0\n").unwrap();
 assert_eq!(m.disk_total_kb, 0);
 assert_eq!(m.uptime_secs, 42.5);
 // 网卡：lo 不计入总量但进列表；表头行（无冒号数值）跳过
 let m = parse_metrics(
-    "HX_NET\nInter-| Receive | Transmit\n lo: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n eth0: 3000 30 0 0 0 0 0 0 4000 40 0 0 0 0 0 0\n",
+    "LM_NET\nInter-| Receive | Transmit\n lo: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n eth0: 3000 30 0 0 0 0 0 0 4000 40 0 0 0 0 0 0\n",
 )
 .unwrap();
 assert_eq!(m.net_rx_bytes, 3000);
@@ -400,7 +400,7 @@ assert_eq!(m.net_ifaces.len(), 2);
 assert_eq!(m.net_ifaces[0].name, "lo");
 // 进程：表头跳过，命令名含空格保留
 let m = parse_metrics(
-    "HX_PROC\n PID USER %CPU %MEM COMMAND\n 123 root 10.5 2.5 my proc name\n 456 app 0.0 0.1 sshd\n",
+    "LM_PROC\n PID USER %CPU %MEM COMMAND\n 123 root 10.5 2.5 my proc name\n 456 app 0.0 0.1 sshd\n",
 )
 .unwrap();
 assert_eq!(m.processes.len(), 2);
@@ -806,20 +806,20 @@ assert_eq!(join_remote_path(".", "c"), "c");
 
 #[test]
 fn parse_metrics_extended_sections() {
-let out = "HX_HOST\nweb-01\nLinux 6.8.0 x86_64\n\
-HX_LOAD\n1.50 1.00 0.50 2/345 6789\n\
-HX_MEM\nMemTotal: 16384000 kB\nMemAvailable: 8192000 kB\nMemFree: 1024000 kB\nBuffers: 512000 kB\nCached: 4096000 kB\nSwapTotal: 2097152 kB\nSwapFree: 1048576 kB\n\
-HX_CPU\n4\ncpu  1000 0 500 8000 200 0 50 0 0 0\nmodel name : Intel Xeon E5\n\
-HX_CORES\ncpu0 500 0 250 4000 100 0 25 0 0 0\ncpu1 500 0 250 4000 100 0 25 0 0 0\n\
-HX_DISK\n/dev/sda1 102400000 51200000 46080000 53% /\n\
-HX_DISKS\n/dev/sda1 102400000 51200000 46080000 53% /\n/dev/sdb1 204800000 102400000 92160000 53% /data\ntmpfs 8192000 0 8192000 0% /run\n\
-HX_DISKIO\n8 0 sda 1000 0 8000 100 2000 0 16000 200 0 300 400\n8 1 sda1 900 0 7200 90 1800 0 14400 180 0 270 360\n7 0 loop0 10 0 80 1 0 0 0 0 0 1 1\n\
-HX_UPTIME\n123456.78 400000.00\n\
-HX_NET\nInter-| Receive | Transmit\n lo: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n eth0: 3000000 30 0 0 0 0 0 0 4000000 40 0 0 0 0 0 0\n\
-HX_TEMP\nthermal_zone0 x86_pkg_temp 45000\n\
-HX_CONN\ntcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=123,fd=3))\n\
-HX_GPU\nNVIDIA A10, 42, 4096, 24576, 61, 150.0\n\
-HX_PROC\n PID PPID USER %CPU %MEM RSS STAT COMMAND\n 123 1 root 55.5 2.5 409600 Ss sshd\n 456 123 app 10.0 1.0 204800 R node\n";
+let out = "LM_HOST\nweb-01\nLinux 6.8.0 x86_64\n\
+LM_LOAD\n1.50 1.00 0.50 2/345 6789\n\
+LM_MEM\nMemTotal: 16384000 kB\nMemAvailable: 8192000 kB\nMemFree: 1024000 kB\nBuffers: 512000 kB\nCached: 4096000 kB\nSwapTotal: 2097152 kB\nSwapFree: 1048576 kB\n\
+LM_CPU\n4\ncpu  1000 0 500 8000 200 0 50 0 0 0\nmodel name : Intel Xeon E5\n\
+LM_CORES\ncpu0 500 0 250 4000 100 0 25 0 0 0\ncpu1 500 0 250 4000 100 0 25 0 0 0\n\
+LM_DISK\n/dev/sda1 102400000 51200000 46080000 53% /\n\
+LM_DISKS\n/dev/sda1 102400000 51200000 46080000 53% /\n/dev/sdb1 204800000 102400000 92160000 53% /data\ntmpfs 8192000 0 8192000 0% /run\n\
+LM_DISKIO\n8 0 sda 1000 0 8000 100 2000 0 16000 200 0 300 400\n8 1 sda1 900 0 7200 90 1800 0 14400 180 0 270 360\n7 0 loop0 10 0 80 1 0 0 0 0 0 1 1\n\
+LM_UPTIME\n123456.78 400000.00\n\
+LM_NET\nInter-| Receive | Transmit\n lo: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n eth0: 3000000 30 0 0 0 0 0 0 4000000 40 0 0 0 0 0 0\n\
+LM_TEMP\nthermal_zone0 x86_pkg_temp 45000\n\
+LM_CONN\ntcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=123,fd=3))\n\
+LM_GPU\nNVIDIA A10, 42, 4096, 24576, 61, 150.0\n\
+LM_PROC\n PID PPID USER %CPU %MEM RSS STAT COMMAND\n 123 1 root 55.5 2.5 409600 Ss sshd\n 456 123 app 10.0 1.0 204800 R node\n";
 let m = parse_metrics(out).unwrap();
 assert_eq!(m.hostname.as_deref(), Some("web-01"));
 assert_eq!(m.cpu_model.as_deref(), Some("Intel Xeon E5"));
@@ -860,7 +860,7 @@ assert!(!is_whole_disk("loop0") && !is_whole_disk("dm-0"));
 assert_eq!(shell_quote("/a b'c"), "'/a b'\\''c'");
 
 // 无 GPU 段时明确标注不支持
-let m2 = parse_metrics("HX_LOAD\n0.1 0.1 0.1 1/2 3\n").unwrap();
+let m2 = parse_metrics("LM_LOAD\n0.1 0.1 0.1 1/2 3\n").unwrap();
 assert!(!m2.gpu_support.supported);
 assert!(m2.gpu_support.reason.is_some());
 }

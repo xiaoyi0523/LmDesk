@@ -7,9 +7,9 @@
           <div class="ddl-pop">
             <div class="ddl-pop-head">
               <b>{{ title }}</b>
-              <button type="button" class="hx-btn ghost" @click="$emit('copy')">{{ $t('复制') }}</button>
+              <button type="button" class="lm-btn ghost" @click="$emit('copy')">{{ $t('复制') }}</button>
               <span class="sp"></span>
-              <button type="button" class="hx-icon-btn" :title="$t('关闭')" @click="$emit('close')">
+              <button type="button" class="lm-icon-btn" :title="$t('关闭')" @click="$emit('close')">
                 <v-icon size="15">mdi-close</v-icon>
               </button>
             </div>
@@ -126,7 +126,7 @@ onUnmounted(() => {
 .ddl-pop-body :deep(.tok-lit){color:var(--tok-keyword)}
 </style>
 
-<!-- 与 .hx-menu / silent-pop 同款：动画挂在 Transition 根节点；并对 html.no-anim 本地放行 -->
+<!-- 与 .lm-menu / silent-pop 同款：动画挂在 Transition 根节点；并对 html.no-anim 本地放行 -->
 <style>
 @keyframes ddl-pop-in{from{opacity:0;transform:translateY(-8px) scale(.96)}to{opacity:1;transform:none}}
 @keyframes ddl-pop-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-8px) scale(.96)}}

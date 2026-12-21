@@ -8,11 +8,11 @@
         <span v-else class="rh-tag warn">{{ $t('未选择连接') }}</span>
       </div>
       <div class="rh-row">
-        <div class="hx-seg">
+        <div class="lm-seg">
           <button v-for="s in sections" :key="s.key" :class="{ on: section === s.key }"
                   @click="section = s.key">{{ s.label }}</button>
         </div>
-        <button class="hx-btn primary" :disabled="!asset || loading" @click="collect">
+        <button class="lm-btn primary" :disabled="!asset || loading" @click="collect">
           <v-icon size="14">mdi-play</v-icon>{{ loading ? $t('采集中…') : $t('采集') }}
         </button>
         <span v-if="sampledAt" class="rh-sub">{{ $t('采样时间') }} {{ fmtTime(sampledAt) }}</span>
@@ -33,20 +33,20 @@
       <template v-for="(res, ri) in q.result || []" :key="ri">
         <div v-if="section === 'slow'" class="rh-row" style="margin-bottom:6px">
           <span class="rh-sub">{{ $t('排名口径') }}</span>
-          <div class="hx-seg">
+          <div class="lm-seg">
             <button v-for="s in slowSorts" :key="s.key" :class="{ on: slowSort === s.key }"
                     @click="slowSort = s.key">{{ s.label }}</button>
           </div>
         </div>
-        <div class="hx-grid-wrap rh-scroll">
-          <table class="hx-grid">
+        <div class="lm-grid-wrap rh-scroll">
+          <table class="lm-grid">
             <thead><tr><th v-for="c in res.columns" :key="c">{{ c }}</th><th v-if="isSessionTable(res)">{{ $t('操作') }}</th></tr></thead>
             <tbody>
               <tr v-for="(row, i) in displayRows(res)" :key="i">
                 <td v-for="(cell, j) in row" :key="j" :class="{ 'rh-mono': j === 0 }">{{ cellText(cell) }}</td>
                 <td v-if="isSessionTable(res)" class="rh-row">
-                  <button class="hx-btn" @click="kill(row, 'query')">{{ $t('终止查询') }}</button>
-                  <button class="hx-btn danger" @click="kill(row, 'connection')">{{ $t('断开连接') }}</button>
+                  <button class="lm-btn" @click="kill(row, 'query')">{{ $t('终止查询') }}</button>
+                  <button class="lm-btn danger" @click="kill(row, 'connection')">{{ $t('断开连接') }}</button>
                 </td>
               </tr>
               <tr v-if="!res.rows.length"><td :colspan="res.columns.length + 1" class="rh-sub">{{ $t('无数据（空结果不等于故障，见上方口径说明）') }}</td></tr>
@@ -59,8 +59,8 @@
     <div class="rh-sec">
       <div class="rh-sec-h"><v-icon size="15">mdi-chart-timeline-variant</v-icon>{{ $t('指标同屏对照（统一时间轴）') }}</div>
       <div v-if="!aligned.length" class="rh-empty">{{ $t('暂无指标采样；采集后由上层传入 metricPoints 对齐展示，缺失采样显示为空白') }}</div>
-      <div v-else class="hx-grid-wrap rh-scroll">
-        <table class="hx-grid">
+      <div v-else class="lm-grid-wrap rh-scroll">
+        <table class="lm-grid">
           <thead><tr><th>{{ $t('时间') }}</th><th>{{ $t('QPS') }}</th><th>{{ $t('TPS') }}</th>
             <th>{{ $t('缓存命中率') }}</th><th>{{ $t('连接数') }}</th>
             <th>{{ $t('主机 CPU') }}</th><th>{{ $t('磁盘延迟') }}</th></tr></thead>
@@ -82,8 +82,8 @@
         <span class="rh-tag" :class="gradeClass">{{ gradeLabel }} · {{ report.score.toFixed(0) }}</span>
       </div>
       <div v-if="!findings.length" class="rh-empty">{{ $t('暂无健康结论；采集分区后由上层组装 findings，缺权限项标未知、不判健康') }}</div>
-      <div v-else class="hx-grid-wrap">
-        <table class="hx-grid">
+      <div v-else class="lm-grid-wrap">
+        <table class="lm-grid">
           <thead><tr><th>{{ $t('问题') }}</th><th>{{ $t('证据') }}</th><th>{{ $t('影响') }}</th><th>{{ $t('建议') }}</th></tr></thead>
           <tbody>
             <tr v-for="(f, i) in findings" :key="i">
@@ -93,7 +93,7 @@
           </tbody>
         </table>
       </div>
-      <button class="hx-btn" style="margin-top:8px" @click="showBasis = !showBasis">
+      <button class="lm-btn" style="margin-top:8px" @click="showBasis = !showBasis">
         {{ showBasis ? $t('收起评分依据') : $t('展开评分依据') }}
       </button>
       <pre v-if="showBasis" class="rh-pre" style="margin-top:8px">{{ report.score_basis.join('\n') || $t('无扣分项') }}</pre>

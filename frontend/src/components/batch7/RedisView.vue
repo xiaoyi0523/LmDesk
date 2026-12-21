@@ -2,7 +2,7 @@
   <div class="redis-view">
     <div v-if="errMsg" class="err-bar">{{ errMsg }}</div>
 
-    <!-- 列表（原版：工具栏 + 键网格） -->
+    <!-- 列表（参考实现：工具栏 + 键网格） -->
     <template v-if="mode === 'list'">
       <div class="toolbar">
         <button class="tb-btn teal" @click="refreshKeys"><v-icon size="15">mdi-table-refresh</v-icon>{{ $t('刷新') }}</button>
@@ -10,7 +10,7 @@
         <span class="tb-status">{{ statusText }}<span v-if="notice" class="notice"> · {{ notice }}</span></span>
         <span class="spacer"></span>
         <div class="search-wrap">
-          <input ref="searchInput" v-model="keyword" class="hx-input search" :placeholder="searchMode === 'fuzzy' ? $t('关键字模糊匹配') : $t('模式匹配,例:*xxx*')" @keyup.enter="doSearch">
+          <input ref="searchInput" v-model="keyword" class="lm-input search" :placeholder="searchMode === 'fuzzy' ? $t('关键字模糊匹配') : $t('模式匹配,例:*xxx*')" @keyup.enter="doSearch">
           <button class="search-mode" :title="searchMode === 'fuzzy' ? $t('当前模式:关键字模糊匹配，点击切换模式匹配') : $t('当前模式:模式匹配，点击切换关键字模糊匹配')"
                   @click="searchMode = searchMode === 'fuzzy' ? 'pattern' : 'fuzzy'"><v-icon size="14">{{ searchMode === 'fuzzy' ? 'mdi-creation' : 'mdi-asterisk' }}</v-icon></button>
         </div>
@@ -18,9 +18,9 @@
         <span class="muted">{{ $t('每页') }}</span>
         <input v-model.number="pageSize" type="number" min="1" class="page-size mono" @change="page = 1">
         <span class="muted">{{ $t('条') }}</span>
-        <button class="hx-icon-btn sm" :title="$t('上一页')" :disabled="page <= 1" @click="page--"><v-icon size="15">mdi-chevron-left</v-icon></button>
-        <button class="hx-icon-btn sm" :title="$t('下一页')" :disabled="page >= totalPage && !(real && hasMore)" @click="nextPage"><v-icon size="15">mdi-chevron-right</v-icon></button>
-        <button class="hx-icon-btn sm" :title="$t('搜索设置：') + (scanMode === 'fast' ? $t('快速搜索') : $t('安全搜索'))" @click.stop="openGear"><v-icon size="16">mdi-cog-outline</v-icon></button>
+        <button class="lm-icon-btn sm" :title="$t('上一页')" :disabled="page <= 1" @click="page--"><v-icon size="15">mdi-chevron-left</v-icon></button>
+        <button class="lm-icon-btn sm" :title="$t('下一页')" :disabled="page >= totalPage && !(real && hasMore)" @click="nextPage"><v-icon size="15">mdi-chevron-right</v-icon></button>
+        <button class="lm-icon-btn sm" :title="$t('搜索设置：') + (scanMode === 'fast' ? $t('快速搜索') : $t('安全搜索'))" @click.stop="openGear"><v-icon size="16">mdi-cog-outline</v-icon></button>
       </div>
       <div class="grid-wrap cg-host" @contextmenu.prevent="openKeyMenu($event, null)">
         <CanvasGrid :columns="keyGridCols" :rows="pageRows" header-bg="card" :row-height="35" :header-height="27"
@@ -29,21 +29,21 @@
           @row-click="(row, i, e) => rowClick(e, row)"
           @row-dblclick="row => row.kind === 'key' && openDetail(row.k)"
           @row-contextmenu="(row, i, e) => openKeyMenu(e, row)" />
-        <button v-if="real && hasMore" class="hx-btn load-more" :disabled="loading" @click="loadKeys(false)">{{ $t('加载更多') }}</button>
+        <button v-if="real && hasMore" class="lm-btn load-more" :disabled="loading" @click="loadKeys(false)">{{ $t('加载更多') }}</button>
       </div>
     </template>
 
-    <!-- 键详情（原版：双击键开新页签，顶部键名条 + TTL 倒计时 + 刷新/复制/删除） -->
+    <!-- 键详情（参考实现：双击键开新页签，顶部键名条 + TTL 倒计时 + 刷新/复制/删除） -->
     <template v-else-if="mode === 'detail' && current">
       <div class="detail-top">
         <span class="type-chip" :style="{ background: (typeChip[current.type] || typeChip.none)[0], color: (typeChip[current.type] || typeChip.none)[1] }">{{ current.type }}</span>
-        <input v-model="renameTo" class="hx-input mono key-name" @keyup.enter="doRename">
-        <button v-if="renameTo !== current.key" class="hx-btn sm-btn" @click="doRename">{{ $t('保存重命名') }}</button>
+        <input v-model="renameTo" class="lm-input mono key-name" @keyup.enter="doRename">
+        <button v-if="renameTo !== current.key" class="lm-btn sm-btn" @click="doRename">{{ $t('保存重命名') }}</button>
         <button class="ttl-box mono" :title="$t('设置TTL')" @click="openTtl(current)">{{ ttlCountdown }}</button>
         <span class="detail-actions">
-          <button class="hx-icon-btn" :title="$t('刷新')" @click="selectKey(current)"><v-icon size="16" color="#2E9E8B">mdi-refresh</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('复制值')" @click="copyText(valueText)"><v-icon size="16" color="#2E9E8B">mdi-content-copy</v-icon></button>
-          <button class="hx-icon-btn" :title="$t('删除')" @click="askDelete([current.key])"><v-icon size="16" color="#D64545">mdi-delete-outline</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('刷新')" @click="selectKey(current)"><v-icon size="16" color="#2E9E8B">mdi-refresh</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('复制值')" @click="copyText(valueText)"><v-icon size="16" color="#2E9E8B">mdi-content-copy</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('删除')" @click="askDelete([current.key])"><v-icon size="16" color="#D64545">mdi-delete-outline</v-icon></button>
         </span>
       </div>
       <div class="detail-meta">
@@ -55,46 +55,46 @@
       <div class="detail-body">
         <template v-if="current.type === 'string'">
           <div class="fmt-row"><span class="muted">{{ $t('值（Blob）') }}</span>
-            <select v-model="blobFormat" class="hx-input blob-fmt" @change="loadBlob()">
+            <select v-model="blobFormat" class="lm-input blob-fmt" @change="loadBlob()">
               <option value="auto">{{ $t('自动识别') }}</option>
               <option v-for="f in BLOB_FORMATS" :key="f.v" :value="f.v">{{ f.label }}</option>
             </select>
             <span v-if="blobDetected" class="muted small">{{ $t('识别为 {0} · {1} 字节', [blobLabel(blobDetected), blobSize]) }}</span>
             <span class="spacer"></span>
-            <button class="hx-btn sm-btn" @click="formatBlobText">{{ $t('格式化') }}</button>
-            <button class="hx-btn sm-btn" @click="compactBlobText">{{ $t('压缩') }}</button>
+            <button class="lm-btn sm-btn" @click="formatBlobText">{{ $t('格式化') }}</button>
+            <button class="lm-btn sm-btn" @click="compactBlobText">{{ $t('压缩') }}</button>
           </div>
           <div v-if="blobErr" class="err">{{ blobErr }}</div>
-          <textarea v-model="blobText" class="hx-input mono value-editor" spellcheck="false"
+          <textarea v-model="blobText" class="lm-input mono value-editor" spellcheck="false"
                     :placeholder="blobLoading ? $t('正在按格式读取…') : ''"></textarea>
           <div class="muted small">{{ blobHint }}</div>
         </template>
         <template v-else-if="current.type === 'hash'">
           <div class="fmt-row"><span class="muted">{{ $t('字段 Blob') }}</span>
-            <select v-model="blobField" class="hx-input blob-fmt">
+            <select v-model="blobField" class="lm-input blob-fmt">
               <option value="">{{ $t('选择字段') }}</option>
               <option v-for="r in hashRows" :key="r.field" :value="r.field">{{ r.field }}</option>
             </select>
-            <button class="hx-btn sm-btn" :disabled="!blobField" @click="openHashBlob">{{ $t('格式查看/编辑') }}</button>
+            <button class="lm-btn sm-btn" :disabled="!blobField" @click="openHashBlob">{{ $t('格式查看/编辑') }}</button>
           </div>
           <div class="kv-grid" :style="{height: kvH(hashRows.length)+'px'}">
             <CanvasGrid :columns="hashCols" :rows="hashRows" bordered editable :sortable="false"
               :header-height="30" :row-height="32" :cell-pad="6"
               @cell-edit="onHashEdit" @cell-click="(r,i,e,ci)=>ci===2&&hashRows.splice(i,1)" /></div>
-          <button class="hx-btn" @click="hashRows.push({ field: '', value: '' })"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加字段') }}</button>
+          <button class="lm-btn" @click="hashRows.push({ field: '', value: '' })"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加字段') }}</button>
         </template>
         <template v-else-if="current.type === 'list' || current.type === 'set'">
           <div class="kv-grid" :style="{height: kvH(members.length)+'px'}">
             <CanvasGrid :columns="memberCols" :rows="memberRows" bordered editable :sortable="false"
               :header-height="30" :row-height="32" :cell-pad="6"
               @cell-edit="onMemberEdit" @cell-click="(r,i,e,ci)=>ci===2&&members.splice(i,1)" /></div>
-          <button class="hx-btn" @click="members.push('')"><v-icon size="14">mdi-plus</v-icon>{{ current.type === 'list' ? $t('尾部添加') : $t('添加成员') }}</button>
+          <button class="lm-btn" @click="members.push('')"><v-icon size="14">mdi-plus</v-icon>{{ current.type === 'list' ? $t('尾部添加') : $t('添加成员') }}</button>
         </template>
         <template v-else-if="current.type === 'stream'">
           <div class="fmt-row"><span class="muted">{{ $t('条目（XRANGE 最近 {0} 条）', [streamCount]) }}</span>
             <span class="stream-tools">
-              <input v-model.number="streamCount" type="number" min="1" max="1000" class="hx-input stream-count" :title="$t('读取条数')">
-              <button class="hx-btn sm-btn" :disabled="streamLoading" @click="loadStream(current)"><v-icon size="13">mdi-refresh</v-icon>{{ streamLoading ? $t('读取中…') : $t('刷新') }}</button>
+              <input v-model.number="streamCount" type="number" min="1" max="1000" class="lm-input stream-count" :title="$t('读取条数')">
+              <button class="lm-btn sm-btn" :disabled="streamLoading" @click="loadStream(current)"><v-icon size="13">mdi-refresh</v-icon>{{ streamLoading ? $t('读取中…') : $t('刷新') }}</button>
             </span></div>
           <div v-if="streamErr" class="err">{{ streamErr }}</div>
           <div class="kv-grid" :style="{height: kvH(streamEntries.length)+'px'}">
@@ -103,9 +103,9 @@
               :empty-text="streamLoading ? $t('读取中…') : $t('暂无条目')"
               @cell-click="(r,i,e,ci)=>ci===2&&deleteStreamEntry(r)" /></div>
           <div class="stream-add">
-            <input v-model="streamNewField" class="hx-input mono" :placeholder="$t('字段名')">
-            <input v-model="streamNewValue" class="hx-input mono" :placeholder="$t('字段值')" @keyup.enter="addStreamEntry">
-            <button class="hx-btn" @click="addStreamEntry"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加条目（XADD）') }}</button>
+            <input v-model="streamNewField" class="lm-input mono" :placeholder="$t('字段名')">
+            <input v-model="streamNewValue" class="lm-input mono" :placeholder="$t('字段值')" @keyup.enter="addStreamEntry">
+            <button class="lm-btn" @click="addStreamEntry"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加条目（XADD）') }}</button>
           </div>
         </template>
         <template v-else-if="current.type === 'zset'">
@@ -113,7 +113,7 @@
             <CanvasGrid :columns="zsetCols" :rows="zsetRows" bordered editable :sortable="false"
               :header-height="30" :row-height="32" :cell-pad="6"
               @cell-edit="onZsetEdit" @cell-click="(r,i,e,ci)=>ci===2&&zsetRows.splice(i,1)" /></div>
-          <button class="hx-btn" @click="zsetRows.push({ member: '', score: 0 })"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加成员') }}</button>
+          <button class="lm-btn" @click="zsetRows.push({ member: '', score: 0 })"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加成员') }}</button>
         </template>
         <template v-else>
           <div v-if="inspectLoading" class="muted">{{ $t('正在读取类型信息（TYPE / OBJECT ENCODING / DUMP）…') }}</div>
@@ -124,7 +124,7 @@
             <div v-if="inspect.debug_object" class="mono muted small debug-line">DEBUG OBJECT：{{ inspect.debug_object }}</div>
             <template v-if="inspect.preview !== null && inspect.preview !== undefined">
               <div class="fmt-row"><span class="muted">{{ inspect.preview_command }} {{ $t('预览') }}{{ inspect.editable ? $t('（可编辑，保存走 JSON.SET）') : '' }}</span></div>
-              <textarea v-if="inspect.editable" v-model="jsonText" class="hx-input mono value-editor" spellcheck="false"></textarea>
+              <textarea v-if="inspect.editable" v-model="jsonText" class="lm-input mono value-editor" spellcheck="false"></textarea>
               <pre v-else class="mono preview-box">{{ typeof inspect.preview === 'string' ? inspect.preview : JSON.stringify(inspect.preview, null, 2) }}</pre>
             </template>
             <div v-if="inspect.preview_error" class="err">{{ $t('{0} 读取失败：{1}', [inspect.preview_command, inspect.preview_error]) }}</div>
@@ -135,15 +135,15 @@
       </div>
       <div class="detail-foot">
         <span class="spacer"></span>
-        <button class="hx-btn" @click="selectKey(current)">{{ $t('撤销') }}</button>
-        <button class="hx-btn primary" @click="saveValue"><v-icon size="14">mdi-content-save-outline</v-icon>{{ $t('保存') }}</button>
+        <button class="lm-btn" @click="selectKey(current)">{{ $t('撤销') }}</button>
+        <button class="lm-btn primary" @click="saveValue"><v-icon size="14">mdi-content-save-outline</v-icon>{{ $t('保存') }}</button>
       </div>
     </template>
 
     <!-- 控制台 -->
     <div v-else-if="mode === 'console'" class="console">
       <div class="console-head"><span><v-icon size="15">mdi-console</v-icon> {{ $t('Redis 控制台 · db{0}', [db]) }}</span>
-        <button class="hx-icon-btn" :title="$t('清空')" @click="consoleLines = []"><v-icon size="14">mdi-trash-can-outline</v-icon></button>
+        <button class="lm-icon-btn" :title="$t('清空')" @click="consoleLines = []"><v-icon size="14">mdi-trash-can-outline</v-icon></button>
       </div>
       <div ref="consoleBody" class="console-body mono">
         <div v-for="(l, i) in consoleLines" :key="i" :class="l.kind">{{ l.text }}</div>
@@ -154,9 +154,9 @@
       </div>
     </div>
 
-    <!-- 搜索设置（原版齿轮弹层） -->
-    <div v-if="searchSettings" class="gear-pop hx-card" @click.stop>
-      <div class="gear-head">{{ $t('搜索设置') }}<button class="hx-icon-btn sm" @click="searchSettings = false"><v-icon size="14">mdi-close</v-icon></button></div>
+    <!-- 搜索设置（参考实现齿轮弹层） -->
+    <div v-if="searchSettings" class="gear-pop lm-card" @click.stop>
+      <div class="gear-head">{{ $t('搜索设置') }}<button class="lm-icon-btn sm" @click="searchSettings = false"><v-icon size="14">mdi-close</v-icon></button></div>
       <div class="gear-body">
         <div class="gear-label">{{ $t('搜索方式') }}</div>
         <div class="gear-radios">
@@ -165,7 +165,7 @@
         </div>
         <div class="muted small">{{ gearDraft.scanMode === 'fast' ? $t('Lua 扫描更快，但可能阻塞数据库。') : $t('分批扫描，降低对数据库的影响，但搜索速度会更慢。') }}</div>
         <div class="gear-label">{{ $t('最大扫描批次') }}</div>
-        <input v-model.number="gearDraft.maxBatches" type="number" min="1" class="hx-input mono">
+        <input v-model.number="gearDraft.maxBatches" type="number" min="1" class="lm-input mono">
         <div class="muted small">{{ $t('默认 512，需为正整数。') }}</div>
         <div class="small">{{ $t('最大搜索深度：约 {0}万 个 key', [Math.round((gearDraft.maxBatches || 512) * 5000 / 10000)]) }}</div>
       </div>
@@ -175,12 +175,12 @@
       </div>
     </div>
 
-    <!-- 显示的数据库（原版连接行 … 弹层） -->
-    <div v-if="dbPop" class="db-pop hx-card" :style="{ left: dbPop.x + 'px', top: dbPop.y + 'px' }" @click.stop>
+    <!-- 显示的数据库（参考实现连接行 … 弹层） -->
+    <div v-if="dbPop" class="db-pop lm-card" :style="{ left: dbPop.x + 'px', top: dbPop.y + 'px' }" @click.stop>
       <div class="db-pop-title">{{ $t('显示的数据库') }}</div>
       <div class="db-pop-search">
         <div class="search-wrap grow"><v-icon size="14" class="search-ico">mdi-magnify</v-icon>
-          <input v-model="dbPopFilter" class="hx-input search" placeholder=""></div>
+          <input v-model="dbPopFilter" class="lm-input search" placeholder=""></div>
         <label class="db-all"><input type="checkbox" :checked="visibleDbs.size === dbs.length"
           @change="visibleDbs = $event.target.checked ? new Set(dbs.map(d => d.index)) : new Set([db])"> {{ $t('全部') }}</label>
       </div>
@@ -193,7 +193,7 @@
     </div>
 
     <!-- 右键菜单 -->
-    <div v-if="ctxMenu" class="hx-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }" @click.stop>
+    <div v-if="ctxMenu" class="lm-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }" @click.stop>
       <template v-for="(m, i) in ctxMenu.items" :key="i">
         <div v-if="m.sep" class="menu-sep"></div>
         <div v-else class="mi" :class="{ disabled: m.disabled }" @click="!m.disabled && ctxAction(m.action)">
@@ -205,87 +205,87 @@
 
     <input ref="importFileRef" type="file" accept=".json,application/json" style="display:none" @change="onImportFile">
 
-    <!-- 创建 Key（原版弹窗形态） -->
-    <HxDialog v-model="addOpen" :title="$t('创建 Key')" :width="700">
+    <!-- 创建 Key（参考实现弹窗形态） -->
+    <LmDialog v-model="addOpen" :title="$t('创建 Key')" :width="700">
       <div class="add-key-row">
-        <label class="add-key-label">{{ $t('键') }} <span class="add-key-input"><input v-model="newKey.name" class="hx-input mono" placeholder="">
+        <label class="add-key-label">{{ $t('键') }} <span class="add-key-input"><input v-model="newKey.name" class="lm-input mono" placeholder="">
             <select v-model="newKey.type" class="add-type mono"><option>string</option><option>hash</option><option>list</option><option>set</option><option>zset</option></select></span>
         </label>
       </div>
       <div class="fmt-tabs center"><button class="on">{{ $t('文本') }}</button><button disabled :title="$t('值按文本写入，JSON 请直接粘贴')">JSON</button></div>
-      <textarea v-model="newKey.value" class="hx-input mono value-editor add-editor" spellcheck="false"
+      <textarea v-model="newKey.value" class="lm-input mono value-editor add-editor" spellcheck="false"
                 :placeholder="newKey.type === 'string' ? '' : newKey.type === 'hash' ? $t('填 JSON 对象，如 {&quot;name&quot;:&quot;张三&quot;}') : $t('每行一个成员')"></textarea>
-      <HxField :label="$t('过期时间（秒，-1 永久）')"><input v-model.number="newKey.ttl" type="number" class="hx-input"></HxField>
+      <LmField :label="$t('过期时间（秒，-1 永久）')"><input v-model.number="newKey.ttl" type="number" class="lm-input"></LmField>
       <template #footer>
         <button class="tb-btn orange" @click="addOpen = false">{{ $t('关闭') }}</button>
         <button class="tb-btn blue" :disabled="!newKey.name.trim()" @click="doAdd">{{ $t('创建') }}</button>
       </template>
-    </HxDialog>
+    </LmDialog>
 
-    <HxDialog v-model="hashBlobOpen" :title="$t('字段 Blob · ') + blobField" :width="720">
+    <LmDialog v-model="hashBlobOpen" :title="$t('字段 Blob · ') + blobField" :width="720">
       <div class="fmt-row"><span class="muted">{{ $t('格式') }}</span>
-        <select v-model="blobFormat" class="hx-input blob-fmt" @change="loadBlob(blobField)">
+        <select v-model="blobFormat" class="lm-input blob-fmt" @change="loadBlob(blobField)">
           <option value="auto">{{ $t('自动识别') }}</option>
           <option v-for="f in BLOB_FORMATS" :key="f.v" :value="f.v">{{ f.label }}</option>
         </select>
         <span v-if="blobDetected" class="muted small">{{ $t('识别为 {0} · {1} 字节', [blobLabel(blobDetected), blobSize]) }}</span>
       </div>
       <div v-if="blobErr" class="err">{{ blobErr }}</div>
-      <textarea v-model="blobText" class="hx-input mono value-editor" spellcheck="false" rows="14"></textarea>
+      <textarea v-model="blobText" class="lm-input mono value-editor" spellcheck="false" rows="14"></textarea>
       <div class="muted small">{{ blobHint }}</div>
       <template #footer>
-        <button class="hx-btn" @click="hashBlobOpen = false">{{ $t('取消') }}</button>
-        <button class="hx-btn primary" @click="saveHashBlob">{{ $t('保存回写') }}</button>
+        <button class="lm-btn" @click="hashBlobOpen = false">{{ $t('取消') }}</button>
+        <button class="lm-btn primary" @click="saveHashBlob">{{ $t('保存回写') }}</button>
       </template>
-    </HxDialog>
+    </LmDialog>
 
-    <HxDialog v-model="fillOpen" :title="$t('填充值')" :width="520">
-      <HxField :label="$t('键')"><input :value="fillTarget?.key" class="hx-input mono" readonly></HxField>
-      <HxField :label="$t('值')"><textarea v-model="fillValue" class="hx-input mono" rows="5"></textarea></HxField>
+    <LmDialog v-model="fillOpen" :title="$t('填充值')" :width="520">
+      <LmField :label="$t('键')"><input :value="fillTarget?.key" class="lm-input mono" readonly></LmField>
+      <LmField :label="$t('值')"><textarea v-model="fillValue" class="lm-input mono" rows="5"></textarea></LmField>
       <template #footer>
-        <button class="hx-btn" @click="fillOpen = false">{{ $t('取消') }}</button>
-        <button class="hx-btn primary" @click="doFill">{{ $t('确定') }}</button>
+        <button class="lm-btn" @click="fillOpen = false">{{ $t('取消') }}</button>
+        <button class="lm-btn primary" @click="doFill">{{ $t('确定') }}</button>
       </template>
-    </HxDialog>
+    </LmDialog>
 
-    <HxDialog v-model="ttlOpen" :title="$t('设置TTL')" :width="440">
-      <HxField :label="$t('键')"><input :value="ttlTarget?.key" class="hx-input mono" readonly></HxField>
-      <HxField :label="$t('预设')"><div class="ttl-presets">
-        <button v-for="p in ttlPresets" :key="p.label" class="hx-btn" :class="{ primary: ttlSeconds === p.value }" @click="ttlSeconds = p.value">{{ p.label }}</button>
-      </div></HxField>
-      <HxField :label="$t('自定义（秒）')"><input v-model.number="ttlSeconds" type="number" class="hx-input"></HxField>
-      <HxField :label="$t('过期时间')"><input v-model="ttlAt" type="datetime-local" class="hx-input"></HxField>
+    <LmDialog v-model="ttlOpen" :title="$t('设置TTL')" :width="440">
+      <LmField :label="$t('键')"><input :value="ttlTarget?.key" class="lm-input mono" readonly></LmField>
+      <LmField :label="$t('预设')"><div class="ttl-presets">
+        <button v-for="p in ttlPresets" :key="p.label" class="lm-btn" :class="{ primary: ttlSeconds === p.value }" @click="ttlSeconds = p.value">{{ p.label }}</button>
+      </div></LmField>
+      <LmField :label="$t('自定义（秒）')"><input v-model.number="ttlSeconds" type="number" class="lm-input"></LmField>
+      <LmField :label="$t('过期时间')"><input v-model="ttlAt" type="datetime-local" class="lm-input"></LmField>
       <div v-if="ttlError" class="err">{{ ttlError }}</div>
       <template #footer>
-        <button class="hx-btn" @click="ttlOpen = false">{{ $t('取消') }}</button>
-        <button class="hx-btn primary" @click="doSetTtl">{{ $t('确定') }}</button>
+        <button class="lm-btn" @click="ttlOpen = false">{{ $t('取消') }}</button>
+        <button class="lm-btn primary" @click="doSetTtl">{{ $t('确定') }}</button>
       </template>
-    </HxDialog>
+    </LmDialog>
 
-    <HxDialog v-model="deleteOpen" :title="$t('确认是否删除')" :width="420">
+    <LmDialog v-model="deleteOpen" :title="$t('确认是否删除')" :width="420">
       <p class="confirm-text">{{ $t('确认是否删除:') }}{{ deleteTargets.length > 1 ? deleteTargets[0] + $t('等') + deleteTargets.length + $t('项') : deleteTargets[0] }}</p>
       <template #footer>
-        <button class="hx-btn" @click="deleteOpen = false">{{ $t('取消') }}</button>
-        <button class="hx-btn danger" @click="doDelete">{{ $t('删除') }}</button>
+        <button class="lm-btn" @click="deleteOpen = false">{{ $t('取消') }}</button>
+        <button class="lm-btn danger" @click="doDelete">{{ $t('删除') }}</button>
       </template>
-    </HxDialog>
+    </LmDialog>
 
-    <HxDialog v-model="clearOpen" :title="$t('确认是否清空数据库?')" :width="440">
+    <LmDialog v-model="clearOpen" :title="$t('确认是否清空数据库?')" :width="440">
       <p class="confirm-text">{{ $t('此操作将导致数据全部删除，请谨慎操作') }}</p>
-      <HxField :label="$t('请输入:\'DB') + db + $t('\',确认删除')"><input v-model="clearText" class="hx-input mono"></HxField>
+      <LmField :label="$t('请输入:\'DB') + db + $t('\',确认删除')"><input v-model="clearText" class="lm-input mono"></LmField>
       <template #footer>
-        <button class="hx-btn" @click="clearOpen = false">{{ $t('取消') }}</button>
-        <button class="hx-btn danger" :disabled="clearText !== 'DB' + db" @click="doClear">{{ $t('清空 DB{0}', [db]) }}</button>
+        <button class="lm-btn" @click="clearOpen = false">{{ $t('取消') }}</button>
+        <button class="lm-btn danger" :disabled="clearText !== 'DB' + db" @click="doClear">{{ $t('清空 DB{0}', [db]) }}</button>
       </template>
-    </HxDialog>
+    </LmDialog>
   </div>
 </template>
 
 <script setup>
 import { friendlyError } from '../../utils/errors.js'
 import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
-import HxDialog from '../shared/HxDialog.vue'
-import HxField from '../shared/HxField.vue'
+import LmDialog from '../shared/LmDialog.vue'
+import LmField from '../shared/LmField.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import { redisKeys } from '../../mock/data.js'
 import { isReal, rawOf, fmtCell } from '../../api/real.js'
@@ -326,9 +326,9 @@ function sim(label) { notice.value = label + $t('（模拟）') }
 /** B14: 保留换行/回车为转义，避免改写未修改字段 */
 const q = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r/g, '\\r').replace(/\n/g, '\\n') + '"'
 const lastQueryTruncated = ref(false)
-async function execLines(lines) {
+async function execLines(lines, opts = {}) {
   lastQueryTruncated.value = false
-  const res = await dbExecute(rawAsset(), lines.join('\n'))
+  const res = await dbExecute(rawAsset(), lines.join('\n'), { entrypoint: 'redis', ...opts })
   if (Array.isArray(res) && res.some(r => r?.truncated)) lastQueryTruncated.value = true
   return (res || []).map(r => (r.rows || []).map(row => row[0]))
 }
@@ -720,7 +720,7 @@ const { keySelIdx, keyGridCols, kvH, hashCols, onHashEdit, memberCols, memberRow
 .vline{width:1px;height:18px;background:rgba(160,160,160,.5);margin:0 8px;flex:none}
 .page-size{width:56px;height:26px;text-align:center;border:1px solid var(--input-border);border-radius:4px;background:var(--input-bg);outline:none;font-size:12px}
 .page-size:focus{border:2px solid var(--input-focus)}
-.hx-icon-btn.sm{width:24px;height:24px}
+.lm-icon-btn.sm{width:24px;height:24px}
 .grid-wrap{flex:1;min-height:0;overflow:auto}
 .grid-wrap.cg-host{display:flex;flex-direction:column;overflow:hidden}
 .grid-wrap.cg-host>*:first-child{flex:1;min-height:0}
@@ -742,8 +742,8 @@ const { keySelIdx, keyGridCols, kvH, hashCols, onHashEdit, memberCols, memberRow
 .ttl-box{flex:none;height:30px;padding:0 14px;border:1px solid var(--input-border);border-radius:4px;font-size:12px;background:var(--surface)}
 .ttl-box:hover{background:var(--hover)}
 .detail-actions{display:inline-flex;border:1px solid var(--input-border);border-radius:4px;overflow:hidden}
-.detail-actions .hx-icon-btn{width:36px;height:30px;border-radius:0}
-.detail-actions .hx-icon-btn+.hx-icon-btn{border-left:1px solid var(--border-soft)}
+.detail-actions .lm-icon-btn{width:36px;height:30px;border-radius:0}
+.detail-actions .lm-icon-btn+.lm-icon-btn{border-left:1px solid var(--border-soft)}
 .detail-meta{flex:none;display:flex;align-items:center;gap:14px;padding:4px 12px;font-size:12px}
 .auto-refresh{color:var(--muted);display:flex;gap:4px;align-items:center}
 .detail-body{flex:1;min-height:0;overflow:auto;padding:10px 12px;display:flex;flex-direction:column;gap:9px;align-items:flex-start}
@@ -787,7 +787,7 @@ const { keySelIdx, keyGridCols, kvH, hashCols, onHashEdit, memberCols, memberRow
 .db-pop-list{max-height:220px;overflow:auto;display:flex;flex-direction:column}
 .db-pop-row{display:flex;align-items:center;gap:7px;height:28px;cursor:pointer}
 .db-pop-row .muted{margin-left:auto;font-size:11px}
-.hx-menu{position:fixed;z-index:80}
+.lm-menu{position:fixed;z-index:80}
 .menu-sep{height:1px;background:var(--border-soft);margin:4px 8px}
 .mi{display:flex;align-items:center;gap:7px}
 .mi.disabled{opacity:.55;cursor:default}
@@ -798,7 +798,7 @@ const { keySelIdx, keyGridCols, kvH, hashCols, onHashEdit, memberCols, memberRow
 .stream-tools{display:inline-flex;gap:6px;align-items:center}
 .stream-count{width:76px;height:27px}
 .stream-field{line-height:1.7;word-break:break-all}
-.stream-add{display:flex;gap:7px;margin-top:9px}.stream-add .hx-input{flex:1}
+.stream-add{display:flex;gap:7px;margin-top:9px}.stream-add .lm-input{flex:1}
 .inspect-table td{padding:5px 8px}.debug-line{word-break:break-all;margin:6px 0}
 .preview-box{border:1px solid var(--border-soft);border-radius:4px;padding:9px 11px;overflow:auto;max-height:300px;background:var(--surface-2)}
 .sm-btn{height:26px;padding:0 10px;font-size:12px}

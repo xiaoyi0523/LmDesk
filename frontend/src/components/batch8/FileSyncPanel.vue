@@ -6,37 +6,37 @@
     <!-- FILE02 传输设置 -->
     <div class="sec">{{ $t('传输设置') }}</div>
     <div class="tools">
-      <label>{{ $t('自动重试上限') }}<input v-model.number="settings.maxAutoRetries" type="number" class="hx-input num"></label>
-      <label>{{ $t('带宽 MB/s（0 不限）') }}<input v-model.number="settings.bandwidthMbps" type="number" class="hx-input num"></label>
-      <label>{{ $t('并发') }}<input v-model.number="settings.concurrency" type="number" class="hx-input num"></label>
-      <button class="hx-btn" @click="saveSettings">{{ $t('保存设置') }}</button>
+      <label>{{ $t('自动重试上限') }}<input v-model.number="settings.maxAutoRetries" type="number" class="lm-input num"></label>
+      <label>{{ $t('带宽 MB/s（0 不限）') }}<input v-model.number="settings.bandwidthMbps" type="number" class="lm-input num"></label>
+      <label>{{ $t('并发') }}<input v-model.number="settings.concurrency" type="number" class="lm-input num"></label>
+      <button class="lm-btn" @click="saveSettings">{{ $t('保存设置') }}</button>
     </div>
     <div class="muted small">{{ $t('暂停保留临时文件可继续，取消清理临时文件；失败可手动重试，自动重试按上限退避') }}</div>
 
     <!-- FILE01/04 可续传拷贝与校验 -->
     <div class="sec">{{ $t('断点续传拷贝（本机）') }}</div>
-    <input v-model="copySource" class="hx-input" :placeholder="$t('源文件路径')">
-    <input v-model="copyTarget" class="hx-input" :placeholder="$t('目标文件路径')">
+    <input v-model="copySource" class="lm-input" :placeholder="$t('源文件路径')">
+    <input v-model="copyTarget" class="lm-input" :placeholder="$t('目标文件路径')">
     <div class="tools">
-      <button class="hx-btn primary" :disabled="busy || !copySource || !copyTarget" @click="resumableCopy">
+      <button class="lm-btn primary" :disabled="busy || !copySource || !copyTarget" @click="resumableCopy">
         {{ $t('开始 / 继续传输') }}</button>
-      <button class="hx-btn" :disabled="busy || !copyTarget" @click="resumeStatus">{{ $t('续传状态') }}</button>
+      <button class="lm-btn" :disabled="busy || !copyTarget" @click="resumeStatus">{{ $t('续传状态') }}</button>
     </div>
     <div class="muted small">{{ $t('先写临时文件并记录源身份与已确认偏移；源文件变化时拒绝拼接；SHA-256 校验通过后才替换原文件') }}</div>
     <pre v-if="copyResult" class="log mono">{{ copyResult }}</pre>
 
     <!-- FILE03 目录对比与同步 -->
     <div class="sec">{{ $t('目录对比与同步') }}</div>
-    <input v-model="syncSource" class="hx-input" :placeholder="$t('源目录（本机）')">
-    <input v-model="syncTarget" class="hx-input" :placeholder="$t('目标目录（本机）')">
+    <input v-model="syncSource" class="lm-input" :placeholder="$t('源目录（本机）')">
+    <input v-model="syncTarget" class="lm-input" :placeholder="$t('目标目录（本机）')">
     <div class="tools">
-      <select v-model="syncMode" class="hx-input">
+      <select v-model="syncMode" class="lm-input">
         <option value="one_way">{{ $t('单向增量') }}</option>
         <option value="two_way">{{ $t('双向同步') }}</option>
       </select>
       <label class="chk"><input type="checkbox" v-model="firstSync">{{ $t('首次同步（保留双方）') }}</label>
-      <button class="hx-btn primary" :disabled="busy || !syncSource || !syncTarget" @click="makePlan">{{ $t('生成对比计划') }}</button>
-      <button class="hx-btn" :disabled="busy || !plan" @click="executePlan">{{ $t('执行同步') }}</button>
+      <button class="lm-btn primary" :disabled="busy || !syncSource || !syncTarget" @click="makePlan">{{ $t('生成对比计划') }}</button>
+      <button class="lm-btn" :disabled="busy || !plan" @click="executePlan">{{ $t('执行同步') }}</button>
     </div>
     <div v-if="plan" class="muted">
       {{ $t('新增 {0} · 覆盖 {1} · 删除 {2} · 冲突 {3} · 一致 {4}',
@@ -59,23 +59,23 @@
 
     <!-- FILE05 草稿与大日志 -->
     <div class="sec">{{ $t('远程编辑草稿') }}</div>
-    <input v-model="draftPath" class="hx-input" :placeholder="$t('远端文件路径')">
-    <textarea v-model="draftContent" class="hx-input area mono" rows="5"
+    <input v-model="draftPath" class="lm-input" :placeholder="$t('远端文件路径')">
+    <textarea v-model="draftContent" class="lm-input area mono" rows="5"
       :placeholder="$t('草稿内容（自动保存到本机，含旧版本）')"></textarea>
     <div class="tools">
-      <button class="hx-btn" :disabled="busy || !draftPath" @click="autosaveDraft">{{ $t('保存草稿') }}</button>
-      <button class="hx-btn" :disabled="busy || !draftPath" @click="loadDraft">{{ $t('读取草稿') }}</button>
-      <button class="hx-btn" :disabled="busy || !draft?.versions?.length" @click="restoreDraft">{{ $t('恢复上一版') }}</button>
+      <button class="lm-btn" :disabled="busy || !draftPath" @click="autosaveDraft">{{ $t('保存草稿') }}</button>
+      <button class="lm-btn" :disabled="busy || !draftPath" @click="loadDraft">{{ $t('读取草稿') }}</button>
+      <button class="lm-btn" :disabled="busy || !draft?.versions?.length" @click="restoreDraft">{{ $t('恢复上一版') }}</button>
     </div>
     <div v-if="draft" class="muted small">
       {{ $t('草稿更新于 {0}，旧版本 {1} 个', [fmtTime(draft.updated_at), draft.versions?.length || 0]) }}
     </div>
     <div class="sec">{{ $t('大日志分块查看') }}</div>
-    <input v-model="bigLogPath" class="hx-input" :placeholder="$t('本机日志文件路径')">
+    <input v-model="bigLogPath" class="lm-input" :placeholder="$t('本机日志文件路径')">
     <div class="tools">
-      <input v-model="bigLogKeyword" class="hx-input grow" :placeholder="$t('搜索关键词')">
-      <button class="hx-btn" :disabled="busy || !bigLogPath" @click="readChunk">{{ $t('读下一块') }}</button>
-      <button class="hx-btn" :disabled="busy || !bigLogPath || !bigLogKeyword" @click="searchLog">{{ $t('搜索定位') }}</button>
+      <input v-model="bigLogKeyword" class="lm-input grow" :placeholder="$t('搜索关键词')">
+      <button class="lm-btn" :disabled="busy || !bigLogPath" @click="readChunk">{{ $t('读下一块') }}</button>
+      <button class="lm-btn" :disabled="busy || !bigLogPath || !bigLogKeyword" @click="searchLog">{{ $t('搜索定位') }}</button>
     </div>
     <div v-if="chunkInfo" class="muted small">{{ chunkInfo }}</div>
     <pre v-if="chunkText" class="log mono">{{ chunkText }}</pre>
@@ -85,15 +85,15 @@
     <div class="muted small">
       {{ $t('当前连接为源服务器；直传需源端已配密钥免密，否则由你选择是否经本机中转（不会静默中转）') }}
     </div>
-    <input v-model="relaySource" class="hx-input" :placeholder="$t('源服务器文件路径')">
-    <input v-model="relayTargetPath" class="hx-input" :placeholder="$t('目标服务器文件路径')">
+    <input v-model="relaySource" class="lm-input" :placeholder="$t('源服务器文件路径')">
+    <input v-model="relayTargetPath" class="lm-input" :placeholder="$t('目标服务器文件路径')">
     <div class="tools">
-      <input v-model="relayTargetHost" class="hx-input grow" :placeholder="$t('目标主机（直传）')">
-      <input v-model="relayTargetUser" class="hx-input" :placeholder="$t('目标用户')">
-      <input v-model.number="relayTargetPort" type="number" class="hx-input num" :placeholder="$t('端口')">
+      <input v-model="relayTargetHost" class="lm-input grow" :placeholder="$t('目标主机（直传）')">
+      <input v-model="relayTargetUser" class="lm-input" :placeholder="$t('目标用户')">
+      <input v-model.number="relayTargetPort" type="number" class="lm-input num" :placeholder="$t('端口')">
     </div>
     <div class="tools">
-      <select v-model="relayTargetId" class="hx-input grow" @focus="loadTargetAssets">
+      <select v-model="relayTargetId" class="lm-input grow" @focus="loadTargetAssets">
         <option value="">{{ $t('中转目标连接（点开加载）') }}</option>
         <option v-for="a in targetAssets" :key="a.id" :value="a.id">{{ a.name }}（{{ a.host }}）</option>
       </select>
@@ -101,9 +101,9 @@
     <div class="tools">
       <label class="chk"><input type="checkbox" v-model="sourceKeyAuth">{{ $t('源端已配密钥免密（直传）') }}</label>
       <label class="chk"><input type="checkbox" v-model="chooseRelay">{{ $t('选择本机中转') }}</label>
-      <button class="hx-btn" :disabled="busy || !relaySource || !relayTargetPath" @click="makeTransferPlan">
+      <button class="lm-btn" :disabled="busy || !relaySource || !relayTargetPath" @click="makeTransferPlan">
         {{ $t('传输计划') }}</button>
-      <button class="hx-btn primary" :disabled="busy || !real || !transferPlan" @click="runTransfer">
+      <button class="lm-btn primary" :disabled="busy || !real || !transferPlan" @click="runTransfer">
         {{ $t('执行传输') }}</button>
     </div>
     <pre v-if="transferResult" class="log mono">{{ transferResult }}</pre>

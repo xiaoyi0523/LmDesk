@@ -7,15 +7,15 @@
         <b>{{ source.name }}</b><span v-if="source.host" class="mon-sub">{{ source.host }}</span></span>
       <span style="flex:1"></span>
       <span v-if="entry?.lastAt" class="mon-sub mv-updated">{{ $t('更新于 {0}', [fmtClock(entry.lastAt)]) }}</span>
-      <select :value="state.intervalMs" class="hx-input mv-interval" :title="$t('采样间隔')"
+      <select :value="state.intervalMs" class="lm-input mv-interval" :title="$t('采样间隔')"
               @change="setMonitorInterval(Number(($event.target).value))">
         <option :value="500">0.5s</option><option :value="1000">1s</option>
         <option :value="2000">2s</option><option :value="5000">5s</option>
       </select>
-      <button class="hx-icon-btn" :title="state.paused ? $t('继续采样') : $t('暂停采样')"
+      <button class="lm-icon-btn" :title="state.paused ? $t('继续采样') : $t('暂停采样')"
               @click="setMonitorPaused(!state.paused)">
         <v-icon size="16">{{ state.paused ? 'mdi-play' : 'mdi-pause' }}</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('立即刷新')" @click="refreshSource(source,{force:true})">
+      <button class="lm-icon-btn" :title="$t('立即刷新')" @click="refreshSource(source,{force:true})">
         <v-icon size="16">mdi-refresh</v-icon></button>
     </div>
     <div class="mv-tabs">
@@ -34,7 +34,7 @@
         <div class="mon-sub">{{ source.kind==='local'
           ? $t('后端监控命令未就绪或本机采集不可用，确认桌面端版本后重试')
           : $t('请确认该连接可达、账号有读取 /proc 的权限后重试') }}</div>
-        <button class="hx-btn primary" @click="refreshSource(source,{force:true})">
+        <button class="lm-btn primary" @click="refreshSource(source,{force:true})">
           <v-icon size="14">mdi-refresh</v-icon>{{ $t('重试') }}</button>
       </div>
       <div v-else-if="!sample" class="mon-empty mv-loading">

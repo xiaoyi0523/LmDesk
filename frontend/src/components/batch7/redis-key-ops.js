@@ -3,9 +3,11 @@ import { friendlyError } from '../../utils/errors.js'
 import { fmtCell } from '../../api/real.js'
 import { redisTtl, redisStreamRange, redisExport, redisImport, redisSetJson } from '../../api/tauri.js'
 import { t as $t } from '../../locales/index.js'
+import { basePreview } from '../safety/safety.js'
+import { copyMasked } from '../safety/safety-runtime.js'
 
 export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members, zsetRows, blobFormat, loadBlob, blobErr, stringValue, notice, loadInspect, streamLoading, streamErr, streamEntries, streamCount, fail, exporting, importing, importFileRef, sim, scanPattern, db, loadKeys, loadDbs, current, renameTo, values, errMsg, saveBlob, inspect, jsonText, addStreamEntry, lastQueryTruncated, keyLoadEpoch }) {
-  let origFields = [], origMembers = []
+  let origFields = [], origMembers = [], origHashRows = [], origZsetRows = []
   let loadEpoch = 0
   let membersTruncated = false
   let savedTtl = -1
@@ -21,7 +23,7 @@ export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members
         if (epoch !== loadEpoch) return
         const flat = (rows[0] || []).map(fmtCell)
         hashRows.value = []; for (let i = 0; i + 1 < flat.length; i += 2) hashRows.value.push({ field: flat[i], value: flat[i + 1] })
-        origFields = hashRows.value.map(r => r.field)
+        origFields = hashRows.value.map(r => r.field); origHashRows = hashRows.value.map(r => ({ ...r }))
         membersTruncated = !!(lastQueryTruncated?.value)
       } else if (k.type === 'list' || k.type === 'set') {
         const rows = await execLines([(k.type === 'list' ? 'LRANGE ' + q(k.key) + ' 0 -1' : 'SMEMBERS ' + q(k.key))])
@@ -34,7 +36,7 @@ export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members
         if (epoch !== loadEpoch) return
         const flat = rows[0] || []; zsetRows.value = []
         for (let i = 0; i + 1 < flat.length; i += 2) zsetRows.value.push({ member: fmtCell(flat[i]), score: Number(flat[i + 1]) })
-        origMembers = zsetRows.value.map(r => r.member)
+        origMembers = zsetRows.value.map(r => r.member); origZsetRows = zsetRows.value.map(r => ({ ...r }))
         membersTruncated = !!(lastQueryTruncated?.value)
       } else if (k.type === 'stream') {
         await loadStream(k)
@@ -68,7 +70,9 @@ export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members
     try {
       const pattern = scanPattern()
       const json = await redisExport(rawAsset(), pattern)
-      const text = typeof json === 'string' ? json : JSON.stringify(json, null, 2)
+      const rawText = typeof json === 'string' ? json : JSON.stringify(json, null, 2)
+      const { maskForCurrentExit } = await import('../safety/safety-runtime.js')
+      const text = maskForCurrentExit(rawText, 'export')
       const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob); a.download = 'redis-export-db' + db.value + '.json'; a.click()
@@ -119,7 +123,7 @@ export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members
           if (!confirm($t('目标键「{0}」已存在，确定覆盖？', [target]))) {
             notice.value = $t('已取消重命名'); return
           }
-          await execLines(['RENAME ' + q(current.value.key) + ' ' + q(target)])
+          await execLines(['RENAME ' + q(current.value.key) + ' ' + q(target)], { skipPreview: true })
         }
         current.value.key = target; notice.value = $t('重命名成功')
       } catch (e) { fail(e) }
@@ -149,44 +153,57 @@ export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members
       if (k.type === 'string' || k.type === 'none') {
         if (!await saveBlob()) return
         k.type = 'string'
-      } else if (k.type === 'hash') {
-        const rows = hashRows.value.filter(r => r.field !== '')
-        const removed = origFields.filter(f => !rows.some(r => r.field === f))
-        const lines = []
-        if (rows.length) lines.push('HSET ' + q(k.key) + ' ' + rows.map(r => q(r.field) + ' ' + q(r.value)).join(' '))
-        if (removed.length) lines.push('HDEL ' + q(k.key) + ' ' + removed.map(q).join(' '))
-        if (!lines.length) lines.push('DEL ' + q(k.key))
-        await execLines(lines); origFields = rows.map(r => r.field)
-      } else if (k.type === 'list') {
-        const lines = ['DEL ' + q(k.key)]
-        if (members.value.length) lines.push('RPUSH ' + q(k.key) + ' ' + members.value.map(q).join(' '))
-        await execLines(lines); origMembers = [...members.value]
-      } else if (k.type === 'set') {
-        const removed = origMembers.filter(m => !members.value.includes(m))
-        const lines = []
-        if (members.value.length) lines.push('SADD ' + q(k.key) + ' ' + members.value.map(q).join(' '))
-        if (removed.length) lines.push('SREM ' + q(k.key) + ' ' + removed.map(q).join(' '))
-        if (!lines.length) lines.push('DEL ' + q(k.key))
-        await execLines(lines); origMembers = [...members.value]
-      } else if (k.type === 'zset') {
-        const removed = origMembers.filter(m => !zsetRows.value.some(r => r.member === m))
-        const lines = []
-        if (zsetRows.value.length) lines.push('ZADD ' + q(k.key) + ' ' + zsetRows.value.map(r => Number(r.score) + ' ' + q(r.member)).join(' '))
-        if (removed.length) lines.push('ZREM ' + q(k.key) + ' ' + removed.map(q).join(' '))
-        if (!lines.length) lines.push('DEL ' + q(k.key))
-        await execLines(lines); origMembers = zsetRows.value.map(r => r.member)
+      } else if (['hash', 'list', 'set', 'zset'].includes(k.type)) {
+        // SAFE02/06：整键覆盖一次预览（前后值摘要）+ 旧值重建命令快照
+        const build = (type, data) => {
+          if (type === 'hash') {
+            const rows = data.filter(r => r.field !== '')
+            return rows.length
+              ? ['DEL ' + q(k.key), 'HSET ' + q(k.key) + ' ' + rows.map(r => q(r.field) + ' ' + q(r.value)).join(' ')]
+              : ['DEL ' + q(k.key)]
+          }
+          if (type === 'list') return ['DEL ' + q(k.key),
+            ...(data.length ? ['RPUSH ' + q(k.key) + ' ' + data.map(q).join(' ')] : [])]
+          if (type === 'set') return ['DEL ' + q(k.key),
+            ...(data.length ? ['SADD ' + q(k.key) + ' ' + data.map(q).join(' ')] : [])]
+          return ['DEL ' + q(k.key),
+            ...(data.length ? ['ZADD ' + q(k.key) + ' ' + data.map(r => Number(r.score) + ' ' + q(r.member)).join(' ')] : [])]
+        }
+        const beforeData = k.type === 'hash' ? origHashRows.map(r => ({ ...r }))
+          : k.type === 'zset' ? origZsetRows.map(r => ({ ...r }))
+          : [...origMembers]
+        const afterData = k.type === 'hash' ? hashRows.value.filter(r => r.field !== '')
+          : k.type === 'zset' ? zsetRows.value : [...members.value]
+        const summary = (d) => JSON.stringify(d).slice(0, 300)
+        const asset = rawAsset()
+        await execLines(build(k.type, afterData), {
+          riskAction: 'redis_overwrite',
+          preview: basePreview(asset, {
+            database: asset.database || '', table: k.key,
+            summary: $t('覆盖 Redis 键 {0}（{1}）', [k.key, k.type]),
+            changes: [{ field: k.key, before: summary(beforeData), after: summary(afterData) }],
+            estimatedRows: 1, filter: k.key + summary(afterData),
+          }),
+          snapshot: { kind: 'redis-lines', key: k.key, database: asset.database || '',
+            before: summary(beforeData), after: summary(afterData),
+            beforeLines: build(k.type, beforeData), afterLines: build(k.type, afterData) },
+          recoverySupport: 'snapshot_restore',
+        })
+        if (k.type === 'hash') { origFields = afterData.map(r => r.field); origHashRows = afterData.map(r => ({ ...r })) }
+        else if (k.type === 'zset') { origMembers = afterData.map(r => r.member); origZsetRows = afterData.map(r => ({ ...r })) }
+        else origMembers = [...afterData]
       } else if (inspect.value?.editable) {
         await redisSetJson(rawAsset(), k.key, jsonText.value)
         await loadInspect(k)
       } else { notice.value = inspect.value?.edit_hint || ($t('模块类型 ') + k.type + $t(' 无通用编辑方式')); return }
-      // A07: DEL+重建会丢掉 TTL，按保存前的到期点恢复
+      // A07: DEL+重建会丢掉 TTL，按保存前的到期点恢复（整批已确认）
       if (prevTtl > 0 && ['list', 'set', 'zset', 'hash'].includes(k.type)) {
-        await execLines(['EXPIRE ' + q(k.key) + ' ' + Math.floor(prevTtl)])
+        await execLines(['EXPIRE ' + q(k.key) + ' ' + Math.floor(prevTtl)], { skipPreview: true })
       }
       k.ttl = await redisTtl(rawAsset(), k.key); savedTtl = k.ttl
       notice.value = $t('设置成功')
     } catch (e) { fail(e) }
   }
-  async function copyText(t) { try { await navigator.clipboard.writeText(t); notice.value = $t('已复制') } catch { notice.value = $t('复制失败') } }
+  async function copyText(t) { try { await copyMasked(t); notice.value = $t('已复制') } catch { notice.value = $t('复制失败') } }
   return { selectKeyReal, loadStream, exportData, importData, onImportFile, selectKey, doRename, saveValue, copyText }
 }

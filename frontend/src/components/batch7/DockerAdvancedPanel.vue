@@ -9,8 +9,8 @@
 
     <!-- DOCKER01 Compose 绑定 -->
     <template v-if="tab === 'compose'">
-      <input v-model="composeFile" class="hx-input" :placeholder="$t('Compose 文件路径（本机）')">
-      <button class="hx-btn primary" :disabled="busy || !composeFile" @click="bindCompose">
+      <input v-model="composeFile" class="lm-input" :placeholder="$t('Compose 文件路径（本机）')">
+      <button class="lm-btn primary" :disabled="busy || !composeFile" @click="bindCompose">
         {{ $t('绑定到当前 Docker 实例') }}</button>
       <div v-if="binding" class="kv">
         <div><span>{{ $t('项目') }}</span><b>{{ binding.binding.project_name || '—' }}</b></div>
@@ -21,17 +21,17 @@
       <div class="muted small">
         {{ $t('执行 Compose 前会核对绑定连接，切换到其他 Docker 连接时阻止执行，避免误操作本地服务') }}
       </div>
-      <button class="hx-btn" :disabled="busy || !binding" @click="checkBinding">{{ $t('核对绑定目标') }}</button>
+      <button class="lm-btn" :disabled="busy || !binding" @click="checkBinding">{{ $t('核对绑定目标') }}</button>
     </template>
 
     <!-- DOCKER02/03 更新与资源限制 -->
     <template v-else-if="tab === 'update'">
-      <input v-model="containerId" class="hx-input" :placeholder="$t('容器 ID 或名称')">
-      <input v-model="newImage" class="hx-input" :placeholder="$t('新镜像（如 nginx:1.25）')">
+      <input v-model="containerId" class="lm-input" :placeholder="$t('容器 ID 或名称')">
+      <input v-model="newImage" class="lm-input" :placeholder="$t('新镜像（如 nginx:1.25）')">
       <div class="tools">
-        <button class="hx-btn" :disabled="busy || !real || !containerId || !newImage" @click="updateDiff">
+        <button class="lm-btn" :disabled="busy || !real || !containerId || !newImage" @click="updateDiff">
           {{ $t('更新前对比') }}</button>
-        <button class="hx-btn primary" :disabled="busy || !real || !containerId || !newImage" @click="updateContainer">
+        <button class="lm-btn primary" :disabled="busy || !real || !containerId || !newImage" @click="updateContainer">
           {{ $t('可恢复更新') }}</button>
       </div>
       <div class="muted small">
@@ -39,16 +39,16 @@
       </div>
       <div class="sec">{{ $t('资源限制与重启策略') }}</div>
       <div class="tools">
-        <label>{{ $t('内存 MB（0 不限）') }}<input v-model.number="limits.memoryMb" type="number" class="hx-input num"></label>
-        <label>{{ $t('CPU 核（0 不限）') }}<input v-model.number="limits.cpus" type="number" step="0.5" class="hx-input num"></label>
-        <select v-model="limits.restart" class="hx-input">
+        <label>{{ $t('内存 MB（0 不限）') }}<input v-model.number="limits.memoryMb" type="number" class="lm-input num"></label>
+        <label>{{ $t('CPU 核（0 不限）') }}<input v-model.number="limits.cpus" type="number" step="0.5" class="lm-input num"></label>
+        <select v-model="limits.restart" class="lm-input">
           <option value="no">{{ $t('不自动重启') }}</option>
           <option value="always">{{ $t('总是重启') }}</option>
           <option value="unless-stopped">{{ $t('除非手动停止') }}</option>
           <option value="on-failure">{{ $t('失败时重启') }}</option>
         </select>
-        <button class="hx-btn" :disabled="busy || !real || !containerId" @click="loadSnapshot">{{ $t('读取当前值') }}</button>
-        <button class="hx-btn primary" :disabled="busy || !real || !containerId" @click="applyLimits">{{ $t('应用并核对') }}</button>
+        <button class="lm-btn" :disabled="busy || !real || !containerId" @click="loadSnapshot">{{ $t('读取当前值') }}</button>
+        <button class="lm-btn primary" :disabled="busy || !real || !containerId" @click="applyLimits">{{ $t('应用并核对') }}</button>
       </div>
       <div class="muted small">{{ $t('CPU/内存/重启策略热生效无需重建；应用后以 inspect 实际值核对') }}</div>
       <pre v-if="updateResult" class="log mono">{{ updateResult }}</pre>
@@ -56,13 +56,13 @@
 
     <!-- DOCKER04 构建与仓库 -->
     <template v-else-if="tab === 'build'">
-      <textarea v-model="dockerfile" class="hx-input area mono" rows="8"
+      <textarea v-model="dockerfile" class="lm-input area mono" rows="8"
         placeholder="FROM busybox:latest&#10;CMD [&quot;sh&quot;]"></textarea>
       <div class="tools">
-        <input v-model="buildTag" class="hx-input grow" :placeholder="$t('镜像标签（如 myapp:v1）')">
-        <button class="hx-btn primary" :disabled="busy || !real || !dockerfile.trim() || !buildTag" @click="buildImage">
+        <input v-model="buildTag" class="lm-input grow" :placeholder="$t('镜像标签（如 myapp:v1）')">
+        <button class="lm-btn primary" :disabled="busy || !real || !dockerfile.trim() || !buildTag" @click="buildImage">
           {{ $t('构建镜像') }}</button>
-        <button class="hx-btn" :disabled="busy || !real || !buildTag" @click="imageDigest">{{ $t('查镜像摘要') }}</button>
+        <button class="lm-btn" :disabled="busy || !real || !buildTag" @click="imageDigest">{{ $t('查镜像摘要') }}</button>
       </div>
       <div class="muted small">
         {{ $t('私有仓库推送沿用镜像列表的推送入口（带仓库认证）；运行容器对应的镜像摘要可在更新对比中追溯') }}
@@ -72,27 +72,27 @@
 
     <!-- DOCKER05 容器文件与多容器日志 -->
     <template v-else-if="tab === 'files'">
-      <input v-model="fileContainerId" class="hx-input" :placeholder="$t('容器 ID 或名称')">
-      <input v-model="containerPath" class="hx-input" :placeholder="$t('容器内绝对路径（如 /etc）')">
+      <input v-model="fileContainerId" class="lm-input" :placeholder="$t('容器 ID 或名称')">
+      <input v-model="containerPath" class="lm-input" :placeholder="$t('容器内绝对路径（如 /etc）')">
       <div class="tools">
-        <button class="hx-btn primary" :disabled="busy || !real || !fileContainerId || !containerPath" @click="listFiles">
+        <button class="lm-btn primary" :disabled="busy || !real || !fileContainerId || !containerPath" @click="listFiles">
           {{ $t('浏览文件') }}</button>
-        <input v-model="localTar" class="hx-input grow" :placeholder="$t('下载保存为本机 tar 路径')">
-        <button class="hx-btn" :disabled="busy || !real || !localTar" @click="downloadFiles">{{ $t('下载') }}</button>
+        <input v-model="localTar" class="lm-input grow" :placeholder="$t('下载保存为本机 tar 路径')">
+        <button class="lm-btn" :disabled="busy || !real || !localTar" @click="downloadFiles">{{ $t('下载') }}</button>
       </div>
       <div class="tools">
-        <input v-model="localFile" class="hx-input grow" :placeholder="$t('本机待上传文件路径')">
-        <button class="hx-btn" :disabled="busy || !real || !localFile" @click="uploadFile">{{ $t('上传到该目录') }}</button>
+        <input v-model="localFile" class="lm-input grow" :placeholder="$t('本机待上传文件路径')">
+        <button class="lm-btn" :disabled="busy || !real || !localFile" @click="uploadFile">{{ $t('上传到该目录') }}</button>
       </div>
       <div class="log mono">
         <div v-for="e in fileEntries" :key="e.name">{{ e.dir ? '📁' : '📄' }} {{ e.name }} <span class="muted">{{ e.size }} B</span></div>
         <div v-if="!fileEntries.length" class="muted">{{ $t('暂无文件清单') }}</div>
       </div>
       <div class="sec">{{ $t('多容器日志聚合') }}</div>
-      <input v-model="logContainerIds" class="hx-input" :placeholder="$t('容器 ID，多个用逗号分隔')">
+      <input v-model="logContainerIds" class="lm-input" :placeholder="$t('容器 ID，多个用逗号分隔')">
       <div class="tools">
-        <input v-model="logKeyword" class="hx-input grow" :placeholder="$t('过滤关键词')">
-        <button class="hx-btn primary" :disabled="busy || !real || !logContainerIds" @click="multiLogs">
+        <input v-model="logKeyword" class="lm-input grow" :placeholder="$t('过滤关键词')">
+        <button class="lm-btn primary" :disabled="busy || !real || !logContainerIds" @click="multiLogs">
           {{ $t('聚合日志') }}</button>
       </div>
       <div class="log mono">
@@ -104,15 +104,15 @@
 
     <!-- DOCKER06 数据卷备份恢复 -->
     <template v-else-if="tab === 'volumes'">
-      <input v-model="volumeName" class="hx-input" :placeholder="$t('数据卷名')">
-      <input v-model="volumeTar" class="hx-input" :placeholder="$t('备份 tar 本机路径')">
-      <input v-model="helperImage" class="hx-input" :placeholder="$t('辅助镜像（默认 busybox:latest，须已存在）')">
+      <input v-model="volumeName" class="lm-input" :placeholder="$t('数据卷名')">
+      <input v-model="volumeTar" class="lm-input" :placeholder="$t('备份 tar 本机路径')">
+      <input v-model="helperImage" class="lm-input" :placeholder="$t('辅助镜像（默认 busybox:latest，须已存在）')">
       <div class="tools">
-        <button class="hx-btn primary" :disabled="busy || !real || !volumeName || !volumeTar" @click="backupVolume">
+        <button class="lm-btn primary" :disabled="busy || !real || !volumeName || !volumeTar" @click="backupVolume">
           {{ $t('备份数据卷') }}</button>
       </div>
-      <input v-model="newVolumeName" class="hx-input" :placeholder="$t('恢复到的新卷名（不覆盖现有卷）')">
-      <button class="hx-btn" :disabled="busy || !real || !newVolumeName || !volumeTar" @click="restoreVolume">
+      <input v-model="newVolumeName" class="lm-input" :placeholder="$t('恢复到的新卷名（不覆盖现有卷）')">
+      <button class="lm-btn" :disabled="busy || !real || !newVolumeName || !volumeTar" @click="restoreVolume">
         {{ $t('恢复到新卷并核对') }}</button>
       <div class="muted small">
         {{ $t('正在使用的卷会识别并给出一致性说明；数据库类卷建议停写后备份。恢复优先到新卷，原卷不动') }}
@@ -122,7 +122,7 @@
 
     <!-- DOCKER07 拓扑关系 -->
     <template v-else-if="tab === 'topology'">
-      <button class="hx-btn primary" :disabled="busy || !real" @click="loadTopology">{{ $t('刷新拓扑') }}</button>
+      <button class="lm-btn primary" :disabled="busy || !real" @click="loadTopology">{{ $t('刷新拓扑') }}</button>
       <template v-for="(nodes, kind) in topologyGroups" :key="kind">
         <div class="sec">{{ kindLabel(kind) }}</div>
         <div v-for="n in nodes" :key="n.id" class="row-card" :class="{ on: selectedNode === n.id }"

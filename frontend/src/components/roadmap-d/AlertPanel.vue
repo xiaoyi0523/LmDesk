@@ -5,21 +5,21 @@
         <span class="sp"></span><span class="rh-sub">{{ $t('短时尖峰不报警，首次异常与恢复各记录一次') }}</span>
       </div>
       <div class="rh-toolbar">
-        <input v-model="draft.name" class="hx-input mid" :placeholder="$t('规则名')">
-        <input v-model="draft.target_id" class="hx-input mid" :placeholder="$t('目标连接 id')">
-        <select v-model="draft.metric" class="hx-input">
+        <input v-model="draft.name" class="lm-input mid" :placeholder="$t('规则名')">
+        <input v-model="draft.target_id" class="lm-input mid" :placeholder="$t('目标连接 id')">
+        <select v-model="draft.metric" class="lm-input">
           <option value="cpu_percent">CPU</option>
           <option value="memory_percent">{{ $t('内存') }}</option>
           <option value="disk_percent">{{ $t('磁盘') }}</option>
         </select>
-        <label class="rh-label">{{ $t('阈值') }} <input v-model.number="draft.threshold" type="number" class="hx-input narrow"></label>
-        <label class="rh-label">{{ $t('持续秒') }} <input v-model.number="draft.duration_secs" type="number" class="hx-input narrow"></label>
-        <label class="rh-label">{{ $t('恢复阈值') }} <input v-model.number="draft.recovery_threshold" type="number" class="hx-input narrow"></label>
-        <button class="hx-btn primary" @click="addRule">{{ $t('添加规则') }}</button>
-        <button class="hx-btn" :disabled="!rules.length" @click="evaluate">{{ $t('按采样评估') }}</button>
+        <label class="rh-label">{{ $t('阈值') }} <input v-model.number="draft.threshold" type="number" class="lm-input narrow"></label>
+        <label class="rh-label">{{ $t('持续秒') }} <input v-model.number="draft.duration_secs" type="number" class="lm-input narrow"></label>
+        <label class="rh-label">{{ $t('恢复阈值') }} <input v-model.number="draft.recovery_threshold" type="number" class="lm-input narrow"></label>
+        <button class="lm-btn primary" @click="addRule">{{ $t('添加规则') }}</button>
+        <button class="lm-btn" :disabled="!rules.length" @click="evaluate">{{ $t('按采样评估') }}</button>
       </div>
-      <div v-if="rules.length" class="hx-grid-wrap" style="margin-top:8px">
-        <table class="hx-grid">
+      <div v-if="rules.length" class="lm-grid-wrap" style="margin-top:8px">
+        <table class="lm-grid">
           <thead><tr><th>{{ $t('规则') }}</th><th>{{ $t('目标') }}</th><th>{{ $t('指标') }}</th>
             <th>{{ $t('阈值') }}</th><th>{{ $t('持续秒') }}</th><th>{{ $t('启用') }}</th><th></th></tr></thead>
           <tbody>
@@ -27,7 +27,7 @@
               <td>{{ r.name }}</td><td class="rh-mono">{{ r.target_id }}</td><td>{{ r.metric }}</td>
               <td>{{ r.threshold }}</td><td>{{ r.duration_secs }}</td>
               <td><input v-model="r.enabled" type="checkbox"></td>
-              <td><button class="hx-btn danger" @click="rules = rules.filter((x) => x.id !== r.id)">{{ $t('删除') }}</button></td>
+              <td><button class="lm-btn danger" @click="rules = rules.filter((x) => x.id !== r.id)">{{ $t('删除') }}</button></td>
             </tr>
           </tbody>
         </table>
@@ -45,8 +45,8 @@
         <span class="sp"></span><span class="rh-sub">{{ incidents.length }} {{ $t('条（已合并重复）') }}</span>
       </div>
       <div v-if="!incidents.length" class="rh-empty">{{ $t('暂无告警事件；服务器离线、容器退出、数据库不可用、慢查询、备份逾期在此区分目标故障/采集失败/权限不足') }}</div>
-      <div v-else class="hx-grid-wrap rh-scroll">
-        <table class="hx-grid">
+      <div v-else class="lm-grid-wrap rh-scroll">
+        <table class="lm-grid">
           <thead><tr><th>{{ $t('事件') }}</th><th>{{ $t('级别') }}</th><th>{{ $t('状态') }}</th>
             <th>{{ $t('次数') }}</th><th>{{ $t('最近') }}</th><th>{{ $t('操作') }}</th></tr></thead>
           <tbody>
@@ -58,10 +58,10 @@
               <td class="rh-mono">{{ fmtTime(inc.last_seen_ms) }}</td>
               <td>
                 <div class="rh-row">
-                  <button class="hx-btn" :disabled="inc.state !== 'active'" @click="ack(inc)">{{ $t('确认') }}</button>
-                  <button class="hx-btn" @click="silence(inc)">{{ $t('静默 1 小时') }}</button>
-                  <button class="hx-btn" @click="preview(inc)">{{ $t('通知预览') }}</button>
-                  <button class="hx-btn" @click="showHistory = showHistory === inc.id ? '' : inc.id">{{ $t('回溯') }}</button>
+                  <button class="lm-btn" :disabled="inc.state !== 'active'" @click="ack(inc)">{{ $t('确认') }}</button>
+                  <button class="lm-btn" @click="silence(inc)">{{ $t('静默 1 小时') }}</button>
+                  <button class="lm-btn" @click="preview(inc)">{{ $t('通知预览') }}</button>
+                  <button class="lm-btn" @click="showHistory = showHistory === inc.id ? '' : inc.id">{{ $t('回溯') }}</button>
                 </div>
                 <pre v-if="showHistory === inc.id" class="rh-pre" style="margin-top:6px">{{ inc.history.join('\n') }}</pre>
               </td>
@@ -74,7 +74,7 @@
     <div v-if="previewPayload" class="rh-sec">
       <div class="rh-sec-h"><v-icon size="15">mdi-send-outline</v-icon>{{ $t('发送前预览（已脱敏）') }}
         <span class="sp"></span>
-        <select v-model="channel" class="hx-input" @change="preview(previewIncident)">
+        <select v-model="channel" class="lm-input" @change="preview(previewIncident)">
           <option value="desktop">{{ $t('桌面通知') }}</option>
           <option value="webhook">Webhook</option>
           <option value="feishu">{{ $t('飞书') }}</option>
@@ -84,9 +84,9 @@
       </div>
       <pre class="rh-pre">{{ JSON.stringify(previewPayload, null, 2) }}</pre>
       <div class="rh-toolbar" style="margin-top:8px">
-        <input v-if="channel !== 'desktop'" v-model="webhookUrl" class="hx-input wide"
+        <input v-if="channel !== 'desktop'" v-model="webhookUrl" class="lm-input wide"
                :placeholder="$t('Webhook 地址（飞书/钉钉/企业微信机器人或自建）')">
-        <button class="hx-btn primary" @click="send">{{ $t('确认发送') }}</button>
+        <button class="lm-btn primary" @click="send">{{ $t('确认发送') }}</button>
         <span v-if="sendNote" class="rh-sub">{{ sendNote }}</span>
       </div>
     </div>

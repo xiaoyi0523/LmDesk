@@ -1,7 +1,7 @@
 // App 右键/顶栏菜单（自 App.vue 拆分，逻辑逐字搬移）
 import { ref, computed, nextTick } from 'vue'
 import { dbTypes, connTypes, remoteTypes, typeIcon } from './mock/data.js'
-import { inTauriEnv, invoke, assetCreate, assetUpdate } from './api/tauri.js'
+import { inTauriEnv, assetCreate, assetUpdate } from './api/tauri.js'
 import { friendlyError } from './utils/errors.js'
 import { getBindings, formatComboKeys, actionById } from './utils/hotkeys.js'
 import { DB_KINDS } from './api/tools.js'
@@ -106,14 +106,27 @@ function locateCurrent(){
   })
 }
 async function checkUpdate(){
-  const channel=appSettings['general/基本/更新通道']||$t('稳定通道')
-  if(!inTauriEnv()){ showToast($t('检查更新（{0}）：浏览器预览不检查，桌面版按通道拉取', [channel])); return }
-  showToast($t('正在按{0}检查更新…', [channel]))
+  // 真接 updater 插件（GitHub Releases latest.json，签名校验后安装）；
+  // 设置页「关于与更新」有完整进度与更新日志，这里走快捷确认流程。
+  if(!inTauriEnv()){ showToast($t('检查更新：浏览器预览不检查，桌面版按 GitHub Releases 拉取')); return }
+  showToast($t('正在检查更新…'))
   try{
-    const r=await invoke('check_update',{channel})
-    showToast(r?.message||$t('已是最新版本'))
-    if(r?.url && r?.has_update && confirm(r.message+$t('\n\n打开下载页面吗？')))
-      await invoke('plugin:shell|open',{path:r.url}).catch(()=>{})
+    const { checkForUpdate, downloadAndInstall, closeUpdate, relaunchApp } = await import('./api/updater.js')
+    const r=await checkForUpdate()
+    if(r.status!=='available'){ showToast($t('已是最新版本')); return }
+    const u=r.update
+    if(!confirm($t('发现新版本 v{0}（当前 v{1}）', [u.version, u.currentVersion])
+      +(u.notes?'\n\n'+u.notes.slice(0,800):'')+'\n\n'+$t('现在下载并安装吗？'))){
+      await closeUpdate(u); return
+    }
+    let lastPct=-1
+    await downloadAndInstall(u,(p)=>{
+      if(p.percent!=null && p.percent!==lastPct && p.percent%10===0){
+        lastPct=p.percent; showToast($t('正在下载更新… {0}%', [p.percent]))
+      }
+    })
+    if(confirm($t('新版本已安装，立即重启生效吗？'))) await relaunchApp()
+    else showToast($t('新版本已安装，重启后生效'))
   }catch(e){ showToast($t('检查更新失败：')+friendlyError(e)) }
 }
 const pinned = ref(false)
@@ -247,7 +260,7 @@ function openSubmenu(m,e){
   if(menu.value?.submenuSide==='left' || x+w>innerWidth) x=Math.max(4,r.left-w+4)
   submenu.value={x,y:Math.max(4,Math.min(r.top,innerHeight-h-8)),width:menu.value?.width||200,items:m.submenu}
 }
-// 面板「创建连接」菜单（原版：目录/本地终端/Docker/远程连接›/数据库›，子菜单向左展开）
+// 面板「创建连接」菜单（参考实现：目录/本地终端/Docker/远程连接›/数据库›，子菜单向左展开）
 function openCreateMenu(e){
   const r=e?.currentTarget?.getBoundingClientRect()
   menu.value={x:r?Math.max(8,r.right-96):183,y:r?r.bottom+4:79,width:165,asset:null,group:null,submenuSide:'left',items:[
@@ -258,6 +271,6 @@ function openCreateMenu(e){
     {label:$t('数据库'),icon:'mdi-database-outline',submenu:dbTypes},
   ]}; submenu.value=null
 }
-// 目录弹窗（原版请输入目录名称；后端无空目录实体，空目录存本地、连接保存进该分组后合并）
+// 目录弹窗（参考实现请输入目录名称；后端无空目录实体，空目录存本地、连接保存进该分组后合并）
 return { bindingsVersion, shortcuts, menuHotkey, closeMenus, clipboard, assetMenuItems, openAssetMenu, copyAsset, pasteClipboard, locateCurrent, checkUpdate, pinned, togglePin, openTopMenu, newWindow, feedbackOpen, feedbackEmail, feedbackText, submitFeedback, cleanInvalidData, openThemeMenu, openQuickAddMenu, openRecentViews, transferActive, winControl, noIconSub, submenuIcon, openSubmenu, openCreateMenu }
 }

@@ -1,10 +1,10 @@
 <template>
-  <HxDialog preview :title="$t('数据库工作台') + ' · ' + assetName" :width="1180" @close="$emit('close')">
+  <LmDialog preview :title="$t('数据库工作台') + ' · ' + assetName" :width="1180" @close="$emit('close')">
     <div v-if="drafts.length" class="wb-banner">
       <v-icon size="15">mdi-history</v-icon>
       <span>{{ $t('发现 {0} 份未保存草稿（异常退出恢复，恢复后不会自动执行）', [drafts.length]) }}</span>
-      <button class="hx-btn" @click="restoreDrafts">{{ $t('恢复草稿') }}</button>
-      <button class="hx-btn ghost" @click="discardDrafts">{{ $t('丢弃') }}</button>
+      <button class="lm-btn" @click="restoreDrafts">{{ $t('恢复草稿') }}</button>
+      <button class="lm-btn ghost" @click="discardDrafts">{{ $t('丢弃') }}</button>
     </div>
     <div class="wb-tabs">
       <button v-for="tab in tabs" :key="tab.id" class="wb-tab" :class="{ on: tab.id === activeId }"
@@ -14,7 +14,7 @@
         {{ tab.title }}{{ tab.dirty ? ' *' : '' }}
         <span class="wb-tab-x" @click.stop="closeTab(tab)">×</span>
       </button>
-      <button class="hx-btn ghost" @click="addTab"><v-icon size="14">mdi-plus</v-icon>{{ $t('新建查询') }}</button>
+      <button class="lm-btn ghost" @click="addTab"><v-icon size="14">mdi-plus</v-icon>{{ $t('新建查询') }}</button>
       <span style="flex:1"></span>
       <div class="seg">
         <button :class="{ on: section === 'query' }" @click="section = 'query'">{{ $t('查询') }}</button>
@@ -25,31 +25,31 @@
 
     <template v-if="section === 'query' && active">
       <div class="wb-bar">
-        <select v-model="active.database" class="hx-input" style="width:150px" :title="$t('目标库')">
+        <select v-model="active.database" class="lm-input" style="width:150px" :title="$t('目标库')">
           <option value="">{{ $t('默认库') }}</option>
           <option v-for="db in schemas" :key="db" :value="db">{{ db }}</option>
         </select>
-        <button class="hx-btn primary" :disabled="running" @click="run">
+        <button class="lm-btn primary" :disabled="running" @click="run">
           <v-icon size="14">mdi-play</v-icon>{{ $t('运行') }}
         </button>
-        <button v-if="running" class="hx-btn" @click="stop"><v-icon size="14">mdi-stop</v-icon>{{ $t('停止') }}</button>
-        <button v-if="running" class="hx-btn ghost" @click="abandon">{{ $t('放弃等待') }}</button>
+        <button v-if="running" class="lm-btn" @click="stop"><v-icon size="14">mdi-stop</v-icon>{{ $t('停止') }}</button>
+        <button v-if="running" class="lm-btn ghost" @click="abandon">{{ $t('放弃等待') }}</button>
         <span class="wb-sep"></span>
         <label class="wb-check"><input type="checkbox" :checked="active.tx.autocommit" @change="toggleAutocommit">
           {{ $t('自动提交') }}</label>
-        <button class="hx-btn" :disabled="active.tx.in_transaction" @click="txAction({ action: 'begin' })">{{ $t('开启事务') }}</button>
-        <button class="hx-btn" :disabled="!active.tx.in_transaction" @click="txAction({ action: 'commit' })">{{ $t('提交') }}</button>
-        <button class="hx-btn" :disabled="!active.tx.in_transaction" @click="txAction({ action: 'rollback' })">{{ $t('回滚') }}</button>
-        <button class="hx-btn ghost" :disabled="!active.tx.in_transaction" @click="savepoint">{{ $t('保存点') }}</button>
+        <button class="lm-btn" :disabled="active.tx.in_transaction" @click="txAction({ action: 'begin' })">{{ $t('开启事务') }}</button>
+        <button class="lm-btn" :disabled="!active.tx.in_transaction" @click="txAction({ action: 'commit' })">{{ $t('提交') }}</button>
+        <button class="lm-btn" :disabled="!active.tx.in_transaction" @click="txAction({ action: 'rollback' })">{{ $t('回滚') }}</button>
+        <button class="lm-btn ghost" :disabled="!active.tx.in_transaction" @click="savepoint">{{ $t('保存点') }}</button>
         <span v-if="active.tx.in_transaction" class="wb-tx-warn">
           {{ $t('事务中 · {0} 条未提交', [active.tx.pending_statements]) }}
           <template v-if="active.tx.savepoints.length"> · {{ active.tx.savepoints.join(', ') }}</template>
         </span>
         <span style="flex:1"></span>
-        <button class="hx-btn ghost" @click="explain(false)">{{ $t('执行计划') }}</button>
-        <button class="hx-btn ghost" @click="explain(true)">{{ $t('实际执行计划') }}</button>
-        <button class="hx-btn ghost" @click="saveSnippet">{{ $t('存为模板') }}</button>
-        <select class="hx-input" style="width:150px" @change="loadSnippet">
+        <button class="lm-btn ghost" @click="explain(false)">{{ $t('执行计划') }}</button>
+        <button class="lm-btn ghost" @click="explain(true)">{{ $t('实际执行计划') }}</button>
+        <button class="lm-btn ghost" @click="saveSnippet">{{ $t('存为模板') }}</button>
+        <select class="lm-input" style="width:150px" @change="loadSnippet">
           <option value="">{{ $t('常用模板…') }}</option>
           <option v-for="s in snippets" :key="s.id" :value="s.id">{{ s.category ? s.category + ' / ' : '' }}{{ s.name }}</option>
         </select>
@@ -59,7 +59,7 @@
         <span class="muted">{{ $t('参数') }}：</span>
         <label v-for="p in paramDefs" :key="p.name" class="wb-param">
           {{ p.name }}<span class="muted">({{ p.type }})</span>
-          <input v-model="paramValues[p.name]" class="hx-input" :placeholder="p.default || ''">
+          <input v-model="paramValues[p.name]" class="lm-input" :placeholder="p.default || ''">
         </label>
       </div>
 
@@ -80,8 +80,8 @@
             · {{ o.duration_ms }}ms{{ o.result?.truncated ? ' · ' + $t('已截断') : '' }}
           </button>
           <span style="flex:1"></span>
-          <button class="hx-btn ghost" :disabled="!currentOutcome?.result" @click="exportOutcome('xlsx')">XLSX</button>
-          <button class="hx-btn ghost" :disabled="!currentOutcome?.result" @click="exportOutcome('csv')">CSV</button>
+          <button class="lm-btn ghost" :disabled="!currentOutcome?.result" @click="exportOutcome('xlsx')">XLSX</button>
+          <button class="lm-btn ghost" :disabled="!currentOutcome?.result" @click="exportOutcome('csv')">CSV</button>
         </div>
         <div v-if="currentOutcome?.error" class="wb-msg err">
           {{ currentOutcome.error }}
@@ -92,7 +92,7 @@
             <thead><tr><th v-for="c in currentOutcome.result.columns" :key="c">{{ c }}</th></tr></thead>
             <tbody>
               <tr v-for="(row, ri) in currentOutcome.result.rows.slice(0, 500)" :key="ri">
-                <td v-for="(cell, ci) in row" :key="ci" :class="{ null: cell === null }">{{ fmtCell(cell) }}</td>
+                <td v-for="(cell, ci) in row" :key="ci" :class="{ null: cell === null }">{{ fmtCell(cell, currentOutcome.result.columns[ci]) }}</td>
               </tr>
             </tbody>
           </table>
@@ -111,7 +111,7 @@
           <span class="muted">{{ plan.mode === 'actual' ? $t('实际执行') : $t('估算（未运行原语句）') }}</span>
           <span v-for="w in plan.warnings" :key="w" class="wb-tx-warn">{{ w }}</span>
           <span style="flex:1"></span>
-          <button class="hx-btn ghost" @click="plan = null">{{ $t('关闭') }}</button>
+          <button class="lm-btn ghost" @click="plan = null">{{ $t('关闭') }}</button>
         </div>
         <PlanNodeView v-for="(rootNode, i) in plan.roots" :key="i" :node="rootNode" :depth="0" />
       </div>
@@ -121,12 +121,12 @@
       :database="active?.database || database" />
     <DbWorkbenchTools v-else-if="section === 'tools'" :asset="asset" :asset-name="assetName"
       :schemas="schemas" :database="active?.database || database" />
-  </HxDialog>
+  </LmDialog>
 </template>
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted, defineComponent, h } from 'vue'
-import HxDialog from './HxDialog.vue'
+import LmDialog from './LmDialog.vue'
 import DbWorkbenchFilter from './DbWorkbenchFilter.vue'
 import DbWorkbenchTools from './DbWorkbenchTools.vue'
 import { t as $t } from '../../locales/index.js'
@@ -137,6 +137,8 @@ import {
   wbTxAction, wbSessionClose, wbDraftsList, wbDraftSave, wbDraftDelete,
   wbSnippetsList, wbSnippetSave, wbTemplateParams, wbExplain,
 } from '../../api/db-workbench.js'
+import { maskCell, maskRowsForExit } from '../safety/safety.js'
+import { loadPrivacy } from '../safety/safety-runtime.js'
 
 const props = defineProps({
   asset: { type: Object, required: true },
@@ -164,7 +166,12 @@ let draftTimer = null
 const active = computed(() => tabs.value.find((t) => t.id === activeId.value) || tabs.value[0])
 const running = computed(() => active.value?.taskState && !isTaskTerminal(active.value.taskState))
 const currentOutcome = computed(() => active.value?.outcomes[active.value.activeOutcome] || null)
-const fmtCell = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'object' ? JSON.stringify(v) : String(v))
+const fmtCell = (v, col) => {
+  if (v === null || v === undefined) return 'NULL'
+  const text = typeof v === 'object' ? JSON.stringify(v) : String(v)
+  const policy = loadPrivacy()
+  return maskCell(col, text, 'screen', policy)
+}
 const toast = (msg) => dispatchEvent(new CustomEvent('lmdesk:toast', { detail: msg }))
 
 const PlanNodeView = defineComponent({
@@ -320,6 +327,25 @@ async function exportOutcome(format) {
     const { save } = await import('@tauri-apps/plugin-dialog')
     const path = await save({ defaultPath: `结果.${format}`, filters: [{ name: format.toUpperCase(), extensions: [format] }] })
     if (!path) return
+    const result = currentOutcome.value?.result
+    if (loadPrivacy().export && result) {
+      // SAFE05 导出脱敏：前端按列脱敏后写文件，不走后端原始导出
+      const cols = result.columns || []
+      const rows = maskRowsForExit(cols, result.rows || [], 'export', loadPrivacy())
+      if (format === 'xlsx') {
+        const { wbXlsxExport } = await import('../../api/db-workbench.js')
+        await wbXlsxExport('结果', cols, rows, [], [], path)
+      } else {
+        const esc = (v) => v == null ? '' : /[",\n\r]/.test(String(v))
+          ? '"' + String(v).replace(/"/g, '""') + '"' : String(v)
+        const body = [cols.map(esc).join(',')]
+          .concat(rows.map(r => r.map(esc).join(','))).join('\n')
+        const { localWriteFile } = await import('../../api/tauri.js')
+        await localWriteFile(path, body, { skipPreview: true })
+      }
+      toast($t('已脱敏导出到 {0}', [path]))
+      return
+    }
     await wbQueryExportResult(tab.taskId, tab.activeOutcome, format, path)
     toast($t('已导出到 {0}', [path]))
   } catch (e) { toast(errText(e)) }

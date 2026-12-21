@@ -4,7 +4,7 @@ import { inTauriEnv, settingGet, settingSet, appHideToTray, appDestroyWindow, ap
 import { saveCloseBehavior } from './api/close-behavior.js'
 
 export function useAppTheme(){
-const dark = ref(localStorage.getItem('hx-theme')==='dark')
+const dark = ref(localStorage.getItem('lm-theme')==='dark')
 // macOS Overlay 标题栏：红绿灯悬浮在顶栏左上角，顶栏需留出左侧空间
 const isMac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent)
 function applyTheme(){
@@ -16,11 +16,11 @@ function applyThemeSetting(v){
   if(v==='dark'||v==='light') dark.value = v==='dark'
   else if(v==='system') dark.value = matchMedia('(prefers-color-scheme: dark)').matches
   else return
-  localStorage.setItem('hx-theme',dark.value?'dark':'light'); applyTheme()
+  localStorage.setItem('lm-theme',dark.value?'dark':'light'); applyTheme()
 }
 function commitThemeToggle(){
   dark.value=!dark.value
-  localStorage.setItem('hx-theme',dark.value?'dark':'light')
+  localStorage.setItem('lm-theme',dark.value?'dark':'light')
   applyTheme()
   if(inTauriEnv()) settingSet('theme',dark.value?'dark':'light').catch(()=>{})
 }
@@ -111,9 +111,9 @@ function applyAccent(c){
   const color = String(c).trim()
   document.documentElement.style.setProperty('--primary',color)
   document.documentElement.style.setProperty('--primary-soft',color+'1F')
-  try{ localStorage.setItem('hx-accent',color) }catch{}
+  try{ localStorage.setItem('lm-accent',color) }catch{}
 }
-applyAccent(localStorage.getItem('hx-accent'))
+applyAccent(localStorage.getItem('lm-accent'))
 async function loadAppearanceSettings(){
   if(inTauriEnv()){
     try{ applyThemeSetting(await settingGet('theme')) }catch{}

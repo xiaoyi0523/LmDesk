@@ -445,8 +445,12 @@ export async function fetchHistory(source, hours) {
 
 export async function killProcess(source, pid) {
   if (!inTauriEnv()) return mockKill(source, pid)
-  if (source.kind === 'local')
+  if (source.kind === 'local') {
+    if (!(await confirmTerminalCommand({ name: $t('本机') }, `kill ${Number(pid)}`))) {
+      throw new Error($t('已取消，未执行'))
+    }
     return invoke('monitor_process_kill', { pid, force: false })
+  }
   if (source.kind === 'ssh' && source.raw) {
     const r = await sshExec(source.raw, `kill ${Number(pid)}`)
     if (r?.exit_code && r.exit_code !== 0)

@@ -1,4 +1,4 @@
-// DockerView Canvas 列表网格列定义（原版 AdvancedTable row-height 35 / 表头 30；
+// DockerView Canvas 列表网格列定义（参考实现 AdvancedTable row-height 35 / 表头 30；
 // 原 DockerView.vue 内联拆出，数值逐字保留）。
 import { computed } from 'vue'
 import { t as $t } from '../../locales/index.js'

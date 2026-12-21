@@ -1,23 +1,23 @@
 <template>
   <div class="ftp">
-    <!-- 原版无独立 FTP/SFTP 连接类型（2026-12-21 实测新建菜单无此项）；保留双栏真功能，形态靠 SSH 文件面板 -->
+    <!-- 参考实现无独立 FTP/SFTP 连接类型（2026-12-21 实测新建菜单无此项）；保留双栏真功能，形态靠 SSH 文件面板 -->
     <div class="ftp-head">
       <span class="muted mono">{{ user }}@{{ host }}:{{ port }}</span>
-      <span v-if="real && (remoteLoading || remoteErr)" class="hx-tag">{{ remoteLoading ? $t('加载中…') : $t('加载失败') }}</span>
-      <button v-if="real" class="hx-btn" :disabled="remoteLoading || !pathStack.length" @click="goBackRemote"><v-icon size="14">mdi-arrow-left</v-icon>{{ $t('后退') }}</button>
-      <button v-if="real" class="hx-btn" :disabled="localLoading" @click="loadLocal(localPath)"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新本地') }}</button>
-      <button v-if="real" class="hx-btn" :disabled="remoteLoading" @click="loadRemote(remotePath)"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新远程') }}</button>
+      <span v-if="real && (remoteLoading || remoteErr)" class="lm-tag">{{ remoteLoading ? $t('加载中…') : $t('加载失败') }}</span>
+      <button v-if="real" class="lm-btn" :disabled="remoteLoading || !pathStack.length" @click="goBackRemote"><v-icon size="14">mdi-arrow-left</v-icon>{{ $t('后退') }}</button>
+      <button v-if="real" class="lm-btn" :disabled="localLoading" @click="loadLocal(localPath)"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新本地') }}</button>
+      <button v-if="real" class="lm-btn" :disabled="remoteLoading" @click="loadRemote(remotePath)"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新远程') }}</button>
       <span class="sp"></span>
-      <button class="hx-btn" @click="addTransfer('upload')"><v-icon size="14">mdi-upload</v-icon>{{ $t('上传选中') }}</button>
-      <button class="hx-btn" @click="addTransfer('download')"><v-icon size="14">mdi-download</v-icon>{{ $t('下载选中') }}</button>
-      <button class="hx-btn" @click.stop="showFavs=!showFavs"><v-icon size="14">mdi-star-outline</v-icon>{{ $t('收藏路径 ({0})', [favPaths.length]) }}</button>
-      <button class="hx-btn" @click="showQueue=!showQueue"><v-icon size="14">mdi-format-list-checks</v-icon>{{ $t('传输队列 ({0})', [queue.length]) }}</button>
+      <button class="lm-btn" @click="addTransfer('upload')"><v-icon size="14">mdi-upload</v-icon>{{ $t('上传选中') }}</button>
+      <button class="lm-btn" @click="addTransfer('download')"><v-icon size="14">mdi-download</v-icon>{{ $t('下载选中') }}</button>
+      <button class="lm-btn" @click.stop="showFavs=!showFavs"><v-icon size="14">mdi-star-outline</v-icon>{{ $t('收藏路径 ({0})', [favPaths.length]) }}</button>
+      <button class="lm-btn" @click="showQueue=!showQueue"><v-icon size="14">mdi-format-list-checks</v-icon>{{ $t('传输队列 ({0})', [queue.length]) }}</button>
     </div>
     <div v-if="showFavs" class="fav-pop" @click.stop>
       <div class="fav-title">{{ $t('收藏路径') }}</div>
       <div v-for="fp in favPaths" :key="fp" class="fav-row">
         <button class="fav-item" :title="fp" @click="loadRemote(fp);showFavs=false"><v-icon size="13">mdi-star</v-icon>{{ fp }}</button>
-        <button class="hx-icon-btn" :title="$t('删除收藏')" @click="removeFav(fp)"><v-icon size="13">mdi-close</v-icon></button>
+        <button class="lm-icon-btn" :title="$t('删除收藏')" @click="removeFav(fp)"><v-icon size="13">mdi-close</v-icon></button>
       </div>
       <div v-if="!favPaths.length" class="muted fav-empty">{{ $t('暂无收藏，在远程栏右键「收藏路径」添加') }}</div>
     </div>
@@ -29,12 +29,12 @@
         <div v-else class="remote-state">
           <v-icon size="26" :color="localErr?'var(--danger)':'var(--muted)'">{{ localErr?'mdi-alert-circle-outline':'mdi-loading' }}</v-icon>
           <div :class="{err:localErr}">{{ localErr || $t('正在读取本地目录…') }}</div>
-          <button v-if="localErr" class="hx-btn" @click="loadLocal(localPath)">{{ $t('重试') }}</button>
+          <button v-if="localErr" class="lm-btn" @click="loadLocal(localPath)">{{ $t('重试') }}</button>
         </div>
       </div>
       <div v-if="!hideLocalPane" class="mid">
-        <button class="hx-icon-btn mid-btn" :title="$t('上传到远程')" @click="addTransfer('upload')"><v-icon size="18">mdi-arrow-right</v-icon></button>
-        <button class="hx-icon-btn mid-btn" :title="$t('下载到本地')" @click="addTransfer('download')"><v-icon size="18">mdi-arrow-left</v-icon></button>
+        <button class="lm-icon-btn mid-btn" :title="$t('上传到远程')" @click="addTransfer('upload')"><v-icon size="18">mdi-arrow-right</v-icon></button>
+        <button class="lm-icon-btn mid-btn" :title="$t('下载到本地')" @click="addTransfer('download')"><v-icon size="18">mdi-arrow-left</v-icon></button>
       </div>
       <div class="pane">
         <FileBrowser v-if="!real" :title="$t('远程服务器')" initial-path="/home/deploy" :can-paste="!!fileClipboard" :fav-label="favLabel" @selection="remoteSel=$event" @action="onAction" />
@@ -43,7 +43,7 @@
         <div v-else class="remote-state">
           <v-icon size="26" :color="remoteErr?'var(--danger)':'var(--muted)'">{{ remoteErr?'mdi-alert-circle-outline':'mdi-loading' }}</v-icon>
           <div :class="{err:remoteErr}">{{ remoteErr || $t('正在读取远程目录…') }}</div>
-          <button v-if="remoteErr" class="hx-btn" @click="loadRemote(remotePath)">{{ $t('重试') }}</button>
+          <button v-if="remoteErr" class="lm-btn" @click="loadRemote(remotePath)">{{ $t('重试') }}</button>
         </div>
       </div>
     </div>
@@ -51,24 +51,24 @@
     <div v-if="remoteErr && remoteReady" class="ftp-notice err">{{ remoteErr }}</div>
     <div v-if="localErr && localReady" class="ftp-notice err">{{ localErr }}</div>
     <div v-if="propInfo" class="fav-pop prop-pop" @click.stop>
-      <div class="fav-title">{{ $t('属性 · {0}', [propInfo.name]) }} <button class="hx-icon-btn" @click="propInfo=null"><v-icon size="13">mdi-close</v-icon></button></div>
+      <div class="fav-title">{{ $t('属性 · {0}', [propInfo.name]) }} <button class="lm-icon-btn" @click="propInfo=null"><v-icon size="13">mdi-close</v-icon></button></div>
       <div v-for="(v,k) in propInfo.rows" :key="k" class="prop-row"><span class="muted">{{ k }}</span><span class="mono">{{ v }}</span></div>
     </div>
     <div v-if="editTarget" class="edit-mask" @click.self="editTarget=null">
       <div class="edit-box">
         <div class="fav-title">{{ $t('在线编辑 · {0}', [editTarget.name]) }}<span class="muted">{{ $t('（保存真回写') }}{{ editTarget.side==='remote'?$t('远程'):'' }}）</span></div>
-        <textarea v-model="editText" class="hx-input mono edit-text" spellcheck="false"></textarea>
+        <textarea v-model="editText" class="lm-input mono edit-text" spellcheck="false"></textarea>
         <div class="edit-foot">
-          <button class="hx-btn" @click="editTarget=null">{{ $t('取消') }}</button>
-          <button class="hx-btn primary" :disabled="editSaving" @click="saveEdit">{{ editSaving?$t('保存中…'):$t('保存') }}</button>
+          <button class="lm-btn" @click="editTarget=null">{{ $t('取消') }}</button>
+          <button class="lm-btn primary" :disabled="editSaving" @click="saveEdit">{{ editSaving?$t('保存中…'):$t('保存') }}</button>
         </div>
       </div>
     </div>
     <div v-if="showQueue" class="queue">
       <div class="queue-head"><b>{{ $t('传输队列') }}</b><span class="muted">{{ $t('{0} / {1} 已完成', [doneCount, queue.length]) }}</span>
         <span class="sp"></span>
-        <button class="hx-btn ghost" @click="queue=queue.filter(t=>t.status!=='done')">{{ $t('清除已完成') }}</button>
-        <button class="hx-icon-btn" :title="$t('关闭')" @click="showQueue=false"><v-icon size="16">mdi-close</v-icon></button>
+        <button class="lm-btn ghost" @click="queue=queue.filter(t=>t.status!=='done')">{{ $t('清除已完成') }}</button>
+        <button class="lm-icon-btn" :title="$t('关闭')" @click="showQueue=false"><v-icon size="16">mdi-close</v-icon></button>
       </div>
       <div v-for="t in queue" :key="t.id" class="q-row">
         <v-icon size="17" :color="t.dir==='upload'?'#3671E8':'#2E9E5B'">{{ t.dir==='upload'?'mdi-upload':'mdi-download' }}</v-icon>
@@ -77,8 +77,8 @@
           <div class="bar"><i :style="{width:t.progress+'%',background:t.status==='error'?'var(--danger)':'var(--primary)'}"></i></div>
         </div>
         <span class="q-state" :class="t.status" :title="t.error || ''">{{ stateText(t) }}</span>
-        <button v-if="t.status==='running'||t.status==='waiting'" class="hx-icon-btn" :title="$t('取消传输')" @click="cancelQueueItem(t)"><v-icon size="16">mdi-close-circle-outline</v-icon></button>
-        <button v-else class="hx-icon-btn" :title="$t('移除')" @click="queue=queue.filter(x=>x.id!==t.id)"><v-icon size="16">mdi-close</v-icon></button>
+        <button v-if="t.status==='running'||t.status==='waiting'" class="lm-icon-btn" :title="$t('取消传输')" @click="cancelQueueItem(t)"><v-icon size="16">mdi-close-circle-outline</v-icon></button>
+        <button v-else class="lm-icon-btn" :title="$t('移除')" @click="queue=queue.filter(x=>x.id!==t.id)"><v-icon size="16">mdi-close</v-icon></button>
       </div>
       <div v-if="!queue.length" class="q-empty muted">{{ $t('暂无传输任务，选中文件后点上传 / 下载') }}</div>
     </div>

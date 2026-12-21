@@ -2,7 +2,7 @@
   <div class="mp">
     <div class="mp-head">
       <span class="mp-title"><v-icon size="16">mdi-pulse</v-icon>{{ $t('资源监控') }}</span>
-      <button class="hx-icon-btn" :title="$t('立即刷新全部')" @click="refreshAll"><v-icon size="15">mdi-refresh</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('立即刷新全部')" @click="refreshAll"><v-icon size="15">mdi-refresh</v-icon></button>
     </div>
     <div class="mp-list">
       <button v-for="s in state.sources" :key="s.id" class="mp-row"
@@ -44,7 +44,7 @@
     </div>
     <div class="mp-foot">
       <div v-if="avgCpu!=null" class="mp-avg">{{ $t('全部机器 CPU 均值') }} <b>{{ fmtPct(avgCpu) }}</b></div>
-      <button class="hx-btn mp-open" @click="open(selected)">
+      <button class="lm-btn mp-open" @click="open(selected)">
         <v-icon size="15">mdi-monitor-dashboard</v-icon>{{ $t('打开监控详情') }}
       </button>
       <div class="mp-note">{{ mock ? $t('浏览器预览为模拟数据，桌面端走真采集') : $t('面板打开期间每 5 秒巡检全部数据源') }}</div>

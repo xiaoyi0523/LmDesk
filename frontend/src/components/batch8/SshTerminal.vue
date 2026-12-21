@@ -2,25 +2,25 @@
   <div class="ssh-terminal">
     <div v-if="showSearch" class="term-search">
       <v-icon size="15">mdi-magnify</v-icon>
-      <input ref="searchRef" v-model="keyword" class="hx-input" :placeholder="$t('在终端输出中查找…')" @keyup.enter="findNext">
+      <input ref="searchRef" v-model="keyword" class="lm-input" :placeholder="$t('在终端输出中查找…')" @keyup.enter="findNext">
       <span class="muted">{{ keyword ? (hits.length ? (hitIdx+1)+' / '+hits.length : $t('无匹配')) : '' }}</span>
-      <button class="hx-icon-btn" :title="$t('上一个')" @click="findPrev"><v-icon size="16">mdi-chevron-up</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('下一个')" @click="findNext"><v-icon size="16">mdi-chevron-down</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('关闭查找')" @click="showSearch=false"><v-icon size="16">mdi-close</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('上一个')" @click="findPrev"><v-icon size="16">mdi-chevron-up</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('下一个')" @click="findNext"><v-icon size="16">mdi-chevron-down</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('关闭查找')" @click="showSearch=false"><v-icon size="16">mdi-close</v-icon></button>
     </div>
     <div ref="hostRef" class="term-host" :class="{striped:stripedOn,bell:bellFlash}" :style="termHostStyle" @contextmenu.prevent="openMenu"></div>
     <div v-if="cmdInputOpen" class="cmd-mask" @click.self="cmdInputOpen=false">
       <div class="cmd-dialog">
         <div class="cmd-title">{{ $t('请输入命令') }}</div>
-        <textarea ref="cmdRef" v-model="cmdText" class="hx-input cmd-text" rows="6"
+        <textarea ref="cmdRef" v-model="cmdText" class="lm-input cmd-text" rows="6"
           :placeholder="$t('支持多行命令，确定后发送到终端执行')" @keydown.ctrl.enter="sendCmdInput"></textarea>
         <div class="cmd-foot">
-          <button class="hx-btn" @click="cmdInputOpen=false">{{ $t('取消') }}</button>
-          <button class="hx-btn primary" @click="sendCmdInput">{{ $t('确定') }}</button>
+          <button class="lm-btn" @click="cmdInputOpen=false">{{ $t('取消') }}</button>
+          <button class="lm-btn primary" @click="sendCmdInput">{{ $t('确定') }}</button>
         </div>
       </div>
     </div>
-    <div v-if="menu" class="hx-menu" :style="{left:menu.x+'px',top:menu.y+'px'}" @click.stop>
+    <div v-if="menu" class="lm-menu" :style="{left:menu.x+'px',top:menu.y+'px'}" @click.stop>
       <div class="mi disabled">{{ $t('操作') }}</div><div class="sep"></div>
       <template v-for="m in MENU" :key="m.action">
         <div v-if="m.sep" class="sep"></div>
@@ -30,7 +30,7 @@
           <span v-if="m.sub" class="sub">›</span>
         </div>
       </template>
-      <div v-if="submenu" class="hx-menu sub-menu">
+      <div v-if="submenu" class="lm-menu sub-menu">
         <div v-for="m in SUBMENUS[submenu]" :key="m.action" class="mi" @click="menuAction(m.action)">
           <v-icon size="15">{{ m.icon }}</v-icon>{{ m.label }}
         </div>
@@ -41,9 +41,9 @@
         <div class="cmd-title">{{ $t('粘贴多行文本（{0} 行）', [pasteAsk.split('\n').length]) }}</div>
         <pre class="paste-preview">{{ pasteAsk.slice(0,600) }}</pre>
         <div class="cmd-foot">
-          <button class="hx-btn" @click="pasteAsk=null">{{ $t('取消') }}</button>
-          <button class="hx-btn" @click="confirmPaste('line')">{{ $t('逐行发送') }}</button>
-          <button class="hx-btn primary" @click="confirmPaste('direct')">{{ $t('直接粘贴') }}</button>
+          <button class="lm-btn" @click="pasteAsk=null">{{ $t('取消') }}</button>
+          <button class="lm-btn" @click="confirmPaste('line')">{{ $t('逐行发送') }}</button>
+          <button class="lm-btn primary" @click="confirmPaste('direct')">{{ $t('直接粘贴') }}</button>
         </div>
       </div>
     </div>
@@ -52,11 +52,11 @@
         <div class="cmd-title"><v-icon size="16">mdi-google-chrome</v-icon> {{ $t('通过服务器代理 Chrome') }}</div>
         <p class="proxy-note">{{ proxyInfo.note }}</p>
         <div class="proxy-row"><span class="muted">{{ $t('SOCKS5 代理') }}</span><code class="mono">{{ proxyInfo.socks }}</code>
-          <button class="hx-btn ghost" @click="copyText(proxyInfo.socks)">{{ $t('复制') }}</button></div>
+          <button class="lm-btn ghost" @click="copyText(proxyInfo.socks)">{{ $t('复制') }}</button></div>
         <div class="proxy-row"><span class="muted">{{ $t('Chrome 启动参数') }}</span><code class="mono proxy-arg">{{ proxyInfo.chromeArg }}</code>
-          <button class="hx-btn ghost" @click="copyText(proxyInfo.chromeArg)">{{ $t('复制') }}</button></div>
+          <button class="lm-btn ghost" @click="copyText(proxyInfo.chromeArg)">{{ $t('复制') }}</button></div>
         <p class="proxy-note muted">{{ $t('用该参数启动 Chrome 后，浏览器流量经当前 SSH 服务器转发；在 SSH 隧道管理中可停止该动态转发。') }}</p>
-        <div class="cmd-foot"><button class="hx-btn primary" @click="proxyInfo=null">{{ $t('知道了') }}</button></div>
+        <div class="cmd-foot"><button class="lm-btn primary" @click="proxyInfo=null">{{ $t('知道了') }}</button></div>
       </div>
     </div></Transition>
     <div v-if="notice" class="term-notice">{{ notice }}</div>
@@ -76,6 +76,8 @@ import { errText } from '../../utils/errors.js'
 import { openWebSearch, customSearchEngine } from '../../api/search-engines.js'
 import { getAppSetting, settingBool, settingNum, onSettingsChange, fontStack } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
+import { createLineTracker, confirmTerminalCommand, copyMasked }
+  from '../safety/safety-runtime.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:Boolean })
 const emit = defineEmits(['connected','disconnect','split','close','command','new-terminal','ai-cmd'])
 const isSsh = computed(()=>props.asset?.type==='SSH' || props.asset?.type==='SFTP')
@@ -143,19 +145,35 @@ function run(cmd){
   }
   writePrompt()
 }
-function execCmd(cmd){
+async function execCmd(cmd){
   if(!term||!connected.value){ flash(real.value?$t('终端未连接，命令未发送'):$t('终端已断开')); return false }
+  // SAFE03：整行发送前危险/写命令统一确认，取消不发送
+  if(!(await confirmTerminalCommand(rawOf(props.asset), cmd))) { flash($t('已取消，未执行')); return false }
   hist.push(cmd); emit('command',cmd)
   if(real.value){ sshTerminalWrite(sessionId, cmd+'\r').catch(e=>flash($t('发送失败：')+e)); term.focus(); return true }
   term.writeln(cmd); run(cmd); return true
 }
-function onRealData(d){
-  if(!connected.value || !sessionId) return
-  // 本地跟踪当前行，仅为命令历史记录，显示与执行都走远端回显
-  if(d==='\r'){ const cmd=line.trim(); if(cmd){ hist.push(cmd); emit('command',cmd) } line='' }
-  else if(d==='\x7f') line=line.slice(0,-1)
-  else if(d==='\x03'||d==='\x15') line=''
-  else if(d>=' ' && !d.startsWith('\x1b')) line+=d
+const lineTracker = createLineTracker()
+let dangerPending = false
+async function onRealData(d){
+  if(!connected.value || !sessionId || dangerPending) return
+  // SAFE03：逐键直发 PTY，命令回车才执行；回车时分类当前行，
+  // 危险/写命令先确认，取消发 Ctrl-C 清行、命令不执行
+  const submitted = lineTracker.feed(d)
+  if(d==='\r' && submitted !== null){
+    const cmd=submitted.trim()
+    if(cmd){
+      dangerPending = true
+      const ok = await confirmTerminalCommand(rawOf(props.asset), cmd)
+      dangerPending = false
+      if(!ok){
+        sshTerminalWrite(sessionId, '\x03').catch(()=>{})
+        flash($t('已取消，未执行')); return
+      }
+      hist.push(cmd); emit('command',cmd)
+    }
+  }
+  line = lineTracker.line
   sshTerminalWrite(sessionId, d).catch(e=>flash($t('发送失败：')+e))
 }
 async function openReal(){
@@ -208,8 +226,10 @@ function reconnect(){
   connected.value=true; term?.writeln(''); banner(); emit('connected')
 }
 function clearTerm(){ term?.clear(); if(!real.value){ writePrompt(); term?.write(line) } }
-async function copySel(){ const s=term?.getSelection(); if(s){ try{await navigator.clipboard.writeText(s)}catch{} flash($t('已复制选中文本')) } else flash($t('没有选中文本')) }
-function sendPasteText(t, mode){
+async function copySel(){ const s=term?.getSelection(); if(s){ try{await copyMasked(s)}catch{} flash($t('已复制选中文本')) } else flash($t('没有选中文本')) }
+async function sendPasteText(t, mode){
+  // 粘贴含危险/写命令时整段确认，取消不发送
+  if(!(await confirmTerminalCommand(rawOf(props.asset), t))) { flash($t('已取消，未执行')); return }
   if(real.value){
     if(!sessionId) return
     const payload = mode==='line'
@@ -543,7 +563,7 @@ onMounted(()=>{
   term.onSelectionChange(()=>{
     if(!settingBool('ssh/终端/选中即复制')) return
     const sel=term.getSelection()
-    if(sel) navigator.clipboard?.writeText(sel).catch(()=>{})
+    if(sel) copyMasked(sel).catch(()=>{})
   })
   // 字体就绪后再 fit；并强制 options 字族，避免首帧按 UI 比例字体测宽
   const refit=()=>{
@@ -580,8 +600,8 @@ defineExpose({ execCmd, clearTerm, disconnect, reconnect, connected, focus:()=>t
 <style scoped>
 .ssh-terminal{display:flex;flex-direction:column;height:100%;min-height:0;position:relative;background:var(--surface)}
 .term-search{display:flex;align-items:center;gap:6px;height:35px;padding:0 10px;background:var(--surface-2);border-bottom:1px solid var(--border-soft)}
-.term-search .hx-input{width:260px;height:24px}
-/* 原版终端条纹：--terminal 令牌；行高由 syncStripeLineH 对齐 xterm 单元格 */
+.term-search .lm-input{width:260px;height:24px}
+/* 参考实现终端条纹：--terminal 令牌；行高由 syncStripeLineH 对齐 xterm 单元格 */
 .term-host{flex:1;min-width:0;min-height:0;padding:2px 4px;overflow:hidden;position:relative;background-color:var(--surface)}
 .term-host.striped{
   background-color:var(--surface);

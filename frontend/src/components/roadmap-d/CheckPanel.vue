@@ -7,30 +7,30 @@
       </div>
       <div class="rh-toolbar">
         <label class="rh-label">{{ $t('项目') }}
-          <select v-model="projectId" class="hx-input">
+          <select v-model="projectId" class="lm-input">
             <option v-for="p in projects" :key="p" :value="p">{{ p }}</option>
           </select>
         </label>
         <label class="rh-label">{{ $t('环境') }}
-          <select v-model="env" class="hx-input">
+          <select v-model="env" class="lm-input">
             <option value="">{{ $t('全部') }}</option>
             <option v-for="e in envs" :key="e" :value="e">{{ e }}</option>
           </select>
         </label>
         <label class="rh-label">{{ $t('并发上限') }}
-          <input v-model.number="concurrency" type="number" min="1" max="16" class="hx-input narrow">
+          <input v-model.number="concurrency" type="number" min="1" max="16" class="lm-input narrow">
         </label>
         <label class="rh-label">{{ $t('单项超时秒') }}
-          <input v-model.number="timeoutSecs" type="number" min="1" max="120" class="hx-input narrow">
+          <input v-model.number="timeoutSecs" type="number" min="1" max="120" class="lm-input narrow">
         </label>
-        <button class="hx-btn primary" :disabled="running || !selectedItems.length" @click="run('manual')">
+        <button class="lm-btn primary" :disabled="running || !selectedItems.length" @click="run('manual')">
           {{ running ? $t('巡检中…') : `${$t('手动巡检')}（${selectedItems.length} ${$t('项')}）` }}
         </button>
         <label class="rh-label">
           <input v-model="schedule.enabled" type="checkbox"> {{ $t('计划巡检') }}
         </label>
         <label v-if="schedule.enabled" class="rh-label">{{ $t('间隔分钟') }}
-          <input v-model.number="schedule.intervalMins" type="number" min="1" class="hx-input narrow">
+          <input v-model.number="schedule.intervalMins" type="number" min="1" class="lm-input narrow">
         </label>
         <span v-if="schedule.enabled" class="rh-sub">{{ $t('下次') }} {{ nextDueText }}</span>
       </div>
@@ -42,12 +42,12 @@
         {{ $t('巡检报告') }} {{ result.report.id }}
         <span class="rh-tag">{{ result.report.trigger === 'scheduled' ? $t('计划巡检') : $t('手动巡检') }}</span>
         <span class="sp"></span>
-        <button class="hx-btn" @click="copyMarkdown">{{ $t('复制脱敏 Markdown') }}</button>
-        <button class="hx-btn" @click="downloadMarkdown">{{ $t('导出 Markdown') }}</button>
+        <button class="lm-btn" @click="copyMarkdown">{{ $t('复制脱敏 Markdown') }}</button>
+        <button class="lm-btn" @click="downloadMarkdown">{{ $t('导出 Markdown') }}</button>
       </div>
       <div class="rh-note" style="margin-bottom:8px">{{ result.summary }}</div>
-      <div class="hx-grid-wrap rh-scroll">
-        <table class="hx-grid">
+      <div class="lm-grid-wrap rh-scroll">
+        <table class="lm-grid">
           <thead><tr>
             <th>{{ $t('检查项') }}</th><th>{{ $t('目标') }}</th><th>{{ $t('采样时间') }}</th>
             <th>{{ $t('实际值') }}</th><th>{{ $t('阈值') }}</th>
@@ -64,7 +64,7 @@
               <td>{{ changeLabel(c.item_id) }}</td>
               <td>
                 <span class="rh-sub">{{ c.detail }}</span>
-                <button v-if="c.detail_ref" class="hx-btn" @click="$emit('open-detail', c)">{{ $t('查看') }}</button>
+                <button v-if="c.detail_ref" class="lm-btn" @click="$emit('open-detail', c)">{{ $t('查看') }}</button>
               </td>
             </tr>
           </tbody>

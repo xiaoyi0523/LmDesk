@@ -20,7 +20,7 @@ function createDirectory(){
   localStorage.setItem('lmdesk-empty-groups',JSON.stringify(emptyGroups.value))
   dirDialogOpen.value=false; showToast($t('目录「{0}」已创建，右键目录可新建连接', [name]))
 }
-// 添加快捷连接选择器（原版请选择资产：搜索+多选+已选择 N 个/确定；确定打开所选连接）
+// 添加快捷连接选择器（参考实现请选择资产：搜索+多选+已选择 N 个/确定；确定打开所选连接）
 const quickPickOpen=ref(false); const quickPickKw=ref(''); const quickPickSel=ref([])
 const quickPickList=computed(()=> groups.value.flatMap(g=>g.assets)
   .filter(a=>!quickPickKw.value||a.name.toLowerCase().includes(quickPickKw.value.toLowerCase())))
@@ -33,7 +33,7 @@ function confirmQuickPick(){
   list.forEach(a=>openAsset(a))
   if(list.length) showToast($t('已打开 {0} 个连接', [list.length]))
 }
-// 批量导入（原版右键更多两项）
+// 批量导入（参考实现右键更多两项）
 const batchDialog=ref(null); const batchText=ref(''); const batchErr=ref(''); const batchBusy=ref(false)
 function openBatch(kind){
   batchText.value=''; batchErr.value=''

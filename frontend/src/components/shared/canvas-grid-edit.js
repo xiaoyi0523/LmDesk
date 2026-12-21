@@ -85,10 +85,10 @@ export function useCanvasGridEdit({ props, emit, display, editing, internalActiv
     let text
     if (props.cellSelect && idx.length <= 1 && active.value.r >= 0 && display.value[active.value.r]) {
       const col = props.columns[active.value.c]
-      text = cellSpec(display.value[active.value.r].row, col, active.value.r).text ?? ''
+      text = cellSpec(display.value[active.value.r].row, col, active.value.r, 'copy').text ?? ''
     } else {
       text = idx.map(di => props.columns.map(col =>
-        cellSpec(display.value[di].row, col, di).text ?? '').join('\t')).join('\n')
+        cellSpec(display.value[di].row, col, di, 'copy').text ?? '').join('\t')).join('\n')
     }
     if (text) {
       navigator.clipboard?.writeText(text).catch(() => {})

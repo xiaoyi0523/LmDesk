@@ -1,5 +1,5 @@
 <template>
-  <!-- 工具行（原版实测）：灰字前缀 + 摘要 + ›，点开浅灰代码块详情；
+  <!-- 工具行（参考实现实测）：灰字前缀 + 摘要 + ›，点开浅灰代码块详情；
        运行中整行主题蓝显示正在查什么；错误红、已拒绝灰。 -->
   <div class="tool-card" :class="[card.type, card.status]">
     <button class="tool-row" :class="{ expandable: hasDetail }" @click="hasDetail && (open = !open)">
@@ -48,7 +48,7 @@ const diffLines = computed(() => parseDiffLines(props.card.diff))
 .summary{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   color:var(--text-2);font-family:var(--mono);font-size:12px}
 .tool-card.ssh-tunnel .summary{color:var(--primary)}
-/* 运行中/等待审批：正在调用的行主题蓝（原版实测） */
+/* 运行中/等待审批：正在调用的行主题蓝（参考实现实测） */
 .tool-card.running .summary,.tool-card.awaiting .summary{color:var(--primary)}
 .tool-card.error .summary{color:var(--danger)}
 .tool-card.denied .summary{color:var(--muted);text-decoration:line-through}

@@ -128,8 +128,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 .po-stat b{font-size:15px;font-weight:650;color:var(--text);font-variant-numeric:tabular-nums}
 .po-v6{margin-left:4px;font-size:10px;padding:0 4px;border-radius:3px;
   background:var(--surface-2);border:1px solid var(--border-soft);color:var(--muted)}
-.po-scroll tbody tr .po-act .hx-btn{opacity:0;transition:opacity .15s}
-.po-scroll tbody tr:hover .po-act .hx-btn{opacity:1}
+.po-scroll tbody tr .po-act .lm-btn{opacity:0;transition:opacity .15s}
+.po-scroll tbody tr:hover .po-act .lm-btn{opacity:1}
 .po-card{padding:0;overflow:hidden}
 .po-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;border-bottom:1px solid var(--border-soft)}
 .po-title{display:flex;align-items:center;gap:6px;font-weight:650;font-size:12.5px}
@@ -137,7 +137,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 .po-scroll{height:calc(100vh - 360px);min-height:240px}
 .po-proc{max-width:200px;overflow:hidden;text-overflow:ellipsis;font-weight:550}
 .po-act{width:40px;text-align:right}
-.po-act .hx-btn{height:24px;min-width:0;padding:0 5px;color:var(--muted)}
-.po-act .hx-btn:hover{color:var(--danger)}
+.po-act .lm-btn{height:24px;min-width:0;padding:0 5px;color:var(--muted)}
+.po-act .lm-btn:hover{color:var(--danger)}
 .po-err{margin:9px 12px}
 </style>

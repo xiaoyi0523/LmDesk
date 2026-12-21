@@ -1,9 +1,9 @@
-/* 全局设计令牌：数值对齐原版 HexHub 5.5.0
+/* 全局设计令牌：数值对齐参考实现 5.5.0
    来源：dist/assets/light-BTjTswKj.js / dark-BSVjSub4.js 的 cssVars+vuetify colors，
    index-BwkCB_Xu.css（菜单/滚动条/过渡/Vuetify 基础）、Index-qfT9f6o7.css（主框架）、
    ParallelView-*.css（页签）、VChip-*.css（连接树）。对照见工程根 UI对照清单.md */
 :root{
-  /* 原版 cssVars 映射（语义名沿用 LmDesk 既有变量，另保留原版名别名供后续批次） */
+  /* 参考实现 cssVars 映射（语义名沿用 LmDesk 既有变量，另保留参考实现名别名供后续批次） */
   --bg:#EDEFF2;            /* --main-bg */
   --surface:#FFFFFF;       /* --secondary-bg / --card-bg */
   --surface-2:#F7F7F8;     /* --third-bg / --th-bg */
@@ -34,8 +34,8 @@
   --tooltip-bg:#F6F6F7; --surface-variant:#313131; /* vuetify surface-variant */
   --th-bg:#F7F7F8; --tr-striped:#F2F3F3; --tr-striped2:#F8F9FF;
   --th-edited:#D4E1F8; --row-highlight:rgba(255,193,7,.28); --tok-keyword:#7C4DBE; --tok-string:#2E7D32; --tok-number:#B26A00; --tok-property:#1565C0; --tok-type:#00838F; --tok-def:#1565C0; --tok-function:#6A1B9A; --tok-tag:#C62828; --tok-operator:#546E7A; --tok-meta:#78909C; --input-disabled:#D6D6D6; --info:#26A69A;
-  --log-bg:#EEEEEE; --log-num-bg:#9E9E9E; --log-num-fg:#FEFEFE; /* Docker 日志原版 */
-  --editor-font-size:14px; /* 原版 editorFontSize 默认 14 */
+  --log-bg:#EEEEEE; --log-num-bg:#9E9E9E; --log-num-fg:#FEFEFE; /* Docker 日志参考实现 */
+  --editor-font-size:14px; /* 参考实现 editorFontSize 默认 14 */
   --mono:Menlo,Monaco,ui-monospace,Consolas,monospace; /* 等宽栈，勿用无效 JetBrainsMono 名 */
   --terminal-font:Menlo,Monaco,ui-monospace,Consolas,monospace;
   --terminal-font-size:13px;
@@ -46,12 +46,12 @@
   --shadow:0 11px 15px -7px rgba(0,0,0,.2),0 24px 38px 3px rgba(0,0,0,.14),0 9px 46px 8px rgba(0,0,0,.12); /* Vuetify dialog */
   --shadow-menu:0 2px 6px 0 rgba(0,0,0,.25); /* 菜单：0 2px 6px var(--shadow-color) */
   --ease:cubic-bezier(.4,0,.2,1); /* Vuetify 标准曲线 */
-  /* 原版变量名别名（值与原版 cssVars 逐一核对一致） */
+  /* 参考实现变量名别名（值与参考实现 cssVars 逐一核对一致） */
   --font-color:var(--text); --light-font-color:var(--text-2);
   --secondary-bg:var(--surface); --third-bg:var(--surface-2);
-  --radius-sm:4px; --radius-md:6px; --radius-lg:8px; /* 原版圆角 4/6/8 */
+  --radius-sm:4px; --radius-md:6px; --radius-lg:8px; /* 参考实现圆角 4/6/8 */
   --fade:.25s cubic-bezier(.4,0,.2,1); --fade-fast:.2s ease-in-out;
-  font-family:Roboto,"NotoSansSC","PingFang SC","Microsoft YaHei",system-ui,sans-serif; /* 原版 Roboto,sans-serif，中文回退系统字体 */
+  font-family:Roboto,"NotoSansSC","PingFang SC","Microsoft YaHei",system-ui,sans-serif; /* 参考实现 Roboto,sans-serif，中文回退系统字体 */
 }
 html[data-theme="dark"]{
   --bg:#222427; --surface:#1A1B1D; --surface-2:#222427;
@@ -82,16 +82,16 @@ html,body,#app{height:100%;margin:0}
 body{background:var(--bg);color:var(--text);font-size:13px;overflow:hidden;
   -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;
   -webkit-tap-highlight-color:rgba(0,0,0,0)}
-/* 全局禁用文字选中（原版 html 即 user-select:none）：桌面拖选与长按复制一并禁掉，
+/* 全局禁用文字选中（参考实现 html 即 user-select:none）：桌面拖选与长按复制一并禁掉，
    仅白名单区域可选中——输入框、CodeMirror 编辑器、xterm 终端、查询结果单元格、
    AI 对话内容、日志区域，及显式 .allow-select */
 html,body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none}
 body *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 input,textarea,select,[contenteditable="true"],
 .cm-editor,.cm-editor *, .xterm,.xterm *,
-table.hx-grid td,table.grid td,.dgrid td,.td-grid td,.hx-table td,.keys-table td,.dv-table td,.fb-table td,.kv-table td,.cdt-table td,.at-table td,
+table.lm-grid td,table.grid td,.dgrid td,.td-grid td,.lm-table td,.keys-table td,.dv-table td,.fb-table td,.kv-table td,.cdt-table td,.at-table td,
 .log-body,.log-body *,.console-body,.console-body *,.term,.term *,
-.hx-sql,.log,.log *,.log-view,.log-view *,.log-body,.log-body *,
+.lm-sql,.log,.log *,.log-view,.log-view *,.log-body,.log-body *,
 .log-container,.log-container *,.run-log,.run-log *,
 .chat-text,.chat-text *,.msg.ai,.msg.ai *,.msg.user,.msg.user *,.llm-window .flow,.llm-window .flow *,
 .allow-select,.allow-select *{
@@ -102,9 +102,9 @@ table.hx-grid td,table.grid td,.dgrid td,.td-grid td,.hx-table td,.keys-table td
   font-family:var(--terminal-font,Menlo,Monaco,ui-monospace,Consolas,monospace)!important;
   letter-spacing:0!important;font-kerning:none!important;font-variant-ligatures:none!important}
 img{-webkit-user-drag:none}
-/* 选中色：原版终端选区 #6297E0 / 菜单选中 --selected-list-bg */
+/* 选中色：参考实现终端选区 #6297E0 / 菜单选中 --selected-list-bg */
 ::selection{background:var(--selected-list);color:inherit;text-shadow:none}
-/* 滚动条：原版 8px、滑块 --scroll-color 圆角 4px、轨道 --scroll-bg=transparent */
+/* 滚动条：参考实现 8px、滑块 --scroll-color 圆角 4px、轨道 --scroll-bg=transparent */
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-thumb{background:var(--scroll-color);border-radius:4px}
 ::-webkit-scrollbar-track{background:transparent}
@@ -112,50 +112,50 @@ img{-webkit-user-drag:none}
 .scrollbar-thin::-webkit-scrollbar{width:3px;height:3px}
 *{scrollbar-width:thin;scrollbar-color:var(--scroll-color) transparent}
 button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
-/* 原版全局：body div,button,table { transition:.2s cubic-bezier(.4,0,.2,1) background-color } */
-button,.hx-btn,.hx-icon-btn,.hx-menu .mi{transition:background-color .2s var(--ease),color .2s var(--ease)}
+/* 参考实现全局：body div,button,table { transition:.2s cubic-bezier(.4,0,.2,1) background-color } */
+button,.lm-btn,.lm-icon-btn,.lm-menu .mi{transition:background-color .2s var(--ease),color .2s var(--ease)}
 input,select,textarea{font:inherit;color:var(--text)}
 :focus-visible{outline:2px solid var(--input-focus);outline-offset:1px}
-.hx-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:28px;min-width:50px;padding:0 12px;
+.lm-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:28px;min-width:50px;padding:0 12px;
   border-radius:4px;border:1px solid var(--input-border);background:var(--surface);font-size:12px;white-space:nowrap}
-.hx-btn:hover{background:var(--hover)}
-.hx-btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
-.hx-btn.primary:hover{filter:brightness(1.07)}
-.hx-btn.danger{background:var(--danger);border-color:var(--danger);color:#fff}
-.hx-btn.ghost{border-color:transparent;background:transparent;min-width:0}
-.hx-btn:active{filter:brightness(.96)}
-.hx-icon-btn{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:4px;color:var(--muted);flex:none;position:relative}
-.hx-icon-btn:hover{background:var(--hover);color:var(--text)}
-.hx-icon-btn.on{background:var(--active);color:var(--text)}
+.lm-btn:hover{background:var(--hover)}
+.lm-btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.lm-btn.primary:hover{filter:brightness(1.07)}
+.lm-btn.danger{background:var(--danger);border-color:var(--danger);color:#fff}
+.lm-btn.ghost{border-color:transparent;background:transparent;min-width:0}
+.lm-btn:active{filter:brightness(.96)}
+.lm-icon-btn{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:4px;color:var(--muted);flex:none;position:relative}
+.lm-icon-btn:hover{background:var(--hover);color:var(--text)}
+.lm-icon-btn.on{background:var(--active);color:var(--text)}
 /* 图标按钮悬停提示（略延迟，避免按下瞬间 tip 抢点击） */
-.hx-icon-btn[title]:hover::after,.pager-btn[title]:hover::after,.toolbar .tbtn[title]:hover::after{
+.lm-icon-btn[title]:hover::after,.pager-btn[title]:hover::after,.toolbar .tbtn[title]:hover::after{
   content:attr(title);position:absolute;z-index:60;left:50%;top:calc(100% + 5px);transform:translateX(-50%);
   padding:4px 8px;border-radius:4px;font-size:12px;line-height:1.4;white-space:nowrap;font-weight:400;
   background:var(--tooltip-bg);color:var(--text);border:.5px solid var(--border-soft);box-shadow:var(--shadow-menu);
   pointer-events:none;animation:lm-tip-in .12s ease .35s both}
-.hx-icon-btn[title]:active::after,.pager-btn[title]:active::after,.toolbar .tbtn[title]:active::after{opacity:0;animation:none}
+.lm-icon-btn[title]:active::after,.pager-btn[title]:active::after,.toolbar .tbtn[title]:active::after{opacity:0;animation:none}
 .pager-btn[title],.toolbar .tbtn[title]{position:relative}
 @keyframes lm-tip-in{from{opacity:0}to{opacity:1}}
-.hx-input{width:100%;height:30px;padding:0 6px;border:1px solid var(--input-border);border-radius:4px;
+.lm-input{width:100%;height:30px;padding:0 6px;border:1px solid var(--input-border);border-radius:4px;
   background:var(--input-bg);outline:none;font-size:12px;transition:box-shadow .2s var(--ease),border-color .2s var(--ease)}
-.hx-input:focus{border-color:transparent;box-shadow:inset 0 0 0 2px var(--input-focus)}
-select.hx-input{appearance:none;-webkit-appearance:none;padding-right:26px;cursor:pointer;
+.lm-input:focus{border-color:transparent;box-shadow:inset 0 0 0 2px var(--input-focus)}
+select.lm-input{appearance:none;-webkit-appearance:none;padding-right:26px;cursor:pointer;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24'%3E%3Cpath fill='%23888' d='M7.4 8.6 12 13.2l4.6-4.6L18 10l-6 6-6-6z'/%3E%3C/svg%3E");
   background-repeat:no-repeat;background-position:right 6px center}
-textarea.hx-input{height:auto;padding:6px;resize:vertical;line-height:1.5}
-.hx-tag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:4px;background:var(--surface-2);border:1px solid var(--border-soft);font-size:11px;color:var(--muted)}
-.hx-card{background:var(--surface);border:1px solid var(--border-soft);border-radius:var(--radius)}
-/* 右键/下拉菜单：原版 .menu-overlay .menu-body（padding 5px 4px、.5px 边框、圆角 6px、
+textarea.lm-input{height:auto;padding:6px;resize:vertical;line-height:1.5}
+.lm-tag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:4px;background:var(--surface-2);border:1px solid var(--border-soft);font-size:11px;color:var(--muted)}
+.lm-card{background:var(--surface);border:1px solid var(--border-soft);border-radius:var(--radius)}
+/* 右键/下拉菜单：参考实现 .menu-overlay .menu-body（padding 5px 4px、.5px 边框、圆角 6px、
    项高 27px、项圆角 3px、hover --selected-list-bg、分隔线 .5px 宽 calc(100%-10px)） */
-.hx-menu{position:fixed;z-index:3000;min-width:200px;background:var(--menu-bg);color:var(--text);
+.lm-menu{position:fixed;z-index:3000;min-width:200px;background:var(--menu-bg);color:var(--text);
   border:.5px solid var(--border-soft);border-radius:6px;box-shadow:var(--shadow-menu);
   padding:5px 4px;font-size:12px;transform-origin:top left}
 @keyframes lm-menu-in{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
 @keyframes lm-menu-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-4px) scale(.98)}}
-.hx-menu-enter-active{animation:lm-menu-in .15s ease both}
-.hx-menu-leave-active{animation:lm-menu-out .12s ease both;pointer-events:none}
+.lm-menu-enter-active{animation:lm-menu-in .15s ease both}
+.lm-menu-leave-active{animation:lm-menu-out .12s ease both;pointer-events:none}
 /* 菜单/传输面板/枢纽弹窗微动效始终保留（不受「界面动画」总开关 no-anim 影响；系统减动效仍压到近零） */
-html.no-anim .hx-menu-enter-active,html.no-anim .hx-menu-leave-active{animation-duration:.15s!important}
+html.no-anim .lm-menu-enter-active,html.no-anim .lm-menu-leave-active{animation-duration:.15s!important}
 html.no-anim .tp-pop-enter-active{animation-duration:.16s!important}
 html.no-anim .tp-pop-leave-active{animation-duration:.14s!important}
 html.no-anim .tp-pop-enter-active .tp-panel{animation-duration:.2s!important}
@@ -168,14 +168,14 @@ html.no-anim .lm-pop-enter-active{animation-duration:225ms!important}
 html.no-anim .lm-pop-leave-active{animation-duration:125ms!important}
 html.no-anim .lm-pop-enter-active>*{animation-duration:225ms!important}
 html.no-anim .lm-pop-leave-active>*{animation-duration:125ms!important}
-.hx-menu .mi{display:flex;align-items:center;gap:8px;height:27px;padding:0 10px;margin-bottom:1px;
+.lm-menu .mi{display:flex;align-items:center;gap:8px;height:27px;padding:0 10px;margin-bottom:1px;
   border-radius:3px;cursor:default;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.hx-menu .mi:hover{background:var(--selected-list);color:var(--selected-font)}
-.hx-menu .mi.disabled{color:var(--muted);pointer-events:none}
-.hx-menu .sep{height:.5px;background:var(--border);margin:3px auto;width:calc(100% - 10px)}
-.hx-menu .mi .sub{margin-left:auto;font-size:11px;opacity:.75}
-.hx-menu .mi-head{height:27px;line-height:27px;padding:0 10px;color:var(--muted);font-size:11px}
-.hx-menu .mi-sep{height:.5px;background:var(--border);margin:3px auto;width:calc(100% - 10px)}
+.lm-menu .mi:hover{background:var(--selected-list);color:var(--selected-font)}
+.lm-menu .mi.disabled{color:var(--muted);pointer-events:none}
+.lm-menu .sep{height:.5px;background:var(--border);margin:3px auto;width:calc(100% - 10px)}
+.lm-menu .mi .sub{margin-left:auto;font-size:11px;opacity:.75}
+.lm-menu .mi-head{height:27px;line-height:27px;padding:0 10px;color:var(--muted);font-size:11px}
+.lm-menu .mi-sep{height:.5px;background:var(--border);margin:3px auto;width:calc(100% - 10px)}
 /* 弹窗进场：Vuetify dialog-transition enter 225ms cubic-bezier(0,0,.2,1) scale(.9)→1 */
 @keyframes lm-dialog-in{from{opacity:0;transform:scale(.9)}to{opacity:1;transform:none}}
 @keyframes lm-dialog-out{from{opacity:1;transform:none}to{opacity:0;transform:scale(.9)}}
@@ -187,7 +187,7 @@ html.no-anim .lm-pop-leave-active>*{animation-duration:125ms!important}
 .lm-fade-out{animation:fade-out .2s linear 1}
 .lm-mac-fade-out{animation:mac-fade-out .15s linear 1}
 @keyframes lm-mask-out{from{opacity:1}to{opacity:0}}
-/* Vue Transition lm-pop：弹窗进 225ms cubic-bezier(0,0,.2,1)、退 125ms cubic-bezier(.4,0,1,1)（原版 dialog-transition） */
+/* Vue Transition lm-pop：弹窗进 225ms cubic-bezier(0,0,.2,1)、退 125ms cubic-bezier(.4,0,1,1)（参考实现 dialog-transition） */
 .lm-pop-enter-active{animation:lm-mask-in 225ms cubic-bezier(0,0,.2,1) both}
 .lm-pop-leave-active{animation:lm-mask-out 125ms cubic-bezier(.4,0,1,1) both}
 .lm-pop-enter-active>*{animation:lm-dialog-in 225ms cubic-bezier(0,0,.2,1) both}
@@ -196,28 +196,28 @@ kbd.key{display:inline-flex;align-items:center;justify-content:center;min-width:
 .mono{font-family:var(--mono)}
 .muted{color:var(--muted)}
 /* 共享工具组件（ER 图/同步/隧道/查询历史）通用样式 */
-.hx-toolbar{flex:none;display:flex;align-items:center;gap:6px;height:35px;padding:0 10px;border-bottom:1px solid var(--border-soft);background:var(--surface);font-size:12px;flex-wrap:wrap}
-.hx-toolbar .sp{flex:1}
-.hx-vline{width:1px;height:18px;background:rgba(160,160,160,.5);margin:0 10px;flex:none}
-.hx-msg{padding:8px 12px;border-radius:4px;background:var(--surface-2);border:1px solid var(--border-soft);font-size:12px}
-.hx-msg.ok{color:var(--success);border-color:rgba(76,175,80,.4)}
-.hx-msg.warn{color:var(--danger);border-color:rgba(216,67,21,.4);background:rgba(216,67,21,.06)}
-.hx-grid-wrap{overflow:auto;border:.5px solid var(--border-soft);border-radius:0;background:var(--surface)}
-table.hx-grid{width:100%;border-collapse:collapse;font-size:12px}
-table.hx-grid th{text-align:left;height:30px;padding:2px 6px;background:var(--th-bg);color:var(--text-2);font-weight:500;border-bottom:1px solid var(--border-soft);white-space:nowrap;position:sticky;top:0;z-index:1}
-table.hx-grid td{height:30px;padding:0 6px;border-bottom:1px solid var(--border-soft);white-space:nowrap}
-table.hx-grid tbody tr{transition:background-color .2s var(--ease),color .2s var(--ease)}
-table.hx-grid tbody tr:nth-child(even):not(.sel){background:var(--tr-striped)}
-table.hx-grid tbody tr.sel{background:var(--selected-list);color:var(--selected-font)}
-.hx-seg{display:inline-flex;align-items:stretch;height:24px;border:1px solid var(--input-border);border-radius:4px;overflow:hidden;background:var(--input-bg)}
-.hx-seg button{display:inline-flex;align-items:center;justify-content:center;height:100%;padding:0 11px;line-height:1;color:var(--muted);background:var(--surface-2);font-size:12px}
-.hx-seg button.on{background:var(--primary);color:#fff}
-.hx-progress{height:6px;border-radius:4px;background:var(--surface-2);border:1px solid var(--border-soft);overflow:hidden}
-.hx-progress i{display:block;height:100%;background:var(--primary);border-radius:4px;transition:width .2s var(--ease)}
-.hx-sql{margin:0;padding:8px 10px;background:var(--surface-2);border:1px solid var(--border-soft);border-radius:4px;font-family:var(--mono);font-size:12px;line-height:18px;white-space:pre-wrap;word-break:break-word;overflow:auto}
-.hx-checks{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
-.hx-checks label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
-.hx-btn:disabled{opacity:.55;cursor:not-allowed}
+.lm-toolbar{flex:none;display:flex;align-items:center;gap:6px;height:35px;padding:0 10px;border-bottom:1px solid var(--border-soft);background:var(--surface);font-size:12px;flex-wrap:wrap}
+.lm-toolbar .sp{flex:1}
+.lm-vline{width:1px;height:18px;background:rgba(160,160,160,.5);margin:0 10px;flex:none}
+.lm-msg{padding:8px 12px;border-radius:4px;background:var(--surface-2);border:1px solid var(--border-soft);font-size:12px}
+.lm-msg.ok{color:var(--success);border-color:rgba(76,175,80,.4)}
+.lm-msg.warn{color:var(--danger);border-color:rgba(216,67,21,.4);background:rgba(216,67,21,.06)}
+.lm-grid-wrap{overflow:auto;border:.5px solid var(--border-soft);border-radius:0;background:var(--surface)}
+table.lm-grid{width:100%;border-collapse:collapse;font-size:12px}
+table.lm-grid th{text-align:left;height:30px;padding:2px 6px;background:var(--th-bg);color:var(--text-2);font-weight:500;border-bottom:1px solid var(--border-soft);white-space:nowrap;position:sticky;top:0;z-index:1}
+table.lm-grid td{height:30px;padding:0 6px;border-bottom:1px solid var(--border-soft);white-space:nowrap}
+table.lm-grid tbody tr{transition:background-color .2s var(--ease),color .2s var(--ease)}
+table.lm-grid tbody tr:nth-child(even):not(.sel){background:var(--tr-striped)}
+table.lm-grid tbody tr.sel{background:var(--selected-list);color:var(--selected-font)}
+.lm-seg{display:inline-flex;align-items:stretch;height:24px;border:1px solid var(--input-border);border-radius:4px;overflow:hidden;background:var(--input-bg)}
+.lm-seg button{display:inline-flex;align-items:center;justify-content:center;height:100%;padding:0 11px;line-height:1;color:var(--muted);background:var(--surface-2);font-size:12px}
+.lm-seg button.on{background:var(--primary);color:#fff}
+.lm-progress{height:6px;border-radius:4px;background:var(--surface-2);border:1px solid var(--border-soft);overflow:hidden}
+.lm-progress i{display:block;height:100%;background:var(--primary);border-radius:4px;transition:width .2s var(--ease)}
+.lm-sql{margin:0;padding:8px 10px;background:var(--surface-2);border:1px solid var(--border-soft);border-radius:4px;font-family:var(--mono);font-size:12px;line-height:18px;white-space:pre-wrap;word-break:break-word;overflow:auto}
+.lm-checks{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
+.lm-checks label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.lm-btn:disabled{opacity:.55;cursor:not-allowed}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms !important;transition-duration:.01ms !important}
 }
@@ -241,7 +241,7 @@ html.theme-to-light::view-transition-old(root){
 html.no-anim.theme-to-dark::view-transition-new(root),
 html.no-anim.theme-to-light::view-transition-old(root){animation-duration:.48s!important}
 
-/* 表单控件（第三批，原版 Vuetify + SmallInput/SmallSelect 数值）：
+/* 表单控件（第三批，参考实现 Vuetify + SmallInput/SmallSelect 数值）：
    checkbox/radio 选择控件图标 18px、边框 on-surface .54、选中 primary；
    switch 轨道 38×20（参考截图量测）拇指 16；range 轨道 4px 拇指 20（Vuetify slider） */
 input[type="checkbox"]:not(.switch>input),input[type="radio"]{
@@ -272,8 +272,8 @@ input[type="range"]::-webkit-slider-thumb{appearance:none;-webkit-appearance:non
   background:var(--primary);border:none;box-shadow:0 2px 4px -1px rgba(0,0,0,.2),0 4px 5px rgba(0,0,0,.14)}
 input[type="range"]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;background:var(--primary);border:none}
 input[type="range"]:disabled{opacity:.38;cursor:not-allowed}
-.hx-input:disabled,select.hx-input:disabled,textarea.hx-input:disabled{background:var(--input-disabled);color:var(--muted);cursor:not-allowed}
-/* Tooltip：原版 --tooltip-bg 浅 #F6F6F7 / 深 #2C2C2E（VTooltip 进 .15s cubic-bezier(0,0,.2,1)、退 75ms） */
+.lm-input:disabled,select.lm-input:disabled,textarea.lm-input:disabled{background:var(--input-disabled);color:var(--muted);cursor:not-allowed}
+/* Tooltip：参考实现 --tooltip-bg 浅 #F6F6F7 / 深 #2C2C2E（VTooltip 进 .15s cubic-bezier(0,0,.2,1)、退 75ms） */
 .tooltip-element{position:fixed;z-index:3000;pointer-events:none;max-width:300px;animation:lm-mask-in .15s cubic-bezier(0,0,.2,1) both}
 .tooltip-body{background:var(--tooltip-bg);color:var(--text);font-size:12px;line-height:1.6;padding:5px 10px;
   border:.5px solid var(--border-soft);border-radius:4px;box-shadow:var(--shadow-menu);word-break:break-word}
@@ -287,7 +287,7 @@ input[type="range"]:disabled{opacity:.38;cursor:not-allowed}
 body{font-family:var(--ui-font,Roboto,"NotoSansSC","PingFang SC","Microsoft YaHei",system-ui,sans-serif)}
 html.no-anim *,html.no-anim *::before,html.no-anim *::after{transition:none!important;animation-duration:.001s!important}
 /* 白名单须写在全局压时之后，用更高优先级盖回微动效时长 */
-html.no-anim .hx-menu-enter-active,html.no-anim .hx-menu-leave-active{animation-duration:.15s!important}
+html.no-anim .lm-menu-enter-active,html.no-anim .lm-menu-leave-active{animation-duration:.15s!important}
 html.no-anim .tp-pop-enter-active{animation-duration:.16s!important}
 html.no-anim .tp-pop-leave-active{animation-duration:.14s!important}
 html.no-anim .tp-pop-enter-active .tp-panel{animation-duration:.2s!important}

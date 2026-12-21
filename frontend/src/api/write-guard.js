@@ -7,6 +7,8 @@ import { assetEnvOf, evaluateWrite, createGrant, targetLabel,
   defaultProtectionPolicy } from '../components/safety/safety.js'
 import { createTask, registerTask, nextRun, catchupRuns, shouldStart } from '../components/task-center/task-center.js'
 import { auditAppend, taskUpsert, scheduleList } from './safety-tasks.js'
+import { requestChangePreview, previewSummaryText, saveSnapshot, updateSnapshot }
+  from '../components/safety/safety-runtime.js'
 
 const POLICY_KEY = 'lmdesk-safety-policy'
 const GRANTS_KEY = 'lmdesk-safety-grants'
@@ -53,11 +55,17 @@ export async function requestGrant(asset) {
 const swallow = (p) => Promise.resolve(p).catch(() => null)
 
 /**
- * 包裹一次写操作。meta: {asset, entrypoint, action, title, detail, kind}
+ * 包裹一次写操作。meta: {asset, entrypoint, action, title, detail, kind,
+ *   riskAction, preview, getCurrentPreview, requireConfirm, snapshot,
+ *   recoverySupport, database}
  * - blocked_readonly / blocked_grant_expired：记审计（cancelled）后抛错，不执行
- * - needs_confirm：confirm 取消即无写入（SAFE03）
+ * - SAFE02/03：带 preview 或 requireConfirm 或生产 confirm_write 时执行前
+ *   弹 ChangePreviewDialog（指纹失效/超阈值再确认在弹窗内），取消无写入
+ * - SAFE06：meta.snapshot 在确认后、执行前落本地存储，状态随结果更新；
+ *   无快照且 recoverySupport=unsupported 时预览与审计明示不可恢复
  * - 执行前后 taskUpsert running -> completed/failed，auditAppend 对应结果
- * opts.skipGuard 供内部已确认过的调用显式绕过（调用方需自担审计）。
+ * opts.skipGuard 供内部已确认过的调用显式绕过生产拦截（仍走预览/快照）；
+ * opts.skipPreview 供整批已确认一次的内部逐项调用；opts.confirmFn 测试注入。
  */
 export async function guardedWrite(meta, fn, opts = {}) {
   const asset = meta.asset || {}
@@ -66,8 +74,9 @@ export async function guardedWrite(meta, fn, opts = {}) {
   const auditBase = { project: meta.project || '', asset_id: String(asset.id || ''),
     asset_name: asset.name || '', env, target, entrypoint: meta.entrypoint || 'sql',
     action: meta.action || meta.title || '', detail: String(meta.detail || '').slice(0, 500) }
-  if (!opts.skipGuard) {
-    const decision = evaluateWrite({ env, explicitReadonly: !!opts.explicitReadonly,
+  {
+    const decision = opts.skipGuard ? 'allowed' : evaluateWrite({ env,
+      explicitReadonly: !!opts.explicitReadonly,
       policy: loadPolicy(), grant: grantFor(asset.id), assetId: asset.id })
     if (decision === 'blocked_readonly' || decision === 'blocked_grant_expired') {
       const msg = decision === 'blocked_grant_expired'
@@ -76,13 +85,38 @@ export async function guardedWrite(meta, fn, opts = {}) {
       await swallow(auditAppend({ ...auditBase, result: 'cancelled', task_id: '', detail: msg }))
       throw new Error(msg)
     }
-    if (decision === 'needs_confirm') {
-      const ok = (opts.confirmFn || ((m) => confirm(m)))(
-        $t('生产环境写入确认：{0}\n目标：{1}\n\n确定执行吗？', [meta.title || meta.action || '', target]))
-      if (!ok) {
-        await swallow(auditAppend({ ...auditBase, result: 'cancelled', task_id: '' }))
-        throw new Error($t('已取消生产环境写入'))
+    const needPreview = !opts.skipPreview
+      && (meta.preview || meta.requireConfirm || decision === 'needs_confirm')
+    if (needPreview) {
+      const req = {
+        action: meta.riskAction || 'sql_write', env, target,
+        preview: meta.preview || null,
+        getCurrentPreview: meta.getCurrentPreview || null,
+        recoverySupport: meta.recoverySupport
+          || (meta.snapshot ? 'snapshot_restore' : 'unsupported'),
+        policy: loadPolicy(),
       }
+      const ok = opts.confirmFn
+        ? await opts.confirmFn(previewSummaryText(req), req)
+        : await requestChangePreview(req)
+      if (!ok) {
+        await swallow(auditAppend({ ...auditBase, result: 'cancelled', task_id: '',
+          detail: $t('用户在变更预览中取消，未写入') }))
+        throw new Error($t('已取消，未写入'))
+      }
+    }
+  }
+  // SAFE06 写前快照：确认通过后、真正执行前落盘
+  let snapshot = null
+  if (meta.snapshot && !opts.skipSnapshot) {
+    const snap = typeof meta.snapshot === 'function' ? meta.snapshot() : meta.snapshot
+    if (snap) {
+      snapshot = saveSnapshot({
+        assetId: String(asset.id || ''), assetName: asset.name || '', env, target,
+        entrypoint: meta.entrypoint || 'sql', action: meta.action || meta.title || '',
+        ...snap,
+      })
+      if (snapshot) auditBase.detail = `${auditBase.detail} [快照 ${snapshot.id}]`.trim().slice(0, 500)
     }
   }
   const task = registerTask(createTask({ kind: meta.kind || meta.entrypoint || 'write',
@@ -93,11 +127,13 @@ export async function guardedWrite(meta, fn, opts = {}) {
   await swallow(taskUpsert(task))
   try {
     const result = await fn()
+    if (snapshot) updateSnapshot(snapshot.id, { status: 'completed', taskId: task.id })
     task.status = 'completed'; task.progress = 1; task.finishedAt = Date.now()
     await swallow(taskUpsert(task))
     await swallow(auditAppend({ ...auditBase, result: 'completed', task_id: task.id }))
     return result
   } catch (e) {
+    if (snapshot) updateSnapshot(snapshot.id, { status: 'failed', taskId: task.id })
     task.status = 'failed'; task.error = String(e?.message || e); task.finishedAt = Date.now()
     await swallow(taskUpsert(task))
     await swallow(auditAppend({ ...auditBase, result: 'failed', task_id: task.id,

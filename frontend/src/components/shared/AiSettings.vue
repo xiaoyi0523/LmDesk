@@ -1,7 +1,7 @@
 <template>
   <div class="ai-settings">
-    <div v-if="msg" class="hx-msg" :class="msgOk ? 'ok' : 'warn'">{{ msg }}</div>
-    <div v-if="!real" class="hx-msg">{{ $t('浏览器预览模拟模式：模型与预设保存在本机浏览器，API Key 不会被保存；桌面版密钥由后端加密保管，前端不落盘。') }}</div>
+    <div v-if="msg" class="lm-msg" :class="msgOk ? 'ok' : 'warn'">{{ msg }}</div>
+    <div v-if="!real" class="lm-msg">{{ $t('浏览器预览模拟模式：模型与预设保存在本机浏览器，API Key 不会被保存；桌面版密钥由后端加密保管，前端不落盘。') }}</div>
 
     <!-- 模型配置 -->
     <template v-if="section==='model'">
@@ -13,26 +13,26 @@
             <div v-for="m in models" :key="m.id" class="item model-item" :class="{on:editingId===m.id}">
               <div class="model-main">
                 <span class="name">{{ m.name || m.model }}
-                  <span v-if="m.id===defaultId" class="hx-tag ok">{{ $t('默认') }}</span>
-                  <span class="hx-tag">{{ m.has_api_key ? $t('已设密钥') : $t('未设密钥') }}</span>
-                  <span v-if="m.stream" class="hx-tag">{{ $t('流式') }}</span>
-                  <span v-if="m.context_window" class="hx-tag">{{ $t('{0}k 上下文', [Math.round(m.context_window/1000)]) }}</span>
-                  <span v-if="m.custom_header_names?.length" class="hx-tag">{{ $t('{0} 个请求头', [m.custom_header_names.length]) }}</span>
-                  <span v-if="m.proxy_set" class="hx-tag">{{ $t('代理 {0}', [m.proxy_display]) }}</span>
+                  <span v-if="m.id===defaultId" class="lm-tag ok">{{ $t('默认') }}</span>
+                  <span class="lm-tag">{{ m.has_api_key ? $t('已设密钥') : $t('未设密钥') }}</span>
+                  <span v-if="m.stream" class="lm-tag">{{ $t('流式') }}</span>
+                  <span v-if="m.context_window" class="lm-tag">{{ $t('{0}k 上下文', [Math.round(m.context_window/1000)]) }}</span>
+                  <span v-if="m.custom_header_names?.length" class="lm-tag">{{ $t('{0} 个请求头', [m.custom_header_names.length]) }}</span>
+                  <span v-if="m.proxy_set" class="lm-tag">{{ $t('代理 {0}', [m.proxy_display]) }}</span>
                 </span>
                 <span class="setting-tip mono">{{ m.model }} · {{ m.base_url }}</span>
               </div>
               <span class="value">
-                <button class="hx-btn ghost sm" :disabled="busy" @click="testModel(m)">{{ $t('测试连接') }}</button>
-                <button v-if="m.id!==defaultId" class="hx-btn ghost sm" :disabled="busy" @click="setDefault(m)">{{ $t('设为默认') }}</button>
-                <button class="hx-btn ghost sm" @click="editModel(m)">{{ $t('编辑') }}</button>
-                <button class="hx-btn ghost sm danger-text" :disabled="busy" @click="deleteModel(m)">{{ $t('删除') }}</button>
+                <button class="lm-btn ghost sm" :disabled="busy" @click="testModel(m)">{{ $t('测试连接') }}</button>
+                <button v-if="m.id!==defaultId" class="lm-btn ghost sm" :disabled="busy" @click="setDefault(m)">{{ $t('设为默认') }}</button>
+                <button class="lm-btn ghost sm" @click="editModel(m)">{{ $t('编辑') }}</button>
+                <button class="lm-btn ghost sm danger-text" :disabled="busy" @click="deleteModel(m)">{{ $t('删除') }}</button>
               </span>
             </div>
             <div class="item">
               <span class="value" style="justify-content:flex-start">
-                <button class="hx-btn" @click="newModel"><v-icon size="14">mdi-plus</v-icon>{{ $t('新增模型') }}</button>
-                <button class="hx-btn ghost" :disabled="busy" @click="loadModels"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
+                <button class="lm-btn" @click="newModel"><v-icon size="14">mdi-plus</v-icon>{{ $t('新增模型') }}</button>
+                <button class="lm-btn ghost" :disabled="busy" @click="loadModels"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
               </span>
             </div>
           </div>
@@ -43,45 +43,45 @@
         <div class="sec-title"><span class="mdi mdi-pencil-outline" aria-hidden="true"></span>{{ form.id ? $t('编辑模型') : $t('新增模型') }}</div>
         <div class="item-group">
           <div class="item-col">
-            <div class="item"><span class="name">{{ $t('名称') }}</span><span class="value"><input v-model="form.name" class="hx-input ctl-input" :placeholder="$t('例如：DeepSeek')"></span></div>
-            <div class="item"><span class="name">{{ $t('模型名') }}</span><span class="value"><input v-model="form.model" class="hx-input mono ctl-input" :placeholder="$t('例如：deepseek-chat')"></span></div>
+            <div class="item"><span class="name">{{ $t('名称') }}</span><span class="value"><input v-model="form.name" class="lm-input ctl-input" :placeholder="$t('例如：DeepSeek')"></span></div>
+            <div class="item"><span class="name">{{ $t('模型名') }}</span><span class="value"><input v-model="form.model" class="lm-input mono ctl-input" :placeholder="$t('例如：deepseek-chat')"></span></div>
             <div class="item stack">
               <div class="item-head"><span class="name">{{ $t('API 地址（OpenAI 兼容）') }}</span></div>
-              <div class="item-body"><input v-model="form.base_url" class="hx-input mono" placeholder="https://api.deepseek.com/v1"></div>
+              <div class="item-body"><input v-model="form.base_url" class="lm-input mono" placeholder="https://api.deepseek.com/v1"></div>
             </div>
             <div class="item stack">
               <div class="item-head"><span class="name">API Key</span>
                 <span class="setting-tip">{{ $t('保存后密钥框立即清空；留空保存不会覆盖已存密钥') }}</span></div>
-              <div class="item-body"><input v-model="form.api_key" type="password" class="hx-input mono" autocomplete="off"
+              <div class="item-body"><input v-model="form.api_key" type="password" class="lm-input mono" autocomplete="off"
                 :placeholder="form.has_api_key ? $t('已保存，留空保留旧密钥') : $t('sk-...（仅提交给后端加密保存，前端不落盘）')"></div>
             </div>
             <div class="item"><span class="name">{{ $t('温度（0–2）') }}</span><span class="value">
-              <input v-model.number="form.temperature" type="number" min="0" max="2" step="0.1" class="hx-input ctl-input-sm"></span></div>
+              <input v-model.number="form.temperature" type="number" min="0" max="2" step="0.1" class="lm-input ctl-input-sm"></span></div>
             <div class="item"><span class="name">{{ $t('最大输出 Token') }}</span><span class="value">
-              <input v-model.number="form.max_tokens" type="number" min="1" step="1" class="hx-input ctl-input-sm"></span></div>
+              <input v-model.number="form.max_tokens" type="number" min="1" step="1" class="lm-input ctl-input-sm"></span></div>
             <div class="item"><span class="name">{{ $t('流式输出') }}</span><span class="value">
               <label class="switch"><input type="checkbox" v-model="form.stream"><span class="track"></span></label></span></div>
             <div class="item stack">
               <div class="item-head"><span class="name">{{ $t('上下文窗口（Token，历史截断与用量圈分母）') }}</span></div>
-              <div class="item-body"><input v-model.number="form.context_window" type="number" min="1024" step="1024" class="hx-input ctl-input" placeholder="128000"></div>
+              <div class="item-body"><input v-model.number="form.context_window" type="number" min="1024" step="1024" class="lm-input ctl-input" placeholder="128000"></div>
             </div>
             <div class="item stack">
               <div class="item-head"><span class="name">{{ $t('HTTP/HTTPS 代理（留空保留已存，SOCKS 不支持）') }}</span></div>
-              <div class="item-body"><input v-model="form.proxy" class="hx-input mono" autocomplete="off"
+              <div class="item-body"><input v-model="form.proxy" class="lm-input mono" autocomplete="off"
                 :placeholder="form.proxy_set ? $t('已保存：') + form.proxy_display + $t('（留空保留）') : $t('http://127.0.0.1:7890（可带账号密码）')"></div>
             </div>
             <div v-if="form.proxy_set" class="item"><span class="name">{{ $t('清除已保存代理') }}</span><span class="value">
               <label class="switch"><input type="checkbox" v-model="form.proxy_clear"><span class="track"></span></label></span></div>
             <div class="item stack">
               <div class="item-head"><span class="name">{{ $t('自定义请求头（一行一个「名称: 值」，值留空保留已存值；不能覆盖 Authorization）') }}</span></div>
-              <div class="item-body"><textarea v-model="form.headers_text" class="hx-input area mono" rows="3"
+              <div class="item-body"><textarea v-model="form.headers_text" class="lm-input area mono" rows="3"
                 placeholder="X-Api-Version: 2024-01&#10;X-Route-Tag:"></textarea></div>
             </div>
             <div class="item">
               <span class="value" style="justify-content:flex-start">
-                <button class="hx-btn primary" :disabled="busy" @click="saveModel">{{ $t('保存模型') }}</button>
-                <button class="hx-btn" :disabled="busy" @click="testForm">{{ $t('测试连接') }}</button>
-                <button class="hx-btn ghost" @click="form=null">{{ $t('取消') }}</button>
+                <button class="lm-btn primary" :disabled="busy" @click="saveModel">{{ $t('保存模型') }}</button>
+                <button class="lm-btn" :disabled="busy" @click="testForm">{{ $t('测试连接') }}</button>
+                <button class="lm-btn ghost" @click="form=null">{{ $t('取消') }}</button>
               </span>
             </div>
           </div>
@@ -94,21 +94,21 @@
           <div class="item-col preset-list">
             <button v-for="p in presets" :key="p.id" class="preset-item" :class="{on:presetForm?.id===p.id}" @click="editPreset(p)">
               <span class="preset-name">{{ $t(p.name) }}</span>
-              <span class="hx-tag">{{ sceneLabel(p.scene) }}</span>
-              <span v-if="p.builtin" class="hx-tag">{{ $t('内置') }}</span>
+              <span class="lm-tag">{{ sceneLabel(p.scene) }}</span>
+              <span v-if="p.builtin" class="lm-tag">{{ $t('内置') }}</span>
             </button>
             <div v-if="!presets.length" class="item"><span class="muted">{{ $t('暂无预设') }}</span></div>
             <div class="item">
               <span class="value" style="justify-content:flex-start;flex-wrap:wrap">
-                <button class="hx-btn" @click="newPreset"><v-icon size="14">mdi-plus</v-icon>{{ $t('新增预设') }}</button>
-                <button class="hx-btn ghost" :disabled="busy" @click="resetPresets">{{ $t('恢复内置预设') }}</button>
+                <button class="lm-btn" @click="newPreset"><v-icon size="14">mdi-plus</v-icon>{{ $t('新增预设') }}</button>
+                <button class="lm-btn ghost" :disabled="busy" @click="resetPresets">{{ $t('恢复内置预设') }}</button>
               </span>
             </div>
           </div>
           <div v-if="presetForm" class="item-col preset-form">
-            <div class="item"><span class="name">{{ $t('名称') }}</span><span class="value"><input v-model="presetForm.name" class="hx-input ctl-input"></span></div>
+            <div class="item"><span class="name">{{ $t('名称') }}</span><span class="value"><input v-model="presetForm.name" class="lm-input ctl-input"></span></div>
             <div class="item"><span class="name">{{ $t('场景') }}</span><span class="value">
-              <select v-model="presetForm.scene" class="hx-input ctl-input">
+              <select v-model="presetForm.scene" class="lm-input ctl-input">
                 <option value="general">{{ $t('通用助手') }}</option>
                 <option value="sql_optimize">{{ $t('SQL 优化') }}</option>
                 <option value="sql_explain">{{ $t('SQL 解释') }}</option>
@@ -120,16 +120,16 @@
               </select></span></div>
             <div class="item stack">
               <div class="item-head"><span class="name">{{ $t('系统提示词（system_prompt）') }}</span></div>
-              <div class="item-body"><textarea v-model="presetForm.system_prompt" class="hx-input area" rows="5"></textarea></div>
+              <div class="item-body"><textarea v-model="presetForm.system_prompt" class="lm-input area" rows="5"></textarea></div>
             </div>
             <div class="item stack">
               <div class="item-head"><span class="name">{{ $t('附加要求（extra）') }}</span></div>
-              <div class="item-body"><textarea v-model="presetForm.extra" class="hx-input area" rows="3" :placeholder="$t('可选，例如：回答用中文、SQL 只用只读语句')"></textarea></div>
+              <div class="item-body"><textarea v-model="presetForm.extra" class="lm-input area" rows="3" :placeholder="$t('可选，例如：回答用中文、SQL 只用只读语句')"></textarea></div>
             </div>
             <div class="item">
               <span class="value" style="justify-content:flex-start">
-                <button class="hx-btn primary" :disabled="busy" @click="savePreset">{{ $t('保存预设') }}</button>
-                <button class="hx-btn ghost danger-text" :disabled="busy || !presetForm.id" @click="deletePreset">{{ $t('删除') }}</button>
+                <button class="lm-btn primary" :disabled="busy" @click="savePreset">{{ $t('保存预设') }}</button>
+                <button class="lm-btn ghost danger-text" :disabled="busy || !presetForm.id" @click="deletePreset">{{ $t('删除') }}</button>
               </span>
             </div>
           </div>
@@ -156,7 +156,7 @@
             </div>
             <div class="item">
               <span class="name">{{ $t('监听端口') }}</span>
-              <span class="value"><input v-model.number="mcpPort" type="number" min="1" max="65535" class="hx-input ctl-input-sm mono" :disabled="mcp.running" @change="saveMcpConfig"></span>
+              <span class="value"><input v-model.number="mcpPort" type="number" min="1" max="65535" class="lm-input ctl-input-sm mono" :disabled="mcp.running" @change="saveMcpConfig"></span>
             </div>
             <div class="item">
               <span class="name">{{ $t('允许数据读取（SQL / Redis / Docker，高风险）') }}</span>
@@ -169,7 +169,7 @@
             <div class="item stack">
               <div class="item-head"><span class="setting-tip">{{ $t('工具：连接列表恒有；数据读取含只读 SQL、表结构、Redis 键、Docker 容器/镜像/日志；终端与文件含 SSH 命令（危险命令拦截）、文件列表与本机文本读取。另提供 resources（连接/表结构）与 prompts 模板。开启前请确认') }}</span></div>
               <div class="item-body">
-                <button class="hx-btn ghost" :disabled="busy" @click="loadMcp"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新状态') }}</button>
+                <button class="lm-btn ghost" :disabled="busy" @click="loadMcp"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新状态') }}</button>
               </div>
             </div>
           </div>
@@ -186,9 +186,9 @@
                 <span class="setting-tip">{{ $t('客户端请求必须带请求头 Authorization: Bearer <token>，无 token 一律拒绝；重置后旧 token 立即失效') }}</span>
               </div>
               <div class="item-body">
-                <button class="hx-btn ghost sm" :disabled="!mcpToken" @click="showToken = !showToken">{{ showToken ? $t('隐藏') : $t('显示') }}</button>
-                <button class="hx-btn ghost sm" :disabled="!mcpToken" @click="copyToken">{{ $t('复制') }}</button>
-                <button class="hx-btn ghost sm danger-text" :disabled="busy" @click="resetToken">{{ $t('重置') }}</button>
+                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="showToken = !showToken">{{ showToken ? $t('隐藏') : $t('显示') }}</button>
+                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copyToken">{{ $t('复制') }}</button>
+                <button class="lm-btn ghost sm danger-text" :disabled="busy" @click="resetToken">{{ $t('重置') }}</button>
               </div>
             </div>
           </div>
@@ -202,12 +202,12 @@
             <div class="item stack">
               <div class="item-head"><span class="setting-tip">{{ $t('一键复制到 AI 客户端的 MCP 配置里（含真实 token，请勿外发）') }}</span></div>
               <div class="item-body">
-                <button class="hx-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('json')">{{ $t('复制 JSON 配置') }}</button>
-                <button class="hx-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('curl')">{{ $t('复制 curl 示例') }}</button>
+                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('json')">{{ $t('复制 JSON 配置') }}</button>
+                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('curl')">{{ $t('复制 curl 示例') }}</button>
               </div>
             </div>
             <div class="item stack">
-              <div class="item-body"><pre class="hx-sql mono snippet">{{ mcpSnippetPreview }}</pre></div>
+              <div class="item-body"><pre class="lm-sql mono snippet">{{ mcpSnippetPreview }}</pre></div>
             </div>
           </div>
         </div>
@@ -220,13 +220,13 @@
             <div class="item">
               <span class="setting-tip">{{ $t('工具调用、资源读取与提示词获取都会落库保存（最新在前，最多 200 条；只记参数摘要与成败，不记结果正文）') }}</span>
               <span class="value">
-                <button class="hx-btn ghost" :disabled="busy" @click="loadMcpLogs"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新记录') }}</button>
-                <button class="hx-btn ghost danger-text" :disabled="busy || !mcpLogs.length" @click="clearMcpLogs">{{ $t('清空记录') }}</button>
+                <button class="lm-btn ghost" :disabled="busy" @click="loadMcpLogs"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新记录') }}</button>
+                <button class="lm-btn ghost danger-text" :disabled="busy || !mcpLogs.length" @click="clearMcpLogs">{{ $t('清空记录') }}</button>
               </span>
             </div>
             <div v-if="!mcpLogs.length" class="item"><span class="muted">{{ $t('暂无调用记录，外部客户端调用工具后会出现在这里。') }}</span></div>
             <div v-for="log in mcpLogs" :key="log.id" class="item log-item">
-              <span class="hx-tag" :class="{ok:log.ok, bad:!log.ok}">{{ log.ok ? $t('成功') : $t('失败') }}</span>
+              <span class="lm-tag" :class="{ok:log.ok, bad:!log.ok}">{{ log.ok ? $t('成功') : $t('失败') }}</span>
               <div class="model-main">
                 <span class="name mono">{{ log.tool || log.method }}<span v-if="log.asset_name" class="muted"> · {{ log.asset_name }}</span></span>
                 <span v-if="log.summary" class="setting-tip mono">{{ log.summary }}</span>
@@ -476,16 +476,16 @@ onMounted(() => { loadModels(); loadPresets(); loadMcp() })
 </script>
 <style scoped>
 .ai-settings{display:flex;flex-direction:column;gap:0;min-width:0}
-.ai-settings :deep(.hx-msg){margin-bottom:10px}
+.ai-settings :deep(.lm-msg){margin-bottom:10px}
 .ctl-input{width:min(320px,100%);max-width:100%}
 .ctl-input-sm{width:120px}
 .area{line-height:1.55;resize:vertical;width:100%}
-.hx-btn.sm{min-width:0;padding:0 8px;height:26px;font-size:12px}
-.hx-btn:disabled{opacity:.45;cursor:default}
+.lm-btn.sm{min-width:0;padding:0 8px;height:26px;font-size:12px}
+.lm-btn:disabled{opacity:.45;cursor:default}
 .danger-text{color:var(--danger)}
 .hint{font-size:11.5px;white-space:nowrap}
-.hx-tag.ok{color:var(--success)}
-.hx-tag.bad{color:var(--danger)}
+.lm-tag.ok{color:var(--success)}
+.lm-tag.bad{color:var(--danger)}
 .model-item{align-items:flex-start;gap:10px;padding-top:8px;padding-bottom:8px}
 .model-item.on{background:var(--primary-soft)}
 .model-item .model-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;align-items:flex-start}

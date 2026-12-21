@@ -3,22 +3,22 @@
        :class="{ 'dnd-over': dndOver, 'dnd-source': fileDnd.active && fileDnd.side===(local?'local':'remote') }">
     <div class="fb-toolbar">
       <span v-if="title" class="fb-title"><v-icon size="16">{{ local?'mdi-laptop':'mdi-server-network' }}</v-icon>{{ title }}</span>
-      <button class="hx-icon-btn" :title="$t('后退')" @click="goBack"><v-icon size="16">mdi-arrow-left</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('上级目录')" @click="goUp"><v-icon size="16">mdi-arrow-up</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('刷新')" :class="{spin:refreshing}" @click="refresh"><v-icon size="16">mdi-refresh</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('后退')" @click="goBack"><v-icon size="16">mdi-arrow-left</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('上级目录')" @click="goUp"><v-icon size="16">mdi-arrow-up</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('刷新')" :class="{spin:refreshing}" @click="refresh"><v-icon size="16">mdi-refresh</v-icon></button>
       <div class="path-box">
         <v-icon size="15">mdi-folder-outline</v-icon>
         <input v-model="path" class="path-input mono" @keyup.enter="navigate(path)">
-        <button v-if="path" class="hx-icon-btn mini" :title="$t('清空')" @click="path=''"><v-icon size="13">mdi-close</v-icon></button>
+        <button v-if="path" class="lm-icon-btn mini" :title="$t('清空')" @click="path=''"><v-icon size="13">mdi-close</v-icon></button>
       </div>
       <div class="search-box">
         <v-icon size="15">mdi-magnify</v-icon>
         <input v-model="keyword" class="path-input" :placeholder="$t('搜索当前目录')">
       </div>
       <label class="hide-toggle" :title="$t('显示隐藏文件')"><input type="checkbox" v-model="showHidden" @change="setAppSetting('appearance-terminal/文件列表显示/显示隐藏文件',showHidden)">{{ $t('隐藏文件') }}</label>
-      <button class="hx-icon-btn" :title="grid?$t('列表视图'):$t('网格视图')" @click="grid=!grid"><v-icon size="16">{{ grid?'mdi-format-list-bulleted':'mdi-view-grid-outline' }}</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('新建文件夹')" @click="openDlg('mkdir')"><v-icon size="16">mdi-folder-plus-outline</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('新建文件')" @click="openDlg('newfile')"><v-icon size="16">mdi-file-plus-outline</v-icon></button>
+      <button class="lm-icon-btn" :title="grid?$t('列表视图'):$t('网格视图')" @click="grid=!grid"><v-icon size="16">{{ grid?'mdi-format-list-bulleted':'mdi-view-grid-outline' }}</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('新建文件夹')" @click="openDlg('mkdir')"><v-icon size="16">mdi-folder-plus-outline</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('新建文件')" @click="openDlg('newfile')"><v-icon size="16">mdi-file-plus-outline</v-icon></button>
     </div>
     <div class="fb-quick">
       <button v-for="q in quickDirs" :key="q.path" class="quick" :class="{on:path===q.path}" @click="navigate(q.path)"><v-icon size="14">{{ q.icon }}</v-icon>{{ q.label }}</button>
@@ -59,7 +59,7 @@
       <span v-if="notice" class="notice">· {{ notice }}</span>
       <span class="sp"></span><span class="muted mono">{{ path }}</span>
     </div>
-    <div v-if="menu" class="hx-menu fb-ctx" :style="{left:menu.x+'px',top:menu.y+'px'}" @click.stop>
+    <div v-if="menu" class="lm-menu fb-ctx" :style="{left:menu.x+'px',top:menu.y+'px'}" @click.stop>
       <template v-if="menu.row">
         <div class="mi" @click="open(menu.row);menu=null"><v-icon size="15">mdi-folder-open-outline</v-icon>{{ $t('打开') }}<span class="mi-hotkey">Enter</span></div>
         <div v-if="!menu.row.dir" class="mi" @click="act('edit',menu.row)"><v-icon size="15">mdi-pencil-outline</v-icon>{{ $t('编辑（在线编辑）') }}</div>
@@ -104,7 +104,7 @@
         <div class="mi" @click="refresh();menu=null"><v-icon size="15">mdi-refresh</v-icon>{{ $t('刷新') }}<span class="mi-hotkey">F5</span></div>
       </template>
     </div>
-    <HxDialog v-if="dlg" ref="fileDlg" :title="dlgTitle" :width="dlg==='chmod'?460:400" preview @close="dlg=null">
+    <LmDialog v-if="dlg" ref="fileDlg" :title="dlgTitle" :width="dlg==='chmod'?460:400" preview @close="dlg=null">
       <template v-if="dlg==='delete'">
         <p>{{ $t('确定要删除') }} <b>{{ dlgRows.map(f=>f.name).join('、') }}</b> {{ $t('吗？') }}{{ dlgRows.some(f=>f.dir)?$t('文件夹将递归删除其全部内容，此操作不可恢复。'):'' }}</p>
         <label class="chk"><input type="checkbox" v-model="sudo">{{ $t('使用 sudo 执行') }}</label>
@@ -126,21 +126,21 @@
             <label class="perm-chk" :class="{dis:!dlgRow?.dir}"><input type="checkbox" v-model="recursive" :disabled="!dlgRow?.dir">{{ $t('递归修改子目录及文件') }}</label>
           </div></div>
       </template>
-      <HxField v-else :label="dlg==='rename'?$t('新名称'):dlg==='mkdir'?$t('文件夹名称'):dlg==='compress'?$t('保存名称'):dlg==='decompress'?$t('保存路径'):$t('文件名称')">
-        <input v-model="dlgName" class="hx-input" @keyup.enter="confirmDlg">
-      </HxField>
+      <LmField v-else :label="dlg==='rename'?$t('新名称'):dlg==='mkdir'?$t('文件夹名称'):dlg==='compress'?$t('保存名称'):dlg==='decompress'?$t('保存路径'):$t('文件名称')">
+        <input v-model="dlgName" class="lm-input" @keyup.enter="confirmDlg">
+      </LmField>
       <template #footer>
-        <button class="hx-btn" @click="$refs.fileDlg.close()">{{ dlg==='chmod'?$t('关闭'):$t('取消') }}</button>
-        <button class="hx-btn" :class="dlg==='delete'?'danger':'primary'" :disabled="dlgOkDisabled" @click="confirmDlg">{{ dlg==='delete'?$t('删除'):$t('确定') }}</button>
+        <button class="lm-btn" @click="$refs.fileDlg.close()">{{ dlg==='chmod'?$t('关闭'):$t('取消') }}</button>
+        <button class="lm-btn" :class="dlg==='delete'?'danger':'primary'" :disabled="dlgOkDisabled" @click="confirmDlg">{{ dlg==='delete'?$t('删除'):$t('确定') }}</button>
       </template>
-    </HxDialog>
+    </LmDialog>
   </div>
 </template>
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import HxDialog from '../shared/HxDialog.vue'
+import LmDialog from '../shared/LmDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
-import HxField from '../shared/HxField.vue'
+import LmField from '../shared/LmField.vue'
 import { remoteFiles } from '../../mock/data.js'
 import { isArchive, formatFromSaveName } from '../../api/fileops.js'
 import { getAppSetting, settingBool, setAppSetting, onSettingsChange } from '../../api/app-settings.js'
@@ -177,7 +177,7 @@ const history = ref([])
 const ALL_COLUMNS = [{key:'name',title:$t('名称')},{key:'mtime',title:$t('修改时间'),width:'128px'},
   {key:'type',title:$t('类型'),width:'86px'},{key:'size',title:$t('大小'),width:'72px'},
   {key:'mode',title:$t('权限'),width:'96px'},{key:'userGroup',title:$t('用户组'),width:'104px'}]
-// 显示列按设置顺序：本地默认 名称/修改时间/类型/大小，远程默认 名称/大小（原版口径）
+// 显示列按设置顺序：本地默认 名称/修改时间/类型/大小，远程默认 名称/大小（参考实现口径）
 const columns = computed(()=>{
   const v=String(getAppSetting(props.local
     ? 'appearance-terminal/文件列表显示/本地文件显示列'
