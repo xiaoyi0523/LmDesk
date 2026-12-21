@@ -1,0 +1,161 @@
+// 设置页定义：导航、主题/配色、行模型构造器、快捷键分区与各页分区
+// （原 Setting.vue 内联定义拆出）。工厂在组件 setup 时调用，$t 求值时机不变；
+// appearanceSections/pages 返回普通对象，由组件 reactive() 包裹（与拆分前一致）。
+import { inTauriEnv } from '../../api/tauri.js'
+import { ACTIONS, GROUPS, getBindings } from '../../utils/hotkeys.js'
+import { t as $t } from '../../locales/index.js'
+
+export function createSettingPages() {
+  const realEnv = inTauriEnv()
+  const nav = [
+    { title:'外观', items:[{key:'appearance',label:$t('基础')},{key:'appearance-terminal',label:$t('终端')}] },
+    { title:'通用', items:[{key:'general',label:$t('基础')},{key:'ssh',label:$t('SSH/终端')},{key:'database',label:$t('数据库')},{key:'cli',label:'CLI'}] },
+    { title:'AI', items:[{key:'ai-model',label:$t('模型配置')},{key:'ai-mcp',label:'MCP'},{key:'ai-search',label:$t('自定义搜索引擎')}] },
+    { title:'快捷键', items:[{key:'hotkey-basic',label:$t('基础')},{key:'hotkey-editor',label:$t('编辑器')},{key:'hotkey-ssh',label:$t('SSH/终端')},{key:'hotkey-db',label:$t('数据库')},{key:'hotkey-docker',label:'Docker'}] },
+    { title:'储存仓库', items:[{key:'storage',label:$t('储存仓库')}] },
+  ]
+
+  const themes = [{key:'light',label:$t('浅色')},{key:'dark',label:$t('深色')},{key:'system',label:$t('跟随系统')}]
+  const palettes = [
+    {label:'LmDesk',value:'#3671E8'},
+    {label:$t('森林绿'),value:'#2E9E5B'},
+    {label:$t('警示红'),value:'#D64545'},
+    {label:$t('琥珀橙'),value:'#D9930D'},
+    {label:$t('葡萄紫'),value:'#7C4DBE'},
+    {label:$t('湖水青'),value:'#0E9BB5'},
+    {label:$t('樱粉'),value:'#E5639B'},
+    {label:$t('石墨灰'),value:'#5B6B7C'},
+  ]
+
+  /* 行模型: {name, tip, type: switch|select|input|password|button|hotkey|text, value, options, disabled, btn} */
+  const S = (name,value,tip='',extra={})=>({name,tip,type:'switch',value,...extra})
+  const SEL = (name,value,options,tip='',extra={})=>({name,tip,type:'select',value,options,...extra})
+  const INP = (name,value,tip='',extra={})=>({name,tip,type:'input',value,...extra})
+  const NUM = (name,value,tip='',extra={})=>({name,tip,type:'number',value,...extra})
+  const BTN = (name,btn,tip='',extra={})=>({name,tip,type:'button',btn,...extra})
+  /* 快捷键分区行从动作注册表生成，value 为规范化 combo 字符串（如 Mod+Shift+F，空为未绑定） */
+  function hotkeySections(){
+    const b = getBindings()
+    const out = {}
+    for(const g of GROUPS){
+      const rows = ACTIONS.filter(a=>a.group===g.group)
+        .map(a=>({name:a.label,tip:'',type:'hotkey',actionId:a.id,group:a.group,value:b[a.id]||'',_conflict:'',_warn:''}))
+      const half = Math.ceil(rows.length/2)
+      out[g.page] = [{ title:g.title, cols:[rows.slice(0,half), rows.slice(half)] }]
+    }
+    return out
+  }
+
+  const appearanceSections = [
+    { title:'界面', cols:[[
+      SEL('整体缩放','100%',['80%','90%','100%','110%','125%']),
+      SEL('UI 字体','system-ui',['system-ui','PingFang SC','Microsoft YaHei','Noto Sans SC','JetBrainsMono']),
+      SEL('连接列表密度','舒适',['紧凑','舒适','宽松']),
+      S('显示连接延迟',true,$t('在连接名右侧显示 ping 值')),
+      SEL('标签样式','圆角',['圆角','直角','下划线']),
+      S('界面动画',false),
+    ]]},
+  ]
+
+  const pages = {
+    'appearance-terminal':[
+      { title:'主题', cols:[
+        [{ name:'主题模式', tip:'', type:'theme-mode' }],
+        [{ name:'主题配色', tip:'', type:'theme-color' }],
+      ]},
+      { title:'终端显示', cols:[
+        [SEL('终端字体','monospace',['monospace','JetBrainsMono','Menlo','Consolas','Fira Code']),
+         SEL('终端字号','13px',['10px','11px','12px','13px','14px','15px','16px','18px','20px']),
+         NUM('终端行高',1,'',{min:0.5,max:3,step:0.1}),
+         NUM('终端间距',0,'',{min:0,max:10,step:0.5})],
+        [S('终端高亮增强',true), S('条纹背景',true), S('WebGL 渲染',true),
+         NUM('最大缓存行数',1000,'',{min:100,max:1000000,step:100,wide:true})],
+      ]},
+      { title:'文件列表显示', cols:[
+        [SEL('文件列表布局','左右布局',['左右布局','上下布局','左右布局（不显示本地文件列表）','上下布局（显示本地文件列表）']),
+         SEL('远程文件显示列','名称,大小',['名称,大小','名称,大小,修改时间','名称,大小,权限','名称,大小,修改时间,权限,用户组'])],
+        [SEL('本地文件显示列','名称,修改时间,类型,大小',['名称,修改时间,类型,大小','全部','名称,大小','名称,大小,修改时间','名称,大小,修改时间,权限,用户组']),
+         S('显示隐藏文件',true)],
+      ]},
+    ],
+    general:[
+      { title:'基本', cols:[
+        [S('中键关闭标签',true), S('界面动画',false), S('服务器指标',false,$t('关闭后隐藏右侧实时指标')),
+         {name:'关闭窗口行为',tip:'',type:'close-behavior',value:'tray'}, {name:'关闭按钮位置',tip:'',type:'switch-label',value:true,label:$t('靠左')},
+         SEL('提示消息位置','下',['上','下','左下','右下'])],
+        [SEL('语言','简体中文',['简体中文','English']),
+         SEL('更新通道','稳定通道',['稳定通道','测试通道'],$t('检查更新时按通道拉取版本信息')),
+         S('字体连字',true), S('滚轮缩放',false)],
+      ]},
+      { title:'连接健康检查', cols:[
+        [{name:'定时巡检间隔',tip:$t('后端巡检，隐藏到托盘也继续'),type:'health-interval',value:''}],
+        [BTN('一键检测全部','立即检测',$t('检测全部连接并刷新连接列表状态点'),{cmd:'healthCheckAll'})],
+      ]},
+      { title:'锁屏设置', icon:'mdi-lock-outline', cols:[
+        [S('启动时锁屏',false,$t('启动后先输入锁屏密码')), SEL('自动锁屏','关闭',['关闭','5 分钟','15 分钟','30 分钟','1 小时'])],
+        [{name:'锁屏密码',tip:$t('设置后启动/自动锁屏时验证'),type:'password',value:''}],
+      ]},
+      { title:'标签', cols:[
+        [S('关闭前确认',true,$t('关闭 SSH/终端标签时弹出确认')), S('标签闪烁提醒',true,$t('非当前标签有新活动时闪烁'))],
+        [S('多行标签',false,$t('标签过多时多行显示')), S('自动缩略标签',true,$t('空间不足时优先缩略标签副标题')),
+         S('恢复上次标签',false,$t('启动时恢复上次打开的标签'))],
+      ]},
+      { title:'编辑器', cols:[
+        [SEL('编辑器字体','Monospace',['Monospace','JetBrainsMono','Fira Code','Consolas']), SEL('编辑器字号','14px',['12px','13px','14px','15px','16px']),
+         SEL('换行符','(兼容) \\r\\n',['(兼容) \\r\\n','\\n','\\r'])],
+        [S('自动换行',false), SEL('Tab 键','Tab 字符',['Tab 字符','2 个空格','4 个空格'])],
+      ]},
+    ],
+    ssh:[
+      { title:'SSH', cols:[
+        [SEL('默认认证方式','密码',['密码','私钥','键盘交互']), INP('默认私钥路径','~/.ssh/id_ed25519'), S('连接时自动重连',true,$t('断开后按间隔自动重连'))],
+        [INP('连接超时（秒）','15'), INP('心跳间隔（秒）','30'), S('保存终端会话日志',false)],
+      ]},
+      { title:'终端', cols:[
+        [SEL('字符编码','UTF-8',['UTF-8','GBK','GB18030','ISO-8859-1']), INP('回滚行数','10000'), S('选中即复制',false)],
+        [S('右键粘贴',true), SEL('粘贴多行时','询问',['询问','直接粘贴','逐行发送']), S('响铃提醒',false)],
+      ]},
+    ],
+    database:[
+      { title:'查询', cols:[
+        [INP('单次查询行数上限','1000'), S('执行前确认危险语句',true,$t('DELETE / DROP / TRUNCATE 无 WHERE 时确认')), S('自动补全',true)],
+        [SEL('结果集字体大小','12px',['11px','12px','13px','14px']), S('NULL 显示为斜体',true), INP('查询超时（秒）','60')],
+      ]},
+      { title:'查询历史', cols:[
+        [{name:'历史保留天数',tip:$t('过期且未收藏的查询历史自动清理，0 / 空为永久保留'),type:'retention',value:''}],
+        [BTN('立即清理过期历史','清理',$t('按保留天数清理过期且未收藏的历史'),{cmd:'historyCleanup'})],
+      ]},
+      { title:'连接', cols:[
+        [S('打开连接时自动选择上次库',true), INP('连接池大小','5'), S('SSL 默认开启',false)],
+        [BTN('驱动管理','查看驱动',$t('应用内置的数据库驱动'),{cmd:'driverList'}), SEL('默认事务隔离级别','可重复读',['读未提交','读已提交','可重复读','串行化'])],
+      ]},
+    ],
+    cli:[
+      { title:'CLI 工具', cols:[
+        [S('启用 CLI',true,$t('允许在终端用 lmdesk 命令打开连接')), BTN('CLI 状态','刷新 CLI 状态',$t('检测 docker / ssh / git 等是否可用'),{cmd:'cliStatus'}), INP('命令别名','lmdesk')],
+        [S('允许 CLI 认领连接',false,$t('外部进程可通过 cliClaim 接管会话')), SEL('日志级别','info',['debug','info','warn','error'])],
+      ]},
+    ],
+    'ai-search':[
+      { title:'自定义搜索引擎', cols:[
+        [INP('引擎名称','必应'), INP('搜索地址','https://www.bing.com/search?q={keyword}')],
+        [S('设为默认搜索引擎',true), BTN('测试搜索','测试',$t('用关键词 LmDesk 打开搜索地址'),{cmd:'testSearch'})],
+      ]},
+    ],
+    ...hotkeySections(),
+    storage:[
+      { title:'储存仓库', cols:[
+        [INP('本地数据目录',realEnv?$t('加载中…'):'~/Library/Application Support/LmDesk',realEnv?'':$t('浏览器模拟路径'),{disabled:true}),
+         BTN('打开目录','打开',$t('在文件管理器中打开数据目录'),{cmd:'openDataDir'}),
+         {name:'占用空间',tip:$t('数据目录总大小'),type:'text',value:realEnv?$t('加载中…'):'128.4 MB'}],
+        [S('自动备份连接',true,$t('每天凌晨自动备份到本地')), INP('备份保留份数','7'), INP('备份目录','~/Downloads',$t('支持 ~ 前缀，不存在自动创建')), BTN('立即备份','备份',$t('备份连接库到上方目录'),{cmd:'backupNow'})],
+      ]},
+      { title:'导入导出', cols:[
+        [BTN('导出全部连接','导出',$t('打开连接导出弹窗'),{action:'AssetExportDialog'}), BTN('导入连接','导入','',{action:'AssetImportDialog'})],
+        [BTN('清理缓存','清理',$t('释放临时文件与日志'),{cmd:'clearCache'}),
+         {name:'缓存大小',tip:$t('缓存目录总大小'),type:'text',value:realEnv?$t('加载中…'):'36.2 MB'}],
+      ]},
+    ],
+  }
+  return { nav, themes, palettes, appearanceSections, pages }
+}
