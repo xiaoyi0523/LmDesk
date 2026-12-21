@@ -1,0 +1,19 @@
+[package]
+name = "lm-monitor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "资源监控：本机采集（sysinfo）、历史存储（SQLite）、连接/GPU/SMART/文件占用解析与平台分支"
+
+[features]
+default = ["local", "history"]
+# 本机采集（sysinfo）；lm-ssh 只用纯解析器时关掉，避免把 sysinfo 拖进 SSH crate
+local = ["dep:sysinfo"]
+# 历史落盘（SQLite）
+history = ["dep:rusqlite"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sysinfo = { version = "0.38", optional = true }
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }

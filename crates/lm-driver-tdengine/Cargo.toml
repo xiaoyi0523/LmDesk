@@ -1,0 +1,15 @@
+[package]
+name = "lm-driver-tdengine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "TDengine 驱动（taosAdapter REST 6041，reqwest）"
+
+[dependencies]
+lm-db = { path = "../lm-db" }
+async-trait = "0.1"
+serde_json.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tokio.workspace = true

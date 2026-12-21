@@ -1,0 +1,109 @@
+//! 分块拷贝（进度/取消）、远端路径校验与统一错误类型。
+
+use super::*;
+
+/// 分块传输的块大小（字节）。
+pub(crate) const TRANSFER_CHUNK_SIZE: usize = 64 * 1024;
+
+/// 传输进度回调签名统一为 `(transferred, total)`：
+/// `transferred` 为已成功写入目标端的累计字节数（单调不减），
+/// `total` 为文件总字节数；总大小未知时 `total == 0`
+/// （注意空文件的 `total` 也是 0，调用方以返回值/完成状态区分）。
+/// 回调在开始时先以 `(0, total)` 调用一次，之后每写完一块调用一次，
+/// 因此最后一块写完时 `transferred` 即为实际传输字节数。
+#[allow(dead_code)]
+pub(crate) async fn copy_with_progress<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    total: u64,
+    cb: &mut impl FnMut(u64, u64),
+) -> std::io::Result<u64>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    copy_cancellable(reader, writer, total, None, true, cb).await
+}
+
+/// 同 lm-ssh 的块边界取消语义：置位后下一块前中止，返回 Interrupted。
+pub(crate) async fn copy_cancellable<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    total: u64,
+    cancel: Option<&TransferCancel>,
+    emit_initial: bool,
+    cb: &mut impl FnMut(u64, u64),
+) -> std::io::Result<u64>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    if cancel.is_some_and(|c| c.is_cancelled()) {
+        return Err(cancelled_io());
+    }
+    if emit_initial {
+        cb(0, total);
+    }
+    let mut buf = vec![0u8; TRANSFER_CHUNK_SIZE];
+    let mut transferred: u64 = 0;
+    loop {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(cancelled_io());
+        }
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(cancelled_io());
+        }
+        writer.write_all(&buf[..n]).await?;
+        transferred += n as u64;
+        cb(transferred, total);
+    }
+    writer.flush().await?;
+    Ok(transferred)
+}
+
+pub(crate) fn cancelled_io() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::Interrupted, "传输已取消")
+}
+
+pub(crate) fn map_copy_err(e: std::io::Error) -> TransferError {
+    if e.kind() == std::io::ErrorKind::Interrupted {
+        TransferError::Cancelled
+    } else {
+        TransferError::Io(e)
+    }
+}
+
+pub(crate) fn validate_remote(remote: &str) -> Result<()> {
+    if remote.trim().is_empty() {
+        return Err(TransferError::InvalidParams("remote 不能为空".into()));
+    }
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TransferError {
+    #[error("参数校验失败: {0}")]
+    InvalidParams(String),
+    #[error("FTP 错误: {0}")]
+    Ftp(String),
+    #[error("SCP 错误: {0}")]
+    Scp(String),
+    #[error("SSH 错误: {0}")]
+    Ssh(#[from] lm_ssh::SshError),
+    #[error("IO 错误: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("队列状态错误: {0}")]
+    Queue(String),
+    #[error("传输已取消")]
+    Cancelled,
+}
+
+pub type Result<T> = std::result::Result<T, TransferError>;
+
+pub(crate) fn ftp<T>(r: suppaftp::FtpResult<T>) -> Result<T> {
+    r.map_err(|e| TransferError::Ftp(e.to_string()))
+}

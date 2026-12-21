@@ -1,0 +1,14 @@
+[package]
+name = "lm-driver-sqlite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SQLite 驱动（sqlx）【第一批】"
+
+[dependencies]
+lm-core = { path = "../lm-core" }
+lm-db = { path = "../lm-db" }
+tokio.workspace = true
+serde_json.workspace = true
+async-trait = "0.1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "sqlite"] }

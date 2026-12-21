@@ -1,0 +1,12 @@
+[package]
+name = "lm-driver-starrocks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "StarRocks 驱动（MySQL 协议，sqlx，共享实现见 lm-driver-mysql-compat）"
+
+[dependencies]
+lm-db = { path = "../lm-db" }
+lm-driver-mysql-compat = { path = "../lm-driver-mysql-compat" }
+async-trait = "0.1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "mysql"] }

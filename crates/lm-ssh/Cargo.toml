@@ -1,0 +1,17 @@
+[package]
+name = "lm-ssh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SSH 连接、终端 PTY、SFTP、隧道、批量执行、服务器监控（russh）"
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+russh = { version = "0.54", default-features = false, features = ["ring", "flate2", "rsa"] }
+russh-sftp = "2"
+
+# 资源监控统一模型与纯解析器（关掉 sysinfo/SQLite，只用解析层）
+lm-monitor = { path = "../lm-monitor", default-features = false }

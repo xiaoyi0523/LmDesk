@@ -1,0 +1,15 @@
+[package]
+name = "lm-driver-redis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Redis 驱动与键管理【第一批】"
+
+[dependencies]
+lm-db = { path = "../lm-db" }
+async-trait = "0.1"
+serde_json.workspace = true
+redis = { version = "0.32", features = ["tokio-comp", "sentinel", "cluster-async", "tokio-rustls-comp", "tls-rustls-insecure"] }
+
+[dev-dependencies]
+tokio.workspace = true

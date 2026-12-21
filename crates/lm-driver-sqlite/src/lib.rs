@@ -1,0 +1,662 @@
+//! SQLite 驱动（sqlx）
+//!
+//! `ConnectionParams.database` 为数据库文件路径（也兼容 `extra.path`），
+//! 填 `:memory:` 时使用内存库。文件库的连接池按连接 id 缓存复用
+//! （见 [`evict_cached_connection`]）；内存库不缓存、每次操作新建连接，
+//! 不同操作之间不共享数据（同一条 `execute` 内的多条语句共享）。
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use lm_db::{
+is_read_query, normalize_page, page_offset, qualified_name, split_sql_statements, ConnCache,
+ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, TablePage, TreeNode,
+};
+use serde_json::{json, Value as Json};
+use sqlx::pool::PoolConnection;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
+use sqlx::{Column, Pool, Row, Sqlite, TypeInfo};
+
+/// SQLite 驱动（无状态）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SqliteDriver;
+
+/// 取数据库路径：优先 `database` 字段，其次 `extra.path`。
+fn db_path(p: &ConnectionParams) -> Option<String> {
+p.database
+.as_deref()
+.map(str::trim)
+.filter(|s|!s.is_empty())
+.map(str::to_string)
+.or_else(|| {
+p.extra_str("path")
+.map(str::trim)
+.filter(|s|!s.is_empty())
+.map(str::to_string)
+})
+}
+
+/// 构造 DSN（sqlx 风格）。未填路径时按内存库表示。
+pub fn dsn(p: &ConnectionParams) -> String {
+match db_path(p).as_deref() {
+None | Some(":memory:") => "sqlite::memory:".to_string(),
+Some(path) => format!("sqlite://{path}"),
+}
+}
+
+fn conn_err(e: sqlx::Error) -> DbError {
+DbError::Connection(format!("SQLite 连接失败: {e}"))
+}
+
+/// 文件库连接池缓存（按连接 id/参数指纹）；内存库不进缓存。
+static POOL_CACHE: std::sync::LazyLock<ConnCache<Pool<Sqlite>>> =
+std::sync::LazyLock::new(|| ConnCache::new(16));
+
+/// 失效该连接/参数的缓存连接池（连接被删改、连接出错时由命令层调用）。
+pub fn evict_cached_connection(p: &ConnectionParams) -> bool {
+POOL_CACHE.evict(p)
+}
+
+/// 清空全部缓存连接池（切换连接库时调用）。
+pub fn clear_connection_cache() {
+POOL_CACHE.clear()
+}
+
+fn query_err(e: sqlx::Error) -> DbError {
+match e {
+sqlx::Error::Io(_)
+| sqlx::Error::Tls(_)
+| sqlx::Error::PoolTimedOut
+| sqlx::Error::PoolClosed => DbError::Connection(e.to_string()),
+_ => DbError::Query(e.to_string()),
+}
+}
+
+/// 取一条连接：文件库走缓存连接池（多语句仍在同一条连接上执行，
+/// 会话语义不变），内存库每次新建单连接池。
+async fn connect(p: &ConnectionParams) -> Result<PoolConnection<Sqlite>> {
+// 本地文件库：隧道/代理/SSL 无意义，启用了明确报错不假装
+if p.transport_needed()? {
+return Err(DbError::Unsupported(
+"SQLite 是本地文件库，不支持 SSH 隧道/代理，请关闭高级/代理页相关开关".into(),
+));
+}
+p.ensure_not_expired("SQLite")?;
+if p.ssl_config(false).enabled {
+return Err(DbError::Unsupported("SQLite 本地文件库不支持 SSL".into()));
+}
+if p.config().get("authMethod").and_then(Json::as_str) == Some("密码")
+&& p.password.as_deref().is_some_and(|pw| !pw.is_empty())
+{
+return Err(DbError::Unsupported(
+"SQLite 加密库（SQLCipher）暂不支持，密码不会被使用，请改用不验证或先解密数据库文件".into(),
+));
+}
+if let Some(encoding) = p.config_encoding() {
+if encoding != "UTF-8" {
+return Err(DbError::Unsupported(format!(
+"SQLite 只支持 UTF-8 编码，不支持 {encoding}"
+)));
+}
+}
+let path = db_path(p).ok_or_else(|| {
+DbError::Connection("未指定 SQLite 文件路径（database 字段）".to_string())
+})?;
+if path != ":memory:" {
+if let Some(pool) = POOL_CACHE.get(p) {
+return pool.acquire().await.map_err(|e| {
+POOL_CACHE.evict(p);
+conn_err(e)
+});
+}
+}
+let timeout = p.connect_timeout(5);
+let mut options = SqliteConnectOptions::new()
+.foreign_keys(true)
+.busy_timeout(timeout)
+.pragma("cache_size", "-8000")
+.pragma("temp_store", "MEMORY");
+// 参数表：PRAGMA 白名单真下发
+for (name, value) in p.validated_params(
+"SQLite",
+&["journal_mode", "synchronous", "cache_size", "temp_store", "mmap_size", "page_size", "auto_vacuum", "foreign_keys", "busy_timeout", "wal_autocheckpoint", "analysis_limit"],
+)? {
+options = options.pragma(name, value);
+}
+options = if path == ":memory:" {
+options.in_memory(true)
+} else {
+options.filename(&path).create_if_missing(true)
+};
+// 附加数据库：建连后 ATTACH 真执行；加密附加库不支持明确报错
+let attached: Vec<(String, String)> = match p.config().get("attachedDbs").and_then(Json::as_array) {
+Some(rows) => {
+let mut out = Vec::new();
+for row in rows {
+let name = row.get("name").and_then(Json::as_str).map(str::trim).filter(|v| !v.is_empty());
+let att_path = row.get("path").and_then(Json::as_str).map(str::trim).filter(|v| !v.is_empty());
+if let (Some(name), Some(att_path)) = (name, att_path) {
+if row.get("encrypted").and_then(Json::as_bool) == Some(true) {
+return Err(DbError::Unsupported(format!(
+"SQLite 加密附加数据库 {name} 暂不支持（SQLCipher 未启用）"
+)));
+}
+validate_ident(name)?;
+out.push((name.to_string(), att_path.to_string()));
+}
+}
+out
+}
+None => Vec::new(),
+};
+let mut pool_options = SqlitePoolOptions::new()
+.max_connections(if path == ":memory:" { 1 } else { 4 })
+.idle_timeout(Duration::from_secs(300))
+.acquire_timeout(timeout);
+if !attached.is_empty() {
+pool_options = pool_options.after_connect(move |conn, _meta| {
+let attached = attached.clone();
+Box::pin(async move {
+for (name, att_path) in &attached {
+sqlx::query(&format!("ATTACH DATABASE ? AS `{}`", name.replace('`', "``")))
+.bind(att_path)
+.execute(&mut *conn)
+.await?;
+}
+Ok(())
+})
+});
+}
+let pool = pool_options.connect_lazy_with(options);
+let conn = pool.acquire().await.map_err(conn_err)?;
+if path != ":memory:" {
+POOL_CACHE.insert(p, pool);
+}
+Ok(conn)
+}
+
+/// 校验标识符（表名）：非空且不含分号/控制字符；引用转义另行处理。
+fn validate_ident(name: &str) -> Result<()> {
+if name.trim().is_empty()
+|| name
+.chars()
+.any(|c| c == ';' || c == '\0' || c == '\n' || c == '\r')
+{
+return Err(DbError::Query(format!("非法表名: {name:?}")));
+}
+Ok(())
+}
+
+/// 字节转 base64 字符串（带 `base64:` 前缀以便前端区分普通文本）。
+fn base64_encode(data: &[u8]) -> String {
+const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+let mut out = String::from("base64:");
+for chunk in data.chunks(3) {
+let b = [
+chunk[0] as u32,
+*chunk.get(1).unwrap_or(&0) as u32,
+*chunk.get(2).unwrap_or(&0) as u32,
+];
+let n = (b[0] << 16) | (b[1] << 8) | b[2];
+out.push(TABLE[(n >> 18) as usize & 63] as char);
+out.push(TABLE[(n >> 12) as usize & 63] as char);
+out.push(if chunk.len() > 1 {
+TABLE[(n >> 6) as usize & 63] as char
+} else {
+'='
+});
+out.push(if chunk.len() > 2 {
+TABLE[n as usize & 63] as char
+} else {
+'='
+});
+}
+out
+}
+
+fn f64_json(v: f64) -> Json {
+serde_json::Number::from_f64(v)
+.map(Json::Number)
+.unwrap_or_else(|| Json::String(v.to_string()))
+}
+
+/// 把一行中的一个单元格转成 JSON 值。
+///
+/// 按列的声明类型分派（BOOLEAN/INTEGER/REAL/TEXT/BLOB 等），
+/// 表达式列无声明类型时按存储类型依次尝试整数→浮点→文本→字节。
+fn cell_to_json(row: &SqliteRow, idx: usize) -> Json {
+let ty = row.column(idx).type_info().name().to_ascii_uppercase();
+
+macro_rules! try_decode {
+($t:ty, $conv:expr) => {
+if let Ok(v) = row.try_get::<Option<$t>, _>(idx) {
+return match v {
+None => Json::Null,
+Some(v) => ($conv)(v),
+};
+}
+};
+}
+
+if ty.contains("BOOL") {
+try_decode!(bool, |v: bool| json!(v));
+try_decode!(i64, |v: i64| json!(v));
+} else if ty.contains("INT") {
+try_decode!(i64, |v: i64| json!(v));
+} else if ty.contains("REAL") || ty.contains("FLOA") || ty.contains("DOUB") {
+try_decode!(f64, f64_json);
+try_decode!(i64, |v: i64| json!(v));
+} else if ty.contains("BLOB") {
+try_decode!(Vec<u8>, |v: Vec<u8>| json!(base64_encode(&v)));
+} else if ty.contains("TEXT")
+|| ty.contains("CHAR")
+|| ty.contains("CLOB")
+|| ty.contains("DATE")
+|| ty.contains("TIME")
+{
+try_decode!(String, |v: String| json!(v));
+// DATE/TIME 列也可能存整数时间戳或浮点
+try_decode!(i64, |v: i64| json!(v));
+try_decode!(f64, f64_json);
+try_decode!(Vec<u8>, |v: Vec<u8>| json!(base64_encode(&v)));
+}
+// 无声明类型（表达式）或上面的分派解码失败：按存储类型兜底尝试
+try_decode!(i64, |v: i64| json!(v));
+try_decode!(f64, f64_json);
+try_decode!(String, |v: String| json!(v));
+try_decode!(Vec<u8>, |v: Vec<u8>| json!(base64_encode(&v)));
+try_decode!(bool, |v: bool| json!(v));
+Json::String(format!("<无法解码: {ty}>"))
+}
+
+fn rows_to_result(rows: &[SqliteRow]) -> QueryResult {
+let columns = rows
+.first()
+.map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
+.unwrap_or_default();
+let rows = rows
+.iter()
+.map(|r| (0..r.len()).map(|i| cell_to_json(r, i)).collect())
+.collect();
+QueryResult::new(columns, rows)
+}
+
+#[async_trait]
+impl DbDriver for SqliteDriver {
+fn kind(&self) -> &'static str {
+"sqlite"
+}
+
+async fn test_connection(&self, p: &ConnectionParams) -> Result<()> {
+let mut conn = connect(p).await?;
+sqlx::query_scalar::<_, i64>("SELECT 1")
+.fetch_one(&mut *conn)
+.await
+.map_err(conn_err)?;
+Ok(())
+}
+
+async fn metadata_tree(&self, p: &ConnectionParams) -> Result<Vec<TreeNode>> {
+let mut conn = connect(p).await?;
+// 单查询取全部表/视图与列（pragma_table_info 表值函数），避免逐表 PRAGMA 的 N+1
+let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+"SELECT m.type, m.name, p.name FROM sqlite_master m \
+LEFT JOIN pragma_table_info(m.name) p ON 1 = 1 \
+WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+ORDER BY m.name, p.cid",
+)
+.fetch_all(&mut *conn)
+.await
+.map_err(query_err)?;
+
+let mut tables: Vec<TreeNode> = Vec::new();
+for (obj_type, name, column) in rows {
+if tables.last().map(|t: &TreeNode| t.name.as_str()) != Some(name.as_str()) {
+tables.push(TreeNode::new(
+name,
+if obj_type == "view" { "view" } else { "table" },
+));
+}
+if let Some(column) = column {
+tables
+.last_mut()
+.expect("刚推入表节点")
+.add_child(TreeNode::new(column, "column"));
+}
+}
+
+let root_name = match db_path(p).as_deref() {
+None | Some(":memory:") => ":memory:".to_string(),
+Some(path) => std::path::Path::new(path)
+.file_name()
+.map(|s| s.to_string_lossy().into_owned())
+.unwrap_or_else(|| path.to_string()),
+};
+Ok(vec![TreeNode::new(root_name, "database").with_children(tables)])
+}
+
+async fn list_databases(&self, p: &ConnectionParams) -> Result<Vec<TreeNode>> {
+let root_name = match db_path(p).as_deref() {
+None | Some(":memory:") => ":memory:".to_string(),
+Some(path) => std::path::Path::new(path).file_name()
+.map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string()),
+};
+Ok(vec![TreeNode::new(root_name, "database").lazy()])
+}
+async fn list_tables(&self, p: &ConnectionParams, _database: Option<&str>, _schema: Option<&str>) -> Result<Vec<TreeNode>> {
+let mut conn = connect(p).await?;
+let rows: Vec<(String, String, i64)> = sqlx::query_as(
+"SELECT m.type, m.name, COUNT(p.name) FROM sqlite_master m \
+LEFT JOIN pragma_table_info(m.name) p ON 1 = 1 \
+WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+GROUP BY m.type, m.name ORDER BY m.name")
+.fetch_all(&mut *conn).await.map_err(query_err)?;
+Ok(rows.into_iter().map(|(ty, name, cols)| TreeNode::new(name,
+if ty == "view" { "view" } else { "table" }).with_column_count(cols.max(0) as u64)).collect())
+}
+async fn list_columns(&self, p: &ConnectionParams, _database: Option<&str>, _schema: Option<&str>, table: &str) -> Result<Vec<TreeNode>> {
+validate_ident(table)?;
+let mut conn = connect(p).await?;
+let pragma = format!("PRAGMA table_info({})", qualified_name(None, table, IdentQuote::DoubleQuote));
+let rows = sqlx::query(&pragma).fetch_all(&mut *conn).await.map_err(query_err)?;
+Ok(rows.iter().filter_map(|r| r.try_get::<String, _>(1).ok())
+.map(|n| TreeNode::new(n, "column")).collect())
+}
+
+async fn table_page(
+&self,
+p: &ConnectionParams,
+_schema: Option<&str>,
+table: &str,
+page: u32,
+page_size: u32,
+) -> Result<TablePage> {
+validate_ident(table)?;
+let (page, page_size) = normalize_page(page, page_size);
+let qualified = qualified_name(None, table, IdentQuote::DoubleQuote);
+let mut conn = connect(p).await?;
+
+let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {qualified}"))
+.fetch_one(&mut *conn)
+.await
+.map_err(query_err)?;
+
+// 列名从 PRAGMA 取，空页时也能返回完整列名
+let pragma = format!("PRAGMA table_info({qualified})");
+let col_rows = sqlx::query(&pragma)
+.fetch_all(&mut *conn)
+.await
+.map_err(query_err)?;
+let mut columns: Vec<String> = col_rows
+.iter()
+.filter_map(|r| r.try_get::<String, _>(1).ok())
+.collect();
+
+let rows = sqlx::query(&format!("SELECT * FROM {qualified} LIMIT? OFFSET?"))
+.bind(i64::from(page_size))
+.bind(page_offset(page, page_size) as i64)
+.fetch_all(&mut *conn)
+.await
+.map_err(query_err)?;
+let result = rows_to_result(&rows);
+if columns.is_empty() {
+columns = result.columns;
+}
+Ok(TablePage::new(columns, result.rows, total))
+}
+
+async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {
+        lm_db::ensure_readonly_sql(p, sql)?;
+let statements = split_sql_statements(sql);
+if statements.is_empty() {
+return Err(DbError::Query("SQL 为空".to_string()));
+}
+let mut conn = connect(p).await?;
+let mut results = Vec::with_capacity(statements.len());
+for stmt in &statements {
+if is_read_query(stmt) {
+let rows = sqlx::query(stmt)
+.fetch_all(&mut *conn)
+.await
+.map_err(query_err)?;
+results.push(rows_to_result(&rows));
+} else {
+let done = sqlx::query(stmt)
+.execute(&mut *conn)
+.await
+.map_err(query_err)?;
+results.push(QueryResult::affected(done.rows_affected()));
+}
+}
+Ok(results)
+}
+}
+
+#[cfg(test)]
+mod tests {
+use super::*;
+use std::path::PathBuf;
+
+fn temp_db(tag: &str) -> PathBuf {
+let nanos = std::time::SystemTime::now()
+.duration_since(std::time::UNIX_EPOCH)
+.unwrap()
+.as_nanos();
+std::env::temp_dir().join(format!(
+"lm-sqlite-test-{tag}-{}-{nanos}.db",
+std::process::id()
+))
+}
+
+fn cleanup(path: &PathBuf) {
+for suffix in ["", "-wal", "-shm", "-journal"] {
+let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+}
+}
+
+fn params(path: &PathBuf) -> ConnectionParams {
+ConnectionParams {
+database: Some(path.to_string_lossy().into_owned()),
+..Default::default()
+}
+}
+
+fn find_node<'a>(nodes: &'a [TreeNode], name: &str) -> Option<&'a TreeNode> {
+for node in nodes {
+if node.name == name {
+return Some(node);
+}
+if let Some(found) = find_node(&node.children, name) {
+return Some(found);
+}
+}
+None
+}
+
+#[test]
+fn dsn_building() {
+let p = ConnectionParams {
+database: Some("/tmp/app.db".to_string()),
+..Default::default()
+};
+assert_eq!(dsn(&p), "sqlite:///tmp/app.db");
+let mem = ConnectionParams {
+database: Some(":memory:".to_string()),
+..Default::default()
+};
+assert_eq!(dsn(&mem), "sqlite::memory:");
+assert_eq!(SqliteDriver.kind(), "sqlite");
+}
+
+#[tokio::test]
+async fn real_file_database_roundtrip() {
+let path = temp_db("roundtrip");
+let p = params(&path);
+let driver = SqliteDriver;
+
+driver.test_connection(&p).await.unwrap();
+
+let results = driver
+.execute(
+&p,
+"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, score REAL, \
+data BLOB, active BOOLEAN); \
+INSERT INTO users VALUES (1, '小明', 98.5, x'00ff', 1), \
+(2, '小红', 88.0, NULL, 0);",
+)
+.await
+.unwrap();
+assert_eq!(results.len(), 2);
+assert_eq!(results[1].affected, 2);
+
+let results = driver
+.execute(
+&p,
+"SELECT id, name, score, data, active FROM users ORDER BY id",
+)
+.await
+.unwrap();
+assert_eq!(
+results[0].columns,
+vec!["id", "name", "score", "data", "active"]
+);
+assert_eq!(results[0].rows[0][0], json!(1));
+assert_eq!(results[0].rows[0][1], json!("小明"));
+assert_eq!(results[0].rows[0][2], json!(98.5));
+assert_eq!(results[0].rows[0][3], json!("base64:AP8="));
+// BOOLEAN 声明列应解码为布尔；若 sqlx 报告为 INTEGER 则为 1
+assert!(
+results[0].rows[0][4] == json!(true) || results[0].rows[0][4] == json!(1),
+"active 列实际值: {}",
+results[0].rows[0][4]
+);
+assert_eq!(results[0].rows[1][3], Json::Null);
+
+// 表达式列与 NULL
+let results = driver
+.execute(&p, "SELECT 1 + 1 AS two, NULL AS nil, 'x' AS s")
+.await
+.unwrap();
+assert_eq!(results[0].rows[0], vec![json!(2), Json::Null, json!("x")]);
+
+// 分页
+let page1 = driver.table_page(&p, None, "users", 1, 1).await.unwrap();
+assert_eq!(page1.total, 2);
+assert_eq!(page1.columns, vec!["id", "name", "score", "data", "active"]);
+assert_eq!(page1.rows.len(), 1);
+assert_eq!(page1.rows[0][0], json!(1));
+let page2 = driver.table_page(&p, None, "users", 2, 1).await.unwrap();
+assert_eq!(page2.rows[0][0], json!(2));
+let page9 = driver.table_page(&p, None, "users", 9, 10).await.unwrap();
+assert_eq!(page9.total, 2);
+assert!(page9.rows.is_empty());
+assert_eq!(page9.columns.len(), 5);
+
+// 元数据树含该表与列
+let tree = driver.metadata_tree(&p).await.unwrap();
+let users = find_node(&tree, "users").expect("元数据树应含 users 表");
+assert_eq!(users.kind, "table");
+let col_names: Vec<&str> = users.children.iter().map(|c| c.name.as_str()).collect();
+assert_eq!(col_names, vec!["id", "name", "score", "data", "active"]);
+
+// 表名注入被拒绝且表未被删
+assert!(driver
+.table_page(&p, None, "users; DROP TABLE users", 1, 10)
+.await
+.is_err());
+let tree = driver.metadata_tree(&p).await.unwrap();
+assert!(find_node(&tree, "users").is_some());
+
+// 坏 SQL 返回 Query 错误
+let err = driver.execute(&p, "SELECT * FROM no_such_table").await;
+assert!(matches!(err, Err(DbError::Query(_))));
+
+cleanup(&path);
+}
+
+#[tokio::test]
+async fn memory_database_single_execute() {
+let p = ConnectionParams {
+database: Some(":memory:".to_string()),
+..Default::default()
+};
+let driver = SqliteDriver;
+driver.test_connection(&p).await.unwrap();
+let results = driver
+.execute(
+&p,
+"CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (7); SELECT id FROM t",
+)
+.await
+.unwrap();
+assert_eq!(results.len(), 3);
+assert_eq!(results[2].rows[0][0], json!(7));
+}
+
+#[tokio::test]
+async fn readonly_mode_blocks_writes_allows_reads() {
+let path = temp_db("readonly");
+let driver = SqliteDriver;
+let writable = params(&path);
+driver
+.execute(&writable, "CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1)")
+.await
+.unwrap();
+let mut readonly = params(&path);
+readonly.extra = json!({"config": {"readonly": true}});
+// 读放行
+let rows = driver.execute(&readonly, "SELECT id FROM t").await.unwrap();
+assert_eq!(rows[0].rows[0][0], json!(1));
+// 写拦截（DML/DDL/混合批次），且数据未被改动
+for sql in [
+"INSERT INTO t VALUES (2)",
+"UPDATE t SET id = 9",
+"DELETE FROM t",
+"DROP TABLE t",
+"SELECT 1; DELETE FROM t",
+] {
+let err = driver.execute(&readonly, sql).await.unwrap_err();
+assert!(err.to_string().contains("只读模式"), "{sql}: {err}");
+}
+let rows = driver.execute(&readonly, "SELECT COUNT(*) AS c FROM t").await.unwrap();
+assert_eq!(rows[0].rows[0][0], json!(1));
+cleanup(&path);
+}
+
+#[tokio::test]
+async fn search_objects_finds_tables_views_and_database() {
+let path = temp_db("search");
+let p = params(&path);
+let driver = SqliteDriver;
+driver
+.execute(
+&p,
+"CREATE TABLE orders (id INTEGER); CREATE TABLE order_items (id INTEGER); \
+CREATE TABLE users (id INTEGER); CREATE VIEW v_orders AS SELECT * FROM orders;",
+)
+.await
+.unwrap();
+
+// 子串 + 大小写不敏感：前缀档按名称序，子串档 v_orders 在后，视图 kind=view
+let hits = driver.search_objects(&p, "ORDER", 20).await.unwrap();
+let names: Vec<(&str, &str)> = hits.iter().map(|h| (h.name.as_str(), h.kind.as_str())).collect();
+assert_eq!(
+names,
+vec![("order_items", "table"), ("orders", "table"), ("v_orders", "view")]
+);
+// 库名命中（pragma_database_list 的 main）
+let hits = driver.search_objects(&p, "main", 20).await.unwrap();
+assert!(hits.iter().any(|h| h.name == "main" && h.kind == "database"), "{hits:?}");
+// 无命中为空、limit 截断
+assert!(driver.search_objects(&p, "不存在的表", 20).await.unwrap().is_empty());
+assert_eq!(driver.search_objects(&p, "o", 2).await.unwrap().len(), 2);
+cleanup(&path);
+}
+
+#[tokio::test]
+async fn missing_path_is_connection_error() {
+let driver = SqliteDriver;
+let err = driver.test_connection(&ConnectionParams::default()).await;
+assert!(matches!(err, Err(DbError::Connection(_))));
+}
+}
