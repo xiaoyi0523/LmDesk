@@ -1,0 +1,96 @@
+<template>
+  <!-- 原版传输面板：528×474 浮层，五状态页签 + 名称/连接/状态/信息 表 -->
+  <Transition name="tp-pop">
+    <div v-if="open" class="tp-mask" @click.self="emit('close')">
+      <div class="tp-panel">
+        <div class="tp-tabs">
+          <button v-for="t in tabs" :key="t.key" class="tp-tab" :class="{ on: tab === t.key }" @click="tab = t.key">
+            {{ t.label }}<span v-if="count(t.key)" class="tp-count">{{ count(t.key) }}</span>
+          </button>
+          <span style="flex:1"></span>
+          <button class="tp-clear" :title="$t('清除已完成/失败/暂停')" @click="clearFinishedTransfers">{{ $t('清除') }}</button>
+        </div>
+        <div class="tp-head"><span class="c-name">{{ $t('名称') }}</span><span class="c-asset">{{ $t('连接') }}</span><span class="c-status">{{ $t('状态') }}</span><span class="c-info">{{ $t('信息') }}</span></div>
+        <div class="tp-body">
+          <div v-if="!rows.length" class="tp-empty">
+            <v-icon size="64" class="tp-cloud">mdi-cloud-outline</v-icon>
+            <div>{{ $t('暂无数据') }}</div>
+          </div>
+          <div v-for="t in rows" :key="t.id" class="tp-row">
+            <span class="c-name" :title="t.name">
+              <v-icon size="15">{{ t.direction === 'upload' ? 'mdi-upload-outline' : 'mdi-download-outline' }}</v-icon>
+              <span class="tp-fname">{{ t.name }}</span>
+            </span>
+            <span class="c-asset">{{ t.assetName }}</span>
+            <span class="c-status">{{ statusText(t) }}</span>
+            <span class="c-info">
+              <template v-if="t.status === 'running'">
+                <span class="tp-bar"><i :style="{ width: pct(t) + '%' }"></i></span>
+                {{ pct(t) }}% · {{ fmtSize(t.transferred) }}/{{ fmtSize(t.total) }}<template v-if="t.speed"> · {{ fmtSize(t.speed) }}/s</template>
+              </template>
+              <template v-else-if="t.status === 'failed'"><span class="tp-err" :title="t.error">{{ t.error || $t('失败') }}</span></template>
+              <template v-else-if="t.status === 'paused' && t.error"><span :title="t.error">{{ t.error }}</span></template>
+              <template v-else>{{ fmtSize(t.total || t.transferred) }}</template>
+              <button v-if="t.status === 'running' || t.status === 'queued'" class="tp-act" :title="$t('取消')" @click="cancelTransfer(t)">
+                <v-icon size="14">mdi-close</v-icon>
+              </button>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </Transition>
+</template>
+<script setup>
+import { ref, computed } from 'vue'
+import { transferTasks, cancelTransfer, clearFinishedTransfers, fmtSize } from '../../api/transfers.js'
+import { t as $t } from '../../locales/index.js'
+defineProps({ open: { type: Boolean, default: false } })
+const emit = defineEmits(['close'])
+const tabs = [
+  { key: 'running', label: $t('进行中') }, { key: 'queued', label: $t('队列中') },
+  { key: 'paused', label: $t('已暂停') }, { key: 'failed', label: $t('失败') }, { key: 'done', label: $t('已完成') },
+]
+const tab = ref('running')
+const count = (k) => transferTasks.filter(t => t.status === k).length
+const rows = computed(() => transferTasks.filter(t => t.status === tab.value))
+const pct = (t) => t.total ? Math.min(100, Math.round(t.transferred / t.total * 100)) : 0
+const statusText = (t) => ({ running: $t('传输中'), queued: $t('队列中'), paused: $t('已暂停'), failed: $t('失败'), done: $t('已完成') })[t.status]
+</script>
+<style scoped>
+.tp-mask{position:fixed;inset:0;z-index:1200}
+.tp-panel{position:absolute;top:36px;right:12px;width:528px;height:474px;max-width:calc(100vw - 24px);
+  background:var(--surface,#fff);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,.18);
+  display:flex;flex-direction:column;padding:10px 12px;font-size:12px;color:var(--text);transform-origin:top right}
+.tp-tabs{display:flex;align-items:center;gap:2px;justify-content:center;padding:2px 0 10px}
+.tp-tab{border:0;background:transparent;padding:4px 12px;border-radius:6px;font-size:12px;color:var(--text-2);cursor:pointer}
+.tp-tab.on{background:var(--hover,rgba(0,0,0,.06));color:var(--text);font-weight:600}
+.tp-count{margin-left:4px;font-size:11px;opacity:.7}
+.tp-clear{border:0;background:transparent;font-size:12px;color:var(--text-2);cursor:pointer}
+.tp-head,.tp-row{display:flex;align-items:center;gap:8px;padding:0 8px}
+.tp-head{height:30px;background:var(--surface-2,#f7f7f8);color:var(--text-2);border-radius:4px}
+.tp-body{flex:1;overflow-y:auto}
+.tp-row{min-height:36px;border-bottom:1px solid var(--border)}
+.c-name{flex:1.6;min-width:0;display:flex;align-items:center;gap:6px}
+.tp-fname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c-asset{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c-status{width:64px;flex:none}
+.c-info{flex:1.4;white-space:nowrap;font-size:11px;min-width:0;display:flex;align-items:center;gap:6px;color:var(--text-2)}
+.tp-bar{width:64px;height:5px;border-radius:3px;background:var(--hover,rgba(0,0,0,.08));overflow:hidden;flex:none}
+.tp-bar i{display:block;height:100%;background:var(--primary,#3671e8);transition:width .2s}
+.tp-err{color:#d33;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tp-act{border:0;background:transparent;cursor:pointer;color:var(--text-2);padding:2px}
+.tp-empty{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--text-2)}
+.tp-cloud{opacity:.35}
+</style>
+<!-- 与右键菜单同款 keyframes；html.no-anim 下靠 theme 白名单恢复时长 -->
+<style>
+@keyframes tp-pop-in{from{opacity:0;transform:translateY(-8px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes tp-pop-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-8px) scale(.96)}}
+@keyframes tp-mask-fade-in{from{opacity:0}to{opacity:1}}
+@keyframes tp-mask-fade-out{from{opacity:1}to{opacity:0}}
+.tp-pop-enter-active{animation:tp-mask-fade-in .16s ease both}
+.tp-pop-enter-active .tp-panel{animation:tp-pop-in .2s cubic-bezier(0,0,.2,1) both}
+.tp-pop-leave-active{animation:tp-mask-fade-out .14s ease both;pointer-events:none}
+.tp-pop-leave-active .tp-panel{animation:tp-pop-out .16s cubic-bezier(0,0,.2,1) both}
+</style>

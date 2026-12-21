@@ -1,0 +1,51 @@
+<template>
+  <Teleport to="body">
+    <Transition name="lm-pop" @after-leave="onAfterLeave">
+      <div v-if="shown" class="hx-overlay" @mousedown.self="close">
+        <div class="hx-dialog" :style="{width: width+'px'}">
+          <div v-if="title" class="hx-dialog-head"><span class="title">{{ title }}</span>
+            <button v-if="!hideClose" class="hx-icon-btn" :title="$t('关闭')" @click="close"><v-icon size="17">mdi-close</v-icon></button></div>
+          <button v-if="!title && !hideClose" class="hx-icon-btn hx-dialog-close" :title="$t('关闭')" @click="close"><v-icon size="17">mdi-close</v-icon></button>
+          <div class="hx-dialog-body" :class="{flush:!title}"><slot /></div>
+          <div v-if="$slots.footer" class="hx-dialog-foot"><slot name="footer" /></div>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
+</template>
+<script setup>
+import { ref, watch } from 'vue'
+import { t as $t } from '../../locales/index.js'
+const props = defineProps({ title:{type:String,default:''}, width:{type:Number,default:560}, modelValue:{type:Boolean,default:undefined}, preview:{type:Boolean,default:false}, hideClose:{type:Boolean,default:false} })
+const emit = defineEmits(['update:modelValue','close'])
+const shown = ref(props.preview || props.modelValue !== false)
+let closing = false
+watch(()=>props.modelValue, v=>{
+  if(v===undefined) return
+  if(v){ closing=false; shown.value=true }
+  else if(shown.value){ closing=true; shown.value=false }
+})
+function close(){
+  if(closing || !shown.value) return
+  closing = true; shown.value = false
+}
+function onAfterLeave(){
+  if(!closing) return
+  closing = false
+  emit('update:modelValue',false); emit('close')
+}
+defineExpose({ close, open: shown })
+</script>
+<style scoped>
+/* 原版 Vuetify dialog：scrim opacity .32（深色 .18）、进 225ms/退 125ms（theme.css lm-pop）、
+   卡片阴影 --shadow、v-card-actions min-height 52 padding 8 */
+.hx-overlay{position:fixed;inset:0;background:rgba(0,0,0,.32);z-index:2000;display:flex;align-items:center;justify-content:center}
+.hx-dialog{position:relative;background:var(--surface);color:var(--text);border-radius:6px;box-shadow:var(--shadow);max-width:calc(100vw - 48px);max-height:calc(100vh - 48px);display:flex;flex-direction:column;overflow:hidden}
+.hx-dialog-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 12px 6px 16px;flex:none}
+.hx-dialog-head .title{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hx-dialog-close{position:absolute;top:8px;right:8px;z-index:5}
+.hx-dialog-body{padding:6px 16px 16px;overflow:auto;font-size:12px}
+.hx-dialog-body.flush{padding:0}
+.hx-dialog-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-height:52px;padding:8px 16px;border-top:1px solid var(--border-soft);flex:none}
+html[data-theme="dark"] .hx-overlay{background:rgba(0,0,0,.18)}
+</style>

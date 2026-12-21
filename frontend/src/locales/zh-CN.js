@@ -1,0 +1,10 @@
+// 简体中文语言包分片：按模块分片合并导出（分片在 ./zh-CN/，由 scripts/i18n-extract.mjs 生成，勿手改）
+import part01 from './zh-CN/part-01.js'
+import part02 from './zh-CN/part-02.js'
+import part03 from './zh-CN/part-03.js'
+import part04 from './zh-CN/part-04.js'
+import part05 from './zh-CN/part-05.js'
+import part06 from './zh-CN/part-06.js'
+import part07 from './zh-CN/part-07.js'
+
+export default { ...part01, ...part02, ...part03, ...part04, ...part05, ...part06, ...part07 }

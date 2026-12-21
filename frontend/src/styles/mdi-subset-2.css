@@ -1,0 +1,428 @@
+/* 由 scripts/gen-mdi-subset.mjs 生成（第 2 片），勿手改。 */
+.mdi-format-list-checks::before {
+  content: "\F0756";
+}
+.mdi-format-list-numbered::before {
+  content: "\F027B";
+}
+.mdi-format-text::before {
+  content: "\F0284";
+}
+.mdi-format-textbox::before {
+  content: "\F0D11";
+}
+.mdi-function-variant::before {
+  content: "\F0871";
+}
+.mdi-gauge::before {
+  content: "\F029A";
+}
+.mdi-github::before {
+  content: "\F02A4";
+}
+.mdi-google-chrome::before {
+  content: "\F02AF";
+}
+.mdi-harddisk::before {
+  content: "\F02CA";
+}
+.mdi-harddisk-plus::before {
+  content: "\F104B";
+}
+.mdi-heart::before {
+  content: "\F02D1";
+}
+.mdi-heart-outline::before {
+  content: "\F02D5";
+}
+.mdi-help-circle-outline::before {
+  content: "\F0625";
+}
+.mdi-hexadecimal::before {
+  content: "\F12A7";
+}
+.mdi-history::before {
+  content: "\F02DA";
+}
+.mdi-home-outline::before {
+  content: "\F06A1";
+}
+.mdi-identifier::before {
+  content: "\F0EFE";
+}
+.mdi-image-outline::before {
+  content: "\F0976";
+}
+.mdi-import::before {
+  content: "\F02FA";
+}
+.mdi-information::before {
+  content: "\F02FC";
+}
+.mdi-information-outline::before {
+  content: "\F02FD";
+}
+.mdi-key-outline::before {
+  content: "\F0DD6";
+}
+.mdi-keyboard-return::before {
+  content: "\F0311";
+}
+.mdi-lan::before {
+  content: "\F0317";
+}
+.mdi-lan-connect::before {
+  content: "\F0318";
+}
+.mdi-lan-disconnect::before {
+  content: "\F0319";
+}
+.mdi-language-css3::before {
+  content: "\F031C";
+}
+.mdi-language-html5::before {
+  content: "\F031D";
+}
+.mdi-language-javascript::before {
+  content: "\F031E";
+}
+.mdi-language-markdown::before {
+  content: "\F0354";
+}
+.mdi-language-python::before {
+  content: "\F0320";
+}
+.mdi-language-typescript::before {
+  content: "\F06E6";
+}
+.mdi-laptop::before {
+  content: "\F0322";
+}
+.mdi-layers-outline::before {
+  content: "\F09FE";
+}
+.mdi-leaf::before {
+  content: "\F032A";
+}
+.mdi-lightbulb-outline::before {
+  content: "\F0336";
+}
+.mdi-lightning-bolt-outline::before {
+  content: "\F140C";
+}
+.mdi-link-off::before {
+  content: "\F0338";
+}
+.mdi-link-plus::before {
+  content: "\F0C94";
+}
+.mdi-link-variant::before {
+  content: "\F0339";
+}
+.mdi-link-variant-plus::before {
+  content: "\F1100";
+}
+.mdi-loading::before {
+  content: "\F0772";
+}
+.mdi-lock-outline::before {
+  content: "\F0341";
+}
+.mdi-magnify::before {
+  content: "\F0349";
+}
+.mdi-marker::before {
+  content: "\F0652";
+}
+.mdi-memory::before {
+  content: "\F035B";
+}
+.mdi-menu-down::before {
+  content: "\F035D";
+}
+.mdi-menu-right::before {
+  content: "\F035F";
+}
+.mdi-menu-up::before {
+  content: "\F0360";
+}
+.mdi-message-off-outline::before {
+  content: "\F164E";
+}
+.mdi-minus::before {
+  content: "\F0374";
+}
+.mdi-monitor::before {
+  content: "\F0379";
+}
+.mdi-monitor-dashboard::before {
+  content: "\F0A07";
+}
+.mdi-open-in-new::before {
+  content: "\F03CC";
+}
+.mdi-package-variant::before {
+  content: "\F03D6";
+}
+.mdi-package-variant-closed::before {
+  content: "\F03D7";
+}
+.mdi-page-first::before {
+  content: "\F0600";
+}
+.mdi-page-last::before {
+  content: "\F0601";
+}
+.mdi-pause::before {
+  content: "\F03E4";
+}
+.mdi-pencil::before {
+  content: "\F03EB";
+}
+.mdi-pencil-outline::before {
+  content: "\F0CB6";
+}
+.mdi-pin::before {
+  content: "\F0403";
+}
+.mdi-pin-outline::before {
+  content: "\F0931";
+}
+.mdi-play::before {
+  content: "\F040A";
+}
+.mdi-play-circle-outline::before {
+  content: "\F040D";
+}
+.mdi-plus::before {
+  content: "\F0415";
+}
+.mdi-plus-box-outline::before {
+  content: "\F0704";
+}
+.mdi-pound::before {
+  content: "\F0423";
+}
+.mdi-power::before {
+  content: "\F0425";
+}
+.mdi-progress-download::before {
+  content: "\F0997";
+}
+.mdi-pulse::before {
+  content: "\F0430";
+}
+.mdi-puzzle-outline::before {
+  content: "\F0A66";
+}
+.mdi-radar::before {
+  content: "\F0437";
+}
+.mdi-radiobox-blank::before {
+  content: "\F043D";
+}
+.mdi-radiobox-marked::before {
+  content: "\F043E";
+}
+.mdi-refresh::before {
+  content: "\F0450";
+}
+.mdi-relation-many-to-many::before {
+  content: "\F1496";
+}
+.mdi-rename-outline::before {
+  content: "\F1C1A";
+}
+.mdi-repeat::before {
+  content: "\F0456";
+}
+.mdi-restart::before {
+  content: "\F0709";
+}
+.mdi-restore::before {
+  content: "\F099B";
+}
+.mdi-search-web::before {
+  content: "\F070F";
+}
+.mdi-select-all::before {
+  content: "\F0486";
+}
+.mdi-serial-port::before {
+  content: "\F065C";
+}
+.mdi-server::before {
+  content: "\F048B";
+}
+.mdi-server-network::before {
+  content: "\F048D";
+}
+.mdi-shield-account-outline::before {
+  content: "\F0A12";
+}
+.mdi-shield-alert-outline::before {
+  content: "\F0ECD";
+}
+.mdi-shield-check-outline::before {
+  content: "\F0CC8";
+}
+.mdi-shield-key-outline::before {
+  content: "\F0BC5";
+}
+.mdi-shield-lock-outline::before {
+  content: "\F0CCC";
+}
+.mdi-shield-outline::before {
+  content: "\F0499";
+}
+.mdi-sitemap-outline::before {
+  content: "\F199C";
+}
+.mdi-slash-forward::before {
+  content: "\F0FDF";
+}
+.mdi-sort-variant::before {
+  content: "\F04BF";
+}
+.mdi-stack-overflow::before {
+  content: "\F04CC";
+}
+.mdi-star::before {
+  content: "\F04CE";
+}
+.mdi-star-four-points::before {
+  content: "\F0AE2";
+}
+.mdi-star-outline::before {
+  content: "\F04D2";
+}
+.mdi-stop::before {
+  content: "\F04DB";
+}
+.mdi-stop-circle-outline::before {
+  content: "\F0667";
+}
+.mdi-swap-horizontal::before {
+  content: "\F04E1";
+}
+.mdi-swap-vertical::before {
+  content: "\F04E2";
+}
+.mdi-sync::before {
+  content: "\F04E6";
+}
+.mdi-tab-plus::before {
+  content: "\F075C";
+}
+.mdi-table::before {
+  content: "\F04EB";
+}
+.mdi-table-cog::before {
+  content: "\F13C2";
+}
+.mdi-table-eye::before {
+  content: "\F1094";
+}
+.mdi-table-large::before {
+  content: "\F04F1";
+}
+.mdi-table-plus::before {
+  content: "\F0A75";
+}
+.mdi-table-refresh::before {
+  content: "\F13A0";
+}
+.mdi-table-search::before {
+  content: "\F090F";
+}
+.mdi-table-sync::before {
+  content: "\F13A1";
+}
+.mdi-tag-outline::before {
+  content: "\F04FC";
+}
+.mdi-text-box-outline::before {
+  content: "\F09ED";
+}
+.mdi-theme-light-dark::before {
+  content: "\F050E";
+}
+.mdi-thermometer::before {
+  content: "\F050F";
+}
+.mdi-timer-alert-outline::before {
+  content: "\F1ACD";
+}
+.mdi-timer-play-outline::before {
+  content: "\F1AE1";
+}
+.mdi-transit-connection-variant::before {
+  content: "\F0D3D";
+}
+.mdi-translate::before {
+  content: "\F05CA";
+}
+.mdi-trash-can-outline::before {
+  content: "\F0A7A";
+}
+.mdi-undo::before {
+  content: "\F054C";
+}
+.mdi-undo-variant::before {
+  content: "\F054D";
+}
+.mdi-unfold-more-horizontal::before {
+  content: "\F054F";
+}
+.mdi-upload::before {
+  content: "\F0552";
+}
+.mdi-upload-box-outline::before {
+  content: "\F1D11";
+}
+.mdi-upload-network-outline::before {
+  content: "\F0CD8";
+}
+.mdi-upload-outline::before {
+  content: "\F0E07";
+}
+.mdi-view-column-outline::before {
+  content: "\F1487";
+}
+.mdi-view-dashboard-outline::before {
+  content: "\F0A1D";
+}
+.mdi-view-grid-outline::before {
+  content: "\F11D9";
+}
+.mdi-view-sequential-outline::before {
+  content: "\F148F";
+}
+.mdi-view-split-horizontal::before {
+  content: "\F0BCB";
+}
+.mdi-view-split-vertical::before {
+  content: "\F0BCC";
+}
+.mdi-weather-night::before {
+  content: "\F0594";
+}
+.mdi-weather-sunny::before {
+  content: "\F0599";
+}
+.mdi-window-close::before {
+  content: "\F05AD";
+}
+.mdi-window-maximize::before {
+  content: "\F05AF";
+}
+.mdi-window-minimize::before {
+  content: "\F05B0";
+}
+.mdi-wrap::before {
+  content: "\F05B6";
+}
+.mdi-blank::before {
+  content: "\F68C";
+  visibility: hidden;
+}
