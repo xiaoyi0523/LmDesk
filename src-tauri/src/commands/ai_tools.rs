@@ -1,0 +1,905 @@
+//! AI Agent 工具执行器（33 工具）：数据库/Redis/Mongo/Docker/SCP/
+//! SSH 隧道/服务器指标在本文件，远端 Shell 与远端文件在
+//! ai_tools_remote，本机文件/Shell/网络/图表转 lm_ai::LocalTools。
+//! 复用现有 MCP 只读工具同款能力（驱动 execute/metadata_tree、
+//! 表结构、Redis、Docker 列表/日志、SSH exec、SFTP/FTP 列表、
+//! 本机文件读取），并扩展写操作（审批由 lm-ai 循环先行把关）。
+
+use crate::*;
+
+use lm_ai::{ApprovalDecision, ToolExecutor, ToolOutcome};
+use std::future::Future;
+use std::pin::Pin;
+
+/// 工具结果文本上限（与 MCP 同口径）。
+pub(crate) fn ai_cap_text(text: String) -> String {
+    const CAP: usize = 100_000;
+    if text.chars().count() <= CAP {
+        return text;
+    }
+    let mut capped: String = text.chars().take(CAP).collect();
+    capped.push_str("\n（结果过长已截断）");
+    capped
+}
+
+pub(crate) fn ai_arg_str<'a>(args: &'a serde_json::Value, key: &str) -> &'a str {
+    args.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+pub(crate) fn ai_arg_bool(args: &serde_json::Value, key: &str) -> bool {
+    args.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+pub(crate) fn ai_arg_u64(args: &serde_json::Value, key: &str) -> Option<u64> {
+    args.get(key).and_then(|v| v.as_u64())
+}
+
+/// 全局本机 Shell 注册表（跨 Agent 轮次保留后台会话）。
+pub(crate) fn ai_local_shells() -> lm_ai::ShellRegistry {
+    static REGISTRY: std::sync::OnceLock<lm_ai::ShellRegistry> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(lm_ai::ShellRegistry::new).clone()
+}
+
+pub(crate) struct AiToolExecutor {
+    pub(crate) state: AppState,
+    /// 本轮开始时的连接快照（不含密码展示，执行时用完整资产）。
+    pub(crate) assets: Vec<Asset>,
+    pub(crate) row_limit: usize,
+    pub(crate) local: lm_ai::LocalTools,
+}
+
+impl AiToolExecutor {
+    pub(crate) fn new(state: AppState, assets: Vec<Asset>, row_limit: usize) -> Self {
+        AiToolExecutor {
+            state,
+            assets,
+            row_limit,
+            local: lm_ai::LocalTools::new(ai_local_shells()),
+        }
+    }
+
+    pub(crate) fn find_asset(&self, args: &serde_json::Value) -> Result<Asset, String> {
+        let id = ai_arg_str(args, "asset_id").trim();
+        if id.is_empty() {
+            return Err("缺少参数 asset_id（先用 list_assets 查看连接）".to_string());
+        }
+        self.assets
+            .iter()
+            .find(|a| a.id == id)
+            .cloned()
+            .ok_or_else(|| format!("连接不存在：{id}（先用 list_assets 查看）"))
+    }
+
+    fn list_assets(&self) -> ToolOutcome {
+        let list: Vec<serde_json::Value> = self
+            .assets
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "id": a.id,
+                    "name": a.name,
+                    "kind": a.kind.as_str(),
+                    "host": a.host,
+                    "port": a.port,
+                    "database": a.database,
+                    "readonly": ConnectionParams::from(a).is_readonly(),
+                })
+            })
+            .collect();
+        ToolOutcome::ok(
+            serde_json::to_string_pretty(&list).unwrap_or_default(),
+        )
+    }
+
+    async fn list_db_objects(&self, args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let asset = self.find_asset(args)?;
+        let driver = driver_for(asset.kind)?;
+        let params = resolve_db_params(&self.state, &asset).await?;
+        let tree = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            driver.metadata_tree(&params),
+        )
+        .await
+        .map_err(|_| "读取元数据超时（30 秒）".to_string())?
+        .map_err(friendly)?;
+        let schema = ai_arg_str(args, "schema").trim();
+        let filtered: Vec<&TreeNode> = if schema.is_empty() {
+            tree.iter().collect()
+        } else {
+            tree.iter()
+                .filter(|node| node.name == schema || node.name.starts_with(schema))
+                .collect()
+        };
+        if !schema.is_empty() && filtered.is_empty() {
+            return Err(format!(
+                "连接「{}」下找不到库/schema「{schema}」（不带 schema 调用可看全部）",
+                asset.name
+            ));
+        }
+        Ok(ToolOutcome::ok(ai_cap_text(
+            serde_json::to_string_pretty(&filtered).unwrap_or_default(),
+        )))
+    }
+
+    async fn db_table_ddl(&self, args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let asset = self.find_asset(args)?;
+        let driver = driver_for(asset.kind)?;
+        let params = resolve_db_params(&self.state, &asset).await?;
+        let schema = ai_arg_str(args, "schema").trim();
+        let table = ai_arg_str(args, "table").trim();
+        let mut writer: Vec<u8> = Vec::new();
+        let tables = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            lm_db::transfer::export_ddl(
+                driver.as_ref(),
+                &params,
+                if schema.is_empty() { None } else { Some(schema) },
+                if table.is_empty() { None } else { Some(table) },
+                &mut writer,
+            ),
+        )
+        .await
+        .map_err(|_| "读取 DDL 超时（60 秒）".to_string())?
+        .map_err(friendly)?;
+        let ddl = String::from_utf8_lossy(&writer).into_owned();
+        Ok(ToolOutcome::ok(ai_cap_text(format!(
+            "共 {tables} 张表 DDL：\n{ddl}"
+        ))))
+    }
+
+    async fn execute_sql(&self, args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let asset = self.find_asset(args)?;
+        match asset.kind {
+            AssetKind::Redis => {
+                return Err("Redis 连接请用 redis_command 工具".to_string());
+            }
+            AssetKind::Mongo => {
+                return Err("MongoDB 连接请用 mongo_query 工具".to_string());
+            }
+            _ => {}
+        }
+        let sql = ai_arg_str(args, "sql").trim();
+        if sql.is_empty() {
+            return Err("execute_sql 缺少 sql".to_string());
+        }
+        let driver = driver_for(asset.kind)?;
+        let params = resolve_db_params(&self.state, &asset).await?;
+        let mut results = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            driver.execute(&params, sql),
+        )
+        .await
+        .map_err(|_| "execute_sql 执行超时（120 秒），已中止等待".to_string())?
+        .map_err(friendly)?;
+        let truncated = lm_db::truncate_results(&mut results, self.row_limit);
+        let mut text = serde_json::to_string_pretty(&results).unwrap_or_default();
+        if truncated > 0 {
+            text.push_str(&format!(
+                "\n（结果已按单次查询行数上限截断为 {} 行）",
+                self.row_limit
+            ));
+        }
+        Ok(ToolOutcome::ok(ai_cap_text(text)))
+    }
+
+    async fn redis_command(&self, args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let asset = self.find_asset(args)?;
+        if asset.kind != AssetKind::Redis {
+            return Err(format!(
+                "连接「{}」不是 Redis 连接（类型 {}）",
+                asset.name,
+                asset.kind.as_str()
+            ));
+        }
+        let command = ai_arg_str(args, "command").trim();
+        if command.is_empty() {
+            return Err("redis_command 缺少 command".to_string());
+        }
+        let params = resolve_db_params(&self.state, &asset).await?;
+        let driver = lm_driver_redis::RedisDriver;
+        let mut results = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            driver.execute(&params, command),
+        )
+        .await
+        .map_err(|_| "redis_command 执行超时（60 秒）".to_string())?
+        .map_err(friendly)?;
+        lm_db::truncate_results(&mut results, self.row_limit);
+        Ok(ToolOutcome::ok(ai_cap_text(
+            serde_json::to_string_pretty(&results).unwrap_or_default(),
+        )))
+    }
+
+    async fn mongo_query(&self, args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let asset = self.find_asset(args)?;
+        if asset.kind != AssetKind::Mongo {
+            return Err(format!(
+                "连接「{}」不是 MongoDB 连接（类型 {}）",
+                asset.name,
+                asset.kind.as_str()
+            ));
+        }
+        let database = {
+            let raw = ai_arg_str(args, "database").trim();
+            if raw.is_empty() {
+                asset.database.clone().unwrap_or_default()
+            } else {
+                raw.to_string()
+            }
+        };
+        if database.is_empty() {
+            return Err("mongo_query 缺少 database（连接也未设默认库）".to_string());
+        }
+        let collection = ai_arg_str(args, "collection").trim();
+        if collection.is_empty() {
+            return Err("mongo_query 缺少 collection".to_string());
+        }
+        let params = resolve_db_params(&self.state, &asset).await?;
+        let driver = lm_driver_mongo::MongoDriver;
+        let page = if let Some(pipeline) = args.get("pipeline").filter(|v| !v.is_null()) {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                driver.aggregate_documents(&params, &database, collection, pipeline.clone()),
+            )
+            .await
+        } else {
+            let filter = args
+                .get("filter")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            let sort = args.get("sort").cloned().filter(|v| !v.is_null());
+            let limit = ai_arg_u64(args, "limit").unwrap_or(100).clamp(1, 1000) as i64;
+            tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                driver.query_documents(&params, &database, collection, filter, sort, limit),
+            )
+            .await
+        }
+        .map_err(|_| "mongo_query 执行超时（60 秒）".to_string())?
+        .map_err(friendly)?;
+        Ok(ToolOutcome::ok(ai_cap_text(
+            serde_json::to_string_pretty(&page).unwrap_or_default(),
+        )))
+    }
+
+    async fn docker_client(
+        &self,
+        asset: &Asset,
+    ) -> Result<lm_docker::DockerClient, String> {
+        if asset.kind != AssetKind::Docker {
+            return Err(format!(
+                "连接「{}」不是 Docker 连接（类型 {}）",
+                asset.name,
+                asset.kind.as_str()
+            ));
+        }
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            lm_docker::DockerClient::connect(&docker_params(asset)),
+        )
+        .await
+        .map_err(|_| "连接 Docker 超时（30 秒）".to_string())?
+        .map_err(friendly)
+    }
+
+    async fn docker_list(&self, args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let asset = self.find_asset(args)?;
+        let client = self.docker_client(&asset).await?;
+        let kind = ai_arg_str(args, "kind").trim();
+        let value = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            match kind {
+                "" | "containers" => client.list_containers(true).await,
+                "images" => client.list_images(true).await,
+                "networks" => client.list_networks().await,
+                "volumes" => client.list_volumes().await,
+                other => {
+                    return Err(lm_docker::DockerError::InvalidParams(format!(
+                        "docker_list 不支持 kind={other}（containers/images/networks/volumes）"
+                    )))
+                }
+            }
+        })
+        .await
+        .map_err(|_| "docker_list 执行超时（30 秒）".to_string())?
+        .map_err(friendly)?;
+        Ok(ToolOutcome::ok(ai_cap_text(
+            serde_json::to_string_pretty(&value).unwrap_or_default(),
+        )))
+    }
+
+    async fn docker_logs(&self, args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let asset = self.find_asset(args)?;
+        let container = ai_arg_str(args, "container_id").trim();
+        if container.is_empty() {
+            return Err("docker_logs 缺少 container_id".to_string());
+        }
+        let tail = ai_arg_u64(args, "tail").unwrap_or(200).clamp(1, 1000).to_string();
+        let client = self.docker_client(&asset).await?;
+        let logs = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            client.container_logs(container, &tail),
+        )
+        .await
+        .map_err(|_| "docker_logs 执行超时（30 秒）".to_string())?
+        .map_err(friendly)?;
+        Ok(ToolOutcome::ok(ai_cap_text(logs)))
+    }
+
+    async fn docker_action(&self, args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let asset = self.find_asset(args)?;
+        let action = ai_arg_str(args, "action").trim();
+        let target = ai_arg_str(args, "target").trim();
+        if target.is_empty() {
+            return Err("docker_action 缺少 target".to_string());
+        }
+        let client = self.docker_client(&asset).await?;
+        let result = tokio::time::timeout(std::time::Duration::from_secs(180), async {
+            match action {
+                "start" => client.start_container(target).await.map(|_| serde_json::json!({"ok": true})),
+                "stop" => client.stop_container(target, 10).await.map(|_| serde_json::json!({"ok": true})),
+                "restart" => client.restart_container(target, 10).await.map(|_| serde_json::json!({"ok": true})),
+                "remove" => client.remove_container(target, false, false).await.map(|_| serde_json::json!({"ok": true})),
+                "pause" => client.pause_container(target).await.map(|_| serde_json::json!({"ok": true})),
+                "unpause" => client.unpause_container(target).await.map(|_| serde_json::json!({"ok": true})),
+                "pull" => client.pull_image(target).await,
+                "remove_image" => client.remove_image(target, false).await,
+                other => Err(lm_docker::DockerError::InvalidParams(format!(
+                    "docker_action 不支持 action={other}"
+                ))),
+            }
+        })
+        .await
+        .map_err(|_| "docker_action 执行超时（180 秒）".to_string())?
+        .map_err(friendly)?;
+        Ok(ToolOutcome::ok(ai_cap_text(format!(
+            "Docker {action} {target} 已完成：{}",
+            serde_json::to_string(&result).unwrap_or_default()
+        ))))
+    }
+
+    async fn docker_exec(&self, args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let asset = self.find_asset(args)?;
+        let container = ai_arg_str(args, "container_id").trim();
+        let command = ai_arg_str(args, "command").trim();
+        if container.is_empty() || command.is_empty() {
+            return Err("docker_exec 缺少 container_id 或 command".to_string());
+        }
+        let client = self.docker_client(&asset).await?;
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            client.exec(
+                container,
+                vec!["/bin/sh".to_string(), "-c".to_string(), command.to_string()],
+            ),
+        )
+        .await
+        .map_err(|_| "docker_exec 执行超时（120 秒）".to_string())?
+        .map_err(friendly)?;
+        Ok(ToolOutcome::ok(ai_cap_text(if output.trim().is_empty() {
+            "（无输出）".to_string()
+        } else {
+            output
+        })))
+    }
+
+    async fn server_metrics(&self, args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let asset = self.find_asset(args)?;
+        if asset.kind != AssetKind::Ssh {
+            return Err(format!(
+                "连接「{}」不是 SSH 连接（类型 {}），server_metrics 需要 SSH 连接",
+                asset.name,
+                asset.kind.as_str()
+            ));
+        }
+        let conn = ssh_conn_state(&self.state, &asset).await?;
+        let metrics = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            conn.collect_metrics(),
+        )
+        .await
+        .map_err(|_| "采集服务器指标超时（30 秒）".to_string())?
+        .map_err(friendly)?;
+        Ok(ToolOutcome::ok(ai_cap_text(
+            serde_json::to_string_pretty(&metrics).unwrap_or_default(),
+        )))
+    }
+
+    async fn dispatch(&self, name: &str, args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let has_asset = !ai_arg_str(args, "asset_id").trim().is_empty();
+        match name {
+            "list_assets" => Ok(self.list_assets()),
+            "list_db_objects" => self.list_db_objects(args).await,
+            "db_table_ddl" => self.db_table_ddl(args).await,
+            "execute_sql" => self.execute_sql(args).await,
+            "redis_command" => self.redis_command(args).await,
+            "mongo_query" => self.mongo_query(args).await,
+            "docker_list" => self.docker_list(args).await,
+            "docker_logs" => self.docker_logs(args).await,
+            "docker_action" => self.docker_action(args).await,
+            "docker_exec" => self.docker_exec(args).await,
+            "server_metrics" => self.server_metrics(args).await,
+            "scp_upload" => self.scp_upload(args).await,
+            "scp_download" => self.scp_download(args).await,
+            "ssh_tunnel_start" => self.tunnel_start(args).await,
+            "ssh_tunnel_stop" => self.tunnel_stop(args),
+            "ssh_tunnel_status" => self.tunnel_status(),
+            // Shell：带 asset_id 走远端，否则本机；bashOutput/killShell 按 shell_id 前缀分发
+            "bash" if has_asset => self.remote_bash(args).await,
+            "bashOutput" if ai_arg_str(args, "shell_id").starts_with("remote-") => {
+                self.remote_bash_output(args).await
+            }
+            "killShell" if ai_arg_str(args, "shell_id").starts_with("remote-") => {
+                self.remote_kill_shell(args).await
+            }
+            // 文件：带 asset_id 走远端（SSH/FTP），否则本机
+            "read" | "write" | "edit" | "delete" | "glob" | "grep" | "ls" | "mkdir"
+            | "move" | "copy"
+                if has_asset =>
+            {
+                self.remote_file(name, args).await
+            }
+            _ if lm_ai::LocalTools::handles(name) => self.local.execute(name, args).await,
+            other => Err(format!("未知工具：{other}")),
+        }
+    }
+}
+
+impl ToolExecutor for AiToolExecutor {
+    fn execute<'a>(
+        &'a self,
+        name: &'a str,
+        args: &'a serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolOutcome, String>> + Send + 'a>> {
+        Box::pin(async move { self.dispatch(name, args).await })
+    }
+
+    /// 审批叠加连接只读模式：只读连接的写操作直接拦截（不给审批），
+    /// 其余按 lm-ai 分类（只读直行、危险审批）。
+    fn approval(&self, name: &str, args: &serde_json::Value) -> ApprovalDecision {
+        let decision = lm_ai::classify_tool(name, args);
+        if matches!(decision, ApprovalDecision::Direct) {
+            return decision;
+        }
+        // 写类工具 + 只读连接 → Block
+        let asset_id = ai_arg_str(args, "asset_id").trim();
+        if !asset_id.is_empty() {
+            if let Some(asset) = self.assets.iter().find(|a| a.id == asset_id) {
+                if ConnectionParams::from(asset).is_readonly() {
+                    return ApprovalDecision::Block(format!(
+                        "连接「{}」已开启只读模式，写操作被拦截（如需写入请先在连接配置中关闭只读模式）",
+                        asset.name
+                    ));
+                }
+            }
+        }
+        decision
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn executor_with(assets: Vec<Asset>) -> AiToolExecutor {
+        AiToolExecutor::new(AppState::new(), assets, 1000)
+    }
+
+    fn asset(id: &str, kind: AssetKind, readonly: bool) -> Asset {
+        let mut asset = Asset::new(format!("连接{id}"), kind);
+        asset.id = id.to_string();
+        if readonly {
+            asset.extra = serde_json::json!({"config": {"readonly": true}});
+        }
+        asset
+    }
+
+    #[test]
+    fn approval_readonly_asset_blocks_writes() {
+        let executor = executor_with(vec![
+            asset("db1", AssetKind::Mysql, true),
+            asset("db2", AssetKind::Mysql, false),
+        ]);
+        // 只读 SQL 直行（即使只读连接）
+        assert_eq!(
+            executor.approval("execute_sql", &serde_json::json!({"asset_id": "db1", "sql": "SELECT 1"})),
+            ApprovalDecision::Direct
+        );
+        // 写 SQL + 只读连接拦截
+        assert!(matches!(
+            executor.approval("execute_sql", &serde_json::json!({"asset_id": "db1", "sql": "DELETE FROM t WHERE id=1"})),
+            ApprovalDecision::Block(_)
+        ));
+        // 写 SQL + 普通连接审批
+        assert!(matches!(
+            executor.approval("execute_sql", &serde_json::json!({"asset_id": "db2", "sql": "DELETE FROM t WHERE id=1"})),
+            ApprovalDecision::Approve(_)
+        ));
+        // 本机写文件审批（无 asset_id 不受只读影响）
+        assert!(matches!(
+            executor.approval("write", &serde_json::json!({"path": "/tmp/a", "content": "x"})),
+            ApprovalDecision::Approve(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn dispatch_list_assets_and_unknown_and_kind_guards() {
+        let executor = executor_with(vec![asset("r1", AssetKind::Redis, false)]);
+        let out = executor.dispatch("list_assets", &serde_json::json!({})).await.unwrap();
+        assert!(out.content.contains("\"r1\""), "{}", out.content);
+        assert!(!out.content.contains("password"), "list_assets 不得含密码字段");
+        assert!(executor.dispatch("nope", &serde_json::json!({})).await.is_err());
+        // Redis 连接用 execute_sql 被引导到 redis_command（不真连）
+        let err = executor
+            .dispatch("execute_sql", &serde_json::json!({"asset_id": "r1", "sql": "SELECT 1"}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("redis_command"), "{err}");
+        // 不存在的连接
+        assert!(executor
+            .dispatch("list_db_objects", &serde_json::json!({"asset_id": "missing"}))
+            .await
+            .is_err());
+        // 本机 ls 真跑
+        let out = executor
+            .dispatch("ls", &serde_json::json!({"path": "/tmp"}))
+            .await
+            .unwrap();
+        assert!(out.content.contains("entries"), "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn sqlite_db_tools_real_database() {
+        let dir = std::env::temp_dir().join(format!(
+            "lm-ai-sqlite-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut asset = asset("sql1", AssetKind::Sqlite, false);
+        asset.database = Some(dir.join("app.db").display().to_string());
+        let executor = executor_with(vec![asset]);
+
+        let out = executor
+            .dispatch("execute_sql", &serde_json::json!({
+                "asset_id": "sql1",
+                "sql": "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO users VALUES (1, 'alpha'); SELECT id, name FROM users",
+            }))
+            .await
+            .unwrap();
+        assert!(out.content.contains("alpha"), "{}", out.content);
+
+        let out = executor
+            .dispatch("list_db_objects", &serde_json::json!({"asset_id": "sql1"}))
+            .await
+            .unwrap();
+        assert!(out.content.contains("users"), "{}", out.content);
+
+        let out = executor
+            .dispatch("db_table_ddl", &serde_json::json!({"asset_id": "sql1", "table": "users"}))
+            .await
+            .unwrap();
+        assert!(
+            out.content.to_ascii_uppercase().contains("CREATE TABLE"),
+            "{}",
+            out.content
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn unreachable_remote_tools_error_not_fake_success() {
+        let mut redis = asset("r1", AssetKind::Redis, false);
+        redis.host = Some("127.0.0.1".into());
+        redis.port = Some(1);
+        let mut docker = asset("d1", AssetKind::Docker, false);
+        docker.host = Some("127.0.0.1".into());
+        docker.port = Some(1);
+        let mut ssh = asset("s1", AssetKind::Ssh, false);
+        ssh.host = Some("127.0.0.1".into());
+        ssh.port = Some(1);
+        ssh.username = Some("nobody".into());
+        let executor = executor_with(vec![redis, docker, ssh]);
+
+        for (name, args) in [
+            ("redis_command", serde_json::json!({"asset_id": "r1", "command": "PING"})),
+            ("docker_list", serde_json::json!({"asset_id": "d1"})),
+            ("docker_logs", serde_json::json!({"asset_id": "d1", "container_id": "x"})),
+            ("docker_action", serde_json::json!({"asset_id": "d1", "action": "start", "target": "x"})),
+            ("docker_exec", serde_json::json!({"asset_id": "d1", "container_id": "x", "command": "id"})),
+            ("bash", serde_json::json!({"asset_id": "s1", "command": "id"})),
+            ("server_metrics", serde_json::json!({"asset_id": "s1"})),
+            ("ls", serde_json::json!({"asset_id": "s1", "path": "/tmp"})),
+            ("scp_upload", serde_json::json!({"asset_id": "s1", "local_path": "/tmp/x", "remote_path": "/tmp/y"})),
+            ("scp_download", serde_json::json!({"asset_id": "s1", "remote_path": "/tmp/y", "local_path": "/tmp/x"})),
+            // mongo 连接种类不符先行报错（不真连，避免长超时）
+            ("mongo_query", serde_json::json!({"asset_id": "r1", "database": "d", "collection": "c"})),
+        ] {
+            let result = executor.dispatch(name, &args).await;
+            assert!(result.is_err(), "{name} 不可达应报错，实际 {result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tunnel_status_and_stop_with_store() {
+        let dir = std::env::temp_dir().join(format!(
+            "lm-ai-tunnel-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = AssetStore::open(&dir.join("assets.db"), "test-master-pw").unwrap();
+        let config = store
+            .tunnel_create(lm_core::TunnelConfig {
+                name: "测试隧道".into(),
+                kind: "local".into(),
+                bind_host: "127.0.0.1".into(),
+                bind_port: 18080,
+                target_host: Some("127.0.0.1".into()),
+                target_port: Some(3306),
+                ..Default::default()
+            })
+            .unwrap();
+        let state = AppState::new();
+        *state.store.lock().unwrap() = Some(store);
+        let executor = AiToolExecutor::new(state, vec![], 1000);
+
+        let out = executor
+            .dispatch("ssh_tunnel_status", &serde_json::json!({}))
+            .await
+            .unwrap();
+        assert!(out.content.contains("测试隧道"), "{}", out.content);
+        assert!(out.content.contains("\"running\": false"), "{}", out.content);
+
+        let out = executor
+            .dispatch("ssh_tunnel_stop", &serde_json::json!({"tunnel_id": config.id}))
+            .await
+            .unwrap();
+        assert!(out.content.contains("没在运行"), "{}", out.content);
+        assert!(matches!(
+            out.events[0],
+            lm_ai::AgentEvent::SshTunnel { .. }
+        ));
+        // 未绑定 SSH 的隧道启动明确报错
+        assert!(executor
+            .dispatch("ssh_tunnel_start", &serde_json::json!({"tunnel_id": config.id}))
+            .await
+            .is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 极简 Docker mock daemon（HTTP）：容器列表/日志/启动。
+    async fn spawn_mock_docker() -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16384];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first = request.lines().next().unwrap_or("");
+                    let (status, body) = if first.contains("/containers/json") {
+                        (200, r#"[{"Id":"abc123","Names":["/web"],"Image":"nginx:latest","State":"running","Status":"Up"}]"#.to_string())
+                    } else if first.contains("/logs") {
+                        (200, "mock log line\n".to_string())
+                    } else if first.contains("/start") {
+                        (204, String::new())
+                    } else if first.contains("/_ping") {
+                        (200, "OK".to_string())
+                    } else {
+                        (404, r#"{"message":"not found"}"#.to_string())
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nApi-Version: 1.44\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn docker_tools_mock_daemon() {
+        let port = spawn_mock_docker().await;
+        let mut docker = asset("d1", AssetKind::Docker, false);
+        docker.host = Some("127.0.0.1".into());
+        docker.port = Some(port);
+        let executor = executor_with(vec![docker]);
+
+        let out = executor
+            .dispatch("docker_list", &serde_json::json!({"asset_id": "d1", "kind": "containers"}))
+            .await
+            .unwrap();
+        assert!(out.content.contains("nginx"), "{}", out.content);
+
+        let out = executor
+            .dispatch("docker_logs", &serde_json::json!({"asset_id": "d1", "container_id": "abc123"}))
+            .await
+            .unwrap();
+        assert!(out.content.contains("mock log line"), "{}", out.content);
+
+        let out = executor
+            .dispatch("docker_action", &serde_json::json!({"asset_id": "d1", "action": "start", "target": "abc123"}))
+            .await
+            .unwrap();
+        assert!(out.content.contains("已完成"), "{}", out.content);
+    }
+
+    /// 极简 Redis mock（RESP）：PING/SET/GET/CLIENT/SELECT。
+    async fn spawn_mock_redis() -> u16 {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let (read_half, mut write_half) = tokio::io::split(socket);
+                    let mut reader = BufReader::new(read_half);
+                    let mut store: std::collections::HashMap<String, String> = Default::default();
+                    loop {
+                        // 读 RESP 数组头 *N
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let line = line.trim();
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let Some(count) = line.strip_prefix('*').and_then(|v| v.parse::<usize>().ok()) else {
+                            return;
+                        };
+                        let mut args: Vec<String> = Vec::new();
+                        for _ in 0..count {
+                            let mut len_line = String::new();
+                            if reader.read_line(&mut len_line).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let len: usize = len_line.trim().trim_start_matches('$').parse().unwrap_or(0);
+                            let mut buf = vec![0u8; len + 2];
+                            if reader.read_exact(&mut buf).await.is_err() {
+                                return;
+                            }
+                            args.push(String::from_utf8_lossy(&buf[..len]).into_owned());
+                        }
+                        let cmd = args.first().map(|s| s.to_ascii_uppercase()).unwrap_or_default();
+                        let reply = match cmd.as_str() {
+                            "PING" => "+PONG\r\n".to_string(),
+                            "CLIENT" | "SELECT" | "RESET" | "AUTH" => "+OK\r\n".to_string(),
+                            "SET" => {
+                                store.insert(args.get(1).cloned().unwrap_or_default(), args.get(2).cloned().unwrap_or_default());
+                                "+OK\r\n".to_string()
+                            }
+                            "GET" => match store.get(args.get(1).map(|s| s.as_str()).unwrap_or("")) {
+                                Some(v) => format!("${}\r\n{v}\r\n", v.len()),
+                                None => "$-1\r\n".to_string(),
+                            },
+                            _ => "-ERR unknown command\r\n".to_string(),
+                        };
+                        if write_half.write_all(reply.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn redis_command_mock_server() {
+        let port = spawn_mock_redis().await;
+        let mut redis = asset("r1", AssetKind::Redis, false);
+        redis.host = Some("127.0.0.1".into());
+        redis.port = Some(port);
+        let executor = executor_with(vec![redis]);
+
+        let out = executor
+            .dispatch("redis_command", &serde_json::json!({"asset_id": "r1", "command": "SET greeting hello\nGET greeting"}))
+            .await
+            .unwrap();
+        assert!(out.content.contains("hello"), "{}", out.content);
+        let out = executor
+            .dispatch("redis_command", &serde_json::json!({"asset_id": "r1", "command": "PING"}))
+            .await
+            .unwrap();
+        assert!(out.content.contains("PONG"), "{}", out.content);
+    }
+
+    /// 真模型联调（默认忽略）：密钥只从环境变量 LM_AI_TEST_KEY 读，
+    /// 不落盘不打印。用法：
+    /// LM_AI_TEST_KEY=... cargo test -p lmdesk-app live_deepseek_tool_loop -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn live_deepseek_tool_loop_sqlite() {
+        let key = std::env::var("LM_AI_TEST_KEY").expect("缺 LM_AI_TEST_KEY 环境变量");
+        let base = std::env::var("LM_AI_TEST_BASE")
+            .unwrap_or_else(|_| "https://api.deepseek.com".to_string());
+        let model = std::env::var("LM_AI_TEST_MODEL")
+            .unwrap_or_else(|_| "deepseek-flash".to_string());
+
+        let dir = std::env::temp_dir().join(format!(
+            "lm-ai-live-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut asset = asset("live-sqlite", AssetKind::Sqlite, false);
+        asset.name = "联调 SQLite".to_string();
+        asset.database = Some(dir.join("live.db").display().to_string());
+        let executor = executor_with(vec![asset]);
+
+        // 播种测试库
+        executor
+            .dispatch("execute_sql", &serde_json::json!({
+                "asset_id": "live-sqlite",
+                "sql": "CREATE TABLE orders (id INTEGER PRIMARY KEY, city TEXT, amount REAL); \
+                        INSERT INTO orders VALUES (1,'武汉',120.5),(2,'武汉',80.0),(3,'长沙',200.0),(4,'长沙',50.5);",
+            }))
+            .await
+            .unwrap();
+
+        let config = ModelConfig {
+            base_url: base,
+            api_key: key,
+            model,
+            temperature: Some(0.2),
+            stream: true,
+            ..Default::default()
+        };
+        let messages = vec![
+            ChatMessage::system("你是 LmDesk 智能助手，可以调用工具查数据库。"),
+            ChatMessage::user(
+                "请依次用工具完成：1) list_assets 确认连接；2) list_db_objects 看有哪些表；\
+                 3) db_table_ddl 看 orders 表结构；4) execute_sql 按城市统计订单数和总金额；\
+                 5) render_chart 把各城市总金额画成柱状图。最后用一句话汇报结果。",
+            ),
+        ];
+        let started = std::time::Instant::now();
+        let mut tool_starts: Vec<String> = Vec::new();
+        let outcome = lm_ai::run_agent(
+            &lm_ai::AiClient::new(),
+            &config,
+            &messages,
+            &executor,
+            &lm_ai::StaticApprover(true),
+            &lm_ai::AgentOptions::default(),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            |event| {
+                if let lm_ai::AgentEvent::ToolStart { name, .. } = &event {
+                    tool_starts.push(name.clone());
+                }
+            },
+        )
+        .await
+        .expect("真模型工具循环应成功");
+        println!(
+            "[live 工具循环] 耗时={}ms steps={} tool_calls={} executed={} stopped={} usage={:?} 工具顺序={:?} 回复={:?}",
+            started.elapsed().as_millis(),
+            outcome.steps,
+            outcome.tool_calls,
+            outcome.executed_tool_calls,
+            outcome.stopped_reason,
+            outcome.usage,
+            tool_starts,
+            outcome.content.chars().take(300).collect::<String>()
+        );
+        for expected in ["list_db_objects", "db_table_ddl", "execute_sql"] {
+            assert!(
+                tool_starts.iter().any(|n| n == expected),
+                "模型应调用 {expected}，实际 {tool_starts:?}"
+            );
+        }
+        assert_eq!(outcome.stopped_reason, "stop");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
