@@ -1,0 +1,17 @@
+[package]
+name = "lm-driver-mongo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MongoDB 驱动（官方 mongodb crate）【第一批】"
+
+[dependencies]
+lm-db = { path = "../lm-db" }
+async-trait = "0.1"
+serde.workspace = true
+serde_json.workspace = true
+mongodb = { version = "3", features = ["cert-key-password"] }
+futures-util = "0.3"
+
+[dev-dependencies]
+tokio.workspace = true

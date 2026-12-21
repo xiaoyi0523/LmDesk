@@ -1,0 +1,17 @@
+[package]
+name = "lm-driver-mysql-compat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Doris/StarRocks 共享驱动实现（MySQL 协议，sqlx）"
+
+[dependencies]
+lm-db = { path = "../lm-db" }
+tokio.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+async-trait = "0.1"
+# DECIMAL 精度可达 38 位、LARGEINT 也常以 DECIMAL 形式返回，
+# rust_decimal（上限约 29 位）会解码溢出，故 DECIMAL 分支用任意精度 bigdecimal。
+bigdecimal = "0.4"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "mysql", "chrono", "json", "bigdecimal"] }

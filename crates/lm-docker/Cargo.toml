@@ -1,0 +1,17 @@
+[package]
+name = "lm-docker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Docker 容器/镜像/网络/卷/Compose（bollard）"
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+lm-ssh = { path = "../lm-ssh" }
+bollard = { version = "0.19", features = ["ssl"] }
+futures-util = "0.3"
+bytes = "1"
+tokio-util = { version = "0.7", features = ["io"] }

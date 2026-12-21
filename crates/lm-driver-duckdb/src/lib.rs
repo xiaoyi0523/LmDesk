@@ -1,0 +1,767 @@
+//! DuckDB 驱动（duckdb crate，bundled）
+//!
+//! `ConnectionParams.database` 为数据库文件路径（也兼容 `extra.path`），
+//! 填 `:memory:` 时使用内存库。duckdb crate 是同步 API，
+//! 所有操作经 `tokio::task::spawn_blocking` 执行，不阻塞异步运行时。
+//! 文件库连接按连接 id 缓存复用（Mutex 串行化，见
+//! [`evict_cached_connection`]）；内存库不缓存、每次新建，
+//! 不同操作之间不共享数据（同一条 `execute` 内共享同一连接）。
+
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
+use duckdb::types::{TimeUnit, Value as DuckValue};
+use lm_db::{
+is_read_query, normalize_page, page_offset, qualified_name, split_sql_statements, ConnCache,
+ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, TablePage, TreeNode,
+};
+use serde_json::{json, Map, Value as Json};
+
+/// DuckDB 驱动（无状态）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DuckdbDriver;
+
+/// 取数据库路径：优先 `database` 字段，其次 `extra.path`。
+fn db_path(p: &ConnectionParams) -> Option<String> {
+p.database
+.as_deref()
+.map(str::trim)
+.filter(|s|!s.is_empty())
+.map(str::to_string)
+.or_else(|| {
+p.extra_str("path")
+.map(str::trim)
+.filter(|s|!s.is_empty())
+.map(str::to_string)
+})
+}
+
+/// 构造 DSN：DuckDB 的连接串即文件路径本身（或 `:memory:`）。
+pub fn dsn(p: &ConnectionParams) -> String {
+db_path(p).unwrap_or_else(|| ":memory:".to_string())
+}
+
+/// 打开连接并真下发参数表（SET 白名单）、默认 Schema、附加数据库。
+fn open_connection_with(path: &str, p: &ConnectionParams) -> Result<duckdb::Connection> {
+if p.transport_needed()? {
+return Err(DbError::Unsupported(
+"DuckDB 是本地文件库，不支持 SSH 隧道/代理，请关闭相关开关".into(),
+));
+}
+p.ensure_not_expired("DuckDB")?;
+if p.ssl_config(false).enabled {
+return Err(DbError::Unsupported("DuckDB 本地文件库不支持 SSL".into()));
+}
+let conn = if path == ":memory:" {
+duckdb::Connection::open_in_memory()
+} else {
+duckdb::Connection::open(path)
+};
+let conn = conn.map_err(|e| DbError::Connection(format!("DuckDB 连接失败: {e}")))?;
+let literal = |v: &str| format!("'{}'", v.replace('\'', "''"));
+for (name, value) in p.validated_params(
+"DuckDB",
+&["threads", "memory_limit", "max_memory", "temp_directory", "preserve_insertion_order", "enable_progress_bar", "default_collation", "timezone", "search_path"],
+)? {
+conn.execute_batch(&format!("SET {name} = {}", literal(&value)))
+.map_err(|e| DbError::Connection(format!("DuckDB 参数 {name} 下发失败: {e}")))?;
+}
+if let Some(schema) = p
+.config()
+.get("defaultSchema")
+.and_then(Json::as_str)
+.map(str::trim)
+.filter(|v| !v.is_empty() && *v != "main")
+{
+conn.execute_batch(&format!("SET search_path = {}", literal(schema)))
+.map_err(|e| DbError::Connection(format!("DuckDB 默认 Schema 下发失败: {e}")))?;
+}
+if let Some(rows) = p.config().get("attachedDbs").and_then(Json::as_array) {
+for row in rows {
+let name = row.get("name").and_then(Json::as_str).map(str::trim).filter(|v| !v.is_empty());
+let att_path = row.get("path").and_then(Json::as_str).map(str::trim).filter(|v| !v.is_empty());
+if let (Some(name), Some(att_path)) = (name, att_path) {
+validate_ident(name)?;
+let readonly = if row.get("readonly").and_then(Json::as_bool) == Some(true) {
+" (READ_ONLY)"
+} else {
+""
+};
+conn.execute_batch(&format!(
+"ATTACH {} AS \"{}\"{readonly}",
+literal(att_path),
+name.replace('"', "\"\"")
+))
+.map_err(|e| DbError::Connection(format!("DuckDB 附加数据库 {name} 失败: {e}")))?;
+}
+}
+}
+Ok(conn)
+}
+
+/// 文件库连接缓存（按连接 id/参数指纹）；内存库不进缓存。
+/// DuckDB 连接非 Sync，用 Mutex 串行化同一连接的并发操作。
+static CONN_CACHE: std::sync::LazyLock<
+ConnCache<std::sync::Arc<std::sync::Mutex<duckdb::Connection>>>,
+> = std::sync::LazyLock::new(|| ConnCache::new(16));
+
+/// 失效该连接/参数的缓存连接（连接被删改、连接出错时由命令层调用）。
+pub fn evict_cached_connection(p: &ConnectionParams) -> bool {
+CONN_CACHE.evict(p)
+}
+
+/// 清空全部缓存连接（切换连接库时调用）。
+pub fn clear_connection_cache() {
+CONN_CACHE.clear()
+}
+
+/// 在阻塞线程池里取连接（文件库优先缓存）并执行闭包。
+async fn run_blocking<T, F>(p: &ConnectionParams, f: F) -> Result<T>
+where
+T: Send + 'static,
+F: FnOnce(&duckdb::Connection) -> Result<T> + Send + 'static,
+{
+let path = db_path(p).ok_or_else(|| {
+DbError::Connection("未指定 DuckDB 文件路径（database 字段）".to_string())
+})?;
+let params = p.clone();
+let result = tokio::task::spawn_blocking(move || {
+if path == ":memory:" {
+let conn = open_connection_with(&path, &params)?;
+return f(&conn);
+}
+let shared = match CONN_CACHE.get(&params) {
+Some(shared) => shared,
+None => {
+let conn = open_connection_with(&path, &params)?;
+CONN_CACHE.insert(&params, std::sync::Arc::new(std::sync::Mutex::new(conn)))
+}
+};
+let guard = shared
+.lock()
+.map_err(|_| DbError::Connection("DuckDB 连接锁已损坏".to_string()))?;
+f(&guard)
+})
+.await
+.map_err(|e| DbError::Query(format!("阻塞任务执行失败: {e}")))?;
+if matches!(result, Err(DbError::Connection(_))) {
+CONN_CACHE.evict(p);
+}
+result
+}
+
+fn query_err(e: duckdb::Error) -> DbError {
+DbError::Query(e.to_string())
+}
+
+/// 校验标识符（schema/表名）：非空且不含分号/控制字符；引用转义另行处理。
+fn validate_ident(name: &str) -> Result<()> {
+if name.trim().is_empty()
+|| name
+.chars()
+.any(|c| c == ';' || c == '\0' || c == '\n' || c == '\r')
+{
+return Err(DbError::Query(format!("非法标识符: {name:?}")));
+}
+Ok(())
+}
+
+/// 字节转 base64 字符串（带 `base64:` 前缀以便前端区分普通文本）。
+fn base64_encode(data: &[u8]) -> String {
+const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+let mut out = String::from("base64:");
+for chunk in data.chunks(3) {
+let b = [
+chunk[0] as u32,
+*chunk.get(1).unwrap_or(&0) as u32,
+*chunk.get(2).unwrap_or(&0) as u32,
+];
+let n = (b[0] << 16) | (b[1] << 8) | b[2];
+out.push(TABLE[(n >> 18) as usize & 63] as char);
+out.push(TABLE[(n >> 12) as usize & 63] as char);
+out.push(if chunk.len() > 1 {
+TABLE[(n >> 6) as usize & 63] as char
+} else {
+'='
+});
+out.push(if chunk.len() > 2 {
+TABLE[n as usize & 63] as char
+} else {
+'='
+});
+}
+out
+}
+
+fn f64_json(v: f64) -> Json {
+serde_json::Number::from_f64(v)
+.map(Json::Number)
+.unwrap_or_else(|| Json::String(v.to_string()))
+}
+
+/// 时间戳（TimeUnit + 数值）转字符串；超出 chrono 范围时回退原始数值。
+fn timestamp_json(unit: TimeUnit, v: i64) -> Json {
+let nanos: Option<i64> = match unit {
+TimeUnit::Second => v.checked_mul(1_000_000_000),
+TimeUnit::Millisecond => v.checked_mul(1_000_000),
+TimeUnit::Microsecond => v.checked_mul(1_000),
+TimeUnit::Nanosecond => Some(v),
+};
+if let Some(nanos) = nanos {
+if let Some(dt) = DateTime::from_timestamp_nanos(nanos).naive_utc().into() {
+let dt: NaiveDateTime = dt;
+return json!(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string());
+}
+}
+json!(v)
+}
+
+/// 一天内时间（TimeUnit + 数值）转字符串。
+fn time_json(unit: TimeUnit, v: i64) -> Json {
+let nanos: Option<i64> = match unit {
+TimeUnit::Second => v.checked_mul(1_000_000_000),
+TimeUnit::Millisecond => v.checked_mul(1_000_000),
+TimeUnit::Microsecond => v.checked_mul(1_000),
+TimeUnit::Nanosecond => Some(v),
+};
+if let Some(nanos) = nanos {
+if nanos >= 0 {
+let secs = (nanos / 1_000_000_000) as u32;
+let sub = (nanos % 1_000_000_000) as u32;
+if let Some(t) = NaiveTime::from_num_seconds_from_midnight_opt(secs, sub) {
+return json!(t.format("%H:%M:%S%.f").to_string());
+}
+}
+}
+json!(v)
+}
+
+/// DuckDB 值转 JSON。Decimal/HugeInt 等超出 JSON 数值范围的类型转字符串保精度，
+/// Blob 转 `base64:` 前缀字符串，List/Array 转 JSON 数组，
+/// Struct 转 JSON 对象，Map 转键值对数组。
+fn value_to_json(v: DuckValue) -> Json {
+match v {
+DuckValue::Null => Json::Null,
+DuckValue::Boolean(b) => json!(b),
+DuckValue::TinyInt(n) => json!(n),
+DuckValue::SmallInt(n) => json!(n),
+DuckValue::Int(n) => json!(n),
+DuckValue::BigInt(n) => json!(n),
+DuckValue::HugeInt(n) => json!(n.to_string()),
+DuckValue::UHugeInt(n) => json!(n.to_string()),
+DuckValue::UTinyInt(n) => json!(n),
+DuckValue::USmallInt(n) => json!(n),
+DuckValue::UInt(n) => json!(n),
+DuckValue::UBigInt(n) => json!(n),
+DuckValue::Float(f) => f64_json(f64::from(f)),
+DuckValue::Double(f) => f64_json(f),
+DuckValue::Decimal(d) => json!(d.to_string()),
+DuckValue::Timestamp(unit, n) => timestamp_json(unit, n),
+DuckValue::Text(s) => json!(s),
+DuckValue::Blob(bytes) => json!(base64_encode(&bytes)),
+DuckValue::Geometry(bytes) => json!(base64_encode(&bytes)),
+DuckValue::Date32(days) => {
+let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch date");
+match epoch.checked_add_signed(chrono::Duration::days(i64::from(days))) {
+Some(d) => json!(d.format("%Y-%m-%d").to_string()),
+None => json!(days),
+}
+}
+DuckValue::Time64(unit, n) => time_json(unit, n),
+DuckValue::Interval {
+months,
+days,
+nanos,
+} => json!(format!("{months} months {days} days {nanos} ns")),
+DuckValue::List(items) | DuckValue::Array(items) => {
+Json::Array(items.into_iter().map(value_to_json).collect())
+}
+DuckValue::Enum(s) => json!(s),
+DuckValue::Struct(map) => {
+let mut obj = Map::new();
+for (k, v) in map.iter() {
+obj.insert(k.clone(), value_to_json(v.clone()));
+}
+Json::Object(obj)
+}
+DuckValue::Map(map) => Json::Array(
+map.iter()
+.map(|(k, v)| {
+json!({
+"key": value_to_json(k.clone()),
+"value": value_to_json(v.clone()),
+})
+})
+.collect(),
+),
+DuckValue::Union(inner) => value_to_json(*inner),
+_ => Json::Null,
+}
+}
+
+/// 执行一条查询语句，收集列名与全部行。
+fn run_query(conn: &duckdb::Connection, sql: &str) -> Result<QueryResult> {
+run_query_params(conn, sql, duckdb::params![])
+}
+
+fn run_query_params<P: duckdb::Params>(
+conn: &duckdb::Connection,
+sql: &str,
+params: P,
+) -> Result<QueryResult> {
+let mut stmt = conn.prepare(sql).map_err(query_err)?;
+let column_count = stmt.column_count();
+let mut rows = Vec::new();
+{
+let mut iter = stmt.query(params).map_err(query_err)?;
+while let Some(row) = iter.next().map_err(query_err)? {
+let mut cells = Vec::with_capacity(column_count);
+for i in 0..column_count {
+let v: DuckValue = row.get(i).map_err(query_err)?;
+cells.push(value_to_json(v));
+}
+rows.push(cells);
+}
+}
+// column_names 要求语句已执行过，故在迭代结束后取
+let columns = stmt.column_names();
+Ok(QueryResult::new(columns, rows))
+}
+
+/// 查询单列字符串结果（元数据用）。
+fn query_strings(conn: &duckdb::Connection, sql: &str) -> Result<Vec<Vec<String>>> {
+let result = run_query(conn, sql)?;
+Ok(result
+.rows
+.into_iter()
+.map(|row| {
+row.into_iter()
+.map(|c| match c {
+Json::String(s) => s,
+other => other.to_string(),
+})
+.collect()
+})
+.collect())
+}
+
+#[async_trait]
+impl DbDriver for DuckdbDriver {
+fn kind(&self) -> &'static str {
+"duckdb"
+}
+
+async fn test_connection(&self, p: &ConnectionParams) -> Result<()> {
+run_blocking(p, |conn| {
+let one: i64 = conn
+.query_row("SELECT 1", [], |r| r.get(0))
+.map_err(|e| DbError::Connection(e.to_string()))?;
+if one!= 1 {
+return Err(DbError::Connection("SELECT 1 返回异常".to_string()));
+}
+Ok(())
+})
+.await
+}
+
+async fn metadata_tree(&self, p: &ConnectionParams) -> Result<Vec<TreeNode>> {
+run_blocking(p, |conn| {
+let schemas = query_strings(
+conn,
+"SELECT schema_name FROM information_schema.schemata \
+WHERE schema_name NOT IN ('pg_catalog', 'information_schema') \
+ORDER BY schema_name",
+)?;
+let tables = query_strings(
+conn,
+"SELECT table_schema, table_name, table_type \
+FROM information_schema.tables \
+WHERE table_schema NOT IN ('pg_catalog', 'information_schema') \
+ORDER BY table_schema, table_name",
+)?;
+let columns = query_strings(
+conn,
+"SELECT table_schema, table_name, column_name \
+FROM information_schema.columns \
+WHERE table_schema NOT IN ('pg_catalog', 'information_schema') \
+ORDER BY table_schema, table_name, ordinal_position",
+)?;
+
+// schema -> table -> (kind, columns)
+let mut tree: BTreeMap<String, BTreeMap<String, (String, Vec<String>)>> =
+BTreeMap::new();
+for s in schemas {
+if let Some(name) = s.into_iter().next() {
+tree.entry(name).or_default();
+}
+}
+for t in tables {
+if t.len() == 3 {
+let kind = if t[2].eq_ignore_ascii_case("VIEW") {
+"view"
+} else {
+"table"
+};
+tree.entry(t[0].clone())
+.or_default()
+.entry(t[1].clone())
+.or_insert_with(|| (kind.to_string(), Vec::new()));
+}
+}
+for c in columns {
+if c.len() == 3 {
+if let Some(entry) = tree
+.get_mut(&c[0])
+.and_then(|tables| tables.get_mut(&c[1]))
+{
+entry.1.push(c[2].clone());
+}
+}
+}
+
+Ok(tree
+.into_iter()
+.map(|(schema, tables)| {
+TreeNode::new(schema, "schema").with_children(
+tables
+.into_iter()
+.map(|(table, (kind, cols))| {
+TreeNode::new(table, kind).with_children(
+cols.into_iter()
+.map(|c| TreeNode::new(c, "column"))
+.collect(),
+)
+})
+.collect(),
+)
+})
+.collect())
+})
+.await
+}
+
+async fn list_databases(&self, p: &ConnectionParams) -> Result<Vec<TreeNode>> {
+run_blocking(p, |conn| {
+let schemas = query_strings(conn,
+"SELECT schema_name FROM information_schema.schemata \
+WHERE schema_name NOT IN ('pg_catalog', 'information_schema') ORDER BY schema_name")?;
+Ok(schemas.into_iter().filter_map(|r| r.into_iter().next())
+.map(|n| TreeNode::new(n, "schema").lazy()).collect())
+}).await
+}
+async fn list_tables(&self, p: &ConnectionParams, _database: Option<&str>, schema: Option<&str>) -> Result<Vec<TreeNode>> {
+let schema = schema.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("main").to_string();
+validate_ident(&schema)?;
+run_blocking(p, move |conn| {
+let tables = query_strings(conn, &format!(
+"SELECT t.table_name, t.table_type, COUNT(c.column_name) FROM information_schema.tables t \
+LEFT JOIN information_schema.columns c ON c.table_schema=t.table_schema AND c.table_name=t.table_name \
+WHERE t.table_schema='{}' GROUP BY t.table_name, t.table_type ORDER BY t.table_name",
+schema.replace('\'', "''")))?;
+Ok(tables.into_iter().filter(|r| r.len() >= 2).map(|r| {
+let cols: u64 = r.get(2).and_then(|v| v.parse().ok()).unwrap_or(0);
+TreeNode::new(r[0].clone(),
+if r[1].eq_ignore_ascii_case("VIEW") { "view" } else { "table" }).with_column_count(cols)
+}).collect())
+}).await
+}
+async fn list_columns(&self, p: &ConnectionParams, _database: Option<&str>, schema: Option<&str>, table: &str) -> Result<Vec<TreeNode>> {
+let schema = schema.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("main").to_string();
+validate_ident(&schema)?; validate_ident(table)?;
+let table = table.to_string();
+run_blocking(p, move |conn| {
+let cols = query_strings(conn, &format!(
+"SELECT column_name FROM information_schema.columns \
+WHERE table_schema='{}' AND table_name='{}' ORDER BY ordinal_position",
+schema.replace('\'', "''"), table.replace('\'', "''")))?;
+Ok(cols.into_iter().filter_map(|r| r.into_iter().next())
+.map(|n| TreeNode::new(n, "column")).collect())
+}).await
+}
+
+async fn table_page(
+&self,
+p: &ConnectionParams,
+schema: Option<&str>,
+table: &str,
+page: u32,
+page_size: u32,
+) -> Result<TablePage> {
+validate_ident(table)?;
+if let Some(schema) = schema {
+validate_ident(schema)?;
+}
+let schema = schema
+.map(str::trim)
+.filter(|s|!s.is_empty())
+.unwrap_or("main")
+.to_string();
+let table = table.to_string();
+let (page, page_size) = normalize_page(page, page_size);
+let offset = page_offset(page, page_size) as i64;
+
+run_blocking(p, move |conn| {
+let qualified = qualified_name(Some(&schema), &table, IdentQuote::DoubleQuote);
+
+let total: i64 = conn
+.query_row(&format!("SELECT COUNT(*) FROM {qualified}"), [], |r| {
+r.get(0)
+})
+.map_err(query_err)?;
+
+// 列名从 information_schema 取，空页时也能返回完整列名
+let col_rows = {
+let mut stmt = conn
+.prepare(
+"SELECT column_name FROM information_schema.columns \
+WHERE table_schema =? AND table_name =? \
+ORDER BY ordinal_position",
+)
+.map_err(query_err)?;
+let mapped = stmt
+.query_map(duckdb::params![schema, table], |r| r.get::<_, String>(0))
+.map_err(query_err)?;
+let mut cols = Vec::new();
+for c in mapped {
+cols.push(c.map_err(query_err)?);
+}
+cols
+};
+
+let result = run_query_params(
+conn,
+&format!("SELECT * FROM {qualified} LIMIT? OFFSET?"),
+duckdb::params![i64::from(page_size), offset],
+)?;
+let columns = if col_rows.is_empty() {
+result.columns
+} else {
+col_rows
+};
+Ok(TablePage::new(columns, result.rows, total))
+})
+.await
+}
+
+async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {
+        lm_db::ensure_readonly_sql(p, sql)?;
+let statements = split_sql_statements(sql);
+if statements.is_empty() {
+return Err(DbError::Query("SQL 为空".to_string()));
+}
+run_blocking(p, move |conn| {
+let mut results = Vec::with_capacity(statements.len());
+for stmt_sql in &statements {
+if is_read_query(stmt_sql) {
+results.push(run_query(conn, stmt_sql)?);
+} else {
+let affected = conn.execute(stmt_sql, []).map_err(query_err)?;
+results.push(QueryResult::affected(affected as u64));
+}
+}
+Ok(results)
+})
+.await
+}
+}
+
+#[cfg(test)]
+mod tests {
+use super::*;
+use std::path::PathBuf;
+
+fn temp_db(tag: &str) -> PathBuf {
+let nanos = std::time::SystemTime::now()
+.duration_since(std::time::UNIX_EPOCH)
+.unwrap()
+.as_nanos();
+std::env::temp_dir().join(format!(
+"lm-duckdb-test-{tag}-{}-{nanos}.duckdb",
+std::process::id()
+))
+}
+
+fn cleanup(path: &PathBuf) {
+for suffix in ["", ".wal"] {
+let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+}
+}
+
+fn params(path: &PathBuf) -> ConnectionParams {
+ConnectionParams {
+database: Some(path.to_string_lossy().into_owned()),
+..Default::default()
+}
+}
+
+fn find_node<'a>(nodes: &'a [TreeNode], name: &str) -> Option<&'a TreeNode> {
+for node in nodes {
+if node.name == name {
+return Some(node);
+}
+if let Some(found) = find_node(&node.children, name) {
+return Some(found);
+}
+}
+None
+}
+
+#[test]
+fn dsn_building() {
+let p = ConnectionParams {
+database: Some("/tmp/app.duckdb".to_string()),
+..Default::default()
+};
+assert_eq!(dsn(&p), "/tmp/app.duckdb");
+let mem = ConnectionParams {
+database: Some(":memory:".to_string()),
+..Default::default()
+};
+assert_eq!(dsn(&mem), ":memory:");
+assert_eq!(DuckdbDriver.kind(), "duckdb");
+}
+
+#[tokio::test]
+async fn real_file_database_roundtrip() {
+let path = temp_db("roundtrip");
+let p = params(&path);
+let driver = DuckdbDriver;
+
+driver.test_connection(&p).await.unwrap();
+
+let results = driver
+.execute(
+&p,
+"CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR, score DOUBLE, \
+amount DECIMAL(10,2), data BLOB, active BOOLEAN, created TIMESTAMP); \
+INSERT INTO users VALUES \
+(1, '小明', 98.5, 12.34, '\\x00\\xff'::BLOB, true, TIMESTAMP '2024-01-02 03:04:05'), \
+(2, '小红', 88.0, 0.10, NULL, false, NULL);",
+)
+.await
+.unwrap();
+assert_eq!(results.len(), 2);
+assert_eq!(results[1].affected, 2);
+
+let results = driver
+.execute(
+&p,
+"SELECT id, name, score, amount, data, active, created \
+FROM users ORDER BY id",
+)
+.await
+.unwrap();
+assert_eq!(
+results[0].columns,
+vec!["id", "name", "score", "amount", "data", "active", "created"]
+);
+assert_eq!(results[0].rows[0][0], json!(1));
+assert_eq!(results[0].rows[0][1], json!("小明"));
+assert_eq!(results[0].rows[0][2], json!(98.5));
+assert_eq!(results[0].rows[0][3], json!("12.34"));
+assert_eq!(results[0].rows[0][4], json!("base64:AP8="));
+assert_eq!(results[0].rows[0][5], json!(true));
+assert_eq!(results[0].rows[0][6], json!("2024-01-02 03:04:05"));
+assert_eq!(results[0].rows[1][4], Json::Null);
+assert_eq!(results[0].rows[1][5], json!(false));
+
+// 列表、日期与 NULL
+let results = driver
+.execute(
+&p,
+"SELECT [1, 2, 3] AS xs, DATE '2024-02-29' AS d, NULL AS nothing",
+)
+.await
+.unwrap();
+assert_eq!(results[0].rows[0][0], json!([1, 2, 3]));
+assert_eq!(results[0].rows[0][1], json!("2024-02-29"));
+assert_eq!(results[0].rows[0][2], Json::Null);
+
+// 分页（schema 缺省 main，也可显式传）
+let page1 = driver.table_page(&p, None, "users", 1, 1).await.unwrap();
+assert_eq!(page1.total, 2);
+assert_eq!(page1.columns.len(), 7);
+assert_eq!(page1.rows.len(), 1);
+let page2 = driver
+.table_page(&p, Some("main"), "users", 2, 1)
+.await
+.unwrap();
+assert_eq!(page2.rows[0][0], json!(2));
+let page9 = driver.table_page(&p, None, "users", 9, 10).await.unwrap();
+assert_eq!(page9.total, 2);
+assert!(page9.rows.is_empty());
+assert_eq!(page9.columns.len(), 7);
+
+// 元数据树：main schema 下含 users 表与列
+let tree = driver.metadata_tree(&p).await.unwrap();
+let main = find_node(&tree, "main").expect("元数据树应含 main schema");
+assert_eq!(main.kind, "schema");
+let users = find_node(&tree, "users").expect("元数据树应含 users 表");
+assert_eq!(users.kind, "table");
+let col_names: Vec<&str> = users.children.iter().map(|c| c.name.as_str()).collect();
+assert_eq!(
+col_names,
+vec!["id", "name", "score", "amount", "data", "active", "created"]
+);
+
+// 表名注入被拒绝且表未被删
+assert!(driver
+.table_page(&p, None, "users; DROP TABLE users", 1, 10)
+.await
+.is_err());
+let tree = driver.metadata_tree(&p).await.unwrap();
+assert!(find_node(&tree, "users").is_some());
+
+// 坏 SQL 返回 Query 错误
+let err = driver.execute(&p, "SELECT * FROM no_such_table").await;
+assert!(matches!(err, Err(DbError::Query(_))));
+
+cleanup(&path);
+}
+
+#[tokio::test]
+async fn memory_database_single_execute() {
+let p = ConnectionParams {
+database: Some(":memory:".to_string()),
+..Default::default()
+};
+let driver = DuckdbDriver;
+driver.test_connection(&p).await.unwrap();
+let results = driver
+.execute(
+&p,
+"CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (7); SELECT id FROM t",
+)
+.await
+.unwrap();
+assert_eq!(results.len(), 3);
+assert_eq!(results[2].rows[0][0], json!(7));
+}
+
+#[tokio::test]
+async fn missing_path_is_connection_error() {
+let driver = DuckdbDriver;
+let err = driver.test_connection(&ConnectionParams::default()).await;
+assert!(matches!(err, Err(DbError::Connection(_))));
+}
+
+#[tokio::test]
+async fn search_objects_finds_tables_and_views() {
+let path = temp_db("search");
+let p = params(&path);
+let driver = DuckdbDriver;
+driver
+.execute(
+&p,
+"CREATE TABLE orders (id INTEGER); CREATE VIEW v_orders AS SELECT * FROM orders;",
+)
+.await
+.unwrap();
+let hits = driver.search_objects(&p, "ORDER", 20).await.unwrap();
+let names: Vec<(&str, &str)> = hits.iter().map(|h| (h.name.as_str(), h.kind.as_str())).collect();
+assert_eq!(names, vec![("orders", "table"), ("v_orders", "view")]);
+assert_eq!(hits[0].schema.as_deref(), Some("main"));
+cleanup(&path);
+}
+}

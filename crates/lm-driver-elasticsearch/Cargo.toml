@@ -1,0 +1,15 @@
+[package]
+name = "lm-driver-elasticsearch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Elasticsearch 驱动（REST 9200，reqwest）"
+
+[dependencies]
+lm-db = { path = "../lm-db" }
+async-trait = "0.1"
+serde_json.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+
+[dev-dependencies]
+tokio.workspace = true

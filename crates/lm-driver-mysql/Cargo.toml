@@ -1,0 +1,17 @@
+[package]
+name = "lm-driver-mysql"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MySQL/MariaDB 驱动（sqlx）【第一批】"
+
+[dependencies]
+lm-core = { path = "../lm-core" }
+lm-db = { path = "../lm-db" }
+tokio.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+async-trait = "0.1"
+rust_decimal = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "mysql", "chrono", "uuid", "json", "rust_decimal"] }
