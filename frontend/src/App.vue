@@ -2,7 +2,7 @@
   <div class="app" :class="{mac:isMacDesktop}">
     <!-- 顶栏 -->
     <header class="topbar" data-tauri-drag-region>
-      <div class="logo"><span class="logo-mark">H</span>LmDesk</div>
+      <div class="logo"><img class="logo-mark" src="/logo.png" alt="" width="18" height="18">LmDesk</div>
       <nav v-if="breadcrumb.length" class="crumbs">
         <template v-for="(c,i) in breadcrumb" :key="i">
           <span v-if="i" class="crumb-sep">›</span>
@@ -18,8 +18,7 @@
         <button class="ext-btn" :title="$t('显示服务器面板')" @click.stop="sshAction('server')"><v-icon size="16">mdi-server</v-icon></button>
       </template>
       <div class="top-actions" :class="{'close-left':showWinControls && settingBool('general/基本/关闭按钮位置')}">
-        <button class="ext-btn" :title="$t('任务中心 / 诊断 / 巡检')" @click.stop="openHub('tasks')"><v-icon size="16">mdi-format-list-checks</v-icon></button>
-        <button class="ext-btn" :title="$t('操作审计')" @click.stop="openHub('audit')"><v-icon size="16">mdi-history</v-icon></button>
+        <button class="ext-btn hub-btn" :class="{on:hubOpen}" :title="$t('任务中心 / 操作审计 / 诊断')" @click.stop="toggleHub"><v-icon size="16">mdi-format-list-checks</v-icon></button>
         <button class="transfer-pill" :title="$t('文件传输')" @click.stop="transferPanelOpen.open=!transferPanelOpen.open"><v-icon size="16">mdi-progress-download</v-icon><span v-if="transferActive" class="transfer-badge">{{ transferActive }}</span></button>
         <button class="ext-btn" :title="$t('当前主题：')+(dark?$t('暗色'):$t('亮色'))+$t('，点击切换 · 右键打开主题选择')"
                 @click.stop="toggleTheme($event)" @contextmenu.prevent.stop="openThemeMenu($event)">
@@ -42,7 +41,7 @@
       <!-- 左侧图标栏 -->
       <nav class="rail">
         <button v-for="r in rail" :key="r.key" class="rail-btn" :class="{on:railOn(r)}" :title="railTitle(r)" @click="railClick(r)">
-          <v-icon size="18">{{ r.icon }}</v-icon>
+          <v-icon size="18" :color="r.key==='favorite'&&railOn(r)?'#E8B93C':undefined">{{ r.key==='favorite'&&railOn(r)?'mdi-star':r.icon }}</v-icon>
         </button>
         <div class="rail-spacer"></div>
         <button class="rail-btn" :title="$t('添加快捷项')" @click.stop="openQuickAddMenu($event)"><v-icon size="18">mdi-plus</v-icon></button>
@@ -88,8 +87,8 @@
           <div v-if="assetsLoading && !filteredGroups.length" class="asset-state" role="status">
             <span class="spinner"></span>{{ $t('正在加载连接…') }} </div>
           <div v-else-if="!filteredGroups.length" class="asset-empty">
-            <template v-if="keyword.trim() || onlyFavorite || activeTag || envFilter || healthFilter!=='all'"> {{ $t('未找到匹配当前筛选的连接') }}<br>
-              <button class="hx-btn" style="margin-top:10px" @click="keyword='';onlyFavorite=false;activeTag='';envFilter='';healthFilter='all'">{{ $t('清除筛选') }}</button>
+            <template v-if="keyword.trim() || onlyFavorite || activeTag || envFilter || healthFilter!=='all' || category==='favorite'"> {{ $t('未找到匹配当前筛选的连接') }}<br>
+              <button class="hx-btn" style="margin-top:10px" @click="keyword='';onlyFavorite=false;activeTag='';envFilter='';healthFilter='all';category='all'">{{ $t('清除筛选') }}</button>
             </template>
             <template v-else>{{ $t('暂无数据，在此鼠标右键可创建连接') }}</template>
           </div>
@@ -135,15 +134,15 @@
                     <v-icon size="14" :color="row.pinned?'var(--primary)':undefined">{{ row.pinned?'mdi-pin':'mdi-pin-outline' }}</v-icon>
                   </button>
                 </div>
-                <div v-else class="asset-row" :style="{height:row.h+'px'}" :class="{on:activeTab?.assetId===row.asset.id && !dbTrees[row.asset.id],expanded:!!dbTrees[row.asset.id]?.expanded}"
-                     @click="openAsset(row.asset)" @dblclick="openAsset(row.asset,true)"
+                <div v-else class="asset-row" :style="{height:row.h+'px'}" :class="{on:activeTab?.assetId===row.asset.id && !(assetTreeExpandable(row.asset)&&dbTrees[row.asset.id]?.expanded),expanded:assetTreeExpandable(row.asset)&&!!dbTrees[row.asset.id]?.expanded,'has-chev':assetTreeExpandable(row.asset)}"
+                     @click="onAssetRowClick(row.asset)" @dblclick="openAsset(row.asset,true)"
                      :title="rowTitle(row.asset)"
                      @mouseenter="prefetchView(row.asset)" @contextmenu.prevent.stop="openAssetMenu($event,row.asset)">
-                  <v-icon v-if="dbTrees[row.asset.id]" size="15" class="asset-chev" @click.stop="toggleAssetExpand(row.asset)">{{ dbTrees[row.asset.id].expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
+                  <v-icon v-if="assetTreeExpandable(row.asset)" size="15" class="asset-chev" @click.stop="toggleAssetExpand(row.asset)">{{ dbTrees[row.asset.id]?.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
                   <v-icon size="18" :color="typeColor[row.asset.type]||'#888'">{{ typeIcon[row.asset.type]||'mdi-database' }}</v-icon>
-                  <span class="asset-name" :class="{bold:!!dbTrees[row.asset.id]?.expanded}" :title="rowTitle(row.asset)">{{ $t(row.asset.name) }}</span>
+                  <span class="asset-name" :class="{bold:assetTreeExpandable(row.asset)&&!!dbTrees[row.asset.id]?.expanded}" :title="rowTitle(row.asset)">{{ $t(row.asset.name) }}</span>
                   <span v-if="envOf(row.asset)==='生产'" class="env-chip">{{ $t('生产') }}</span>
-                  <button v-if="dbTrees[row.asset.id]?.expanded" class="fav-btn db-more" :title="$t('更多')" @click.stop="assetMore($event,row.asset)"><v-icon size="15">mdi-dots-horizontal</v-icon></button>
+                  <button v-if="assetTreeExpandable(row.asset)&&dbTrees[row.asset.id]?.expanded" class="fav-btn db-more" :title="$t('更多')" @click.stop="assetMore($event,row.asset)"><v-icon size="15">mdi-dots-horizontal</v-icon></button>
                   <span v-if="settingBool('appearance/界面/显示连接延迟') && healthRecord(row.asset.id)?.latency_ms!=null" class="ping">{{ healthRecord(row.asset.id).latency_ms }}ms</span>
                   <button class="fav-btn" :class="{on:row.asset.favorite}" :title="row.asset.favorite?$t('取消收藏'):$t('收藏')"
                           @click.stop="toggleFavorite(row.asset)">
@@ -210,13 +209,16 @@
 
     <Transition name="lm-pop"><div v-if="unlockOpen" class="lm-mask">
       <div class="lm-dialog">
-        <h3>{{ $t('解锁连接库') }}</h3>
-        <p class="muted">{{ $t('首次使用将以此主密码创建加密连接库') }}</p>
+        <h3>{{ vaultExists ? $t('解锁连接库') : $t('创建连接库') }}</h3>
+        <p class="muted">{{ vaultExists ? $t('请输入创建时设置的主密码') : $t('首次使用将以此主密码创建加密连接库') }}</p>
         <input v-model="masterPassword" type="password" class="hx-input" :class="{invalid:unlockErr}" :placeholder="$t('主密码')" autocomplete="current-password" @input="unlockErr=''" @keyup.enter="doUnlock">
         <p v-if="unlockErr" class="lm-err" role="alert">{{ unlockErr }}</p>
+        <p v-if="vaultExists" class="muted" style="font-size:12px;margin:0">
+          <button type="button" class="hx-btn ghost" style="padding:0;height:auto;min-width:0" :disabled="unlockBusy" @click="resetVault">{{ $t('忘记主密码？重置连接库') }}</button>
+        </p>
         <div class="lm-actions">
           <button class="hx-btn" :disabled="unlockBusy" @click="unlockOpen=false">{{ $t('稍后') }}</button>
-          <button class="hx-btn primary" :disabled="unlockBusy" @click="doUnlock">{{ unlockBusy?$t('解锁中…'):$t('解锁') }}</button>
+          <button class="hx-btn primary" :disabled="unlockBusy" @click="doUnlock">{{ unlockBusy ? $t('解锁中…') : (vaultExists ? $t('解锁') : $t('创建并解锁')) }}</button>
         </div>
       </div>
     </div></Transition>
@@ -272,7 +274,7 @@
       <div style="height:min(66vh,620px)"><QueryHistory @fill-sql="onHistoryFill" /></div>
     </HxDialog>
     <SyncDialog v-if="syncAsset" :source-asset="syncAsset" :assets="allFlatAssets" @close="syncAsset=null" />
-    <HxDialog v-if="hubOpen" :title="$t('任务与诊断')" :width="980" preview @close="hubOpen=false">
+    <HxDialog v-model="hubOpen" :title="$t('任务与诊断')" :width="980">
       <RoadmapHub :asset="activeTab?.asset || null" :assets="allFlatAssets" :initial-tab="hubTab" />
     </HxDialog>
     <LocalServiceScan v-if="scanOpen" :existing="groups.flatMap(g=>g.assets)" @close="scanOpen=false" @imported="onScanImported" />
@@ -428,12 +430,12 @@ const isMacDesktop = isDesktop && isMac
 const showPinBtn = isDesktop
 const showWinControls = isDesktop && !isMac
 const { kindType, assetsLoading, loadRealAssets, unlockOpen, masterPassword, unlockErr, unlockBusy,
-  doUnlock, typeKind, editorState, sshAssetOptions, openAssetForm, saveFromEditor, deleteAsset } =
+  vaultExists, doUnlock, resetVault, typeKind, editorState, sshAssetOptions, openAssetForm, saveFromEditor, deleteAsset } =
   useAppAssets({ groups, tabs, activeTab, realGroups, mockGroups, keyword, showToast,
     loadAppearanceSettings, restoreTabs: (...a) => restoreTabs(...a) })
 const { rail, railActive, railTitle, showAssets, panelMode, category, dbKindTypes, consoleTypes,
-  openAiPanel, railClick, railOn, dbTrees, breadcrumb, sshTab, sshAction, onDbState, dbNav,
-  assetMore, toggleAssetExpand, toggleDbExpand, toggleCatExpand, openDbMenu, openCatMenu, listTabClick } =
+  openAiPanel, railClick, railOn, dbTrees, assetTreeExpandable, breadcrumb, sshTab, sshAction, onDbState, dbNav,
+  assetMore, toggleAssetExpand, onAssetRowClick, clearAssetTree, toggleDbExpand, toggleCatExpand, openDbMenu, openCatMenu, listTabClick } =
   useAppRail({ activeTab, tabs, groups, menu, submenu,
     openAsset: (...a) => openAsset(...a), openAssetMenu: (...a) => openAssetMenu(...a) })
 const { anyCollapsed, onlyFavorite, activeTag, envFilter, cycleSort, density,
@@ -452,7 +454,7 @@ const { quickCmds, filteredQuickCmds, quickCmdFormOpen, quickCmdForm, quickNameI
   openQuickCmdForm, saveQuickCmd, copyQuickCmd, openQuickCmdMenu, openAsset, activateTab,
   middleCloseTab, closeTab, restoreTabs, activeView } =
   useAppTabs({ keyword, menu, submenu, panelMode, showAssets, railActive, showToast,
-    tabs, activeTab, groups })
+    tabs, activeTab, groups, clearAssetTree })
 // 资源监控：面板点数据源 -> 伪连接标签页；hash #/monitor/<sourceId>/<tab>
 function openMonitor(source, tab = 'overview'){
   if (!source) return
@@ -484,7 +486,8 @@ const { dirDialogOpen, dirName, dirNameInput, createDirectory, quickPickOpen, qu
     feedbackOpen, cleanInvalidData })
 // 路线图枢纽（任务/审计/诊断/告警/空间/巡检/AI）与生产临时授权
 const hubOpen = ref(false); const hubTab = ref('tasks')
-function openHub(tab){ hubTab.value = tab; hubOpen.value = true }
+function toggleHub(){ hubOpen.value = !hubOpen.value }
+function openHub(tab){ hubTab.value = tab || 'tasks'; hubOpen.value = true }
 const grantTick = ref(0)
 const activeGrant = computed(()=>{ void grantTick.value
   return activeTab.value ? grantFor(activeTab.value.assetId) : null })
@@ -505,13 +508,15 @@ const { route, aiPanelComp, routeComponent } =
 .topbar{height:40px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 0 0 10px}
 .app.mac .topbar{padding-left:84px}
 .logo{display:flex;align-items:center;gap:6px;font-weight:700;font-size:14px;height:20px}
-.logo-mark{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:4px;background:var(--text);color:var(--bg);font-size:12px;font-weight:800}
+.logo-mark{width:18px;height:18px;border-radius:4px;object-fit:cover;flex:none;display:block}
 .top-actions{display:flex;align-items:center;gap:0}
 .transfer-pill{width:59px;height:22px;padding:0;border:1px solid var(--border);border-radius:4px;background:transparent;color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;margin-right:8px}
 .transfer-pill:hover{background:var(--hover);position:relative}
 .transfer-badge{position:absolute;top:-5px;right:-5px;min-width:15px;height:15px;padding:0 4px;border-radius:8px;background:var(--primary,#3671e8);color:#fff;font-size:10px;line-height:15px;text-align:center}
 .ext-btn{width:34px;height:22px;padding:0 8px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;color:var(--text-2)}
+.ext-btn.hub-btn{margin-right:8px}
 .ext-btn:hover{background:var(--hover)}
+.ext-btn.on{background:var(--active);color:var(--text)}
 .win-btn{width:40px;height:39px;display:inline-flex;align-items:center;justify-content:center;color:var(--text-2)}
 .win-btn:hover{background:var(--hover)}
 .win-btn.close:hover{background:#E81123;color:#fff}
@@ -559,11 +564,11 @@ const { route, aiPanelComp, routeComponent } =
   border:1px solid;font-size:10.5px;line-height:16px;max-width:76px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .asset-tag.big{padding:2px 9px;font-size:12px;line-height:20px;max-width:none}
 .tag-x{display:inline-flex;padding:0;color:inherit}
-.fav-btn{display:inline-flex;padding:2px;border-radius:4px;color:var(--muted);opacity:0;flex:none}
-.asset-row:hover .fav-btn{opacity:1}
-.obj-row:hover .obj-pin,.obj-row.pinned .obj-pin{opacity:1}
+.fav-btn{display:inline-flex;padding:2px;border-radius:4px;color:var(--muted);opacity:0;flex:none;pointer-events:none}
+.asset-row:hover .fav-btn{opacity:1;pointer-events:auto}
+.obj-row:hover .obj-pin,.obj-row.pinned .obj-pin{opacity:1;pointer-events:auto}
 .fav-btn:hover{background:var(--hover)}
-.fav-btn.on{opacity:1;color:var(--primary)}
+.fav-btn.on{opacity:1;color:var(--primary);pointer-events:auto}
 .tag-edit-list{display:flex;gap:7px;flex-wrap:wrap;min-height:26px;align-items:center}
 .color-dot{width:20px;height:20px;border-radius:50%;border:2px solid transparent;padding:0}
 .color-dot.on{border-color:var(--text);transform:scale(1.12)}
@@ -577,7 +582,8 @@ const { route, aiPanelComp, routeComponent } =
 .asset-row.on{background:var(--tree-selected)}
 .asset-name{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .asset-name.bold{font-weight:700;color:var(--text)}
-.asset-row.expanded{padding-left:8px}
+/* 仅有展开箭头时收紧左边距；SSH 等无箭头连接勿因 expanded 状态左移 */
+.asset-row.has-chev{padding-left:8px}
 .asset-chev{flex:none;margin-right:-2px}
 .db-more{opacity:1}
 .db-row,.cat-row{display:flex;align-items:center;gap:5px;height:30px;cursor:pointer;font-size:12px;color:var(--text);transition:background-color .2s var(--ease)}
@@ -610,16 +616,16 @@ const { route, aiPanelComp, routeComponent } =
 .hx-btn:disabled{opacity:.55;cursor:not-allowed}
 .content{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--tab-bg)}
 .content.plain{background:transparent;border:none;border-radius:0}
-.tabs-bar{display:flex;align-items:stretch;gap:0;height:32px;flex:none;padding:0;border-bottom:1px solid var(--border-soft);overflow-x:auto;scrollbar-width:none}
-.tab{display:inline-flex;align-items:center;gap:3px;padding:0 6px 0 8px;font-size:12px;color:var(--text-2);border-right:1px solid var(--border-soft);border-bottom:2px solid transparent;white-space:nowrap;min-width:0;transition:background-color .2s var(--ease),color .2s linear}
-.tabs-bar .tab:first-child{width:82px;justify-content:flex-start;padding:0 0 0 13px;gap:2px}
+.tabs-bar{display:flex;align-items:stretch;gap:4px;height:32px;flex:none;padding:0;border-bottom:1px solid var(--border-soft);overflow-x:auto;scrollbar-width:none}
+.tab{display:inline-flex;align-items:center;gap:3px;padding:0 10px 0 8px;font-size:12px;color:var(--text-2);border-right:1px solid var(--border-soft);border-bottom:2px solid transparent;white-space:nowrap;min-width:0;transition:background-color .2s var(--ease),color .2s linear}
+.tabs-bar .tab:first-child{width:82px;justify-content:flex-start;padding:0 6px 0 13px;gap:2px}
 .tab-chev{display:inline-flex;align-items:center;width:22px;height:20px;justify-content:center;margin-left:2px;border-radius:4px}
 .tab-chev:hover{background:var(--hover)}
 .tab:hover{background:var(--tab-active)}
 .tab.on{background:var(--tab-selected);color:var(--text);border-bottom-color:var(--thick-border)}
 .tab > .v-icon{flex:none}
 .tab-title{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.tab-close{display:inline-flex;flex:none;align-items:center;justify-content:center;border-radius:4px;padding:1px;margin-left:2px;color:var(--text-2)}
+.tab-close{display:inline-flex;flex:none;align-items:center;justify-content:center;border-radius:4px;padding:1px;margin-left:3px;color:var(--text-2)}
 .tab-close:hover{background:var(--hover);color:var(--text)}
 .tab.on .tab-close{color:var(--text)}
 .content-body{flex:1;min-height:0;overflow:hidden}

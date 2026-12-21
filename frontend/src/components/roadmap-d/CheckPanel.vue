@@ -1,70 +1,70 @@
 <template>
-  <div class="rd">
-    <div class="mon-card">
-      <div class="mon-card-h"><v-icon size="15">mdi-clipboard-check-outline</v-icon>{{ $t('一键巡检') }}
+  <div class="rh-panel">
+    <div class="rh-sec">
+      <div class="rh-sec-h"><v-icon size="15">mdi-clipboard-check-outline</v-icon>{{ $t('一键巡检') }}
         <span class="sp"></span>
-        <span class="mon-sub">{{ $t('只读采集；单台超时不影响整份报告') }}</span>
+        <span class="rh-sub">{{ $t('只读采集；单台超时不影响整份报告') }}</span>
       </div>
-      <div class="rd-row">
-        <label class="mon-sub">{{ $t('项目') }}
-          <select v-model="projectId" class="rd-select">
+      <div class="rh-toolbar">
+        <label class="rh-label">{{ $t('项目') }}
+          <select v-model="projectId" class="hx-input">
             <option v-for="p in projects" :key="p" :value="p">{{ p }}</option>
           </select>
         </label>
-        <label class="mon-sub">{{ $t('环境') }}
-          <select v-model="env" class="rd-select">
+        <label class="rh-label">{{ $t('环境') }}
+          <select v-model="env" class="hx-input">
             <option value="">{{ $t('全部') }}</option>
             <option v-for="e in envs" :key="e" :value="e">{{ e }}</option>
           </select>
         </label>
-        <label class="mon-sub">{{ $t('并发上限') }}
-          <input v-model.number="concurrency" type="number" min="1" max="16" class="rd-input" style="width:56px">
+        <label class="rh-label">{{ $t('并发上限') }}
+          <input v-model.number="concurrency" type="number" min="1" max="16" class="hx-input narrow">
         </label>
-        <label class="mon-sub">{{ $t('单项超时秒') }}
-          <input v-model.number="timeoutSecs" type="number" min="1" max="120" class="rd-input" style="width:56px">
+        <label class="rh-label">{{ $t('单项超时秒') }}
+          <input v-model.number="timeoutSecs" type="number" min="1" max="120" class="hx-input narrow">
         </label>
-        <button class="rd-btn primary" :disabled="running || !selectedItems.length" @click="run('manual')">
+        <button class="hx-btn primary" :disabled="running || !selectedItems.length" @click="run('manual')">
           {{ running ? $t('巡检中…') : `${$t('手动巡检')}（${selectedItems.length} ${$t('项')}）` }}
         </button>
-        <label class="mon-sub">
+        <label class="rh-label">
           <input v-model="schedule.enabled" type="checkbox"> {{ $t('计划巡检') }}
         </label>
-        <label v-if="schedule.enabled" class="mon-sub">{{ $t('间隔分钟') }}
-          <input v-model.number="schedule.intervalMins" type="number" min="1" class="rd-input" style="width:64px">
+        <label v-if="schedule.enabled" class="rh-label">{{ $t('间隔分钟') }}
+          <input v-model.number="schedule.intervalMins" type="number" min="1" class="hx-input narrow">
         </label>
-        <span v-if="schedule.enabled" class="mon-sub">{{ $t('下次') }} {{ nextDueText }}</span>
+        <span v-if="schedule.enabled" class="rh-sub">{{ $t('下次') }} {{ nextDueText }}</span>
       </div>
-      <div v-if="error" class="mon-note" style="margin-top:8px">{{ error }}</div>
+      <div v-if="error" class="rh-note" style="margin-top:8px">{{ error }}</div>
     </div>
 
-    <div v-if="result" class="mon-card">
-      <div class="mon-card-h"><v-icon size="15">mdi-file-chart-outline</v-icon>
+    <div v-if="result" class="rh-sec">
+      <div class="rh-sec-h"><v-icon size="15">mdi-file-chart-outline</v-icon>
         {{ $t('巡检报告') }} {{ result.report.id }}
-        <span class="mon-chip">{{ result.report.trigger === 'scheduled' ? $t('计划巡检') : $t('手动巡检') }}</span>
+        <span class="rh-tag">{{ result.report.trigger === 'scheduled' ? $t('计划巡检') : $t('手动巡检') }}</span>
         <span class="sp"></span>
-        <button class="rd-btn" @click="copyMarkdown">{{ $t('复制脱敏 Markdown') }}</button>
-        <button class="rd-btn" @click="downloadMarkdown">{{ $t('导出 Markdown') }}</button>
+        <button class="hx-btn" @click="copyMarkdown">{{ $t('复制脱敏 Markdown') }}</button>
+        <button class="hx-btn" @click="downloadMarkdown">{{ $t('导出 Markdown') }}</button>
       </div>
-      <div class="mon-note" style="margin-bottom:8px">{{ result.summary }}</div>
-      <div class="rd-scroll">
-        <table class="mon-table">
+      <div class="rh-note" style="margin-bottom:8px">{{ result.summary }}</div>
+      <div class="hx-grid-wrap rh-scroll">
+        <table class="hx-grid">
           <thead><tr>
             <th>{{ $t('检查项') }}</th><th>{{ $t('目标') }}</th><th>{{ $t('采样时间') }}</th>
-            <th class="num">{{ $t('实际值') }}</th><th class="num">{{ $t('阈值') }}</th>
+            <th>{{ $t('实际值') }}</th><th>{{ $t('阈值') }}</th>
             <th>{{ $t('状态') }}</th><th>{{ $t('与上次对比') }}</th><th>{{ $t('详情') }}</th>
           </tr></thead>
           <tbody>
             <tr v-for="c in result.report.conclusions" :key="c.item_id">
               <td>{{ c.name }}</td>
-              <td>{{ c.target_name }}<div class="mon-sub">{{ c.env }}</div></td>
-              <td class="mon-mono">{{ c.sampled_at_ms ? fmtTime(c.sampled_at_ms) : '—' }}</td>
-              <td class="num">{{ c.actual == null ? '—' : c.actual.toFixed(1) + c.unit }}</td>
-              <td class="num">{{ c.warn_threshold }}{{ c.unit }}</td>
-              <td><span class="mon-chip" :class="statusClass(c.status)">{{ statusLabel(c.status) }}</span></td>
+              <td>{{ c.target_name }}<div class="rh-sub">{{ c.env }}</div></td>
+              <td class="rh-mono">{{ c.sampled_at_ms ? fmtTime(c.sampled_at_ms) : '—' }}</td>
+              <td>{{ c.actual == null ? '—' : c.actual.toFixed(1) + c.unit }}</td>
+              <td>{{ c.warn_threshold }}{{ c.unit }}</td>
+              <td><span class="rh-tag" :class="statusClass(c.status)">{{ statusLabel(c.status) }}</span></td>
               <td>{{ changeLabel(c.item_id) }}</td>
               <td>
-                <span class="mon-sub">{{ c.detail }}</span>
-                <button v-if="c.detail_ref" class="rd-btn" @click="$emit('open-detail', c)">{{ $t('查看') }}</button>
+                <span class="rh-sub">{{ c.detail }}</span>
+                <button v-if="c.detail_ref" class="hx-btn" @click="$emit('open-detail', c)">{{ $t('查看') }}</button>
               </td>
             </tr>
           </tbody>
@@ -72,11 +72,11 @@
       </div>
     </div>
 
-    <div v-if="history.length" class="mon-card">
-      <div class="mon-card-h"><v-icon size="15">mdi-history</v-icon>{{ $t('历史报告') }}
-        <span class="sp"></span><span class="mon-sub">{{ history.length }} {{ $t('份（保留最近 20 份）') }}</span>
+    <div v-if="history.length" class="rh-sec">
+      <div class="rh-sec-h"><v-icon size="15">mdi-history</v-icon>{{ $t('历史报告') }}
+        <span class="sp"></span><span class="rh-sub">{{ history.length }} {{ $t('份（保留最近 20 份）') }}</span>
       </div>
-      <div v-for="h in [...history].reverse()" :key="h.id" class="mon-kv">
+      <div v-for="h in [...history].reverse()" :key="h.id" class="rh-kv">
         <span class="k">{{ h.id }} · {{ h.project_id }} {{ h.env }} · {{ h.trigger === 'scheduled' ? $t('计划') : $t('手动') }}</span>
         <span class="v">{{ fmtTime(h.finished_at_ms) }} · {{ problemCount(h) }} {{ $t('个问题') }}</span>
       </div>
@@ -91,7 +91,6 @@
 import { ref, computed, onBeforeUnmount, watch } from 'vue'
 import { checkEvaluate, runChecks } from '../../api/roadmap-d.js'
 import { t as $t } from '../../locales/index.js'
-import '../monitor/monitor.css'
 import './roadmap-d.css'
 
 const props = defineProps({

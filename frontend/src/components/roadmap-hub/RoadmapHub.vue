@@ -5,7 +5,7 @@
     <div class="rh-tabs">
       <button v-for="t in TABS" :key="t.key" class="rh-tab" :class="{ on: tab === t.key }"
         @click="tab = t.key">
-        <v-icon size="15">{{ t.icon }}</v-icon>{{ $t(t.label) }}
+        <v-icon size="14">{{ t.icon }}</v-icon>{{ $t(t.label) }}
       </button>
     </div>
     <div class="rh-body">
@@ -19,6 +19,7 @@
 import { computed, defineAsyncComponent, ref } from 'vue'
 import { t as $t } from '../../locales/index.js'
 import { asyncComponent } from '../../registry.js'
+import '../roadmap-d/roadmap-d.css'
 
 const TaskCenterPanel = defineAsyncComponent(
   () => import('../task-center/TaskCenterPanel.vue'))
@@ -53,10 +54,10 @@ const panelProps = computed(() => {
 })
 </script>
 <style scoped>
-.rh{display:flex;flex-direction:column;height:min(72vh,680px);font-size:12px;color:var(--text)}
-.rh-tabs{display:flex;gap:4px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid var(--border-soft)}
-.rh-tab{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:6px;color:var(--text-2)}
-.rh-tab:hover{background:var(--hover)}
-.rh-tab.on{background:var(--active);color:var(--text);font-weight:600}
-.rh-body{flex:1;min-height:0;overflow:auto}
+.rh{display:flex;flex-direction:column;height:min(72vh,680px);font-size:12px;color:var(--text);margin:-2px 0}
+.rh-tabs{display:flex;align-items:center;gap:2px;flex-wrap:wrap;padding:0 0 10px;border-bottom:1px solid var(--border-soft)}
+.rh-tab{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 12px;border:0;border-radius:6px;background:transparent;color:var(--text-2);font-size:12px;cursor:pointer}
+.rh-tab:hover{background:var(--hover);color:var(--text)}
+.rh-tab.on{background:var(--hover);color:var(--text);font-weight:600}
+.rh-body{flex:1;min-height:0;overflow:auto;padding-top:10px}
 </style>

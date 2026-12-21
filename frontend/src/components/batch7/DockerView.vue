@@ -90,7 +90,7 @@
           </div>
           <div v-if="statsErr && cpuHist.length" class="stats-err">{{ statsErr }}</div>
         </div>
-        <pre v-else-if="detailTab === 'inspect'" class="inspect mono">{{ inspectJson }}</pre>
+        <pre v-else-if="detailTab === 'inspect'" class="inspect mono" v-html="inspectHtml"></pre>
         <div v-else-if="detailTab === 'log'" class="log-view">
           <div class="log-tools">
             <input v-model="logFilter" class="hx-input log-filter" :placeholder="$t('过滤日志')">
@@ -284,6 +284,7 @@
 
 <script setup>
 import { friendlyError } from '../../utils/errors.js'
+import { highlightJson } from '../../utils/json-highlight.js'
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -328,8 +329,23 @@ const extra = {
   'mysql-main': { id: 'c3d4e5f6a1b2c3d4e5f6a1b2', ip: '172.18.0.4', status: 'Up 10 days (healthy)' },
   'redis-cache': { id: 'd4e5f6a1b2c3d4e5f6a1b2c3', ip: '172.18.0.5', status: 'Up 10 days' },
   'worker-1': { id: 'e5f6a1b2c3d4e5f6a1b2c3d4', ip: '-', status: 'Exited (0) 3 hours ago' },
+  'worker-2': { id: 'f6a1b2c3d4e5f6a1b2c3d4e5', ip: '172.18.0.6', status: 'Up 14 hours' },
+  'postgres-user': { id: 'a7b8c9d0e1f2a3b4c5d6e7f8', ip: '172.18.0.7', status: 'Up 9 days' },
+  'mongo-goods': { id: 'b8c9d0e1f2a3b4c5d6e7f8a9', ip: '172.18.0.8', status: 'Up 8 days' },
+  'es-search': { id: 'c9d0e1f2a3b4c5d6e7f8a9b0', ip: '172.18.0.9', status: 'Up 7 days' },
+  'clickhouse': { id: 'd0e1f2a3b4c5d6e7f8a9b0c1', ip: '172.18.0.10', status: 'Up 6 days' },
+  'minio': { id: 'e1f2a3b4c5d6e7f8a9b0c1d2', ip: '172.18.0.11', status: 'Up 5 days' },
+  'prometheus': { id: 'f2a3b4c5d6e7f8a9b0c1d2e3', ip: '172.18.0.12', status: 'Up 4 days' },
+  'grafana': { id: 'a3b4c5d6e7f8a9b0c1d2e3f4', ip: '172.18.0.13', status: 'Up 4 days' },
+  'jaeger': { id: 'b4c5d6e7f8a9b0c1d2e3f4a5', ip: '-', status: 'Exited (0) 1 day ago' },
+  'nginx-edge': { id: 'c5d6e7f8a9b0c1d2e3f4a5b6', ip: '172.18.0.14', status: 'Up 2 days' },
 }
-const containerList = ref(containers.map(c => ({ ...c, state: c.status, ...extra[c.name] })))
+// 模拟容器必须有唯一 id：左侧树 nav.dockerContainer 靠它定位，缺 id 时 find(undefined) 会命中第一个无 id 项，表现为点了没反应
+const containerList = ref(containers.map((c, i) => ({
+  ...c, state: c.status, id: 'mock-ctr-' + (i + 1), ip: '172.18.0.' + (i + 2),
+  status: c.status === 'running' ? 'Up' : 'Exited',
+  ...extra[c.name],
+})))
 const imageList = ref(real.value ? [] : images.map(i => ({ ...i })).concat([
   { repo: 'order-worker', tag: '2.1.6', id: 'e5f6a1b2c3d4', size: '244 MB', created: '2026-12-19 08:20' },
   { repo: 'postgres', tag: '16-alpine', id: 'f6a1b2c3d4e5', size: '268 MB', created: '2026-11-08 05:46' },
@@ -486,12 +502,21 @@ const shellCmd = ref('/bin/sh'); const consoleUser = ref(''); const privileged =
 const consoleLines = ref([]); const consoleCmd = ref('')
 const execHost = ref(null); const execConnected = ref(false); const execConnecting = ref(false)
 let execTerm = null, execFit = null, execRo = null, execSession = '', execForId = '', execUnlisten = null, execPending = []
-function ensureExecTerm() {
-  if (execTerm || !execHost.value) { try { execFit?.fit() } catch {} return }
+function execTermTheme() {
   const dark = document.documentElement.dataset.theme === 'dark'
+  return dark
+    ? { background: 'rgba(0,0,0,0)', foreground: '#E0E0E0', cursor: '#919292', selectionBackground: '#6297E0', black: '#000000', red: '#8C1A10', green: '#4AA22F', yellow: '#99972F', blue: '#0037DA', magenta: '#A42AAD', cyan: '#48A3B0', white: '#C0BFBF', brightBlack: '#666566', brightRed: '#D32D1F', brightGreen: '#63D33F', brightYellow: '#E6E34B', brightBlue: '#5B75FF', brightMagenta: '#D239DE', brightCyan: '#67E2E3', brightWhite: '#E6E5E6' }
+    : { background: 'rgba(0,0,0,0)', foreground: '#000000', cursor: '#929291', selectionBackground: '#6297E0', black: '#000000', red: '#8C1A10', green: '#4AA22F', yellow: '#99972F', blue: '#0037DA', magenta: '#A42AAD', cyan: '#48A3B0', white: '#5A5A5A', brightBlack: '#666566', brightRed: '#ED1C24', brightGreen: '#63D33F', brightYellow: '#C3C003', brightBlue: '#0065FF', brightMagenta: '#D239DE', brightCyan: '#67E2E3', brightWhite: '#000000' }
+}
+function applyExecTermTheme() {
+  if (!execTerm) return
+  execTerm.options.theme = execTermTheme()
+  try { execTerm.refresh(0, execTerm.rows - 1) } catch {}
+}
+function ensureExecTerm() {
+  if (execTerm || !execHost.value) { try { execFit?.fit() } catch {}; applyExecTermTheme(); return }
   execTerm = new Terminal({ cursorBlink: true, fontSize: 13, fontFamily: '"JetBrainsMono",ui-monospace,Menlo,Consolas,monospace', lineHeight: 1.25, scrollback: 5000,
-    theme: dark ? {background:'#1A1B1D',foreground:'#E0E0E0',cursor:'#919292',selectionBackground:'#6297E0',black:'#000000',red:'#8C1A10',green:'#4AA22F',yellow:'#99972F',blue:'#0037DA',magenta:'#A42AAD',cyan:'#48A3B0',white:'#C0BFBF',brightBlack:'#666566',brightRed:'#D32D1F',brightGreen:'#63D33F',brightYellow:'#E6E34B',brightBlue:'#5B75FF',brightMagenta:'#D239DE',brightCyan:'#67E2E3',brightWhite:'#E6E5E6'}
-                : {background:'#FFFFFF',foreground:'#000000',cursor:'#929291',selectionBackground:'#6297E0',black:'#000000',red:'#8C1A10',green:'#4AA22F',yellow:'#99972F',blue:'#0037DA',magenta:'#A42AAD',cyan:'#48A3B0',white:'#5A5A5A',brightBlack:'#666566',brightRed:'#ED1C24',brightGreen:'#63D33F',brightYellow:'#C3C003',brightBlue:'#0065FF',brightMagenta:'#D239DE',brightCyan:'#67E2E3',brightWhite:'#000000'} })
+    allowTransparency: true, theme: execTermTheme() })
   execFit = new FitAddon(); execTerm.loadAddon(execFit)
   execTerm.open(execHost.value); execFit.fit()
   execTerm.onData(d => { if (execSession) dockerExecWrite(execSession, d).catch(e => { errMsg.value = $t('控制台发送失败：') + friendlyError(e) }) })
@@ -550,6 +575,10 @@ watch(() => props.asset?.raw?.id, (id, old) => { if (id !== old) closeExec(); if
 // ---- 一比一形态：分类列表 / 容器详情 / 镜像详情 + 面板分类树同步 ----
 const mode = ref('list') // list | detail | image
 const containersExpanded = ref(true)
+const imagesExpanded = ref(false)
+const volumesExpanded = ref(false)
+const networksExpanded = ref(false)
+const catExpanded = { containers: containersExpanded, images: imagesExpanded, volumes: volumesExpanded, networks: networksExpanded }
 const ctxMenu = ref(null)
 const sortKey = ref(''); const sortDir = ref(1)
 function sortBy(key) { if (sortKey.value === key) sortDir.value = -sortDir.value; else { sortKey.value = key; sortDir.value = 1 } }
@@ -606,6 +635,7 @@ function batchOrOne(action) {
 }
 const { openMenu, ctxAction } = useDockerMenus({ ctxMenu, selected, selectedImage, tab, mode, imageList, refreshAll, openContainerDetail, openCommit, openLog, openConsole, renameDlg, act, batchOrOne, askRemove, composeOpen, openCreateContainer, openTag, openPush, repullImage, pullOpen, openExport, openImport, removeImage, addVolume, openVolumeBrowse, pruneVolOpen, removeVolume, addNetwork, inspectNetwork, removeNetwork, rowClick })
 const { summaryItems, imageSummaryItems, cpuTrend, memTrend, inspectJson, detailLeft, detailRight, detailSections, imageLeft, imageRight, imageSections } = useDockerDetail({ selected, selectedImage, real, statsInfo, fmtBytes, relatedCount })
+const inspectHtml = computed(() => highlightJson(inspectJson.value))
 function emitState() {
   if (!props.asset?.id) return
   const name = eff.value.name
@@ -614,17 +644,38 @@ function emitState() {
     count: containerList.value.length, countOn: tab.value === 'containers' && mode.value === 'list',
     current: tab.value === 'containers' && mode.value === 'list', hasChildren: true, expanded: containersExpanded.value,
     nav: { dockerCat: 'containers' } })
-  if (containersExpanded.value) for (const c of containerList.value)
-    rows.push({ key: 'cont-' + c.id, label: c.name, icon: 'mdi-cube-outline', color: '#2496ED', depth: 2,
+  if (containersExpanded.value) for (const c of containerList.value) {
+    const cid = c.id || c.name
+    rows.push({ key: 'cont-' + cid, label: c.name, icon: 'mdi-cube-outline', color: '#2496ED', depth: 2,
       dot: c.state === 'running' ? '#2E9E5B' : c.state === 'paused' ? '#E8B93C' : '#D64545',
-      current: mode.value === 'detail' && selected.value?.id === c.id, nav: { dockerContainer: c.id } })
-  for (const [key, label, icon, count] of [
-    ['images', 'Images', 'mdi-layers-outline', imageList.value.length],
-    ['volumes', 'Volumes', 'mdi-harddisk', volumes.value.length],
-    ['networks', 'Networks', 'mdi-lan', networks.value.length],
-  ]) rows.push({ key: 'cat-' + key, label, icon, color: '#2496ED', depth: 1, count,
-    countOn: tab.value === key && mode.value === 'list', current: tab.value === key && mode.value === 'list',
-    hasChildren: true, expanded: false, nav: { dockerCat: key } })
+      current: mode.value === 'detail' && selected.value?.id === c.id, nav: { dockerContainer: cid } })
+  }
+  for (const [key, label, icon, count, list] of [
+    ['images', 'Images', 'mdi-layers-outline', imageList.value.length, imageList.value],
+    ['volumes', 'Volumes', 'mdi-harddisk', volumes.value.length, volumes.value],
+    ['networks', 'Networks', 'mdi-lan', networks.value.length, networks.value],
+  ]) {
+    const expanded = catExpanded[key].value
+    rows.push({ key: 'cat-' + key, label, icon, color: '#2496ED', depth: 1, count,
+      countOn: tab.value === key && mode.value === 'list', current: tab.value === key && mode.value === 'list',
+      hasChildren: true, expanded, nav: { dockerCat: key } })
+    if (!expanded) continue
+    if (key === 'images') for (const im of list) {
+      const iid = im.id || (im.repo + ':' + im.tag)
+      rows.push({ key: 'img-' + iid, label: im.repo + ':' + im.tag, icon: 'mdi-layers-outline', color: '#2496ED', depth: 2,
+        current: mode.value === 'image' && (selectedImage.value?.id === im.id || selectedImage.value?.repo + ':' + selectedImage.value?.tag === im.repo + ':' + im.tag),
+        nav: { dockerImage: iid } })
+    } else if (key === 'volumes') for (const v of list) {
+      rows.push({ key: 'vol-' + v.name, label: v.name, icon: 'mdi-harddisk', color: '#2496ED', depth: 2,
+        current: tab.value === 'volumes' && mode.value === 'list' && selRow.value?.name === v.name,
+        nav: { dockerVolume: v.name } })
+    } else for (const n of list) {
+      const nid = n.id || n.name
+      rows.push({ key: 'net-' + nid, label: n.name, icon: 'mdi-lan', color: '#2496ED', depth: 2,
+        current: tab.value === 'networks' && mode.value === 'list' && (selRow.value?.id === n.id || selRow.value?.name === n.name),
+        nav: { dockerNetwork: nid } })
+    }
+  }
   const label = mode.value === 'detail' && selected.value ? selected.value.name
     : mode.value === 'image' && selectedImage.value ? selectedImage.value.repo + ':' + selectedImage.value.tag : null
   dispatchEvent(new CustomEvent('lmdesk:db-state', { detail: {
@@ -639,8 +690,27 @@ function emitState() {
 function onDbNav(e) {
   const d = e.detail; if (!d || String(d.assetId) !== String(props.asset?.id)) return
   if (d.action === 'backToList') backToList()
-  else if (d.toggle === 'cat-containers') containersExpanded.value = !containersExpanded.value
-  else if (d.dockerContainer) { const c = containerList.value.find(x => x.id === d.dockerContainer); if (c) openContainerDetail(c) }
+  else if (typeof d.toggle === 'string' && d.toggle.startsWith('cat-')) {
+    const key = d.toggle.slice(4)
+    const exp = catExpanded[key]
+    if (exp) exp.value = !exp.value
+  }
+  else if (d.dockerContainer) {
+    const c = containerList.value.find(x => x.id === d.dockerContainer || x.name === d.dockerContainer)
+    if (c) openContainerDetail(c)
+  }
+  else if (d.dockerImage) {
+    const im = imageList.value.find(x => x.id === d.dockerImage || (x.repo + ':' + x.tag) === d.dockerImage)
+    if (im) openImageDetail(im)
+  }
+  else if (d.dockerVolume) {
+    const v = volumes.value.find(x => x.name === d.dockerVolume)
+    if (v) { tab.value = 'volumes'; mode.value = 'list'; filter.value = ''; selRow.value = v }
+  }
+  else if (d.dockerNetwork) {
+    const n = networks.value.find(x => x.id === d.dockerNetwork || x.name === d.dockerNetwork)
+    if (n) { tab.value = 'networks'; mode.value = 'list'; filter.value = ''; selRow.value = n }
+  }
   else if (d.dockerCat) { tab.value = d.dockerCat; mode.value = 'list'; filter.value = '' }
 }
 function onViewKey(e) {
@@ -666,9 +736,9 @@ function onViewKey(e) {
 }
 function ctxActionImage(c) { tab.value = 'images'; selectedImage.value = imageList.value.find(i => i.repo + ':' + i.tag === c.image) || null; mode.value = 'list' }
 function onDocClick() { ctxMenu.value = null }
-watch([tab, mode, selected, selectedImage, containerList, imageList, volumes, networks, containersExpanded], emitState, { deep: true })
-onMounted(() => { addEventListener('lmdesk:db-nav', onDbNav); addEventListener('keydown', onViewKey); addEventListener('click', onDocClick); emitState() })
-onUnmounted(() => { removeEventListener('lmdesk:db-nav', onDbNav); removeEventListener('keydown', onViewKey); removeEventListener('click', onDocClick) })
+watch([tab, mode, selected, selectedImage, selRow, containerList, imageList, volumes, networks, containersExpanded, imagesExpanded, volumesExpanded, networksExpanded], emitState, { deep: true })
+onMounted(() => { addEventListener('lmdesk:db-nav', onDbNav); addEventListener('keydown', onViewKey); addEventListener('click', onDocClick); addEventListener('lmdesk:theme', applyExecTermTheme); emitState() })
+onUnmounted(() => { removeEventListener('lmdesk:db-nav', onDbNav); removeEventListener('keydown', onViewKey); removeEventListener('click', onDocClick); removeEventListener('lmdesk:theme', applyExecTermTheme) })
 
 onMounted(() => {
   addEventListener('lmdesk:hotkey', onDockerHotkey)
@@ -747,7 +817,11 @@ const { dockerGridRows, dockerSelIdx, dockerGridCols, onDockerRowClick, onDocker
 .bars{display:flex;align-items:flex-end;gap:3px;height:110px}
 .bars i{flex:1;background:var(--primary);border-radius:2px 2px 0 0;min-height:2px;opacity:.75}
 .bars.mem i{background:#2E9E5B}
-.inspect{white-space:pre-wrap;word-break:break-all;font-size:12px;line-height:1.6;border:1px solid var(--border-soft);border-radius:6px;padding:12px;background:var(--surface-2)}
+.inspect{white-space:pre-wrap;word-break:break-all;font-size:12px;line-height:1.6;border:1px solid var(--border-soft);border-radius:6px;padding:12px;background:var(--surface-2);overflow:auto;max-height:560px}
+.inspect :deep(.tok-key){color:var(--tok-property)}
+.inspect :deep(.tok-str){color:var(--tok-string)}
+.inspect :deep(.tok-num){color:var(--tok-number)}
+.inspect :deep(.tok-lit){color:var(--tok-keyword)}
 .log-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;font-size:12px}
 .log-tools label{display:flex;gap:5px;align-items:center}
 .log-filter{width:220px;height:27px}.shell-sel{width:120px;height:27px}.user-input{width:140px;height:27px}
@@ -756,7 +830,9 @@ const { dockerGridRows, dockerSelIdx, dockerGridCols, onDockerRowClick, onDocker
 .log-row{display:flex;gap:10px}
 .log-linenum{flex:none;width:34px;text-align:right;color:var(--muted);background:var(--surface-2)}
 .log-row .err{color:var(--danger)}
-.exec-host{height:480px;border:1px solid var(--border-soft);border-radius:6px;overflow:hidden}
+.exec-host{height:480px;border:1px solid var(--border-soft);border-radius:6px;overflow:hidden;background:var(--surface)}
+.exec-host :deep(.xterm-viewport){background-color:transparent!important}
+.exec-host :deep(.xterm-screen){background-color:transparent}
 .console-line{display:flex;gap:8px;align-items:center}
 .console-line input{flex:1;border:none;outline:none;background:transparent;font-size:12px}
 .prompt{color:var(--primary)}

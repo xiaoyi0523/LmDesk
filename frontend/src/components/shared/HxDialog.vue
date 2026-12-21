@@ -14,26 +14,34 @@
   </Teleport>
 </template>
 <script setup>
-import { ref, watch } from 'vue'
+import { onUnmounted, ref, watch } from 'vue'
 import { t as $t } from '../../locales/index.js'
 const props = defineProps({ title:{type:String,default:''}, width:{type:Number,default:560}, modelValue:{type:Boolean,default:undefined}, preview:{type:Boolean,default:false}, hideClose:{type:Boolean,default:false} })
 const emit = defineEmits(['update:modelValue','close'])
 const shown = ref(props.preview || props.modelValue !== false)
 let closing = false
+let leaveTimer = null
 watch(()=>props.modelValue, v=>{
   if(v===undefined) return
-  if(v){ closing=false; shown.value=true }
-  else if(shown.value){ closing=true; shown.value=false }
+  if(v){ clearTimeout(leaveTimer); closing=false; shown.value=true }
+  else if(shown.value){ close() }
 })
+function finishClose(){
+  if(!closing) return
+  closing = false
+  clearTimeout(leaveTimer)
+  leaveTimer = null
+  emit('update:modelValue',false); emit('close')
+}
 function close(){
   if(closing || !shown.value) return
   closing = true; shown.value = false
+  // Transition after-leave 偶发不触发时仍关掉（父级 v-if 依赖 close）
+  clearTimeout(leaveTimer)
+  leaveTimer = setTimeout(finishClose, 400)
 }
-function onAfterLeave(){
-  if(!closing) return
-  closing = false
-  emit('update:modelValue',false); emit('close')
-}
+function onAfterLeave(){ finishClose() }
+onUnmounted(()=>{ clearTimeout(leaveTimer); if(closing) finishClose() })
 defineExpose({ close, open: shown })
 </script>
 <style scoped>

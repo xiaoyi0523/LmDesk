@@ -49,17 +49,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # macos-14 比 macos-latest（当前常为 macos-26）更容易抢到 runner
           - label: macOS arm64
-            os: macos-latest
+            os: macos-14
             target: aarch64-apple-darwin
             duckdb_asset: duckdb-shared-libs-osx-universal.tar.gz
             duckdb_dir: vendor/duckdb/macos-arm64
             bundles: dmg,app
             tauri_args: --target aarch64-apple-darwin
-          # Intel 机器的 runner 已退役，在 arm64 runner 上交叉编译 x64；
+          # Intel runner 已退役，在 arm64 上交叉编译 x64；
           # DuckDB macOS 官方包是 universal，一份库两个架构通用
+          # resources 覆盖 tauri.macos.conf.json 里默认的 macos-arm64 路径
           - label: macOS x64
-            os: macos-latest
+            os: macos-14
             target: x86_64-apple-darwin
             duckdb_asset: duckdb-shared-libs-osx-universal.tar.gz
             duckdb_dir: vendor/duckdb/macos-x64
@@ -103,7 +105,7 @@ jobs:
       - name: 安装 Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -135,10 +137,48 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      # 仓库里只有一张 icon.png，icns/ico 等各平台图标打包时现生成
-      - name: 生成各平台图标
+      # 从 icon.png 生成各平台图标；AppImage 要求 bundle.icon 含至少一张正方 PNG
+      - name: 生成并校验图标
         shell: bash
-        run: npx --yes @tauri-apps/cli@^2 icon src-tauri/icons/icon.png -o src-tauri/icons
+        run: |
+          set -euo pipefail
+          npx --yes @tauri-apps/cli@2 icon src-tauri/icons/icon.png -o src-tauri/icons
+          for f in 32x32.png 128x128.png 128x128@2x.png icon.png icon.ico icon.icns; do
+            test -f "src-tauri/icons/$f" || { echo "::error::缺少图标 src-tauri/icons/$f"; exit 1; }
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          try:
+              from PIL import Image
+          except ImportError:
+              import struct
+              def size(p):
+                  with open(p,'rb') as f:
+                      assert f.read(8)==b'\x89PNG\r\n\x1a\n'
+                      f.read(4); assert f.read(4)==b'IHDR'
+                      w,h=struct.unpack('>II', f.read(8)); return w,h
+          else:
+              def size(p):
+                  im=Image.open(p); return im.size
+          for name in ['32x32.png','128x128.png','128x128@2x.png','icon.png']:
+              p=Path('src-tauri/icons')/name
+              w,h=size(p)
+              print(f'{name}: {w}x{h}')
+              if w!=h:
+                  raise SystemExit(f'::error::{name} 不是正方图（AppImage 需要）')
+          PY
+          # 确保 tauri.conf 声明了图标（否则 AppImage 会 panic：couldn't find a square icon）
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          conf=json.loads(Path('src-tauri/tauri.conf.json').read_text())
+          icons=(conf.get('bundle') or {}).get('icon') or []
+          need=['icons/32x32.png','icons/128x128.png','icons/128x128@2x.png','icons/icon.png','icons/icon.ico','icons/icon.icns']
+          missing=[x for x in need if x not in icons]
+          if missing:
+              raise SystemExit('::error::tauri.conf.json bundle.icon 缺少: '+', '.join(missing))
+          print('bundle.icon OK:', icons)
+          PY
 
       - name: 打包（Tauri 2）
         uses: tauri-apps/tauri-action@v0
@@ -149,7 +189,7 @@ jobs:
           DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
         with:
           projectPath: .
-          tauriScript: npx --yes @tauri-apps/cli@^2
+          tauriScript: npx --yes @tauri-apps/cli@2
           args: ${{ matrix.tauri_args }} --bundles ${{ matrix.bundles }}
 
       - name: 上传安装包到 Artifacts

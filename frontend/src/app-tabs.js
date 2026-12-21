@@ -21,7 +21,7 @@ function hashForAsset(asset, tabOrDetail) {
   return hashConn(asset.id, detail)
 }
 
-export function useAppTabs({ keyword, menu, submenu, panelMode, showAssets, railActive, showToast, tabs, activeTab, groups }){
+export function useAppTabs({ keyword, menu, submenu, panelMode, showAssets, railActive, showToast, tabs, activeTab, groups, clearAssetTree }){
 const quickCmds = ref(JSON.parse(localStorage.getItem('lmdesk-quick-commands')||'[]'))
 const filteredQuickCmds = computed(()=> quickCmds.value.filter(q=>!keyword.value||q.name.includes(keyword.value)||q.command.includes(keyword.value)))
 const quickCmdFormOpen = ref(false)
@@ -82,7 +82,10 @@ function closeTab(t){
   const terminalTypes=['SSH','SFTP','FTP','Telnet',$t('串口'),$t('本地终端')]
   if(settingBool('general/标签/关闭前确认') && terminalTypes.includes(t.asset.type)
      && !confirm($t('确定关闭「{0}」标签吗？终端会话将断开。', [t.asset.name]))) return
+  const closedId=t.assetId
   tabs.value=tabs.value.filter(x=>x!==t)
+  // 关闭标签后收起并清除左侧树，避免展开箭头残留
+  if(!tabs.value.some(x=>x.assetId===closedId)) clearAssetTree?.(closedId)
   if(activeTab.value===t){
     const next=tabs.value[tabs.value.length-1]||null
     activeTab.value=next

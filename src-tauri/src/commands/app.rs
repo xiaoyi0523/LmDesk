@@ -169,6 +169,43 @@ pub(crate) fn app_quit(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+#[derive(Serialize)]
+pub struct StoreStatus {
+    /// 本地已有加密连接库（含盐与校验器），需原主密码解锁；否则为首次创建。
+    pub exists: bool,
+}
+
+/// 不解锁只看连接库是否已落盘，供解锁弹窗区分「首次创建 / 输入原密码」。
+#[tauri::command]
+pub(crate) fn store_status() -> StoreStatus {
+    let path = store_path();
+    let exists = path.is_file()
+        && std::fs::metadata(&path)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false);
+    StoreStatus { exists }
+}
+
+/// 忘记主密码时重置本地连接库（删 assets.db 及 WAL/SHM）；不可恢复。
+#[tauri::command]
+pub(crate) fn store_reset(state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let mut guard = state.store.lock().map_err(friendly)?;
+        *guard = None;
+    }
+    clear_connection_caches(&state);
+    let path = store_path();
+    let path_str = path.display().to_string();
+    for p in [
+        path.clone(),
+        PathBuf::from(format!("{path_str}-wal")),
+        PathBuf::from(format!("{path_str}-shm")),
+    ] {
+        let _ = std::fs::remove_file(&p);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) fn unlock_store(
     app: tauri::AppHandle,

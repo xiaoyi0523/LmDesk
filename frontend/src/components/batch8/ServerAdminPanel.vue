@@ -159,7 +159,7 @@
       <input v-model="scriptForm.name" class="hx-input" :placeholder="$t('脚本名称')">
       <input v-model="scriptForm.category" class="hx-input" :placeholder="$t('分类')">
       <textarea v-model="scriptForm.content" class="hx-input area mono" rows="6"
-        :placeholder="$t('脚本内容，参数占位 {{name}}，执行时 shell 转义注入')"></textarea>
+        :placeholder="$t('脚本内容占位提示')"></textarea>
       <div v-for="p in scriptForm.params" :key="p.name" class="tools">
         <span class="mono">{{ p.name }}</span>
         <input v-model="scriptValues[p.name]" class="hx-input grow" :type="p.secret ? 'password' : 'text'"

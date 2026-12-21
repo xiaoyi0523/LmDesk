@@ -60,6 +60,7 @@ export function useMysqlDataWrite({ props, real, dataCols, dataRows, selData, ed
   function addRow() {
     if (!dataCols.value.length) { dataMsg.value = $t('请先打开一张表再新增行'); return }
     draft.value = dataCols.value.map(() => '')
+    dataMsg.value = $t('已添加新行，改好后点提交')
   }
   function delRow() {
     if (selData.value === null || !dataRows.value[selData.value]) { dataMsg.value = $t('请先点击选中要删除的行'); return }

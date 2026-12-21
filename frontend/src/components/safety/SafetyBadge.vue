@@ -29,7 +29,7 @@ const decision = computed(() => evaluateWrite({ env: env.value,
   assetId: props.asset.id, now: now.value }))
 </script>
 <style scoped>
-.sb-wrap{display:inline-flex;align-items:center;gap:6px;font-size:12px}
+.sb-wrap{display:inline-flex;align-items:center;gap:6px;margin-left:10px;font-size:12px}
 .sb-badge{padding:1px 8px;border-radius:10px;background:var(--hover,rgba(0,0,0,.06));color:var(--text-2)}
 .sb-badge.prod{background:rgba(214,69,69,.14);color:var(--danger,#d64545);font-weight:600}
 .sb-grant{color:var(--danger,#d64545)}

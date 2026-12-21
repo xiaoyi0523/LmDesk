@@ -72,16 +72,16 @@
   <!-- 表数据（原版：提交/回滚工具栏 + 双行表头 + 行号栏 + 底部页码栏） -->
   <template v-else-if="tab===$t('数据')">
     <div class="toolbar">
-      <button class="tbtn blue" @click="commitPending"><v-icon size="15">mdi-check-circle-outline</v-icon>{{ $t('提交') }}</button>
-      <button class="tbtn red" @click="rollbackPending"><v-icon size="15">mdi-undo-variant</v-icon>{{ $t('回滚') }}</button>
+      <button class="tbtn blue" :title="$t('提交')" @click="commitPending"><v-icon size="15">mdi-check-circle-outline</v-icon>{{ $t('提交') }}</button>
+      <button class="tbtn red" :title="$t('回滚')" @click="rollbackPending"><v-icon size="15">mdi-undo-variant</v-icon>{{ $t('回滚') }}</button>
       <button class="hx-icon-btn" :title="$t('刷新 (F5)')" @click="refreshData"><v-icon size="16">mdi-refresh</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('添加记录 (Ctrl+Insert)')" @click="addRow"><v-icon size="16">mdi-plus</v-icon></button>
+      <button class="hx-icon-btn" :title="$t('添加记录 (Ctrl+Insert)')" @click="onAddRow"><v-icon size="16">mdi-plus</v-icon></button>
       <button class="hx-icon-btn" :title="$t('删除记录 (Backspace)')" @click="delRow"><v-icon size="16">mdi-minus</v-icon></button>
       <button class="hx-icon-btn" :title="$t('克隆数据 (Ctrl+Shift+C)')" @click="cloneRow"><v-icon size="16">mdi-content-copy</v-icon></button>
       <button class="hx-icon-btn" :title="$t('撤销 (Ctrl+Z)')" :disabled="!hasPending" @click="rollbackPending"><v-icon size="16">mdi-undo</v-icon></button>
       <span class="vline"></span>
       <button class="hx-icon-btn" :title="$t('导出')" @click="openTransfer('export','table')"><v-icon size="16">mdi-export</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('筛选')" @click="focusFilter"><v-icon size="16">mdi-filter-outline</v-icon></button>
+      <button class="hx-icon-btn" :class="{on:filterCol!==null}" :title="filterCol!==null?$t('关闭筛选'):$t('筛选')" @click="focusFilter"><v-icon size="16">{{ filterCol!==null?'mdi-close':'mdi-filter-outline' }}</v-icon></button>
       <button class="hx-icon-btn" :title="$t('排序')" @click="sortDataBy(0)"><v-icon size="16">mdi-sort-variant</v-icon></button>
       <button class="hx-icon-btn" :title="$t('导入')" @click="openTransfer('import','csv')"><v-icon size="16">mdi-import</v-icon></button>
       <button class="hx-icon-btn" :title="$t('设计表')" @click="openDesignerSel"><v-icon size="16">mdi-table-cog</v-icon></button>
@@ -91,8 +91,8 @@
       <DdlPopover :open="ddlOpen" :text="ddlText" title="DDL" @close="ddlOpen=false" @copy="copyText(ddlText,$t('DDL 已复制'))">
         <button class="tbtn plain" :class="{on:ddlOpen}" :title="$t('查看 DDL (Ctrl+Alt+S)')" @click="toggleDdl"><v-icon size="15">mdi-code-tags</v-icon>DDL <span class="hotkey">(Ctrl+Alt+S)</span></button>
       </DdlPopover>
-      <button class="hx-icon-btn" :title="$t('数据同步')" @click="showSync=true"><v-icon size="16">mdi-table-sync</v-icon></button>
-      <button class="hx-icon-btn" :title="$t('数据库工作台')" @click="showWorkbench=true"><v-icon size="16">mdi-view-dashboard-outline</v-icon></button>
+      <button class="hx-icon-btn" :title="$t('数据同步')" @click="openSync"><v-icon size="16">mdi-table-sync</v-icon></button>
+      <button class="hx-icon-btn" :title="$t('数据库工作台')" @click="openWorkbench"><v-icon size="16">mdi-view-dashboard-outline</v-icon></button>
       <button class="hx-icon-btn" :title="$t('查询历史')" @click="tab=$t('查询历史')"><v-icon size="16">mdi-history</v-icon></button>
     </div>
     <div v-if="filterCol!==null" class="filter-bar">
@@ -106,7 +106,7 @@
               :locked-cols="2" :empty-text="loading ? $t('加载中…') : $t('暂无数据')"
               @cell-edit="onColumnCellEdit"
               @row-contextmenu="(r, di, e, ci) => openDataCtx(e, selData ?? 0, r.srcCol)" /></div>
-    <div v-else class="grid-wrap"><CanvasGrid :columns="dataGridCols" :rows="dataGridRows" row-number :gutter-width="40"
+    <div v-else class="grid-wrap"><CanvasGrid ref="dataGridRef" :columns="dataGridCols" :rows="dataGridRows" row-number :gutter-width="40"
               :row-offset="(page-1)*pageSize" bordered cell-select editable stripe-mode="third" :fill="false" :cell-pad="6"
               :header-height="40" :active-index="dataActiveIdx" :active-col="selCell?.c ?? 0"
               :edited-cells="dataEditedCells" :deleted-rows="dataDeletedRows" :input-row="draftInputRow"
@@ -123,11 +123,11 @@
       <span>{{ $t('已选择{0}条,当前第{1}条,共{2}条,共{3}页', [selData===null?0:1, selData===null?0:selData+1, totalRows, totalPages]) }}</span>
       <span class="pager-sep"></span>
       <label class="auto-refresh"><v-icon size="13">mdi-refresh</v-icon>{{ $t('自动刷新') }} <input type="checkbox" v-model="autoRefresh"></label>
-      <button class="pager-btn" :disabled="page<=1" @click="gotoPage(1)"><v-icon size="14">mdi-chevron-double-left</v-icon></button>
-      <button class="pager-btn" :disabled="page<=1" @click="gotoPage(page-1)"><v-icon size="14">mdi-chevron-left</v-icon></button>
-      <input class="page-input" :value="page" @keyup.enter="gotoPage(Number($event.target.value)||1)">
-      <button class="pager-btn" :disabled="page>=totalPages" @click="gotoPage(page+1)"><v-icon size="14">mdi-chevron-right</v-icon></button>
-      <button class="pager-btn" :disabled="page>=totalPages" @click="gotoPage(totalPages)"><v-icon size="14">mdi-chevron-double-right</v-icon></button>
+      <button class="pager-btn" :disabled="page<=1" :title="$t('首页')" @click="gotoPage(1)"><v-icon size="14">mdi-chevron-double-left</v-icon></button>
+      <button class="pager-btn" :disabled="page<=1" :title="$t('上一页')" @click="gotoPage(page-1)"><v-icon size="14">mdi-chevron-left</v-icon></button>
+      <input class="page-input" :value="page" :title="$t('页码')" @keyup.enter="gotoPage(Number($event.target.value)||1)">
+      <button class="pager-btn" :disabled="page>=totalPages" :title="$t('下一页')" @click="gotoPage(page+1)"><v-icon size="14">mdi-chevron-right</v-icon></button>
+      <button class="pager-btn" :disabled="page>=totalPages" :title="$t('末页')" @click="gotoPage(totalPages)"><v-icon size="14">mdi-chevron-double-right</v-icon></button>
       <span class="pager-gear-wrap">
         <button class="pager-btn" :title="$t('分页设置')" @click.stop="pagerGear=!pagerGear"><v-icon size="15">mdi-cog-outline</v-icon></button>
         <span v-if="pagerGear" class="pager-gear-pop" @click.stop>
@@ -205,13 +205,6 @@
     <div style="flex:1;min-height:0;padding:0 12px"><QueryHistory :asset="props.asset" rerun-mode="fill" @fill-sql="onFillSql" /></div>
   </template>
 
-  <TableDesigner v-if="designer" :asset="props.asset" :schema="designer.schema" :table="designer.table" kind='mysql'
-    @close="designer=null" @done="onDesignerDone" />
-  <TransferDialog v-if="transfer" :asset="rawOf(props.asset)" :schema="transferSchema" :table="sel?.name||''" :sql="sql"
-    :result-cols="resultCols" :result-rows="resultRows"
-    :initial-mode="transfer.mode" :initial-kind="transfer.kind" @close="transfer=null" @done="onTransferDone" />
-  <DbWorkbench v-if="showWorkbench" :asset="rawOf(props.asset)" :asset-name="props.asset?.name||''" :database="db" :schemas="dbs" @close="showWorkbench=false" />
-  <SyncDialog v-if="showSync" :source-asset="props.asset" :schema="db" @close="showSync=false" />
   <div v-if="ctxMenu" class="hx-menu" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop>
     <div class="mi disabled">{{ $t('操作') }}</div><div class="sep"></div>
     <div v-for="m in ctxMenu.items" :key="m.action" class="mi" @click="ctxAction(m.action)">
@@ -219,6 +212,13 @@
     </div>
   </div>
 </div>
+<TableDesigner v-if="designer" :asset="props.asset" :schema="designer.schema" :table="designer.table" kind='mysql'
+  @close="designer=null" @done="onDesignerDone" />
+<TransferDialog v-if="transfer" :asset="rawOf(props.asset)" :schema="transferSchema" :table="sel?.name||''" :sql="sql"
+  :result-cols="resultCols" :result-rows="resultRows"
+  :initial-mode="transfer.mode" :initial-kind="transfer.kind" @close="transfer=null" @done="onTransferDone" />
+<DbWorkbench v-if="showWorkbench" :asset="rawOf(props.asset)" :asset-name="props.asset?.name||''" :database="db" :schemas="dbs" @close="closeWorkbench" />
+<SyncDialog v-if="showSync" :source-asset="props.asset" :schema="db" @close="closeSync" />
 <AiSqlDialog v-if="showAiSql" :asset="props.asset" :database="db" dialect="MySQL" @close="showAiSql=false" @fill="onFillSql($event,false)" />
 </template>
 <script setup>
@@ -439,7 +439,7 @@ function colWidth(c,ci){ const t=dataColTypes.value[ci]||''
   if(/int/.test(t)) return 100
   return Math.max(100,c.length*9+40) }
 function openFilter(ci){ filterCol.value=ci; nextTick(()=>filterInput.value?.focus()) }
-function focusFilter(){ openFilter(selCell.value?.c??0) }
+function focusFilter(){ if(filterCol.value!==null){ clearFilter(); return } openFilter(selCell.value?.c??0) }
 function clearFilter(){ filterCol.value=null; filterText.value='' }
 function sortDataBy(ci){ if(dataSort.value.col===ci) dataSort.value.dir*=-1; else dataSort.value={col:ci,dir:1} }
 function gotoPage(p){ p=Math.min(Math.max(1,p),totalPages.value); if(real) loadPage(p); else page.value=p }
@@ -633,9 +633,20 @@ async function runReal(sqlText = sql.value) {
     logHook(sqlText, false, Math.round(performance.now() - t0), errText(e), $t('SQL 查询'))
   }
 }
-const { execWrite, addRow, delRow, startEdit, saveEdit, rollbackPending, commitPending } = useMysqlDataWrite({ props, real, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, qualName, loadPage, logHook })
+const dataGridRef = ref(null)
+const { execWrite, addRow: addRowCore, delRow, startEdit, saveEdit, rollbackPending, commitPending } = useMysqlDataWrite({ props, real, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, qualName, loadPage, logHook })
+function onAddRow(){
+  columnView.value = false
+  addRowCore()
+  nextTick(() => { if (draft.value) dataGridRef.value?.scrollToRow?.(displayRows.value.length) })
+}
+const addRow = onAddRow
 // ---- ER 图 / 数据同步 / 查询历史入口 ----
 const showSync = ref(false)
+function openSync(){ showSync.value = true }
+function closeSync(){ showSync.value = false }
+function openWorkbench(){ showWorkbench.value = true }
+function closeWorkbench(){ showWorkbench.value = false }
 // ---- 表设计器入口 ----
 
 const designer = ref(null), ctxMenu = ref(null), designerMsg = ref('')

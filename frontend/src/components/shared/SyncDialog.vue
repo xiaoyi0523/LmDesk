@@ -230,7 +230,8 @@ function onGroupSelection(g, idx) {
 onMounted(async () => {
   if (!assets.value.length) { try { assets.value = await loadAssets() } catch (e) { err.value = $t('加载连接失败：') + errText(e) } }
   const preset = props.sourceAsset
-  const match = preset && dbAssets.value.find(a => String(a.id) === String(preset.id) || a.name === preset.name)
+  const presetId = preset?.raw?.id ?? preset?.id
+  const match = preset && dbAssets.value.find(a => String(a.id) === String(presetId) || a.name === preset.name)
   if (match) sourceId.value = String(match.id)
   else if (dbAssets.value[0]) sourceId.value = String(dbAssets.value[0].id)
   const other = dbAssets.value.find(a => String(a.id) !== sourceId.value && kindOf(a) === kindOf(source.value))

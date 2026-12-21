@@ -57,7 +57,7 @@ html[data-theme="dark"]{
   --bg:#222427; --surface:#1A1B1D; --surface-2:#222427;
   --primary:#82B1FF; --primary-soft:rgba(130,177,255,.16);
   --text:#EEEEEE; --text-2:#CCCCCC; --muted:#999999;
-  --border:#3E3E3E; --border-soft:#2E2E2E; --editor:#000000; --terminal:#202124;
+  --border:#3E3E3E; --border-soft:#2E2E2E; --editor:#000000; --terminal:#2A2C2F;
   --term-stripe:var(--terminal);
   --menu-bg:rgba(30,30,30,1); --hover:rgba(255,255,255,.06); --active:#4A4B4E;
   --tree-selected:rgba(255,255,255,.15);
@@ -124,8 +124,18 @@ input,select,textarea{font:inherit;color:var(--text)}
 .hx-btn.danger{background:var(--danger);border-color:var(--danger);color:#fff}
 .hx-btn.ghost{border-color:transparent;background:transparent;min-width:0}
 .hx-btn:active{filter:brightness(.96)}
-.hx-icon-btn{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:4px;color:var(--muted);flex:none}
+.hx-icon-btn{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:4px;color:var(--muted);flex:none;position:relative}
 .hx-icon-btn:hover{background:var(--hover);color:var(--text)}
+.hx-icon-btn.on{background:var(--active);color:var(--text)}
+/* 图标按钮悬停提示（略延迟，避免按下瞬间 tip 抢点击） */
+.hx-icon-btn[title]:hover::after,.pager-btn[title]:hover::after,.toolbar .tbtn[title]:hover::after{
+  content:attr(title);position:absolute;z-index:60;left:50%;top:calc(100% + 5px);transform:translateX(-50%);
+  padding:4px 8px;border-radius:4px;font-size:12px;line-height:1.4;white-space:nowrap;font-weight:400;
+  background:var(--tooltip-bg);color:var(--text);border:.5px solid var(--border-soft);box-shadow:var(--shadow-menu);
+  pointer-events:none;animation:lm-tip-in .12s ease .35s both}
+.hx-icon-btn[title]:active::after,.pager-btn[title]:active::after,.toolbar .tbtn[title]:active::after{opacity:0;animation:none}
+.pager-btn[title],.toolbar .tbtn[title]{position:relative}
+@keyframes lm-tip-in{from{opacity:0}to{opacity:1}}
 .hx-input{width:100%;height:30px;padding:0 6px;border:1px solid var(--input-border);border-radius:4px;
   background:var(--input-bg);outline:none;font-size:12px;transition:box-shadow .2s var(--ease),border-color .2s var(--ease)}
 .hx-input:focus{border-color:transparent;box-shadow:inset 0 0 0 2px var(--input-focus)}
@@ -144,7 +154,7 @@ textarea.hx-input{height:auto;padding:6px;resize:vertical;line-height:1.5}
 @keyframes lm-menu-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-4px) scale(.98)}}
 .hx-menu-enter-active{animation:lm-menu-in .15s ease both}
 .hx-menu-leave-active{animation:lm-menu-out .12s ease both;pointer-events:none}
-/* 菜单/传输面板微动效始终保留（不受「界面动画」总开关 no-anim 影响；系统减动效仍压到近零） */
+/* 菜单/传输面板/枢纽弹窗微动效始终保留（不受「界面动画」总开关 no-anim 影响；系统减动效仍压到近零） */
 html.no-anim .hx-menu-enter-active,html.no-anim .hx-menu-leave-active{animation-duration:.15s!important}
 html.no-anim .tp-pop-enter-active{animation-duration:.16s!important}
 html.no-anim .tp-pop-leave-active{animation-duration:.14s!important}
@@ -154,6 +164,10 @@ html.no-anim .silent-pop-enter-active{animation-duration:.2s!important}
 html.no-anim .silent-pop-leave-active{animation-duration:.16s!important}
 html.no-anim .ddl-pop-enter-active{animation-duration:.2s!important}
 html.no-anim .ddl-pop-leave-active{animation-duration:.16s!important}
+html.no-anim .lm-pop-enter-active{animation-duration:225ms!important}
+html.no-anim .lm-pop-leave-active{animation-duration:125ms!important}
+html.no-anim .lm-pop-enter-active>*{animation-duration:225ms!important}
+html.no-anim .lm-pop-leave-active>*{animation-duration:125ms!important}
 .hx-menu .mi{display:flex;align-items:center;gap:8px;height:27px;padding:0 10px;margin-bottom:1px;
   border-radius:3px;cursor:default;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hx-menu .mi:hover{background:var(--selected-list);color:var(--selected-font)}
@@ -282,6 +296,10 @@ html.no-anim .silent-pop-enter-active{animation-duration:.2s!important}
 html.no-anim .silent-pop-leave-active{animation-duration:.16s!important}
 html.no-anim .ddl-pop-enter-active{animation-duration:.2s!important}
 html.no-anim .ddl-pop-leave-active{animation-duration:.16s!important}
+html.no-anim .lm-pop-enter-active{animation-duration:225ms!important}
+html.no-anim .lm-pop-leave-active{animation-duration:125ms!important}
+html.no-anim .lm-pop-enter-active>*{animation-duration:225ms!important}
+html.no-anim .lm-pop-leave-active>*{animation-duration:125ms!important}
 html.no-anim .llm-window.panel .llm-history{
   transition:width .22s var(--ease,ease),min-width .22s var(--ease,ease),padding .22s var(--ease,ease),opacity .18s var(--ease,ease)!important}
 html.no-anim .llm-window.panel .hist-toggle .hist-chev{transition:transform .22s var(--ease,ease)!important}

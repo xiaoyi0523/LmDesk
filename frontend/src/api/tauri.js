@@ -16,6 +16,8 @@ export const appDestroyWindow = () => invoke('app_destroy_window')
 export const appQuit = () => invoke('app_quit')
 
 export const unlockStore = (masterPassword) => invoke('unlock_store', { masterPassword })
+export const storeStatus = () => invoke('store_status')
+export const storeReset = () => invoke('store_reset')
 export const assetList = (search) => invoke('asset_list', { search: search || null })
 export const assetCreate = (asset) => invoke('asset_create', { asset })
 export const assetDelete = (id) => invoke('asset_delete', { id })

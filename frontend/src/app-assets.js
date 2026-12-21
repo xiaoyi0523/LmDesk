@@ -1,6 +1,6 @@
 // App 连接加载/解锁/配置编辑器（自 App.vue 拆分，逻辑逐字搬移）
 import { ref, computed } from 'vue'
-import { inTauriEnv, assetList, unlockStore, assetCreate, assetUpdate, assetDelete } from './api/tauri.js'
+import { inTauriEnv, assetList, unlockStore, storeStatus, storeReset, assetCreate, assetUpdate, assetDelete } from './api/tauri.js'
 import { friendlyError } from './utils/errors.js'
 import { loadBindings } from './utils/hotkeys.js'
 import { initHealth } from './api/health.js'
@@ -18,7 +18,7 @@ async function loadRealAssets(search){
   try{
     const list = await assetList(search || null)
     if(seq!==loadSeq) return
-    if(!Array.isArray(list)){ realGroups.value=[]; unlockOpen.value=true; return }
+    if(!Array.isArray(list)){ realGroups.value=[]; await refreshVaultStatus(); unlockOpen.value=true; return }
     const byGroup = {}
     for(const a of list){
       const g = a.group || '未分组'
@@ -31,18 +31,35 @@ async function loadRealAssets(search){
   }catch(e){
     if(seq!==loadSeq) return
     console.warn('连接库未解锁或读取失败，桌面端显示空状态', e)
-    realGroups.value=[]; unlockOpen.value=true
+    realGroups.value=[]; await refreshVaultStatus(); unlockOpen.value=true
   }finally{ if(seq===loadSeq) assetsLoading.value=false }
 }
 
 const unlockOpen = ref(false); const masterPassword = ref(''); const unlockErr = ref(''); const unlockBusy = ref(false)
+const vaultExists = ref(false)
+async function refreshVaultStatus(){
+  if(!inTauriEnv()){ vaultExists.value=false; return }
+  try{ vaultExists.value=!!(await storeStatus())?.exists }catch{ vaultExists.value=false }
+}
 async function doUnlock(){
   if(unlockBusy.value) return
   if(!masterPassword.value){ unlockErr.value=$t('请输入主密码'); return }
   unlockErr.value=''; unlockBusy.value=true
-  try{ await unlockStore(masterPassword.value); unlockOpen.value=false; masterPassword.value=''; loadBindings(); loadAppearanceSettings(); await loadAppSettings(); await loadRealAssets(); restoreTabs()
+  try{ await unlockStore(masterPassword.value); unlockOpen.value=false; masterPassword.value=''; vaultExists.value=true; loadBindings(); loadAppearanceSettings(); await loadAppSettings(); await loadRealAssets(); restoreTabs()
     initHealth(()=>groups.value.flatMap(g=>g.assets)).catch(()=>{}) }
-  catch(e){ unlockErr.value=friendlyError(e,$t('解锁失败')) }
+  catch(e){ unlockErr.value=friendlyError(e,$t('解锁失败')); await refreshVaultStatus() }
+  finally{ unlockBusy.value=false }
+}
+async function resetVault(){
+  if(unlockBusy.value) return
+  if(!confirm($t('将删除本机加密连接库（连接、设置等），且无法恢复。确定重置？'))) return
+  unlockBusy.value=true; unlockErr.value=''
+  try{
+    await storeReset()
+    vaultExists.value=false; masterPassword.value=''
+    unlockErr.value=''
+    showToast?.($t('连接库已重置，请设置新的主密码'))
+  }catch(e){ unlockErr.value=friendlyError(e,$t('重置失败')) }
   finally{ unlockBusy.value=false }
 }
 // ---- 配置编辑器（原版多页签形态，见 shared/AssetConfigEditor.vue） ----
@@ -105,5 +122,5 @@ async function deleteAsset(asset){
     if(activeTab.value?.assetId===asset.id) activeTab.value = tabs.value[tabs.value.length-1]||null
   }
 }
-return { kindType, assetsLoading, loadRealAssets, unlockOpen, masterPassword, unlockErr, unlockBusy, doUnlock, typeKind, editorState, sshAssetOptions, openAssetForm, saveFromEditor, deleteAsset }
+return { kindType, assetsLoading, loadRealAssets, unlockOpen, masterPassword, unlockErr, unlockBusy, vaultExists, doUnlock, resetVault, typeKind, editorState, sshAssetOptions, openAssetForm, saveFromEditor, deleteAsset }
 }

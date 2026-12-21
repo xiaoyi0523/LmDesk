@@ -564,6 +564,7 @@ onMounted(()=>{
     applyTermSettings()
     if(key==='ssh/终端/字符编码' && !assetCharset) setCharset(normCharset(getAppSetting('ssh/终端/字符编码')))
   })
+  addEventListener('lmdesk:theme', applyTermSettings)
   if(real.value) openReal(); else { banner(); term.focus(); emit('connected') }
 })
 function closeMenu(){ menu.value=null }
@@ -573,7 +574,7 @@ watch(()=>props.asset?.raw?.id, async (id, oldId)=>{
   charset.value=normCharset(props.asset?.raw?.extra?.config?.encoding || props.asset?.raw?.extra?.encoding || getAppSetting('ssh/终端/字符编码'))
   if(real.value) openReal(); else { connected.value=true; banner(); emit('connected') }
 })
-onUnmounted(()=>{ manualClose=true; clearTimeout(reconnectTimer); flushLog(); offSettings?.(); ro?.disconnect(); if(unlisten) unlisten(); closeReal(); try{rendererAddon?.dispose()}catch{} term?.dispose(); removeEventListener('click',closeMenu); removeEventListener('lmdesk:hotkey',onSshHotkey); removeEventListener('keydown',onTermKey,true) })
+onUnmounted(()=>{ manualClose=true; clearTimeout(reconnectTimer); flushLog(); offSettings?.(); ro?.disconnect(); if(unlisten) unlisten(); closeReal(); try{rendererAddon?.dispose()}catch{} term?.dispose(); removeEventListener('click',closeMenu); removeEventListener('lmdesk:hotkey',onSshHotkey); removeEventListener('keydown',onTermKey,true); removeEventListener('lmdesk:theme', applyTermSettings) })
 defineExpose({ execCmd, clearTerm, disconnect, reconnect, connected, focus:()=>term?.focus() })
 </script>
 <style scoped>

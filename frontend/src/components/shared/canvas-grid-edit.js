@@ -17,12 +17,16 @@ export function useCanvasGridEdit({ props, emit, display, editing, internalActiv
   })
   const inputRowVisible = computed(() => {
     if (!props.inputRow) return false
-    const r = cellRect(props.inputRow.index, 0)
-    return r.top + r.height > headerH.value && r.top < viewportH.value
+    // 草稿行始终可见：滚出视口时钉在表头下或视口底部，避免点「添加」无反馈
+    return true
   })
   function inputCellStyle(ci) {
     const r = cellRect(props.inputRow.index, ci)
-    return { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' }
+    let top = r.top
+    const maxTop = Math.max(headerH.value, viewportH.value - props.rowHeight)
+    if (top < headerH.value) top = headerH.value
+    else if (top > maxTop) top = maxTop
+    return { left: r.left + 'px', top: top + 'px', width: r.width + 'px', height: r.height + 'px' }
   }
   function startEdit(di, ci) {
     const { row } = display.value[di]

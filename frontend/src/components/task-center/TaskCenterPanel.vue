@@ -1,78 +1,84 @@
 <template>
   <!-- TASK01-04 任务中心：详情/暂停/取消/重试（只展示真支持的操作）+ 定时任务 -->
-  <div class="tc-panel">
-    <div class="tc-head">
-      <strong>{{ $t('任务中心') }}</strong>
-      <input v-model="project" class="tc-input" :placeholder="$t('按项目过滤')">
-      <select v-model="status" class="tc-input">
+  <div class="rh-panel">
+    <div class="rh-toolbar">
+      <input v-model="project" class="hx-input mid" :placeholder="$t('按项目过滤')">
+      <select v-model="status" class="hx-input">
         <option value="">{{ $t('全部状态') }}</option>
         <option v-for="(label, k) in TASK_STATUS" :key="k" :value="k">{{ $t(label) }}</option>
       </select>
       <button class="hx-btn" @click="refresh">{{ $t('刷新') }}</button>
       <button class="hx-btn" @click="clearHistory">{{ $t('清理历史') }}</button>
     </div>
-    <div v-if="unknownWrites.length" class="tc-warn">
+    <div v-if="unknownWrites.length" class="rh-warn">
       {{ $t('有 {0} 个写入任务结果未知，请先核对目标数据，禁止直接重试', [unknownWrites.length]) }}
     </div>
-    <div v-if="error" class="tc-err">{{ error }}</div>
-    <table class="tc-table">
-      <thead><tr><th>{{ $t('任务') }}</th><th>{{ $t('来源/项目') }}</th><th>{{ $t('目标') }}</th>
-        <th>{{ $t('状态') }}</th><th>{{ $t('进度') }}</th><th>{{ $t('开始/耗时') }}</th><th>{{ $t('操作') }}</th></tr></thead>
-      <tbody>
-        <tr v-for="task in rows" :key="task.id">
-          <td>{{ task.title || task.kind }}<div class="tc-dim tc-mono">{{ task.id }}</div></td>
-          <td>{{ task.source }}<template v-if="task.project"> / {{ task.project }}</template></td>
-          <td>{{ task.target }}</td>
-          <td :class="{ warn: task.status === 'unknown' }">{{ $t(TASK_STATUS[task.status] || task.status) }}
-            <div v-if="task.error" class="tc-dim" :title="task.error">{{ task.error }}</div></td>
-          <td><template v-if="task.progress >= 0">{{ Math.round(task.progress * 100) }}%</template>
-            <template v-else>—</template></td>
-          <td>{{ fmtTime(task.startedAt || task.started_at) }}<div class="tc-dim">{{ durationText(task) }}</div></td>
-          <td class="tc-actions">
-            <button v-if="acts(task).includes('pause')" class="hx-btn ghost" @click="doPause(task)">{{ $t('暂停') }}</button>
-            <button v-if="acts(task).includes('cancel')" class="hx-btn ghost" @click="doCancel(task)">{{ $t('取消') }}</button>
-            <button v-if="acts(task).includes('retry')" class="hx-btn ghost" @click="emit('retry', task)">{{ $t('重试') }}</button>
-            <span v-else-if="retryBlockReason(task) && task.status === 'unknown'" class="tc-dim">
-              {{ retryBlockReason(task) }}</span>
-          </td>
-        </tr>
-        <tr v-if="!rows.length"><td colspan="7" class="tc-dim">{{ $t('暂无数据') }}</td></tr>
-      </tbody>
-    </table>
-    <div class="tc-schedule">
-      <strong>{{ $t('定时任务') }}</strong>
-      <span class="tc-dim">{{ $t(SCHEDULE_EXIT_NOTE) }}</span>
-      <div v-for="s in schedules" :key="s.id" class="tc-srow">
-        <span>{{ s.name }} · {{ s.kind }} · {{ s.enabled ? $t('已启用') : $t('已停用') }}</span>
-        <span class="tc-dim">{{ $t('下次执行') }}：{{ nextText(s) }}</span>
-        <button class="hx-btn ghost" @click="removeSchedule(s)">{{ $t('删除') }}</button>
+    <div v-if="error" class="rh-warn">{{ error }}</div>
+    <div class="hx-grid-wrap rh-scroll">
+      <table class="hx-grid">
+        <thead><tr><th>{{ $t('任务') }}</th><th>{{ $t('来源/项目') }}</th><th>{{ $t('目标') }}</th>
+          <th>{{ $t('状态') }}</th><th>{{ $t('进度') }}</th><th>{{ $t('开始/耗时') }}</th><th>{{ $t('操作') }}</th></tr></thead>
+        <tbody>
+          <tr v-for="task in rows" :key="task.id">
+            <td>{{ task.title || task.kind }}<div class="rh-sub rh-mono">{{ task.id }}</div></td>
+            <td>{{ task.source }}<template v-if="task.project"> / {{ task.project }}</template></td>
+            <td>{{ task.target }}</td>
+            <td>
+              <span class="rh-tag" :class="{ warn: task.status === 'unknown', bad: task.status === 'failed' }">
+                {{ $t(TASK_STATUS[task.status] || task.status) }}
+              </span>
+              <div v-if="task.error" class="rh-sub" :title="task.error">{{ task.error }}</div>
+            </td>
+            <td><template v-if="task.progress >= 0">{{ Math.round(task.progress * 100) }}%</template>
+              <template v-else>—</template></td>
+            <td>{{ fmtTime(task.startedAt || task.started_at) }}<div class="rh-sub">{{ durationText(task) }}</div></td>
+            <td class="rh-row">
+              <button v-if="acts(task).includes('pause')" class="hx-btn ghost" @click="doPause(task)">{{ $t('暂停') }}</button>
+              <button v-if="acts(task).includes('cancel')" class="hx-btn ghost" @click="doCancel(task)">{{ $t('取消') }}</button>
+              <button v-if="acts(task).includes('retry')" class="hx-btn ghost" @click="emit('retry', task)">{{ $t('重试') }}</button>
+              <span v-else-if="retryBlockReason(task) && task.status === 'unknown'" class="rh-sub">
+                {{ retryBlockReason(task) }}</span>
+            </td>
+          </tr>
+          <tr v-if="!rows.length"><td colspan="7" class="rh-sub">{{ $t('暂无数据') }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="rh-sec">
+      <div class="rh-sec-h">{{ $t('定时任务') }}<span class="sp"></span><span class="rh-sub">{{ $t(SCHEDULE_EXIT_NOTE) }}</span></div>
+      <div v-for="s in schedules" :key="s.id" class="rh-kv">
+        <span class="k">{{ s.name }} · {{ s.kind }} · {{ s.enabled ? $t('已启用') : $t('已停用') }}</span>
+        <span class="v">
+          <span class="rh-sub">{{ $t('下次执行') }}：{{ nextText(s) }}</span>
+          <button class="hx-btn ghost" @click="removeSchedule(s)">{{ $t('删除') }}</button>
+        </span>
       </div>
-      <div class="tc-sform">
-        <input v-model="form.name" class="tc-input" :placeholder="$t('名称')">
-        <select v-model="form.kind" class="tc-input">
+      <div class="rh-toolbar" style="margin-top:8px">
+        <input v-model="form.name" class="hx-input mid" :placeholder="$t('名称')">
+        <select v-model="form.kind" class="hx-input">
           <option value="interval">{{ $t('每 N 分钟') }}</option>
           <option value="daily">{{ $t('每天') }}</option>
           <option value="weekly">{{ $t('每周') }}</option>
         </select>
         <input v-if="form.kind === 'interval'" v-model.number="form.interval_minutes"
-          type="number" min="1" class="tc-input tc-num" :placeholder="$t('分钟')">
+          type="number" min="1" class="hx-input narrow" :placeholder="$t('分钟')">
         <template v-else>
           <input v-if="form.kind === 'weekly'" v-model.number="form.weekday" type="number"
-            min="0" max="6" class="tc-input tc-num" :title="$t('星期（0=周日）')">
-          <input v-model.number="form.hour" type="number" min="0" max="23" class="tc-input tc-num">
-          <input v-model.number="form.minute" type="number" min="0" max="59" class="tc-input tc-num">
+            min="0" max="6" class="hx-input narrow" :title="$t('星期（0=周日）')">
+          <input v-model.number="form.hour" type="number" min="0" max="23" class="hx-input narrow">
+          <input v-model.number="form.minute" type="number" min="0" max="59" class="hx-input narrow">
         </template>
-        <select v-model="form.missed" class="tc-input">
+        <select v-model="form.missed" class="hx-input">
           <option value="skip">{{ $t('错过跳过') }}</option>
           <option value="run_once">{{ $t('错过补跑一次') }}</option>
           <option value="run_all">{{ $t('错过全部补跑') }}</option>
         </select>
-        <select v-model="form.concurrency" class="tc-input">
+        <select v-model="form.concurrency" class="hx-input">
           <option value="skip_if_running">{{ $t('运行中跳过') }}</option>
           <option value="queue">{{ $t('排队') }}</option>
           <option value="allow_parallel">{{ $t('允许并发') }}</option>
         </select>
-        <label><input type="checkbox" v-model="form.notify_on_failure"> {{ $t('失败通知') }}</label>
+        <label class="rh-label"><input type="checkbox" v-model="form.notify_on_failure"> {{ $t('失败通知') }}</label>
         <button class="hx-btn primary" @click="addSchedule">{{ $t('添加') }}</button>
       </div>
     </div>
@@ -85,6 +91,7 @@ import { TASK_STATUS, SCHEDULE_EXIT_NOTE, taskRegistry, filterTasks, clearFinish
   cancelTask, pauseTask, availableActions, retryBlockReason, nextRun } from './task-center.js'
 import { taskList, taskClearFinished, taskReconcile, scheduleList, scheduleUpsert,
   scheduleDelete } from '../../api/safety-tasks.js'
+import '../roadmap-d/roadmap-d.css'
 const emit = defineEmits(['retry'])
 const project = ref(''); const status = ref(''); const error = ref('')
 const persisted = ref([]); const schedules = ref([])
@@ -134,16 +141,3 @@ async function addSchedule() {
 async function removeSchedule(s) { await scheduleDelete(s.id).catch(() => {}); refresh() }
 onMounted(refresh)
 </script>
-<style scoped>
-.tc-panel{font-size:12px;color:var(--text);padding:12px}
-.tc-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
-.tc-input{height:28px;border:1px solid var(--border);border-radius:6px;padding:0 8px;
-  background:var(--surface,#fff);color:var(--text)} .tc-num{width:64px}
-.tc-warn{color:var(--danger,#d64545);margin-bottom:8px} .tc-err{color:var(--danger,#d64545)}
-.tc-table{width:100%;border-collapse:collapse}
-.tc-table th,.tc-table td{border-bottom:1px solid var(--border);padding:6px;text-align:left;vertical-align:top}
-.tc-dim{color:var(--text-2)} .tc-mono{font-family:monospace;font-size:11px}
-.warn{color:var(--danger,#d64545)} .tc-actions{white-space:nowrap}
-.tc-schedule{margin-top:16px;display:flex;flex-direction:column;gap:8px}
-.tc-srow,.tc-sform{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-</style>

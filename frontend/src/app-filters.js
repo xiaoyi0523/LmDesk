@@ -82,7 +82,11 @@ const allFlatAssets = computed(()=> groups.value.flatMap(g=>g.assets.map(a=>({
     kind:typeKind[a.type]||'mysql',host:a.host,port:a.port,username:a.user||'',database:'',
     favorite:!!a.favorite,tags:a.tags||[]}}))))
 const filteredGroups = computed(()=> groups.value.map(g=>({...g,assets:g.assets
-  .filter(a=>(category.value==='all' || (category.value==='db'&&dbKindTypes.includes(a.type)) || (category.value==='console'&&consoleTypes.includes(a.type)) || (category.value==='docker'&&a.type==='Docker'))
+  .filter(a=>(category.value==='all'
+      || (category.value==='favorite'&&a.favorite)
+      || (category.value==='db'&&dbKindTypes.includes(a.type))
+      || (category.value==='console'&&consoleTypes.includes(a.type))
+      || (category.value==='docker'&&a.type==='Docker'))
     && (!keyword.value||a.name.toLowerCase().includes(keyword.value.toLowerCase())||(a.host||'').toLowerCase().includes(keyword.value.toLowerCase()))
     && (!onlyFavorite.value||a.favorite)
     && (healthFilter.value==='all'||healthStatusOf(a.id)===healthFilter.value)

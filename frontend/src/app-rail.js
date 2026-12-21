@@ -1,5 +1,5 @@
 // App 左侧 rail 与数据库面板树（自 App.vue 拆分，逻辑逐字搬移）
-import { ref, computed } from 'vue'
+import { ref, computed, nextTick } from 'vue'
 import { getBindings, formatComboKeys } from './utils/hotkeys.js'
 import { t as $t } from './locales/index.js'
 import { hashAgent, hashConn, hashList, hashMonitor, parseAppHash, setAppHash } from './app-route.js'
@@ -9,6 +9,7 @@ const rail = [
   {key:'ai',icon:'mdi-creation-outline',title:'Agent（Ctrl+Shift+A）'},
   {key:'tree',icon:'mdi-folder-outline',title:$t('显示/隐藏连接树（Ctrl+Shift+B）')},
   {key:'all',icon:'mdi-format-list-bulleted-square',title:$t('显示全部')},
+  {key:'favorite',icon:'mdi-star-outline',title:$t('收藏')},
   {key:'console',icon:'mdi-console',title:$t('终端')},
   {key:'db',icon:'mdi-database-outline',title:$t('数据库')},
   {key:'docker',icon:'mdi-docker',title:'Docker'},
@@ -24,7 +25,7 @@ function railTitle(r){
 }
 const showAssets = ref(true)
 const panelMode = ref('assets') // assets 连接列表 / quick 快捷命令 / monitor 资源监控
-const category = ref('all') // all/console/db/docker：rail 分类过滤（原版行为）
+const category = ref('all') // all/favorite/console/db/docker：rail 分类过滤
 const dbKindTypes = ['MySQL','MariaDB','PostgreSQL','SQLite','Redis','DuckDB','SQLServer','MongoDB','ClickHouse','Elasticsearch','Cassandra','Doris','StarRocks','TDengine']
 const consoleTypes = ['SSH','SFTP','FTP','Telnet',$t('串口'),$t('本地终端')]
 // 原版模型：rail 只切换左侧面板（Agent/连接分类/快捷命令），右侧标签内容区不变；
@@ -79,6 +80,16 @@ function railOn(r){
 const dbTrees = ref({}) // assetId -> {dbs,db,cats,cat,expanded,expandedDbs,breadcrumb}
 const breadcrumb = computed(()=> activeTab.value ? (dbTrees.value[activeTab.value.assetId]?.breadcrumb||[]) : [])
 const sshTab = computed(()=> activeTab.value && dbTrees.value[activeTab.value.assetId]?.ssh ? activeTab.value : null)
+/** 数据库 / Docker 等本身可展开；或已有库列表 / treeRows。SSH 等终端不显示箭头 */
+function assetTreeExpandable(asset){
+  if(!asset) return false
+  if(asset.type==='Docker' || dbKindTypes.includes(asset.type)) return true
+  const tree=dbTrees.value[asset.id]
+  if(!tree) return false
+  if(Array.isArray(tree.treeRows) && tree.treeRows.length) return true
+  if(Array.isArray(tree.dbs) && tree.dbs.length) return true
+  return false
+}
 function sshAction(action){ if(sshTab.value) dispatchEvent(new CustomEvent('lmdesk:ssh-action',{detail:{assetId:sshTab.value.assetId,action}})) }
 function onDbState(e){
   const d=e.detail; if(!d?.assetId) return
@@ -98,7 +109,8 @@ function onDbState(e){
 }
 function dbNav(assetId,payload){
   const a=groups.value.flatMap(g=>g.assets).find(x=>x.id===assetId)
-  if(a && activeTab.value?.assetId!==assetId) openAsset(a)
+  const switched = !!(a && activeTab.value?.assetId!==assetId)
+  if(switched) openAsset(a)
   const tree=dbTrees.value[assetId]
   if(tree){
     let next={...tree}
@@ -114,7 +126,11 @@ function dbNav(assetId,payload){
     }
     if(changed) dbTrees.value={...dbTrees.value,[assetId]:next}
   }
-  dispatchEvent(new CustomEvent('lmdesk:db-nav',{detail:{assetId,...payload}}))
+  const detail = { assetId, ...payload }
+  const fire = () => dispatchEvent(new CustomEvent('lmdesk:db-nav', { detail }))
+  // 刚切到新连接时视图可能还在异步挂载，延后一帧再派发，避免监听器未就绪导致「点了没反应」
+  if (switched) nextTick(() => requestAnimationFrame(fire))
+  else fire()
 }
 function assetMore(e,asset){
   const tree=dbTrees.value[asset.id]
@@ -122,8 +138,28 @@ function assetMore(e,asset){
   openAssetMenu(e,asset)
 }
 function toggleAssetExpand(asset){
-  const tree=dbTrees.value[asset.id]; if(!tree) return
+  if(!assetTreeExpandable(asset)) return
+  const tree=dbTrees.value[asset.id]
+  // 尚未打开过：先打开以加载树，视图 emit 后默认展开
+  if(!tree){ openAsset(asset); return }
   dbTrees.value={...dbTrees.value,[asset.id]:{...tree,expanded:!tree.expanded}}
+}
+/** 点击连接名：打开连接；可展开时与箭头一样切换展开（已选中再点则收起，切过来时若收起则展开） */
+function onAssetRowClick(asset){
+  const tree=dbTrees.value[asset.id]
+  const can=assetTreeExpandable(asset)
+  const same=activeTab.value?.assetId===asset.id
+  openAsset(asset)
+  if(!can) return
+  if(!tree) return // 首次打开，等 emit 默认展开
+  if(same) toggleAssetExpand(asset)
+  else if(!tree.expanded) dbTrees.value={...dbTrees.value,[asset.id]:{...tree,expanded:true}}
+}
+function clearAssetTree(assetId){
+  if(assetId==null || !dbTrees.value[assetId]) return
+  const next={...dbTrees.value}
+  delete next[assetId]
+  dbTrees.value=next
 }
 function toggleDbExpand(row){
   const tree=dbTrees.value[row.assetId]; if(!tree) return
@@ -175,5 +211,5 @@ function listTabClick(){
   activeTab.value=null
   setAppHash(hashList())
 }
-return { rail, railActive, railTitle, showAssets, panelMode, category, dbKindTypes, consoleTypes, openAiPanel, railClick, railOn, dbTrees, breadcrumb, sshTab, sshAction, onDbState, dbNav, assetMore, toggleAssetExpand, toggleDbExpand, toggleCatExpand, openDbMenu, openCatMenu, listTabClick }
+return { rail, railActive, railTitle, showAssets, panelMode, category, dbKindTypes, consoleTypes, openAiPanel, railClick, railOn, dbTrees, assetTreeExpandable, breadcrumb, sshTab, sshAction, onDbState, dbNav, assetMore, toggleAssetExpand, onAssetRowClick, clearAssetTree, toggleDbExpand, toggleCatExpand, openDbMenu, openCatMenu, listTabClick }
 }

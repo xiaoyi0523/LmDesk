@@ -1,76 +1,80 @@
 <template>
-  <div class="rd">
-    <div class="mon-card">
-      <div class="mon-card-h"><v-icon size="15">mdi-bell-alert-outline</v-icon>{{ $t('告警规则') }}
-        <span class="sp"></span><span class="mon-sub">{{ $t('短时尖峰不报警，首次异常与恢复各记录一次') }}</span>
+  <div class="rh-panel">
+    <div class="rh-sec">
+      <div class="rh-sec-h"><v-icon size="15">mdi-bell-alert-outline</v-icon>{{ $t('告警规则') }}
+        <span class="sp"></span><span class="rh-sub">{{ $t('短时尖峰不报警，首次异常与恢复各记录一次') }}</span>
       </div>
-      <div class="rd-row">
-        <input v-model="draft.name" class="rd-input" :placeholder="$t('规则名')" style="width:130px">
-        <input v-model="draft.target_id" class="rd-input" :placeholder="$t('目标连接 id')" style="width:130px">
-        <select v-model="draft.metric" class="rd-select">
+      <div class="rh-toolbar">
+        <input v-model="draft.name" class="hx-input mid" :placeholder="$t('规则名')">
+        <input v-model="draft.target_id" class="hx-input mid" :placeholder="$t('目标连接 id')">
+        <select v-model="draft.metric" class="hx-input">
           <option value="cpu_percent">CPU</option>
           <option value="memory_percent">{{ $t('内存') }}</option>
           <option value="disk_percent">{{ $t('磁盘') }}</option>
         </select>
-        <label class="mon-sub">{{ $t('阈值') }} <input v-model.number="draft.threshold" type="number" class="rd-input" style="width:64px"></label>
-        <label class="mon-sub">{{ $t('持续秒') }} <input v-model.number="draft.duration_secs" type="number" class="rd-input" style="width:64px"></label>
-        <label class="mon-sub">{{ $t('恢复阈值') }} <input v-model.number="draft.recovery_threshold" type="number" class="rd-input" style="width:64px"></label>
-        <button class="rd-btn primary" @click="addRule">{{ $t('添加规则') }}</button>
-        <button class="rd-btn" :disabled="!rules.length" @click="evaluate">{{ $t('按采样评估') }}</button>
+        <label class="rh-label">{{ $t('阈值') }} <input v-model.number="draft.threshold" type="number" class="hx-input narrow"></label>
+        <label class="rh-label">{{ $t('持续秒') }} <input v-model.number="draft.duration_secs" type="number" class="hx-input narrow"></label>
+        <label class="rh-label">{{ $t('恢复阈值') }} <input v-model.number="draft.recovery_threshold" type="number" class="hx-input narrow"></label>
+        <button class="hx-btn primary" @click="addRule">{{ $t('添加规则') }}</button>
+        <button class="hx-btn" :disabled="!rules.length" @click="evaluate">{{ $t('按采样评估') }}</button>
       </div>
-      <table v-if="rules.length" class="mon-table" style="margin-top:8px">
-        <thead><tr><th>{{ $t('规则') }}</th><th>{{ $t('目标') }}</th><th>{{ $t('指标') }}</th>
-          <th class="num">{{ $t('阈值') }}</th><th class="num">{{ $t('持续秒') }}</th><th>{{ $t('启用') }}</th><th></th></tr></thead>
-        <tbody>
-          <tr v-for="r in rules" :key="r.id">
-            <td>{{ r.name }}</td><td class="mon-mono">{{ r.target_id }}</td><td>{{ r.metric }}</td>
-            <td class="num">{{ r.threshold }}</td><td class="num">{{ r.duration_secs }}</td>
-            <td><input v-model="r.enabled" type="checkbox"></td>
-            <td><button class="rd-btn danger" @click="rules = rules.filter((x) => x.id !== r.id)">{{ $t('删除') }}</button></td>
-          </tr>
-        </tbody>
-      </table>
+      <div v-if="rules.length" class="hx-grid-wrap" style="margin-top:8px">
+        <table class="hx-grid">
+          <thead><tr><th>{{ $t('规则') }}</th><th>{{ $t('目标') }}</th><th>{{ $t('指标') }}</th>
+            <th>{{ $t('阈值') }}</th><th>{{ $t('持续秒') }}</th><th>{{ $t('启用') }}</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="r in rules" :key="r.id">
+              <td>{{ r.name }}</td><td class="rh-mono">{{ r.target_id }}</td><td>{{ r.metric }}</td>
+              <td>{{ r.threshold }}</td><td>{{ r.duration_secs }}</td>
+              <td><input v-model="r.enabled" type="checkbox"></td>
+              <td><button class="hx-btn danger" @click="rules = rules.filter((x) => x.id !== r.id)">{{ $t('删除') }}</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <div v-if="events.length" style="margin-top:8px">
-        <div v-for="(e, i) in events" :key="i" class="mon-kv">
-          <span class="k"><span class="mon-chip" :class="e.kind === 'firing' ? 'bad' : 'ok'">{{ e.kind === 'firing' ? $t('异常') : $t('恢复') }}</span> {{ e.message }}</span>
+        <div v-for="(e, i) in events" :key="i" class="rh-kv">
+          <span class="k"><span class="rh-tag" :class="e.kind === 'firing' ? 'bad' : 'ok'">{{ e.kind === 'firing' ? $t('异常') : $t('恢复') }}</span> {{ e.message }}</span>
           <span class="v">{{ fmtTime(e.ts_ms) }}</span>
         </div>
       </div>
     </div>
 
-    <div class="mon-card">
-      <div class="mon-card-h"><v-icon size="15">mdi-alert-outline</v-icon>{{ $t('告警事件') }}
-        <span class="sp"></span><span class="mon-sub">{{ incidents.length }} {{ $t('条（已合并重复）') }}</span>
+    <div class="rh-sec">
+      <div class="rh-sec-h"><v-icon size="15">mdi-alert-outline</v-icon>{{ $t('告警事件') }}
+        <span class="sp"></span><span class="rh-sub">{{ incidents.length }} {{ $t('条（已合并重复）') }}</span>
       </div>
-      <div v-if="!incidents.length" class="mon-empty">{{ $t('暂无告警事件；服务器离线、容器退出、数据库不可用、慢查询、备份逾期在此区分目标故障/采集失败/权限不足') }}</div>
-      <table v-else class="mon-table">
-        <thead><tr><th>{{ $t('事件') }}</th><th>{{ $t('级别') }}</th><th>{{ $t('状态') }}</th>
-          <th class="num">{{ $t('次数') }}</th><th>{{ $t('最近') }}</th><th>{{ $t('操作') }}</th></tr></thead>
-        <tbody>
-          <tr v-for="inc in incidents" :key="inc.id">
-            <td>{{ inc.title }}<div class="mon-sub">{{ inc.detail }}</div></td>
-            <td><span class="mon-chip" :class="inc.severity === 'critical' ? 'bad' : inc.severity === 'warn' ? 'warn' : ''">{{ inc.severity === 'unknown' ? $t('未知') : inc.severity }}</span></td>
-            <td>{{ stateLabel(inc) }}</td>
-            <td class="num">{{ inc.count }}</td>
-            <td class="mon-mono">{{ fmtTime(inc.last_seen_ms) }}</td>
-            <td>
-              <div class="rd-row">
-                <button class="rd-btn" :disabled="inc.state !== 'active'" @click="ack(inc)">{{ $t('确认') }}</button>
-                <button class="rd-btn" @click="silence(inc)">{{ $t('静默 1 小时') }}</button>
-                <button class="rd-btn" @click="preview(inc)">{{ $t('通知预览') }}</button>
-                <button class="rd-btn" @click="showHistory = showHistory === inc.id ? '' : inc.id">{{ $t('回溯') }}</button>
-              </div>
-              <pre v-if="showHistory === inc.id" class="rd-pre" style="margin-top:6px">{{ inc.history.join('\n') }}</pre>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <div v-if="!incidents.length" class="rh-empty">{{ $t('暂无告警事件；服务器离线、容器退出、数据库不可用、慢查询、备份逾期在此区分目标故障/采集失败/权限不足') }}</div>
+      <div v-else class="hx-grid-wrap rh-scroll">
+        <table class="hx-grid">
+          <thead><tr><th>{{ $t('事件') }}</th><th>{{ $t('级别') }}</th><th>{{ $t('状态') }}</th>
+            <th>{{ $t('次数') }}</th><th>{{ $t('最近') }}</th><th>{{ $t('操作') }}</th></tr></thead>
+          <tbody>
+            <tr v-for="inc in incidents" :key="inc.id">
+              <td>{{ inc.title }}<div class="rh-sub">{{ inc.detail }}</div></td>
+              <td><span class="rh-tag" :class="inc.severity === 'critical' ? 'bad' : inc.severity === 'warn' ? 'warn' : ''">{{ inc.severity === 'unknown' ? $t('未知') : inc.severity }}</span></td>
+              <td>{{ stateLabel(inc) }}</td>
+              <td>{{ inc.count }}</td>
+              <td class="rh-mono">{{ fmtTime(inc.last_seen_ms) }}</td>
+              <td>
+                <div class="rh-row">
+                  <button class="hx-btn" :disabled="inc.state !== 'active'" @click="ack(inc)">{{ $t('确认') }}</button>
+                  <button class="hx-btn" @click="silence(inc)">{{ $t('静默 1 小时') }}</button>
+                  <button class="hx-btn" @click="preview(inc)">{{ $t('通知预览') }}</button>
+                  <button class="hx-btn" @click="showHistory = showHistory === inc.id ? '' : inc.id">{{ $t('回溯') }}</button>
+                </div>
+                <pre v-if="showHistory === inc.id" class="rh-pre" style="margin-top:6px">{{ inc.history.join('\n') }}</pre>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
-    <div v-if="previewPayload" class="mon-card">
-      <div class="mon-card-h"><v-icon size="15">mdi-send-outline</v-icon>{{ $t('发送前预览（已脱敏）') }}
+    <div v-if="previewPayload" class="rh-sec">
+      <div class="rh-sec-h"><v-icon size="15">mdi-send-outline</v-icon>{{ $t('发送前预览（已脱敏）') }}
         <span class="sp"></span>
-        <select v-model="channel" class="rd-select" @change="preview(previewIncident)">
+        <select v-model="channel" class="hx-input" @change="preview(previewIncident)">
           <option value="desktop">{{ $t('桌面通知') }}</option>
           <option value="webhook">Webhook</option>
           <option value="feishu">{{ $t('飞书') }}</option>
@@ -78,39 +82,39 @@
           <option value="wecom">{{ $t('企业微信') }}</option>
         </select>
       </div>
-      <pre class="rd-pre">{{ JSON.stringify(previewPayload, null, 2) }}</pre>
-      <div class="rd-row" style="margin-top:8px">
-        <input v-if="channel !== 'desktop'" v-model="webhookUrl" class="rd-input" style="flex:1"
+      <pre class="rh-pre">{{ JSON.stringify(previewPayload, null, 2) }}</pre>
+      <div class="rh-toolbar" style="margin-top:8px">
+        <input v-if="channel !== 'desktop'" v-model="webhookUrl" class="hx-input wide"
                :placeholder="$t('Webhook 地址（飞书/钉钉/企业微信机器人或自建）')">
-        <button class="rd-btn primary" @click="send">{{ $t('确认发送') }}</button>
-        <span v-if="sendNote" class="mon-sub">{{ sendNote }}</span>
+        <button class="hx-btn primary" @click="send">{{ $t('确认发送') }}</button>
+        <span v-if="sendNote" class="rh-sub">{{ sendNote }}</span>
       </div>
     </div>
 
-    <div class="rd-grid">
-      <div class="mon-card">
-        <div class="mon-card-h"><v-icon size="15">mdi-certificate-outline</v-icon>{{ $t('证书到期') }}</div>
-        <div v-if="!certs.length" class="mon-empty">{{ $t('暂无证书信息') }}</div>
-        <div v-for="c in certs" :key="c.name" class="mon-kv">
+    <div class="rh-grid">
+      <div class="rh-sec">
+        <div class="rh-sec-h"><v-icon size="15">mdi-certificate-outline</v-icon>{{ $t('证书到期') }}</div>
+        <div v-if="!certs.length" class="rh-empty">{{ $t('暂无证书信息') }}</div>
+        <div v-for="c in certs" :key="c.name" class="rh-kv">
           <span class="k">{{ c.name }}</span>
-          <span class="v"><span class="mon-chip" :class="certClass(c)">{{ certText(c) }}</span></span>
+          <span class="v"><span class="rh-tag" :class="certClass(c)">{{ certText(c) }}</span></span>
         </div>
       </div>
-      <div class="mon-card">
-        <div class="mon-card-h"><v-icon size="15">mdi-harddisk</v-icon>{{ $t('磁盘耗尽预测') }}</div>
-        <div v-if="!forecast" class="mon-empty">{{ $t('暂无磁盘历史') }}</div>
+      <div class="rh-sec">
+        <div class="rh-sec-h"><v-icon size="15">mdi-harddisk</v-icon>{{ $t('磁盘耗尽预测') }}</div>
+        <div v-if="!forecast" class="rh-empty">{{ $t('暂无磁盘历史') }}</div>
         <template v-else>
-          <div class="mon-kv"><span class="k">{{ $t('状态') }}</span><span class="v">{{ forecast.status }}</span></div>
-          <div v-if="forecast.eta_ms" class="mon-kv"><span class="k">{{ $t('预计耗尽') }}</span><span class="v">{{ fmtTime(forecast.eta_ms) }}</span></div>
-          <div class="mon-sub">{{ forecast.basis }}</div>
+          <div class="rh-kv"><span class="k">{{ $t('状态') }}</span><span class="v">{{ forecast.status }}</span></div>
+          <div v-if="forecast.eta_ms" class="rh-kv"><span class="k">{{ $t('预计耗尽') }}</span><span class="v">{{ fmtTime(forecast.eta_ms) }}</span></div>
+          <div class="rh-sub">{{ forecast.basis }}</div>
         </template>
       </div>
-      <div class="mon-card">
-        <div class="mon-card-h"><v-icon size="15">mdi-view-dashboard-outline</v-icon>{{ $t('多主机看板') }}</div>
-        <div v-if="!dashboards.length" class="mon-empty">{{ $t('暂无自定义看板') }}</div>
+      <div class="rh-sec">
+        <div class="rh-sec-h"><v-icon size="15">mdi-view-dashboard-outline</v-icon>{{ $t('多主机看板') }}</div>
+        <div v-if="!dashboards.length" class="rh-empty">{{ $t('暂无自定义看板') }}</div>
         <div v-for="d in dashboards" :key="d.id">
-          <div class="mon-sub" style="font-weight:650;color:var(--text)">{{ d.name }}</div>
-          <div v-for="(w, i) in d.widgets" :key="i" class="mon-kv">
+          <div class="rh-sub" style="font-weight:600;color:var(--text)">{{ d.name }}</div>
+          <div v-for="(w, i) in d.widgets" :key="i" class="rh-kv">
             <span class="k">{{ w.host_id }} · {{ w.metric }}</span><span class="v">span {{ w.span }}</span>
           </div>
         </div>
@@ -126,7 +130,6 @@
 import { ref, computed } from 'vue'
 import { alertEvaluate, alertPreview, desktopNotify, diskForecast, certLevel } from '../../api/roadmap-d.js'
 import { t as $t } from '../../locales/index.js'
-import '../monitor/monitor.css'
 import './roadmap-d.css'
 
 const props = defineProps({

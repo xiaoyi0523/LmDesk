@@ -44,7 +44,7 @@ export function useDbDataWrite({ props, cfg, real, sel, dataCols, dataRows, selD
     return w
   }
   function addRow(){ if(!dataCols.value.length){ dataMsg.value=$t('请先打开')+cfg.objLabel+$t('再新增行'); return }
-    draft.value=dataCols.value.map(()=>'') }
+    draft.value=dataCols.value.map(()=>''); dataMsg.value=$t('已添加新行，改好后点提交') }
   function delRow(){ if(selData.value===null||!dataRows.value[selData.value]){ dataMsg.value=$t('请先点击选中要删除的行'); return }
     const set=new Set(pendingDelete.value); set.has(selData.value)?set.delete(selData.value):set.add(selData.value)
     pendingDelete.value=set; dataMsg.value=set.has(selData.value)?$t('已标记删除，点提交生效'):$t('已取消删除标记') }

@@ -19,20 +19,39 @@ function initialCode() {
   } catch { return 'zh-CN' }
 }
 
+/** 去掉文案里的 {{ }}，避免 vue-i18n 当嵌套插值编译报错；键名含 {{ 的条目一并改写 */
+function scrubMessages(msgs) {
+  const out = {}
+  for (const [k, v] of Object.entries(msgs || {})) {
+    const sk = String(k).includes('{{') ? String(k).replaceAll('{{', '『').replaceAll('}}', '』') : k
+    const sv = typeof v === 'string' && v.includes('{{') ? v.replaceAll('{{', '『').replaceAll('}}', '』') : v
+    out[sk] = sv
+  }
+  return out
+}
+
 export const i18n = createI18n({
   legacy: false,
   locale: initialCode(),
   fallbackLocale: 'zh-CN',
   missingWarn: false,
   fallbackWarn: false,
-  messages: { 'zh-CN': zhCN, 'en-US': enUS },
+  messages: { 'zh-CN': scrubMessages(zhCN), 'en-US': scrubMessages(enUS) },
+  // 缺失 key 时返回已去掉 {{ }} 的串，避免 fallback 再进 message compiler 报错
+  missing: (_locale, key) => {
+    if (key == null) return ''
+    return String(key).replaceAll('{{', '『').replaceAll('}}', '』')
+  },
 })
 
 // 全站文案调用入口：$t('中文源串') / $t('共 {0} 条', [n])。
 // 未收录字符串（用户数据等）原样返回，可安全用于 $t(变量)。
 export function t(key, ...args) {
   if (key == null) return ''
-  return i18n.global.t(String(key), ...args)
+  const k = String(key)
+  if (k.includes('{{')) return k
+  try { return i18n.global.t(k, ...args) }
+  catch { return k }
 }
 export const currentLocale = () => i18n.global.locale.value
 export function setLocale(code) {
@@ -40,7 +59,7 @@ export function setLocale(code) {
   i18n.global.locale.value = code
   try {
     document.documentElement.lang = code
-    document.title = code === 'en-US' ? 'LmDesk' : 'LmDesk 还原版 5.5.0'
+    document.title = 'LmDesk'
   } catch {}
   return code
 }

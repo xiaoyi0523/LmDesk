@@ -544,7 +544,8 @@ impl DockerClient {
         let deadline = std::time::Instant::now()
             + Duration::from_secs(health_wait_secs.clamp(1, 120));
         let mut healthy = false;
-        let mut health_detail = String::new();
+        #[allow(unused_assignments)]
+        let mut health_detail = String::from("超时未就绪");
         loop {
             match self.inspect_container(&new_id).await {
                 Ok(info) => {

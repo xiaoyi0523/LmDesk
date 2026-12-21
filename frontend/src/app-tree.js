@@ -1,5 +1,5 @@
 // App 连接树虚拟滚动（自 App.vue 拆分，逻辑逐字搬移）
-import { ref, computed, watch, nextTick } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { viewByType } from './mock/data.js'
 import { prefetchComponent } from './registry.js'
 import { inTauriEnv } from './api/tauri.js'
@@ -16,9 +16,10 @@ const flatRows = computed(()=>{
     if(!navMode.value && !collapsed[g.name]) for(const asset of g.assets){
       rows.push({kind:'asset',key:'a:'+asset.id,asset,h:ROW_H.value.asset})
       const tree=dbTrees.value[asset.id]
-      if(tree?.expanded && tree.treeRows) for(const n of tree.treeRows)
+      const canExpand = !!(tree && ((tree.treeRows&&tree.treeRows.length) || (tree.dbs&&tree.dbs.length)))
+      if(canExpand && tree?.expanded && tree.treeRows) for(const n of tree.treeRows)
         rows.push({kind:'tnode',key:'tn:'+asset.id+':'+n.key,assetId:asset.id,h:ROW_H.value.asset,...n})
-      else if(tree?.expanded) for(const db of tree.dbs||[]){
+      else if(canExpand && tree?.expanded) for(const db of tree.dbs||[]){
         const dbExpanded=(tree.expandedDbs||[]).includes(db)
         rows.push({kind:'db',key:'db:'+asset.id+':'+db,assetId:asset.id,db,current:tree.db===db,catCurrent:tree.db===db&&!!tree.cat,expanded:dbExpanded,h:ROW_H.value.asset})
         if(dbExpanded) for(const cat of tree.cats||[]){
@@ -48,13 +49,38 @@ const treeWindow = computed(()=>{
 })
 const visibleRows = computed(()=> treeWindow.value.rows)
 const treeOffsetY = computed(()=> treeWindow.value.offsetY)
+function syncTreeViewport(){
+  const el = treeEl.value
+  if(!el) return
+  treeViewportH.value = el.clientHeight || 600
+  treeScrollTop.value = el.scrollTop
+}
 let treeRaf=false
 function onTreeScroll(e){
   healthTip.value=null
-  if(treeRaf) return; treeRaf=true
-  requestAnimationFrame(()=>{ treeRaf=false; treeScrollTop.value=e.target.scrollTop; treeViewportH.value=e.target.clientHeight||600 })
+  const el = e.target
+  if(treeRaf) return
+  treeRaf=true
+  requestAnimationFrame(()=>{
+    treeRaf=false
+    treeScrollTop.value = el.scrollTop
+    treeViewportH.value = el.clientHeight || 600
+  })
 }
-watch(filteredGroups,()=>{ treeScrollTop.value=0; nextTick(()=>{ if(treeEl.value){ treeEl.value.scrollTop=0; treeViewportH.value=treeEl.value.clientHeight||600 } }) })
+watch(filteredGroups,()=>{ treeScrollTop.value=0; nextTick(()=>{ if(treeEl.value){ treeEl.value.scrollTop=0; syncTreeViewport() } }) })
+let treeRo = null
+watch(treeEl, (el, prev) => {
+  if(treeRo){ treeRo.disconnect(); treeRo = null }
+  if(prev && prev !== el){ /* 面板切换卸掉旧节点 */ }
+  if(!el) return
+  syncTreeViewport()
+  if(typeof ResizeObserver !== 'undefined'){
+    treeRo = new ResizeObserver(() => syncTreeViewport())
+    treeRo.observe(el)
+  }
+})
+onMounted(() => nextTick(syncTreeViewport))
+onUnmounted(() => { if(treeRo){ treeRo.disconnect(); treeRo = null } })
 function rowTitle(a){
   const parts=[$t(a.name)]
   if(a.host) parts.push(a.host+(a.port?':'+a.port:''))

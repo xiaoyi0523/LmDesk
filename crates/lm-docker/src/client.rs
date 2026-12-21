@@ -39,8 +39,18 @@ impl DockerClient {
         } else {
             let docker = match &params.endpoint {
                 DockerEndpoint::UnixSocket { path } => {
-                    Docker::connect_with_unix(path, params.timeout_secs, API_DEFAULT_VERSION)
-                        .map_err(|e| DockerError::Connect(e.to_string()))?
+                    #[cfg(unix)]
+                    {
+                        Docker::connect_with_unix(path, params.timeout_secs, API_DEFAULT_VERSION)
+                            .map_err(|e| DockerError::Connect(e.to_string()))?
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let _ = path;
+                        return Err(DockerError::Unsupported(
+                            "Unix Socket 仅 Unix 平台可用（Windows 请用命名管道或 TCP）".into(),
+                        ));
+                    }
                 }
                 DockerEndpoint::Tcp { addr } => {
                     if let Some(tls) = &params.tls {

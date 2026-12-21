@@ -1,5 +1,5 @@
 <template>
-  <HxDialog :title="$t('数据库工作台') + ' · ' + assetName" :width="1180" @close="$emit('close')">
+  <HxDialog preview :title="$t('数据库工作台') + ' · ' + assetName" :width="1180" @close="$emit('close')">
     <div v-if="drafts.length" class="wb-banner">
       <v-icon size="15">mdi-history</v-icon>
       <span>{{ $t('发现 {0} 份未保存草稿（异常退出恢复，恢复后不会自动执行）', [drafts.length]) }}</span>
@@ -64,7 +64,7 @@
       </div>
 
       <textarea ref="editor" v-model="active.sql" class="wb-editor mono" spellcheck="false"
-        :placeholder="$t('输入 SQL，多条语句以分号分隔；模板参数用 {{名称:类型}}')"
+        :placeholder="sqlEditorPlaceholder"
         @input="onEdit" @click="saveCursor" @keyup="saveCursor"></textarea>
 
       <div v-if="active.message" class="wb-msg" :class="{ err: active.taskState === 'failed' }">
@@ -145,6 +145,9 @@ const props = defineProps({
   schemas: { type: Array, default: () => [] },
 })
 defineEmits(['close'])
+
+// 整段不经 $t 插值；{{ }} 会触发 vue-i18n Message compilation error
+const sqlEditorPlaceholder = '输入 SQL，多条语句以分号分隔；模板参数用 {{名称:类型}}'
 
 const tabs = ref([createQueryTab(props.asset, props.database)])
 const activeId = ref(tabs.value[0].id)

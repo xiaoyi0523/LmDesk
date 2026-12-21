@@ -362,6 +362,7 @@ onMounted(() => {
   ro = new ResizeObserver(() => { try { fit.fit(); syncStripeLineH() } catch {} })
   ro.observe(hostRef.value)
   offSettings = onSettingsChange(applyTermSettings)
+  addEventListener('lmdesk:theme', applyTermSettings)
   addEventListener('click', onDocClick)
   emitState()
   panelDir.value = cfg.value.workDir || ''
@@ -377,6 +378,7 @@ watch(() => props.asset?.raw?.id || props.asset?.id, async (id, oldId) => {
   else { connected.value = true; mockBanner() }
 })
 onUnmounted(() => {
+  removeEventListener('lmdesk:theme', applyTermSettings)
   removeEventListener('click', onDocClick)
   offSettings?.(); ro?.disconnect()
   if (unlisten) unlisten()

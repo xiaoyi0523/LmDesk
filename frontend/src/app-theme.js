@@ -7,7 +7,11 @@ export function useAppTheme(){
 const dark = ref(localStorage.getItem('hx-theme')==='dark')
 // macOS Overlay 标题栏：红绿灯悬浮在顶栏左上角，顶栏需留出左侧空间
 const isMac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent)
-function applyTheme(){ document.documentElement.dataset.theme = dark.value?'dark':'light' }
+function applyTheme(){
+  document.documentElement.dataset.theme = dark.value?'dark':'light'
+  // 终端 xterm 主题不随 CSS 变量变，需显式通知各终端重刷
+  try{ dispatchEvent(new CustomEvent('lmdesk:theme',{ detail:{ dark: dark.value }})) }catch{}
+}
 function applyThemeSetting(v){
   if(v==='dark'||v==='light') dark.value = v==='dark'
   else if(v==='system') dark.value = matchMedia('(prefers-color-scheme: dark)').matches

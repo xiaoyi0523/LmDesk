@@ -43,8 +43,17 @@ pub enum DockerEndpoint {
 
 impl Default for DockerEndpoint {
     fn default() -> Self {
-        DockerEndpoint::UnixSocket {
-            path: "/var/run/docker.sock".into(),
+        #[cfg(windows)]
+        {
+            DockerEndpoint::NamedPipe {
+                path: r"\\.\pipe\docker_engine".into(),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            DockerEndpoint::UnixSocket {
+                path: "/var/run/docker.sock".into(),
+            }
         }
     }
 }
