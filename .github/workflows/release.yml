@@ -12,6 +12,14 @@
 #   macOS arm64 / x64（.dmg + .app）、Windows x64（.msi + .exe NSIS）、
 #   Linux x64（.AppImage + .deb）
 # macOS 未签名未公证（项目定版先不做），首次打开需右键 → 打开。
+#
+# 自动更新（Tauri updater）：产物经 minisign 签名，Release 附带 latest.json，
+# 客户端从 releases/latest/download/latest.json 检查并验签安装。
+# 前置条件：仓库 Secrets 必须配置 TAURI_SIGNING_PRIVATE_KEY 与
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD（与 tauri.conf.json 的 pubkey 配对，
+# 私钥只存本机 .updater-keys/ 与 GitHub Secrets，绝不进仓库）。
+# 未配置时「校验 updater 签名密钥」步骤直接失败，不产出未签名假更新。
+# 配置说明见 docs/自动更新与崩溃日志.md。
 name: 发布打包
 
 on:
@@ -87,6 +95,21 @@ jobs:
     steps:
       - name: 拉取代码
         uses: actions/checkout@v4
+
+      - name: 校验 updater 签名密钥（未配置则失败，不假装可更新）
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            echo "::error::未配置 TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD。"
+            echo "请在仓库 Settings → Secrets and variables → Actions 添加这两个 Secret"
+            echo "（私钥文件内容与密码见本机 .updater-keys/，配置说明 docs/自动更新与崩溃日志.md）。"
+            echo "未签名产物无法被客户端验签安装，本次打包中止。"
+            exit 1
+          fi
+          echo "updater 签名密钥已配置"
 
       - name: 安装 Linux 系统依赖
         if: runner.os == 'Linux'
@@ -184,6 +207,9 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # updater 签名：私钥只经 Secrets 注入，绝不写进仓库/日志
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # 覆盖 .cargo/config.toml 里的本机 linux-x64 默认路径
           DUCKDB_LIB_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
           DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
@@ -205,6 +231,8 @@ jobs:
             target/${{ matrix.target }}/release/bundle/**/*.exe
             target/${{ matrix.target }}/release/bundle/**/*.AppImage
             target/${{ matrix.target }}/release/bundle/**/*.deb
+            target/${{ matrix.target }}/release/bundle/**/*.app.tar.gz
+            target/${{ matrix.target }}/release/bundle/**/*.sig
 
   release:
     name: 发布 Release
@@ -265,7 +293,19 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: dist
-          merge-multiple: true
+          # 不合并：保留 LmDesk-<target> 目录，latest.json 脚本靠它区分 macOS 架构
+
+      - name: 生成 updater 清单 latest.json（缺任一平台签名即失败）
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/generate_latest_json.py \
+            --dist dist --version "$VERSION" --tag "$TAG" \
+            --notes-file /tmp/release-notes.md --out dist/latest.json
+          cat dist/latest.json
 
       - name: 创建 Release 并上传安装包
         uses: softprops/action-gh-release@v2
@@ -281,3 +321,6 @@ jobs:
             dist/**/*.exe
             dist/**/*.AppImage
             dist/**/*.deb
+            dist/**/*.app.tar.gz
+            dist/**/*.sig
+            dist/latest.json
