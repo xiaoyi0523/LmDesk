@@ -1,0 +1,94 @@
+/* 资源监控共享样式：复用全局令牌（浅色为主、深色自动适配），
+   卡片墙高信息密度对标 Argus，heat 分级着色，stale 读数淡化。 */
+.mon-card{background:var(--surface);border:1px solid var(--border-soft);border-radius:var(--radius);
+  padding:10px 12px;min-width:0}
+.mon-card-h{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:650;color:var(--text);
+  margin-bottom:6px;white-space:nowrap}
+.mon-card-h .v-icon{color:var(--muted)}
+.mon-card-h .sp{flex:1}
+.mon-big{font-size:22px;font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums}
+.mon-big small{font-size:12px;font-weight:500;color:var(--muted)}
+.mon-sub{font-size:11px;color:var(--muted);line-height:1.55}
+.mon-mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.mon-kv{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;padding:2.5px 0}
+.mon-kv .k{color:var(--muted);white-space:nowrap}
+.mon-kv .v{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mon-bar{height:6px;border-radius:3px;background:var(--surface-2);overflow:hidden}
+.mon-bar i{display:block;height:100%;border-radius:3px;background:var(--primary);transition:width .6s var(--ease)}
+.mon-bar i.heat1{background:#D9930D}.mon-bar i.heat2{background:var(--danger)}
+.mon-heat1{color:#B57A08!important}.mon-heat2{color:var(--danger)!important}
+html[data-theme="dark"] .mon-heat1{color:#E8B93C!important}
+.mon-chip{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:9px;font-size:10.5px;
+  background:var(--surface-2);border:1px solid var(--border-soft);color:var(--muted);white-space:nowrap}
+.mon-chip.ok{color:var(--success);border-color:color-mix(in srgb,var(--success) 45%,transparent)}
+.mon-chip.warn{color:#B57A08;border-color:rgba(217,147,13,.5)}
+.mon-chip.bad{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 45%,transparent)}
+.mon-note{display:flex;gap:6px;align-items:flex-start;font-size:11px;color:var(--muted);line-height:1.55;
+  background:var(--surface-2);border:1px dashed var(--border);border-radius:4px;padding:7px 9px}
+.mon-note .v-icon{flex:none;margin-top:1px}
+.mon-stale{opacity:.55}
+.mon-dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--muted);opacity:.45}
+.mon-dot.ok{background:var(--success);opacity:1}
+.mon-dot.error{background:var(--danger);opacity:1}
+.mon-dot.stale,.mon-dot.loading{background:var(--warning);opacity:1}
+.mon-table{width:100%;border-collapse:collapse;font-size:12px}
+.mon-table th{position:sticky;top:0;background:var(--th-bg);color:var(--muted);font-weight:600;
+  text-align:left;padding:6px 8px;border-bottom:1px solid var(--border-soft);white-space:nowrap;z-index:1}
+.mon-table th.sortable{cursor:pointer;user-select:none}
+.mon-table th.sortable:hover{color:var(--text)}
+.mon-table td{padding:4.5px 8px;border-bottom:1px solid var(--border-soft);white-space:nowrap;
+  font-variant-numeric:tabular-nums;vertical-align:middle}
+.mon-table tbody tr{transition:background-color .15s}
+.mon-table tbody tr:hover{background:var(--hover)}
+.mon-table .num{text-align:right}
+.mon-table th.num{text-align:right}
+.mon-cell-heat{display:inline-block;min-width:52px;text-align:right;padding:1px 6px;border-radius:3px}
+.mon-cell-heat.h1{background:rgba(217,147,13,.16);color:#9A6706}
+.mon-cell-heat.h2{background:rgba(216,67,21,.16);color:var(--danger);font-weight:650}
+html[data-theme="dark"] .mon-cell-heat.h1{color:#E8B93C}
+.mon-empty{text-align:center;color:var(--muted);padding:36px 16px;font-size:12.5px;line-height:1.8}
+.mon-seg{display:inline-flex;background:var(--surface-2);border:1px solid var(--border-soft);
+  border-radius:6px;padding:2px;gap:2px}
+.mon-seg button{padding:3px 11px;border-radius:4px;font-size:12px;color:var(--muted);white-space:nowrap;
+  display:inline-flex;align-items:center;gap:4px}
+.mon-seg button:hover{color:var(--text)}
+.mon-seg button.on{background:var(--surface);color:var(--text);font-weight:650;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.mon-search{display:flex;align-items:center;gap:5px;height:28px;padding:0 8px;min-width:180px;
+  border:1px solid var(--input-border);border-radius:4px;background:var(--input-light-bg);color:var(--muted)}
+.mon-search:focus-within{box-shadow:inset 0 0 0 2px var(--input-focus)}
+.mon-search input{flex:1;min-width:0;border:none;outline:none;background:transparent;font-size:12px;color:var(--text)}
+
+/* ---- Argus 细化：指标配色令牌（全站统一，橙红只留报警） ---- */
+:root{--mon-cpu:#2f7fc4;--mon-mem:#7c5cd6;--mon-disk:#d98a1f;--mon-net:#2ea36b;
+  --mon-gpu:#d94f7a;--mon-temp:#d9534f;--mon-heat-bg1:#fdf3e3;--mon-heat-bg2:#fbe7c8;--mon-heat-bg3:#f7d9a8}
+html[data-theme="dark"]{--mon-cpu:#5aa3dd;--mon-mem:#a58ae0;--mon-disk:#e8a94e;--mon-net:#4cc38a;
+  --mon-gpu:#e87ba0;--mon-temp:#e87a74;--mon-heat-bg1:rgba(217,138,31,.14);
+  --mon-heat-bg2:rgba(217,138,31,.24);--mon-heat-bg3:rgba(217,138,31,.38)}
+.mon-card{padding:12px 16px}
+.mon-card-h{font-size:12px}
+.mon-big{font-size:32px;font-weight:300}
+.mon-big small{font-size:14px}
+.mon-sub{font-size:12px}
+.mon-kv{font-size:12px;min-height:26px;align-items:center;padding:0}
+.mon-bar{height:6px;border-radius:3px}
+.mon-bar i{background:var(--mon-cpu)}
+.mon-bar i.c-cpu{background:var(--mon-cpu)}.mon-bar i.c-mem{background:var(--mon-mem)}
+.mon-bar i.c-disk{background:var(--mon-disk)}.mon-bar i.c-net{background:var(--mon-net)}
+.mon-bar i.c-gpu{background:var(--mon-gpu)}.mon-bar i.c-temp{background:var(--mon-temp)}
+.mon-bar i.heat1{background:#D9930D}.mon-bar i.heat2{background:var(--danger)}
+.mon-mkdot{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
+.mon-table th{height:28px;padding:0 8px;font-size:11.5px}
+.mon-table td{height:32px;padding:0 8px}
+.mon-cell-heat{min-width:56px;padding:2px 6px;border-radius:3px}
+.mon-cell-heat.h0{background:transparent}
+.mon-cell-heat.h1{background:var(--mon-heat-bg1);color:inherit}
+.mon-cell-heat.h2{background:var(--mon-heat-bg2);color:inherit;font-weight:600}
+.mon-cell-heat.h3{background:var(--mon-heat-bg3);color:inherit;font-weight:650}
+.mon-zero{color:var(--muted);opacity:.55}
+.mon-state{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-2)}
+.mon-state i{width:7px;height:7px;border-radius:50%;background:var(--muted);opacity:.5;flex:none}
+.mon-state.ok i{background:var(--success);opacity:1}
+.mon-state.warn i{background:var(--warning);opacity:1}
+.mon-state.bad i{background:var(--danger);opacity:1}
+.mon-search kbd{font-size:10px;color:var(--muted);border:1px solid var(--border-soft);
+  border-radius:3px;padding:0 4px;font-family:inherit;flex:none}

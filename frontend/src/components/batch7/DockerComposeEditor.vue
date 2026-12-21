@@ -1,0 +1,347 @@
+<template>
+  <div class="docker-compose-editor">
+    <div class="docker-compose-editor-toolbar">
+      <div class="title">
+        <v-icon size="18" color="#2496ED">mdi-docker</v-icon>
+        <span>Docker Compose</span>
+        <span class="hx-tag pro">{{ $t('专业版生效') }}</span>
+        <template v-if="real">
+          <input v-model="filePath" class="hx-input mono compose-file-select" :placeholder="$t('compose 文件路径，如 /opt/app/docker-compose.yml')" @keyup.enter="loadFile">
+          <button class="hx-btn" :disabled="loading || !filePath.trim()" @click="loadFile"><v-icon size="15">mdi-folder-open-outline</v-icon>{{ loading ? $t('载入中…') : $t('载入') }}</button>
+        </template>
+        <select v-else v-model="file" class="hx-input compose-file-select" @change="loadFile">
+          <option v-for="f in files" :key="f" :value="f">{{ f }}</option>
+        </select>
+        <span v-if="dirty" class="dirty-dot" :title="$t('未保存')"></span>
+      </div>
+      <div class="btn-group">
+        <button class="hx-btn" :disabled="saving || (!dirty && !real)" @click="save"><v-icon size="15">mdi-content-save-outline</v-icon>{{ saving ? $t('保存中…') : $t('保存') }}</button>
+        <button class="hx-btn primary" :disabled="running" @click="run('up')"><v-icon size="15">mdi-play-circle-outline</v-icon>up</button>
+        <button class="hx-btn" :disabled="running" @click="run('down')"><v-icon size="15">mdi-power</v-icon>down</button>
+        <button class="hx-btn" :disabled="running" @click="run('restart')"><v-icon size="15">mdi-restart</v-icon>restart</button>
+        <button class="hx-btn" :disabled="running" @click="run('stop')"><v-icon size="15">mdi-stop-circle-outline</v-icon>stop</button>
+        <button class="hx-btn" :disabled="running" @click="run('pull')"><v-icon size="15">mdi-download-box-outline</v-icon>pull</button>
+      </div>
+    </div>
+
+    <div class="compose-target-note">{{ $t('Compose 操作走本机 Docker CLI 当前上下文，与上方所选远程 Docker 连接无关。') }}</div>
+    <div class="docker-compose-editor-container hx-card">
+      <div ref="editorEl" class="code-editor"></div>
+    </div>
+
+    <div class="divider" :title="$t('拖动调整日志高度')" @mousedown="startDrag"></div>
+
+    <div class="log-view hx-card" :style="{ height: logHeight + 'px' }">
+      <div class="log-head">
+        <span><v-icon size="15">mdi-text-box-outline</v-icon> {{ $t('执行日志') }}</span>
+        <span v-if="running" class="muted">{{ $t('正在执行 docker compose {0}…', [currentCmd]) }}</span>
+        <span v-else-if="lastResult" class="muted">{{ lastResult }}</span>
+        <span class="spacer"></span>
+        <button class="hx-btn sm-btn" :disabled="!running" @click="cancelRun">{{ $t('取消') }}</button>
+        <button class="hx-icon-btn" :title="$t('清空日志')" @click="logs = []"><v-icon size="15">mdi-trash-can-outline</v-icon></button>
+      </div>
+      <div ref="logBody" class="log-body mono">
+        <div v-for="(l, i) in logs" :key="i" :class="l.kind">{{ l.text }}</div>
+        <div v-if="!logs.length" class="muted">{{ real ? $t('填好 compose 文件路径点载入，up / down 输出在此查看') : $t('点击 up / down / restart / stop / pull 后在此查看输出') }}</div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { friendlyError } from '../../utils/errors.js'
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { inTauriEnv, composeRead, composeWrite, composeAction, composeCancel } from '../../api/tauri.js'
+import { EditorView, lineNumbers, highlightActiveLine, highlightActiveLineGutter, keymap } from '@codemirror/view'
+import { EditorState } from '@codemirror/state'
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching } from '@codemirror/language'
+import { tags } from '@lezer/highlight'
+import { t as $t } from '../../locales/index.js'
+
+const props = defineProps({ asset: Object, preview: Boolean })
+const real = computed(() => inTauriEnv())
+const filePath = ref('/opt/lmdesk/docker-compose.yml')
+const loading = ref(false); const saving = ref(false)
+
+const files = ['/opt/lmdesk/docker-compose.yml', '/opt/lmdesk/docker-compose.override.yml', '/srv/order/docker-compose.prod.yml']
+const file = ref(files[0])
+const contents = {
+  [files[0]]: `services:
+  web:
+    image: nginx:1.27-alpine
+    container_name: lmdesk-web
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - lmdesk-uploads:/usr/share/nginx/html/uploads
+    depends_on:
+      - api
+    networks:
+      - lmdesk-net
+
+  api:
+    image: order-api:2.1.6
+    container_name: order-api
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      DB_HOST: mysql-main
+      REDIS_HOST: redis-cache
+    ports:
+      - "8080:8080"
+    depends_on:
+      - mysql
+      - redis
+    networks:
+      - lmdesk-net
+
+  mysql:
+    image: mysql:8.0.36
+    container_name: mysql-main
+    restart: unless-stopped
+    command: --default-authentication-plugin=mysql_native_password
+    environment:
+      MYSQL_ROOT_PASSWORD: "******"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    networks:
+      - lmdesk-net
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: redis-cache
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    networks:
+      - lmdesk-net
+
+volumes:
+  mysql-data:
+  redis-data:
+  lmdesk-uploads:
+
+networks:
+  lmdesk-net:
+    driver: bridge
+`,
+  [files[1]]: `services:
+  api:
+    environment:
+      LOG_LEVEL: debug
+    ports:
+      - "18080:8080"
+`,
+  [files[2]]: `services:
+  worker:
+    image: order-worker:2.1.6
+    container_name: worker-1
+    restart: "no"
+    environment:
+      TZ: Asia/Shanghai
+      QUEUE: orders
+    networks:
+      - lmdesk-net
+
+networks:
+  lmdesk-net:
+    external: true
+`,
+}
+
+// 轻量 YAML 流式高亮（无 lang-yaml 包时自写 tokenizer）
+const yamlLang = StreamLanguage.define({
+  token(stream) {
+    if (stream.sol() && stream.match(/\s*#.*/)) return 'comment'
+    if (stream.sol() && stream.match(/\s*(-\s+)?[A-Za-z0-9_.-]+(?=\s*:)/)) return 'propertyName'
+    if (stream.match(/\s+/)) return null
+    if (stream.match(/#.*/)) return 'comment'
+    if (stream.match(/"([^"\\]|\\.)*"/) || stream.match(/'[^']*'/)) return 'string'
+    if (stream.match(/^-{3}\b/)) return 'meta'
+    if (stream.match(/:/)) return 'punctuation'
+    if (stream.match(/-(?=\s)/)) return 'punctuation'
+    if (stream.match(/\b(true|false|null|yes|no|on|off)\b/i)) return 'bool'
+    if (stream.match(/\b\d+(\.\d+)?\b/)) return 'number'
+    if (stream.match(/[*&][A-Za-z0-9_-]+/)) return 'variableName'
+    stream.next()
+    return null
+  },
+  languageData: { commentTokens: { line: '#' } },
+})
+const yamlHighlight = HighlightStyle.define([
+  { tag: tags.propertyName, color: 'var(--primary)', fontWeight: '600' },
+  { tag: tags.string, color: '#2E9E5B' },
+  { tag: tags.number, color: '#D9930D' },
+  { tag: tags.bool, color: '#8E44AD' },
+  { tag: tags.comment, color: 'var(--muted)', fontStyle: 'italic' },
+  { tag: tags.punctuation, color: 'var(--muted)' },
+  { tag: tags.meta, color: 'var(--muted)' },
+  { tag: tags.variableName, color: '#D64545' },
+])
+const editorTheme = EditorView.theme({
+  '&': { height: '100%', fontSize: '12.5px', backgroundColor: 'var(--editor)', color: 'var(--text)' },
+  '.cm-content': { fontFamily: '"JetBrainsMono",ui-monospace,Menlo,Consolas,monospace', padding: '10px 0', caretColor: 'var(--primary)' },
+  '.cm-gutters': { backgroundColor: 'var(--surface-2)', color: 'var(--muted)', border: 'none', borderRight: '1px solid var(--border-soft)' },
+  '.cm-activeLine': { backgroundColor: 'var(--hover)' },
+  '.cm-activeLineGutter': { backgroundColor: 'var(--active)' },
+  '&.cm-focused': { outline: 'none' },
+  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: 'var(--primary-soft)' },
+})
+
+const editorEl = ref(null)
+let view = null
+const dirty = ref(false)
+function createEditor(doc) {
+  if (view) view.destroy()
+  view = new EditorView({
+    parent: editorEl.value,
+    state: EditorState.create({
+      doc,
+      extensions: [
+        lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(),
+        history(), indentOnInput(), bracketMatching(),
+        keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+        yamlLang, syntaxHighlighting(yamlHighlight), editorTheme,
+        EditorView.updateListener.of(u => { if (u.docChanged) dirty.value = true }),
+      ],
+    }),
+  })
+}
+async function loadFile() {
+  if (real.value) {
+    const path = filePath.value.trim(); if (!path || loading.value) return
+    loading.value = true
+    try {
+      const content = await composeRead(path)
+      dirty.value = false
+      createEditor(typeof content === 'string' ? content : String(content ?? ''))
+      lastResult.value = ''
+      pushLog('ok', $t('已载入 ') + path)
+    } catch (e) {
+      if (!view) createEditor('')
+      lastResult.value = $t('载入失败')
+      pushLog('err', $t('载入失败 ') + path + '：' + friendlyError(e))
+    } finally { loading.value = false }
+    return
+  }
+  dirty.value = false; createEditor(contents[file.value]); pushLog('info', $t('已打开 ') + file.value)
+}
+async function save() {
+  if (real.value) {
+    const path = filePath.value.trim(); if (!path || saving.value) return false
+    saving.value = true
+    try {
+      await composeWrite(path, view.state.doc.toString())
+      dirty.value = false
+      pushLog('ok', $t('已保存 ') + path)
+      return true
+    } catch (e) {
+      lastResult.value = $t('保存失败')
+      pushLog('err', $t('保存失败 ') + path + '：' + friendlyError(e))
+      return false
+    } finally { saving.value = false }
+  }
+  contents[file.value] = view.state.doc.toString()
+  dirty.value = false
+  pushLog('ok', $t('已保存 ') + file.value)
+  return true
+}
+
+// 执行模拟
+const running = ref(false); const currentCmd = ref(''); const lastResult = ref('')
+const logs = ref([]); const logBody = ref(null); const logHeight = ref(170)
+let timers = []
+function pushLog(kind, text) {
+  logs.value.push({ kind, text })
+  nextTick(() => { if (logBody.value) logBody.value.scrollTop = logBody.value.scrollHeight })
+}
+const scripts = {
+  up: ['[+] Running 5/5', ' ✔ Network lmdesk-net        Created', ' ✔ Container redis-cache     Started', ' ✔ Container mysql-main      Started', ' ✔ Container order-api       Started', ' ✔ Container lmdesk-web      Started'],
+  down: ['[+] Running 5/5', ' ✔ Container lmdesk-web      Removed', ' ✔ Container order-api       Removed', ' ✔ Container mysql-main      Removed', ' ✔ Container redis-cache     Removed', ' ✔ Network lmdesk-net        Removed'],
+  restart: ['[+] Restarting 4/4', ' ✔ Container redis-cache     Started', ' ✔ Container mysql-main      Started', ' ✔ Container order-api       Started', ' ✔ Container lmdesk-web      Started'],
+  stop: ['[+] Stopping 4/4', ' ✔ Container lmdesk-web      Stopped', ' ✔ Container order-api       Stopped', ' ✔ Container mysql-main      Stopped', ' ✔ Container redis-cache     Stopped'],
+  pull: ['[+] Pulling 4/4', ' ✔ web Pulled', ' ✔ api Pulled', ' ✔ mysql Pulled', ' ✔ redis Pulled'],
+}
+async function run(cmd) {
+  if (real.value) {
+    if (dirty.value && !(await save())) { pushLog('err', $t('保存失败，已取消执行 ') + cmd); return }
+    const path = filePath.value.trim(); if (!path) { pushLog('err', $t('请先填写 compose 文件路径')); return }
+    running.value = true; currentCmd.value = cmd; lastResult.value = ''
+    pushLog('cmd', '$ docker compose -f ' + path + ' ' + cmd + (cmd === 'up' ? ' -d' : ''))
+    try {
+      const out = await composeAction(path, cmd)
+      const text = typeof out === 'string' ? out : out == null ? '' : JSON.stringify(out, null, 2)
+      text.split(/\r?\n/).filter(l => l.length).forEach(l => pushLog('info', l))
+      lastResult.value = $t('执行完毕'); pushLog('ok', $t('执行完毕'))
+    } catch (e) {
+      lastResult.value = $t('执行失败')
+      pushLog('err', $t('执行失败：') + friendlyError(e))
+    } finally { running.value = false }
+    return
+  }
+  if (dirty.value) save()
+  running.value = true; currentCmd.value = cmd; lastResult.value = ''
+  pushLog('cmd', '$ docker compose -f ' + file.value.split('/').pop() + ' ' + cmd + (cmd === 'up' ? ' -d' : ''))
+  const lines = scripts[cmd]
+  lines.forEach((line, i) => {
+    timers.push(setTimeout(() => {
+      pushLog(line.includes('✔') ? 'ok' : 'info', line)
+      if (i === lines.length - 1) { running.value = false; lastResult.value = $t('执行完毕'); pushLog('ok', $t('执行完毕')) }
+    }, 350 * (i + 1)))
+  })
+}
+async function cancelRun() {
+  if (real.value) {
+    try { await composeCancel(filePath.value.trim()) } catch (e) { pushLog('err', $t('取消失败：') + friendlyError(e)) }
+    return // run() 收到取消错误后收尾
+  }
+  timers.forEach(clearTimeout); timers = []
+  running.value = false; lastResult.value = $t('已取消')
+  pushLog('err', $t('已取消'))
+}
+// 分隔拖动
+function startDrag(e) {
+  const startY = e.clientY; const startH = logHeight.value
+  const move = ev => { logHeight.value = Math.min(420, Math.max(90, startH - (ev.clientY - startY))) }
+  const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up) }
+  addEventListener('mousemove', move); addEventListener('mouseup', up)
+}
+function onEditorHotkey(e) { if (e.detail === 'save') save() }
+onMounted(() => {
+  addEventListener('lmdesk:hotkey', onEditorHotkey)
+  if (real.value) { createEditor(''); loadFile() } else { createEditor(contents[file.value]); pushLog('info', $t('已打开 ') + file.value) }
+})
+onUnmounted(() => { removeEventListener('lmdesk:hotkey', onEditorHotkey); timers.forEach(clearTimeout); if (view) view.destroy() })
+</script>
+
+<style scoped>
+.docker-compose-editor{height:100%;display:flex;flex-direction:column;padding-top:10px;min-height:0}
+.compose-target-note{flex:none;margin:0 12px 8px;padding:6px 10px;font-size:11.5px;line-height:1.5;color:var(--muted);background:var(--surface-2);border-radius:4px}
+.docker-compose-editor-toolbar{display:flex;justify-content:space-between;align-items:center;height:40px;padding-right:10px;flex:none;flex-wrap:wrap;gap:8px}
+.docker-compose-editor-toolbar .title{display:flex;align-items:center;gap:6px;font-size:16px;letter-spacing:1px;padding-left:10px}
+.title .pro{color:#D9930D;border-color:rgba(217,147,13,.4)}
+.compose-file-select{width:300px;margin-left:8px;letter-spacing:0}
+.dirty-dot{width:8px;height:8px;border-radius:50%;background:var(--warning)}
+.btn-group{display:flex;gap:0}
+.btn-group .hx-btn{margin-left:10px}
+.docker-compose-editor-container{overflow:hidden;width:95%;margin:8px auto 0;flex:1;min-height:180px}
+.code-editor{height:100%}
+.code-editor :deep(.cm-editor){height:100%}
+.divider{height:9px;flex:none;cursor:row-resize;display:flex;align-items:center;justify-content:center}
+.divider::after{content:'';width:52px;height:3px;border-radius:2px;background:var(--border)}
+.log-view{width:95%;margin:0 auto 10px;flex:none;display:flex;flex-direction:column;overflow:hidden}
+.log-head{display:flex;align-items:center;gap:10px;padding:7px 12px;border-bottom:1px solid var(--border-soft);font-weight:600}
+.log-head span:first-child{display:flex;gap:6px;align-items:center}
+.spacer{flex:1}
+.sm-btn{padding:3px 10px;font-size:12px}
+.log-body{flex:1;overflow:auto;padding:8px 12px;font-size:12px;line-height:1.7;background:var(--terminal)}
+.log-body .cmd{font-weight:700}
+.log-body .ok{color:var(--success)}
+.log-body .err{color:var(--danger)}
+.log-body .info{color:var(--muted)}
+</style>
