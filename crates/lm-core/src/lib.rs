@@ -80,6 +80,14 @@ mod store_ai;
 mod store_export;
 mod rows;
 pub(crate) use rows::*;
+/// SAFE01/02/03/05/06 生产保护纯逻辑。
+pub mod safety;
+/// SAFE04 操作审计。
+pub mod audit;
+pub use audit::{AuditEntry, AuditFilter, AuditResult};
+/// TASK01-04 统一任务中心与定时计划。
+pub mod task_center;
+pub use task_center::{Schedule, TaskRecord, TaskStatus};
 // ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------

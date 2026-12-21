@@ -1,6 +1,8 @@
 //! Telnet（真实 TCP + IAC 协商处理）、串口（serialport crate）、本地终端 PTY。
 
 pub mod local_terminal;
+pub mod log_script;
+pub mod server_admin;
 
 use std::time::Duration;
 

@@ -1,5 +1,6 @@
 <template>
-  <div class="file-browser">
+  <div ref="rootEl" class="file-browser" :data-fb-side="local?'local':'remote'" :data-fb-path="path"
+       :class="{ 'dnd-over': dndOver, 'dnd-source': fileDnd.active && fileDnd.side===(local?'local':'remote') }">
     <div class="fb-toolbar">
       <span v-if="title" class="fb-title"><v-icon size="16">{{ local?'mdi-laptop':'mdi-server-network' }}</v-icon>{{ title }}</span>
       <button class="hx-icon-btn" :title="$t('后退')" @click="goBack"><v-icon size="16">mdi-arrow-left</v-icon></button>
@@ -22,20 +23,36 @@
     <div class="fb-quick">
       <button v-for="q in quickDirs" :key="q.path" class="quick" :class="{on:path===q.path}" @click="navigate(q.path)"><v-icon size="14">{{ q.icon }}</v-icon>{{ q.label }}</button>
     </div>
-    <div class="fb-body" @contextmenu.prevent="openMenu($event,null)">
-      <CanvasGrid v-if="!grid" :columns="gridCols" :rows="visible" selectable
+    <div class="fb-body" :class="{ 'dnd-target': dndOver }"
+         @contextmenu.prevent="openMenu($event,null)"
+         @dragover.prevent="onOsDragOver"
+         @dragleave="onOsDragLeave"
+         @drop.prevent="onOsDrop">
+      <CanvasGrid v-if="!grid" :columns="gridCols" :rows="visible" selectable row-drag
         :row-height="30" :header-height="30" :cell-pad="6" :sortable="true"
         :copy-shortcut="false" :sort-key="sortKey" :sort-dir="sortAsc ? 1 : -1" :selected-indexes="selIdx"
         :empty-text="$t('此目录为空')"
         @sort="({key}) => sortBy(key)" @selection="onGridSelection"
         @row-click="onGridRowClick" @row-dblclick="f => open(f)"
-        @row-contextmenu="(f, i, e) => openMenu(e, f)" />
+        @row-contextmenu="(f, i, e) => openMenu(e, f)"
+        @row-drag-start="onRowDragStart" />
       <div v-else class="fb-grid">
-        <div v-for="f in visible" :key="f.name" class="grid-item" :class="{sel:selected.has(f.name)}" @click="select(f,$event)" @dblclick="open(f)" @contextmenu.prevent.stop="openMenu($event,f)">
+        <div v-for="f in visible" :key="f.name" class="grid-item"
+             :class="{sel:selected.has(f.name), 'dnd-folder': dndOver && fileDnd.overDir?.name===f.name}"
+             draggable="true"
+             @dragstart="onGridItemDragStart($event,f)"
+             @click="select(f,$event)" @dblclick="open(f)" @contextmenu.prevent.stop="openMenu($event,f)">
           <v-icon size="38" :color="iconColor(f)">{{ fileIcon(f) }}</v-icon><span>{{ f.name }}</span><small class="muted">{{ f.dir?$t('文件夹'):f.size }}</small>
         </div>
       </div>
+      <div v-if="dndOver" class="fb-dnd-hint">{{ dndHint }}</div>
     </div>
+    <Teleport to="body">
+      <div v-if="fileDnd.active && fileDnd.side===(local?'local':'remote')" class="fb-dnd-ghost"
+           :style="{ left: fileDnd.x + 12 + 'px', top: fileDnd.y + 12 + 'px' }">
+        <v-icon size="16">{{ local?'mdi-laptop':'mdi-server-network' }}</v-icon>{{ fileDnd.label }}
+      </div>
+    </Teleport>
     <div class="fb-foot">
       <span>{{ $t('共 {0} 项', [visible.length]) }}</span>
       <span v-if="selected.size">{{ $t('· 已选 {0} 项', [selected.size]) }}</span>
@@ -127,11 +144,22 @@ import HxField from '../shared/HxField.vue'
 import { remoteFiles } from '../../mock/data.js'
 import { isArchive, formatFromSaveName } from '../../api/fileops.js'
 import { getAppSetting, settingBool, setAppSetting, onSettingsChange } from '../../api/app-settings.js'
+import { fileDnd, fbRegistry, beginFileDnd, moveFileDnd, setFileDndOver, endFileDnd, hitFolderInPane } from '../../api/file-dnd.js'
 import { t as $t } from '../../locales/index.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:Boolean, title:String, local:Boolean,
   initialPath:{type:String,default:''}, files:{type:Array,default:null},
   canPaste:{type:Boolean,default:false}, favLabel:{type:String,default:$t('收藏路径')} })
 const emit = defineEmits(['action','selection','change-path','open'])
+const dndOver = ref(false)
+const rootEl = ref(null)
+const side = () => props.local ? 'local' : 'remote'
+const dndHint = computed(() => {
+  if (!dndOver.value || !fileDnd.active) return ''
+  if (fileDnd.overDir?.dir && fileDnd.overDir.name !== '..')
+    return $t('放到「') + fileDnd.overDir.name + $t('」')
+  if (fileDnd.side === side()) return $t('同栏拖放请放到文件夹上')
+  return props.local ? $t('松开以下载到此处') : $t('松开以上传到此处')
+})
 const enrich = f => ({ type: f.dir?$t('文件夹'):(f.name.split('.').pop()||$t('文件')).toUpperCase()+$t(' 文件'),
   mode: f.dir?'drwxr-xr-x':'-rw-r--r--', userGroup:'deploy:deploy', ...f })
 const localFiles = [
@@ -140,7 +168,7 @@ const localFiles = [
   {name:'notes.md',size:'6.2 KB',mtime:'2026-12-20 08:45'},{name:'.zshrc',size:'3.4 KB',mtime:'2026-11-30 20:11'}]
 const base = () => (props.files || (props.local?localFiles:remoteFiles)).map(enrich)
 const rows = ref(base())
-const path = ref(props.initialPath || (props.local?'/Users/user':'/home/deploy'))
+const path = ref(props.initialPath || (props.local?'/Users/yangxiaoyi':'/home/deploy'))
 const keyword = ref(''), showHidden = ref(settingBool('appearance-terminal/文件列表显示/显示隐藏文件')), grid = ref(false), refreshing = ref(false)
 const selected = ref(new Set()), sortKey = ref('name'), sortAsc = ref(true), notice = ref('')
 const menu = ref(null), dlg = ref(null), fileDlg = ref(null), dlgRow = ref(null), dlgName = ref(''), sudo = ref(false), recursive = ref(false), quick = ref(true)
@@ -172,7 +200,7 @@ function cellText(f,key){
   return f[key]||'—'
 }
 const quickDirs = computed(()=>props.local
-  ? [{label:$t('主目录'),path:'/Users/user',icon:'mdi-home-outline'},{label:$t('桌面'),path:'/Users/user/Desktop',icon:'mdi-monitor'},{label:$t('文档'),path:'/Users/user/Documents',icon:'mdi-file-document-outline'},{label:$t('下载'),path:'/Users/user/Downloads',icon:'mdi-download-outline'}]
+  ? [{label:$t('主目录'),path:'/Users/yangxiaoyi',icon:'mdi-home-outline'},{label:$t('桌面'),path:'/Users/yangxiaoyi/Desktop',icon:'mdi-monitor'},{label:$t('文档'),path:'/Users/yangxiaoyi/Documents',icon:'mdi-file-document-outline'},{label:$t('下载'),path:'/Users/yangxiaoyi/Downloads',icon:'mdi-download-outline'}]
   : [{label:$t('主目录'),path:'/home/deploy',icon:'mdi-home-outline'},{label:$t('根目录'),path:'/',icon:'mdi-harddisk'},{label:'/etc',path:'/etc',icon:'mdi-cog-outline'},{label:'/var/log',path:'/var/log',icon:'mdi-text-box-outline'},{label:'/opt',path:'/opt',icon:'mdi-package-variant-closed'}])
 const visible = computed(()=>{
   let list = rows.value.filter(f=>showHidden.value || !f.name.startsWith('.') || f.name==='..')
@@ -257,10 +285,119 @@ function confirmDlg(){
 }
 function flash(m){ notice.value=m; setTimeout(()=>notice.value='',2400) }
 const closeMenu=()=>menu.value=null
+
+function resolveDropTarget(clientX, clientY) {
+  const el = document.elementFromPoint(clientX, clientY)?.closest?.('.file-browser')
+  if (!el) return null
+  const tSide = el.getAttribute('data-fb-side') || ''
+  const tPath = el.getAttribute('data-fb-path') || ''
+  const folder = hitFolderInPane(tSide, clientX, clientY)
+  return { side: tSide, path: tPath, dir: folder }
+}
+function onRowDragStart({ indexes, event }) {
+  const rows = indexes.map(i => visible.value[i]).filter(f => f && f.name !== '..')
+  if (!beginFileDnd({ side: side(), path: path.value, rows, x: event.clientX, y: event.clientY })) return
+  const move = (ev) => {
+    moveFileDnd(ev.clientX, ev.clientY)
+    const t = resolveDropTarget(ev.clientX, ev.clientY)
+    if (t) {
+      setFileDndOver(t)
+      dndOver.value = t.side === side()
+      // 通知对侧高亮：用自定义事件
+      dispatchEvent(new CustomEvent('lmdesk:fb-dnd-over', { detail: t }))
+    } else {
+      setFileDndOver({})
+      dndOver.value = false
+      dispatchEvent(new CustomEvent('lmdesk:fb-dnd-over', { detail: null }))
+    }
+  }
+  const up = (ev) => {
+    removeEventListener('mousemove', move)
+    removeEventListener('mouseup', up)
+    const t = resolveDropTarget(ev.clientX, ev.clientY)
+    const snap = endFileDnd()
+    dndOver.value = false
+    dispatchEvent(new CustomEvent('lmdesk:fb-dnd-over', { detail: null }))
+    if (!t || !snap.rows.length) return
+    // 放到自身且无目标文件夹：忽略
+    if (t.side === snap.side && !t.dir) return
+    emit('action', {
+      type: 'drop',
+      side: snap.side,
+      path: snap.path,
+      rows: snap.rows,
+      targetSide: t.side,
+      targetPath: t.path,
+      targetDir: t.dir || null,
+    })
+  }
+  addEventListener('mousemove', move)
+  addEventListener('mouseup', up)
+}
+function onGridItemDragStart(e, f) {
+  const rows = selected.value.has(f.name) ? selRows(f) : [f]
+  if (!rows.length || (rows.length === 1 && rows[0].name === '..')) { e.preventDefault(); return }
+  e.dataTransfer?.setData('text/plain', rows.map(r => r.name).join('\n'))
+  e.dataTransfer.effectAllowed = 'copyMove'
+  beginFileDnd({ side: side(), path: path.value, rows, x: e.clientX, y: e.clientY })
+  const move = (ev) => {
+    moveFileDnd(ev.clientX, ev.clientY)
+    const t = resolveDropTarget(ev.clientX, ev.clientY)
+    setFileDndOver(t || {})
+    dndOver.value = !!(t && t.side === side())
+    dispatchEvent(new CustomEvent('lmdesk:fb-dnd-over', { detail: t }))
+  }
+  const up = (ev) => {
+    removeEventListener('drag', move)
+    removeEventListener('dragend', up)
+    const t = resolveDropTarget(ev.clientX, ev.clientY)
+    const snap = endFileDnd()
+    dndOver.value = false
+    dispatchEvent(new CustomEvent('lmdesk:fb-dnd-over', { detail: null }))
+    if (!t || !snap.rows.length) return
+    if (t.side === snap.side && !t.dir) return
+    emit('action', {
+      type: 'drop', side: snap.side, path: snap.path, rows: snap.rows,
+      targetSide: t.side, targetPath: t.path, targetDir: t.dir || null,
+    })
+  }
+  addEventListener('drag', move)
+  addEventListener('dragend', up)
+}
+function onOsDragOver(e) {
+  if (!fileDnd.active && e.dataTransfer?.types?.includes('Files')) dndOver.value = true
+  else if (fileDnd.active && fileDnd.side !== side()) dndOver.value = true
+}
+function onOsDragLeave() { if (!fileDnd.active) dndOver.value = false }
+function onOsDrop(e) {
+  dndOver.value = false
+  const files = [...(e.dataTransfer?.files || [])]
+  if (!files.length) return
+  emit('action', {
+    type: 'drop-os',
+    side: side(),
+    path: path.value,
+    files: files.map(f => ({ name: f.name, size: f.size, file: f, path: f.path || '' })),
+  })
+}
+function onDndOverEvent(e) {
+  const t = e.detail
+  dndOver.value = !!(t && t.side === side())
+  if (t && t.side === side()) setFileDndOver(t)
+}
+
 let offSettings=null
-onMounted(()=>{ addEventListener('click',closeMenu)
-  offSettings=onSettingsChange(()=>{ showHidden.value=settingBool('appearance-terminal/文件列表显示/显示隐藏文件') }) })
-onUnmounted(()=>{ offSettings?.(); removeEventListener('click',closeMenu) })
+onMounted(()=>{
+  fbRegistry.set(side(), { getVisible: () => visible.value, getRoot: () => rootEl.value, isGrid: () => grid.value })
+  addEventListener('click',closeMenu)
+  addEventListener('lmdesk:fb-dnd-over', onDndOverEvent)
+  offSettings=onSettingsChange(()=>{ showHidden.value=settingBool('appearance-terminal/文件列表显示/显示隐藏文件') })
+})
+onUnmounted(()=>{
+  if (fbRegistry.get(side())?.getRoot?.() === rootEl.value) fbRegistry.delete(side())
+  offSettings?.(); removeEventListener('click',closeMenu)
+  removeEventListener('lmdesk:fb-dnd-over', onDndOverEvent)
+})
 defineExpose({ navigate, refresh })
 </script>
 <style scoped>
@@ -276,8 +413,13 @@ defineExpose({ navigate, refresh })
 .fb-quick{display:flex;gap:4px;min-height:30px;padding:3px 8px;align-items:center;border-bottom:1px solid var(--border-soft);overflow-x:auto}
 .quick{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px;border-radius:4px;transition:background-color .2s var(--ease),color .2s var(--ease);font-size:12px;color:var(--muted);white-space:nowrap}
 .quick:hover{background:var(--hover)}.quick.on{background:var(--primary-soft);color:var(--primary);font-weight:600}
-.fb-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
+.fb-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;position:relative}
 .fb-body>:first-child{flex:1;min-height:0}
+.file-browser.dnd-over .fb-body,.fb-body.dnd-target{outline:2px solid var(--primary);outline-offset:-2px;background:color-mix(in srgb,var(--primary) 6%,transparent)}
+.fb-dnd-hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:5;pointer-events:none;
+  padding:8px 14px;border-radius:8px;background:var(--primary);color:#fff;font-size:12px;font-weight:600;
+  box-shadow:0 6px 20px rgba(0,0,0,.18);white-space:nowrap}
+.grid-item.dnd-folder{outline:2px solid var(--primary);background:var(--primary-soft)}
 .sortable{cursor:pointer}.fname{display:flex;align-items:center;gap:7px;min-width:0}.fname span{overflow:hidden;text-overflow:ellipsis}.link{color:var(--primary)}
 .empty{text-align:center;color:var(--muted);font-size:12px;padding:28px!important}
 .fb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px;padding:12px}
@@ -301,4 +443,14 @@ defineExpose({ navigate, refresh })
 .perm-chk input{width:16px;height:16px}.perm-chk.read input{accent-color:#12A594}.perm-chk.read input:checked{background-color:#12A594;border-color:#12A594}.perm-chk.write input{accent-color:#E8912D}.perm-chk.write input:checked{background-color:#E8912D;border-color:#E8912D}
 .perm-chk.dis{opacity:.45;cursor:not-allowed}.perm-text{padding:10px 2px 8px;font-size:12px}
 .perm-opts{display:flex;gap:18px;flex-wrap:wrap;padding:2px}
+</style>
+<style>
+.fb-dnd-ghost{
+  position:fixed;z-index:10000;pointer-events:none;display:inline-flex;align-items:center;gap:6px;
+  max-width:240px;padding:6px 10px;border-radius:6px;font-size:12px;font-weight:600;
+  background:var(--menu-bg,var(--surface));color:var(--text);border:.5px solid var(--border-soft);
+  box-shadow:var(--shadow-menu,0 8px 24px rgba(0,0,0,.18));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+html.fb-dnd-active{cursor:grabbing!important}
+html.fb-dnd-active *{cursor:grabbing!important}
 </style>

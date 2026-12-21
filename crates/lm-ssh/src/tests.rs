@@ -482,7 +482,7 @@ if std::env::var("LM_SSH_TEST").ok().as_deref() != Some("1") {
     return None;
 }
 let home = std::env::var("HOME").unwrap_or_default();
-let mut p = SshParams::new("ssh.example.com", "root");
+let mut p = SshParams::new("sg-sgp06.altare.global", "root");
 p.port = 25540;
 p.private_key_path = Some(format!("{home}/.ssh/id_ed25519"));
 Some(p)
@@ -497,7 +497,7 @@ let conn = Arc::new(SshConnection::connect(&params).await.unwrap());
 assert!(conn.is_alive());
 let fingerprint = conn.host_key_fingerprint().expect("应记录主机密钥指纹");
 assert!(fingerprint.starts_with("SHA256:"), "{fingerprint}");
-assert_eq!(conn.params_host, "ssh.example.com");
+assert_eq!(conn.params_host, "sg-sgp06.altare.global");
 
 // exec：stdout/stderr/退出码分开；空命令校验
 let out = conn.exec_command("echo lm-ssh-ok").await.unwrap();
@@ -747,7 +747,7 @@ bad.port = 1;
 bad.connect_timeout_secs = 3;
 let results = batch_exec(vec![params.clone(), bad, params], "echo batch-ok").await;
 assert_eq!(results.len(), 3);
-assert!(results[0].0.contains("root@ssh.example.com:25540"), "{}", results[0].0);
+assert!(results[0].0.contains("root@sg-sgp06.altare.global:25540"), "{}", results[0].0);
 assert_eq!(results[0].1.as_ref().unwrap().stdout.trim(), "batch-ok");
 assert!(results[1].1.is_err(), "坏端口应单独失败");
 assert_eq!(results[2].1.as_ref().unwrap().stdout.trim(), "batch-ok");

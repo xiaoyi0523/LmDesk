@@ -1,7 +1,7 @@
 //! 传输面板联调：Altare 真 SSH，带进度回调的 SFTP 上传/下载往返 + 内容校验 + 清理
 #[tokio::main]
 async fn main() {
-    let mut sp = lm_ssh::SshParams::new("ssh.example.com", "root");
+    let mut sp = lm_ssh::SshParams::new("sg-sgp06.altare.global", "root");
     sp.port = 25540;
     sp.private_key_path = Some(format!("{}/.ssh/id_ed25519", std::env::var("HOME").unwrap()));
     let conn = lm_ssh::SshConnection::connect(&sp).await.expect("SSH connect");

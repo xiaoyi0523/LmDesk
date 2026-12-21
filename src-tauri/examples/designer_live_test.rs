@@ -3,7 +3,7 @@
 //! （加列/改名列/加索引 -> 改类型/加外键列）-> 查结构与数据确认 -> 清理。
 //! 用法：source ~/.lmdesk-test-env && LD_LIBRARY_PATH=$PWD/vendor/duckdb/linux-x64 cargo run -p lmdesk-app --example designer_live_test
 //! 隧道未开时先开：ssh -i ~/.ssh/id_ed25519 -p 25540 -N \
-//!   -L 13306:127.0.0.1:3306 -L 15432:127.0.0.1:5432 root@ssh.example.com
+//!   -L 13306:127.0.0.1:3306 -L 15432:127.0.0.1:5432 root@sg-sgp06.altare.global
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

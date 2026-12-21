@@ -8,14 +8,14 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 const walk = (r, v, step, lo, hi) => clamp(v + (r() - 0.5) * 2 * step + (lo + hi) / 2 * 0.004 - v * 0.004, lo, hi)
 
 const PROC_POOL = [
-  ['LmDesk', 'user'], ['Google Chrome', 'user'], ['Code', 'user'],
-  ['node', 'user'], ['mysqld', '_mysql'], ['redis-server', 'user'],
-  ['Docker Desktop', 'user'], ['WindowServer', 'root'], ['kernel_task', 'root'],
-  ['WeChat', 'user'], ['Spotify', 'user'], ['Finder', 'user'],
+  ['LmDesk', 'yangxiaoyi'], ['Google Chrome', 'yangxiaoyi'], ['Code', 'yangxiaoyi'],
+  ['node', 'yangxiaoyi'], ['mysqld', '_mysql'], ['redis-server', 'yangxiaoyi'],
+  ['Docker Desktop', 'yangxiaoyi'], ['WindowServer', 'root'], ['kernel_task', 'root'],
+  ['WeChat', 'yangxiaoyi'], ['Spotify', 'yangxiaoyi'], ['Finder', 'yangxiaoyi'],
   ['nginx', 'www'], ['postgres', 'postgres'], ['java', 'deploy'], ['python3', 'deploy'],
   ['sshd', 'root'], ['systemd', 'root'], ['containerd', 'root'], ['dockerd', 'root'],
-  ['mds_stores', 'root'], ['cloudd', 'user'], ['QQ', 'user'], ['Telegram', 'user'],
-  ['rust-analyzer', 'user'], ['vite', 'user'], ['cargo', 'user'], ['gopls', 'user'],
+  ['mds_stores', 'root'], ['cloudd', 'yangxiaoyi'], ['QQ', 'yangxiaoyi'], ['Telegram', 'yangxiaoyi'],
+  ['rust-analyzer', 'yangxiaoyi'], ['vite', 'yangxiaoyi'], ['cargo', 'yangxiaoyi'], ['gopls', 'yangxiaoyi'],
 ]
 const PORT_POOL = [
   ['tcp', '0.0.0.0', 22, 'LISTEN', 'sshd'], ['tcp', '127.0.0.1', 3306, 'LISTEN', 'mysqld'],
@@ -33,14 +33,24 @@ function makeState(source) {
   const kind = source.kind
   const r = rng([...String(source.id)].reduce((a, c) => a + c.charCodeAt(0) * 131, 7))
   const cores = kind === 'local' ? 10 : kind === 'docker' ? 4 : 4
-  const procs = PROC_POOL.slice(0, kind === 'local' ? 26 : 18).map(([name, user], i) => ({
-    pid: 320 + i * 137 + Math.floor(r() * 60), ppid: i % 5 === 0 ? 1 : 320,
-    name, user, cpu: +(r() * (i < 4 ? 26 : 6)).toFixed(1),
-    memBytes: Math.round((40 + r() * (i < 5 ? 1600 : 320)) * MB),
-    diskReadBps: Math.round(r() * 4 * MB), diskWriteBps: Math.round(r() * 2 * MB),
-    status: r() > 0.85 ? 'sleeping' : 'running', threads: 2 + Math.floor(r() * 60),
-    cmd: name === 'node' ? 'node server/index.js --port 8080' : name,
-  }))
+  // 稳定 pid + 真实父子链，进程树视图才能缩进（原先 ppid=320 找不到父进程，看起来像没切换）
+  const n = kind === 'local' ? 26 : 18
+  const procs = PROC_POOL.slice(0, n).map(([name, user], i) => {
+    const pid = 1000 + i
+    let ppid = 0
+    if (i === 0) ppid = 0
+    else if (i <= 4) ppid = 1000
+    else if (i <= 10) ppid = 1001
+    else if (i <= 16) ppid = 1002
+    else ppid = 1000 + (1 + (i % 4))
+    return {
+      pid, ppid, name, user, cpu: +(r() * (i < 4 ? 26 : 6)).toFixed(1),
+      memBytes: Math.round((40 + r() * (i < 5 ? 1600 : 320)) * MB),
+      diskReadBps: Math.round(r() * 4 * MB), diskWriteBps: Math.round(r() * 2 * MB),
+      status: r() > 0.85 ? 'sleeping' : 'running', threads: 2 + Math.floor(r() * 60),
+      cmd: name === 'node' ? 'node server/index.js --port 8080' : name,
+    }
+  })
   return {
     r, cores, procs, killed: new Set(),
     cpu: 18 + r() * 30, memPct: 52 + r() * 22,

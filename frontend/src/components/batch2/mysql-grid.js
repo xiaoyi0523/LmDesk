@@ -4,13 +4,17 @@ import { fmtCell } from '../../api/real.js'
 import { transposeData } from '../../utils/db-features.js'
 import { t as $t } from '../../locales/index.js'
 
-export function useMysqlGrid({ columns, groupedRows, checked, dataCols, dataColTypes, displayRows, page, pageSize, pendingEdits, editing, saveEdit, resultCols, colWidth, isPk, dataSort, pendingDelete, selData, draft, openFilter, sortDataBy, selectCell }) {
+export function useMysqlGrid({ columns, groupedRows, checked, dataCols, dataColTypes, dataColComments, displayRows, page, pageSize, pendingEdits, editing, saveEdit, resultCols, colWidth, isPk, dataSort, pendingDelete, selData, draft, openFilter, sortDataBy, selectCell }) {
   const listCols = computed(() => columns.map((c, i) => ({ ...c, width: [218,135,135,135,135,135,110,100][i], pad: i === 0 ? 10 : 7,
     align: ['rows','data','index','autoInc'].includes(c.key) ? 'right' : undefined,
     format: i === 0 ? r => r._dir
       ? { text: r.name, bold: true, icons: [{ name: r._collapsed ? 'mdi-folder' : 'mdi-folder-open', color: '#E8B93C', size: 16 }] }
       : { text: r.name, indent: r._inDir ? 18 : 0 }
-      : (r => r._dir ? { text: c.key === 'comment' ? r.comment : '', muted: true } : undefined) })))
+      : (r => {
+        if (r._dir) return { text: c.key === 'comment' ? (r.comment || '') : '', muted: true }
+        const v = r[c.key]
+        return { text: v == null || v === '' ? '' : String(v) }
+      }) })))
   const listSelIdx = computed(() => groupedRows.value.map((r, i) => !r._dir && checked.value.has(r.name) ? i : -1).filter(i => i >= 0))
   // 列式视图：字段/类型冻结两列，其后每行一列，编辑回写 pendingEdits
   const columnGridRows = computed(() => transposeData(dataCols.value, dataColTypes.value, displayRows.value))
@@ -28,12 +32,18 @@ export function useMysqlGrid({ columns, groupedRows, checked, dataCols, dataColT
     editing.value = { r: target._idx, c: row.srcCol, val: value }; saveEdit()
   }
   const resultGridCols = computed(() => resultCols.value.map((c, ci) => ({ key: ci, title: c, mono: true })))
-  const dataGridCols = computed(() => dataCols.value.map((c, ci) => ({ key: ci, title: c, width: colWidth(c, ci), align: /int|decimal|float|double|numeric|real|money/i.test(dataColTypes.value[ci] || '') && ci > 0 ? 'right' : undefined,
-    sub: dataColTypes.value[ci] || '', subSuffix: isPk(c) ? $t('主键') : '',
+  const dataGridCols = computed(() => dataCols.value.map((c, ci) => {
+    const ty = dataColTypes.value[ci] || ''
+    const comment = (dataColComments?.value?.[ci] || '').trim()
+    const subParts = [ty, comment].filter(Boolean)
+    return { key: ci, title: c, width: colWidth(c, ci), align: /int|decimal|float|double|numeric|real|money/i.test(ty) && ci > 0 ? 'right' : undefined,
+    sub: subParts.length ? subParts.join(' · ') : undefined,
+    subSuffix: isPk(c) && !comment.includes($t('主键')) ? $t('主键') : '',
     headerIcons: () => [{ icon: 'mdi-filter-outline', action: 'filter', title: $t('筛选') },
       { icon: dataSort.value.col === ci ? (dataSort.value.dir > 0 ? 'mdi-chevron-up' : 'mdi-chevron-down') : 'mdi-unfold-more-horizontal', action: 'sort', title: $t('排序'), active: dataSort.value.col === ci }],
     format: r => { const v = pendingEdits.value[r._idx + ':' + ci] !== undefined ? pendingEdits.value[r._idx + ':' + ci] : r[ci]
-      return v === null || v === undefined ? { text: 'NULL', null: true } : { text: fmtCell(v) } } })))
+      return v === null || v === undefined ? { text: 'NULL', null: true } : { text: fmtCell(v) } } }
+  }))
   const dataEditedCells = computed(() => { const o = {}
     displayRows.value.forEach((r, di) => dataCols.value.forEach((c, ci) => {
       if (pendingEdits.value[r._idx + ':' + ci] !== undefined) o[di + ':' + ci] = 1 })); return o })

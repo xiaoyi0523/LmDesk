@@ -23,7 +23,7 @@
         <CanvasGrid :columns="gridCols" :rows="rows" selectable :row-height="32"
           :header-height="52" :sort-key="sortKey" :sort-dir="sortDir"
           :selected-indexes="selectedIndexes" :empty-text="emptyText"
-          @sort="onSort" @selection="onSelection" />
+          @sort="onSort" @selection="onSelection" @row-click="onRowClick" />
       </div>
     </div>
   </div>
@@ -43,6 +43,7 @@ const props = defineProps({
   entry: { type: Object, default: null },
 })
 const keyword = ref(''), view = ref('list'), freezeOrder = ref(false), searchEl = ref(null)
+const collapsed = ref(new Set())
 const sumDiskRead = computed(() => (props.sample?.processes || []).reduce((a, p) => a + (p.diskReadBps || 0), 0))
 const sumDiskWrite = computed(() => (props.sample?.processes || []).reduce((a, p) => a + (p.diskWriteBps || 0), 0))
 function onKey(e) {
@@ -59,9 +60,10 @@ const numCell = (text, pct) => ({ text: pct ? text : '0', align: 'right',
 const gridCols = computed(() => [
   { key: 'name', title: $t('名称'), width: 280, format: (p) => ({
       text: p.name + (p.threads ? ` · ${$t('{0} 线程', [p.threads])}` : ''),
-      indent: view.value === 'tree' ? p.depth * 18 : 0,
+      indent: view.value === 'tree' ? p.depth * 16 : 0,
       icons: [...(view.value === 'tree' && p.hasKids
-        ? [{ name: 'mdi-chevron-down', size: 13 }] : []),
+        ? [{ name: collapsed.value.has(p.pid) ? 'mdi-chevron-right' : 'mdi-chevron-down', size: 13 }]
+        : view.value === 'tree' ? [{ name: 'mdi-circle-small', size: 13, color: 'transparent' }] : []),
         { name: 'mdi-application-outline', size: 15 }] }) },
   { key: 'pid', title: 'PID', width: 80, align: 'right', mono: true },
   { key: 'user', title: $t('用户'), width: 110, format: p => p.user || '—' },
@@ -89,6 +91,13 @@ function onSort({ key, dir }) { sortKey.value = key; sortDir.value = dir }
 function onSelection(indexes) {
   checked.value = new Set([...indexes].map(i => rows.value[i]?.pid).filter(v => v != null))
 }
+function onRowClick(row) {
+  if (view.value !== 'tree' || !row?.hasKids) return
+  const next = new Set(collapsed.value)
+  if (next.has(row.pid)) next.delete(row.pid)
+  else next.add(row.pid)
+  collapsed.value = next
+}
 const filtered = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   const all = props.sample?.processes || []
@@ -100,22 +109,23 @@ const filtered = computed(() => {
 // 固定排序：冻结 pid 顺序，数值仍随采样更新（Argus 手法）
 const frozenOrder = ref([])
 watch(freezeOrder, (on) => { frozenOrder.value = on ? rows.value.map(p => p.pid) : [] })
+watch(view, (v) => { if (v === 'list') collapsed.value = new Set() })
 const rows = computed(() => {
   let list = [...filtered.value]
-  if (view.value === 'tree' && !keyword.value) {
-    const byPid = new Map(list.map(p => [p.pid, { ...p, depth: 0, hasKids: false }]))
+  if (view.value === 'tree') {
+    const byPid = new Map(list.map(p => [p.pid, { ...p, depth: 0, hasKids: false, kids: [] }]))
     const roots = []
     for (const p of byPid.values()) {
-      const parent = byPid.get(p.ppid)
-      if (parent && parent.pid !== p.pid) { parent.hasKids = true; (parent.kids ||= []).push(p) }
+      const parent = p.ppid != null && p.ppid !== p.pid ? byPid.get(p.ppid) : null
+      if (parent) { parent.hasKids = true; parent.kids.push(p) }
       else roots.push(p)
     }
     const cmp = (a, b) => compare(a, b)
     const out = []
     const walk = (nodes, depth) => {
       for (const p of [...nodes].sort(cmp)) {
-        out.push({ ...p, depth })
-        if (p.kids) walk(p.kids, depth + 1)
+        out.push({ ...p, depth, kids: undefined })
+        if (p.kids?.length && !collapsed.value.has(p.pid)) walk(p.kids, depth + 1)
       }
     }
     walk(roots, 0)
@@ -124,10 +134,10 @@ const rows = computed(() => {
   if (freezeOrder.value && frozenOrder.value.length) {
     const idx = new Map(frozenOrder.value.map((pid, i) => [pid, i]))
     list.sort((a, b) => (idx.get(a.pid) ?? 1e9) - (idx.get(b.pid) ?? 1e9))
-    return list.map(p => ({ ...p, depth: 0 }))
+    return list.map(p => ({ ...p, depth: 0, hasKids: false }))
   }
   list.sort(compare)
-  return list.map(p => ({ ...p, depth: 0 }))
+  return list.map(p => ({ ...p, depth: 0, hasKids: false }))
 })
 function compare(a, b) {
   const k = sortKey.value

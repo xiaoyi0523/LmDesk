@@ -48,5 +48,7 @@ mod exec;
 pub use exec::*;
 mod compose;
 pub use compose::*;
+mod advanced;
+pub use advanced::*;
 #[cfg(test)]
 mod tests;

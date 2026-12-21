@@ -2,7 +2,7 @@
 //! 建 lmgs_ 前缀表/视图 -> search_objects 搜表/视图/库名/大小写/上限 -> 清理。
 //! 用法：source ~/.lmdesk-test-env && cargo run -p lmdesk-app --example global_search_live_test
 //! 隧道未开时先开：ssh -i ~/.ssh/id_ed25519 -p 25540 -N \
-//!   -L 13306:127.0.0.1:3306 -L 15432:127.0.0.1:5432 root@ssh.example.com
+//!   -L 13306:127.0.0.1:3306 -L 15432:127.0.0.1:5432 root@sg-sgp06.altare.global
 
 use lm_db::{ConnectionParams, DbDriver, SearchObject};
 

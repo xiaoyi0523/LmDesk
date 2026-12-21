@@ -1,4 +1,4 @@
-/* 全局设计令牌：桌面端设计数值
+/* 全局设计令牌：数值对齐原版 HexHub 5.5.0
    来源：dist/assets/light-BTjTswKj.js / dark-BSVjSub4.js 的 cssVars+vuetify colors，
    index-BwkCB_Xu.css（菜单/滚动条/过渡/Vuetify 基础）、Index-qfT9f6o7.css（主框架）、
    ParallelView-*.css（页签）、VChip-*.css（连接树）。对照见工程根 UI对照清单.md */
@@ -152,6 +152,8 @@ html.no-anim .tp-pop-enter-active .tp-panel{animation-duration:.2s!important}
 html.no-anim .tp-pop-leave-active .tp-panel{animation-duration:.16s!important}
 html.no-anim .silent-pop-enter-active{animation-duration:.2s!important}
 html.no-anim .silent-pop-leave-active{animation-duration:.16s!important}
+html.no-anim .ddl-pop-enter-active{animation-duration:.2s!important}
+html.no-anim .ddl-pop-leave-active{animation-duration:.16s!important}
 .hx-menu .mi{display:flex;align-items:center;gap:8px;height:27px;padding:0 10px;margin-bottom:1px;
   border-radius:3px;cursor:default;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hx-menu .mi:hover{background:var(--selected-list);color:var(--selected-font)}
@@ -206,6 +208,25 @@ table.hx-grid tbody tr.sel{background:var(--selected-list);color:var(--selected-
   *,*::before,*::after{animation-duration:.01ms !important;transition-duration:.01ms !important}
 }
 
+/* 主题切换：进暗色从按钮扩散；回浅色收回到按钮（左下先空，最后收入按钮） */
+::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}
+html.theme-to-dark::view-transition-old(root){z-index:1}
+html.theme-to-dark::view-transition-new(root){
+  z-index:9999;animation:theme-ripple-in .48s cubic-bezier(.4,0,.2,1) both}
+html.theme-to-light::view-transition-new(root){z-index:1}
+html.theme-to-light::view-transition-old(root){
+  z-index:9999;animation:theme-ripple-out .48s cubic-bezier(.4,0,.2,1) both}
+@keyframes theme-ripple-in{
+  from{clip-path:circle(0px at var(--theme-ripple-x,90%) var(--theme-ripple-y,20px))}
+  to{clip-path:circle(var(--theme-ripple-r,100vmax) at var(--theme-ripple-x,90%) var(--theme-ripple-y,20px))}
+}
+@keyframes theme-ripple-out{
+  from{clip-path:circle(var(--theme-ripple-r,100vmax) at var(--theme-ripple-x,90%) var(--theme-ripple-y,20px))}
+  to{clip-path:circle(0px at var(--theme-ripple-x,90%) var(--theme-ripple-y,20px))}
+}
+html.no-anim.theme-to-dark::view-transition-new(root),
+html.no-anim.theme-to-light::view-transition-old(root){animation-duration:.48s!important}
+
 /* 表单控件（第三批，原版 Vuetify + SmallInput/SmallSelect 数值）：
    checkbox/radio 选择控件图标 18px、边框 on-surface .54、选中 primary；
    switch 轨道 38×20（参考截图量测）拇指 16；range 轨道 4px 拇指 20（Vuetify slider） */
@@ -251,6 +272,19 @@ input[type="range"]:disabled{opacity:.38;cursor:not-allowed}
 /* 设置中心消费：UI 字体/缩放/动画/连字/提示位置/密度/NULL 斜体 */
 body{font-family:var(--ui-font,Roboto,"NotoSansSC","PingFang SC","Microsoft YaHei",system-ui,sans-serif)}
 html.no-anim *,html.no-anim *::before,html.no-anim *::after{transition:none!important;animation-duration:.001s!important}
+/* 白名单须写在全局压时之后，用更高优先级盖回微动效时长 */
+html.no-anim .hx-menu-enter-active,html.no-anim .hx-menu-leave-active{animation-duration:.15s!important}
+html.no-anim .tp-pop-enter-active{animation-duration:.16s!important}
+html.no-anim .tp-pop-leave-active{animation-duration:.14s!important}
+html.no-anim .tp-pop-enter-active .tp-panel{animation-duration:.2s!important}
+html.no-anim .tp-pop-leave-active .tp-panel{animation-duration:.16s!important}
+html.no-anim .silent-pop-enter-active{animation-duration:.2s!important}
+html.no-anim .silent-pop-leave-active{animation-duration:.16s!important}
+html.no-anim .ddl-pop-enter-active{animation-duration:.2s!important}
+html.no-anim .ddl-pop-leave-active{animation-duration:.16s!important}
+html.no-anim .llm-window.panel .llm-history{
+  transition:width .22s var(--ease,ease),min-width .22s var(--ease,ease),padding .22s var(--ease,ease),opacity .18s var(--ease,ease)!important}
+html.no-anim .llm-window.panel .hist-toggle .hist-chev{transition:transform .22s var(--ease,ease)!important}
 html.ligatures-off body,html.ligatures-off code,html.ligatures-off pre{font-variant-ligatures:none}
 html:not(.ligatures-off) code,html:not(.ligatures-off) pre{font-variant-ligatures:common-ligatures contextual}
 html[data-toast-pos="top"] .lm-toast{top:52px!important;bottom:auto!important}

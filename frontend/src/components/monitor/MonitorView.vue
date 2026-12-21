@@ -19,7 +19,7 @@
         <v-icon size="16">mdi-refresh</v-icon></button>
     </div>
     <div class="mv-tabs">
-      <button v-for="t in tabs" :key="t.key" class="mv-tab" :class="{on:tab===t.key}" @click="tab=t.key">
+      <button v-for="t in tabs" :key="t.key" class="mv-tab" :class="{on:tab===t.key}" @click="setTab(t.key)">
         <v-icon size="14">{{ t.icon }}</v-icon>{{ t.label }}</button>
       <span style="flex:1"></span>
       <span v-if="sample" class="mon-sub mv-sys">
@@ -42,7 +42,7 @@
       </div>
       <template v-else>
         <MonitorOverview v-if="tab==='overview'" :source="source" :sample="sample" :entry="entry"
-                         @goto="tab=$event" />
+                         @goto="setTab" />
         <MonitorPerformance v-else-if="tab==='performance'" :source="source" :sample="sample" :entry="entry" />
         <MonitorProcesses v-else-if="tab==='processes'" :source="source" :sample="sample" :entry="entry" />
         <MonitorPorts v-else-if="tab==='ports'" :source="source" :sample="sample" :entry="entry" />
@@ -75,13 +75,19 @@ import { monitorState as state, selectedSource, selectSource, entryOf,
   refreshSource, watchMonitor, bindMonitorEvents, syncSources,
   setMonitorPaused, setMonitorInterval } from '../../api/monitor-store.js'
 import { fmtClock, fmtUptime } from '../../api/monitor.js'
+import { parseAppHash, hashMonitor, setAppHash, MONITOR_TABS } from '../../app-route.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({
   asset: { type: Object, default: null },   // 伪连接：asset.monitorSource 指定数据源
   preview: Boolean,
 })
-const tab = ref('overview')
+function tabFromHash() {
+  const p = parseAppHash()
+  if (p.kind === 'monitor' && p.tab && MONITOR_TABS.includes(p.tab)) return p.tab
+  return 'overview'
+}
+const tab = ref(tabFromHash())
 const tabs = computed(() => [
   { key: 'overview', icon: 'mdi-view-dashboard-outline', label: $t('总览') },
   { key: 'performance', icon: 'mdi-gauge', label: $t('性能') },
@@ -101,15 +107,40 @@ function applyAssetSource() {
   if (state.sources.some(s => s.id === ms.id)) selectSource(ms.id)
   else { state.sources = [...state.sources, ms]; selectSource(ms.id) }
 }
+function setTab(key) {
+  if (!MONITOR_TABS.includes(key)) return
+  tab.value = key
+}
+function writeMonitorHash() {
+  const sid = source.value?.id || props.asset?.monitorSource?.id
+  if (!sid) return
+  setAppHash(hashMonitor(sid, tab.value))
+}
+function onHashChange() {
+  const p = parseAppHash()
+  if (p.kind !== 'monitor') return
+  if (p.tab && MONITOR_TABS.includes(p.tab) && p.tab !== tab.value) tab.value = p.tab
+  if (p.sourceId && p.sourceId !== source.value?.id && state.sources.some(s => s.id === p.sourceId)) {
+    selectSource(p.sourceId)
+  }
+}
 watch(() => props.asset?.monitorSource?.id, applyAssetSource)
+watch(tab, () => writeMonitorHash())
+watch(() => source.value?.id, (id) => { if (id) writeMonitorHash() })
 let unwatch = null
 onMounted(() => {
   bindMonitorEvents()
   applyAssetSource()
+  tab.value = tabFromHash()
+  writeMonitorHash()
   unwatch = watchMonitor({ overview: true })
   refreshSource(source.value, { force: true })
+  addEventListener('hashchange', onHashChange)
 })
-onUnmounted(() => unwatch?.())
+onUnmounted(() => {
+  unwatch?.()
+  removeEventListener('hashchange', onHashChange)
+})
 </script>
 <style scoped>
 .mv{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--surface-2)}

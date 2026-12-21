@@ -227,7 +227,7 @@ function onHistorySelect(asset){
 // 编辑器/终端/数据库/Docker 动作经 CustomEvent('lmdesk:hotkey') 给各视图。
 let hotkeyCleanups = []
 function syncActiveTabHash(){
-  if(activeTab.value?.assetId!=null) setAppHash(hashConn(activeTab.value.assetId))
+  if(activeTab.value?.assetId!=null) setAppHash(hashConn(activeTab.value.assetId, activeTab.value.connDetail))
   else setAppHash(hashList())
 }
 function cycleTab(dir){

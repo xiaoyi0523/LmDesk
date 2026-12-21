@@ -23,7 +23,7 @@
     </div>
     <div class="ftp-panes" :class="{stacked:fileLayoutStacked, 'hide-local':hideLocalPane}">
       <div v-if="!hideLocalPane" class="pane">
-        <FileBrowser v-if="!real" :title="$t('本地')" local initial-path="/Users/user/Downloads" :can-paste="!!fileClipboard" @selection="localSel=$event" @action="onAction" />
+        <FileBrowser v-if="!real" :title="$t('本地')" local initial-path="/Users/yangxiaoyi/Downloads" :can-paste="!!fileClipboard" @selection="localSel=$event" @action="onAction" />
         <FileBrowser v-else-if="localReady" :key="localKey" :title="$t('本地')" local :initial-path="localPath" :files="localFiles" :can-paste="!!fileClipboard"
           @selection="localSel=$event" @action="onAction" @change-path="loadLocal" />
         <div v-else class="remote-state">
@@ -66,7 +66,10 @@
     </div>
     <div v-if="showQueue" class="queue">
       <div class="queue-head"><b>{{ $t('传输队列') }}</b><span class="muted">{{ $t('{0} / {1} 已完成', [doneCount, queue.length]) }}</span>
-        <span class="sp"></span><button class="hx-btn ghost" @click="queue=queue.filter(t=>t.status!=='done')">{{ $t('清除已完成') }}</button></div>
+        <span class="sp"></span>
+        <button class="hx-btn ghost" @click="queue=queue.filter(t=>t.status!=='done')">{{ $t('清除已完成') }}</button>
+        <button class="hx-icon-btn" :title="$t('关闭')" @click="showQueue=false"><v-icon size="16">mdi-close</v-icon></button>
+      </div>
       <div v-for="t in queue" :key="t.id" class="q-row">
         <v-icon size="17" :color="t.dir==='upload'?'#3671E8':'#2E9E5B'">{{ t.dir==='upload'?'mdi-upload':'mdi-download' }}</v-icon>
         <div class="q-main">
@@ -561,7 +564,100 @@ async function realFileOp(a){
     flash($t('操作失败：') + friendlyError(e)); reload()
   }
 }
+function dropDestDir(a){
+  const base = a.targetPath || ''
+  if (a.targetDir?.name && a.targetDir.name !== '..') return joinPath(base, a.targetDir.name)
+  return base
+}
+async function handleDrop(a){
+  const rows = (a.rows || []).filter(r => r && r.name && r.name !== '..')
+  if (!rows.length) return
+  const destDir = dropDestDir(a)
+  if (!destDir) { flash($t('目标目录无效')); return }
+  // 同栏：只能拖进文件夹
+  if (a.side === a.targetSide) {
+    if (!a.targetDir) return
+    if (!real.value) {
+      flash($t('已移动 ') + rows.map(r => r.name).join('、') + $t(' 到 ') + destDir + $t('（模拟）'))
+      return
+    }
+    const raw = rawOf(props.asset)
+    const isLocal = a.side === 'local'
+    try {
+      for (const r of rows) {
+        const from = r.fullPath || joinPath(a.path || '', r.name)
+        const dest = joinPath(destDir, r.name)
+        if (from === dest || parentPath(from) === destDir) continue
+        if (isLocal) await localRename(from, dest)
+        else if (isFtpKind.value) await ftpRename(raw, from, dest)
+        else await remoteFileOp(raw, 'move', from, dest, null, false, !!r.dir)
+      }
+      flash($t('已移动 ') + rows.map(r => r.name).join('、') + $t(' 到 ') + destDir)
+      if (isLocal) loadLocal(localPath.value); else loadRemote(remotePath.value, false)
+    } catch (e) {
+      flash($t('移动失败：') + friendlyError(e))
+      if (isLocal) loadLocal(localPath.value); else loadRemote(remotePath.value, false)
+    }
+    return
+  }
+  // 跨栏：本地→远程上传 / 远程→本地下载
+  const dir = a.side === 'local' ? 'upload' : 'download'
+  if (!real.value) {
+    rows.forEach(f => push(dir, f))
+    flash((dir === 'upload' ? $t('开始上传 ') : $t('开始下载 ')) + rows.map(r => r.name).join('、') + $t(' → ') + destDir + $t('（模拟）'))
+    return
+  }
+  rows.forEach(f => {
+    const row = f.fullPath ? f : { ...f, fullPath: joinPath(a.path || '', f.name) }
+    enqueueTransfer(dir, row, destDir)
+  })
+  flash((dir === 'upload' ? $t('已加入上传队列：') : $t('已加入下载队列：')) + rows.map(r => r.name).join('、'))
+}
+async function handleDropOs(a){
+  const files = (a.files || []).filter(f => f?.name)
+  if (!files.length) return
+  const destDir = a.path || (a.side === 'local' ? localPath.value : remotePath.value)
+  if (!destDir) { flash($t('目标目录无效')); return }
+  if (!real.value) {
+    files.forEach(f => push(a.side === 'remote' ? 'upload' : 'download', { name: f.name, size: fmtSize(f.size) }))
+    flash($t('已加入传输（模拟）：') + files.map(f => f.name).join('、') + $t(' → ') + destDir)
+    return
+  }
+  if (a.side === 'local') {
+    // 系统拖到本地栏：有真实路径才复制
+    try {
+      for (const f of files) {
+        const src = f.path || f.file?.path
+        if (!src) { flash($t('浏览器拖入拿不到本地路径，请用上传按钮（桌面版可拖文件）')); return }
+        await localCopy(src, joinPath(destDir, f.name))
+      }
+      flash($t('已复制到本地：') + files.map(f => f.name).join('、'))
+      loadLocal(localPath.value)
+    } catch (e) { flash($t('复制失败：') + friendlyError(e)); loadLocal(localPath.value) }
+    return
+  }
+  // 系统拖到远程栏：上传
+  const raw = rawOf(props.asset)
+  try {
+    for (const f of files) {
+      const src = f.path || f.file?.path
+      if (!src) { flash($t('浏览器拖入拿不到本地路径，请用上传按钮（桌面版可拖文件）')); return }
+      const nm = f.name
+      const remote = joinPath(destDir, nm)
+      transferPanelOpen.open = true
+      const task = await startTransfer({
+        name: nm, assetName: props.asset.name, direction: 'upload',
+        run: tid => isFtpKind.value ? ftpUpload(raw, src, remote, tid) : sftpUpload(raw, src, remote, tid),
+      })
+      if (task.status !== 'done') throw new Error(task.status === 'paused' ? $t('已取消上传') : (task.error || $t('上传失败')))
+    }
+    flash($t('上传完成：') + files.map(f => f.name).join('、'))
+    loadRemote(remotePath.value, false)
+  } catch (e) { flash($t('上传失败：') + friendlyError(e)); loadRemote(remotePath.value, false) }
+}
 function onAction(a){
+  if(a.type === 'drop'){ handleDrop(a); return }
+  if(a.type === 'drop-os'){ handleDropOs(a); return }
   if(real.value){
     if(a.type === 'upload' || a.type === 'download'){
       // 下载到...：远程栏选保存目录；上传选中走双栏对侧目录

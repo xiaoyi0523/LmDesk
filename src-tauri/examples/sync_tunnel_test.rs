@@ -254,7 +254,7 @@ async fn main() {
     );
 
     // ---- SSH 三类隧道 ----
-    let mut sp = lm_ssh::SshParams::new("ssh.example.com", "root");
+    let mut sp = lm_ssh::SshParams::new("sg-sgp06.altare.global", "root");
     sp.port = 25540;
     sp.private_key_path = Some(format!("{}/.ssh/id_ed25519", env("HOME")));
     match lm_ssh::SshConnection::connect(&sp).await {

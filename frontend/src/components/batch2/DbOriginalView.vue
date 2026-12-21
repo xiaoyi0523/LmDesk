@@ -18,9 +18,10 @@
         <button :class="{on:viewMode==='grid'}" :title="$t('网格视图')" @click="viewMode='grid'"><v-icon size="15">mdi-view-grid-outline</v-icon></button>
       </div>
       <input ref="searchInput" v-model="kw" class="hx-input list-search" :placeholder="$t('名称/注释 (')+hotkeyLabel('find')+')'">
-      <button v-if="!cat" class="tbtn plain" :title="$t('查看 ')+cfg.ddlLabel+' (Ctrl+Alt+S)'" @click="toggleDdl"><v-icon size="15">mdi-eye-off-outline</v-icon>{{ cfg.ddlLabel }} <span class="hotkey">(Ctrl+Alt+S)</span></button>
+      <DdlPopover v-if="!cat" :open="ddlOpen" :text="ddlText" :title="cfg.ddlLabel" @close="ddlOpen=false" @copy="copyText(ddlText,cfg.ddlLabel+$t(' 已复制'))">
+        <button class="tbtn plain" :class="{on:ddlOpen}" :title="$t('查看 ')+cfg.ddlLabel+' (Ctrl+Alt+S)'" @click="toggleDdl"><v-icon size="15">mdi-code-tags</v-icon>{{ cfg.ddlLabel }} <span class="hotkey">(Ctrl+Alt+S)</span></button>
+      </DdlPopover>
     </div>
-    <div v-if="ddlOpen" class="ddl-pane"><div class="ddl-head">{{ cfg.ddlLabel }}<button class="hx-btn ghost" @click="copyText(ddlText,cfg.ddlLabel+$t(' 已复制'))">{{ $t('复制') }}</button><span class="sp"></span><button class="hx-icon-btn" @click="ddlOpen=false"><v-icon size="15">mdi-close</v-icon></button></div><pre class="ddl-body">{{ ddlText }}</pre></div>
     <div v-if="viewMode==='grid'" class="card-grid">
       <div v-for="r in groupedRows" :key="(r._dir?'dir:':'')+r.name" class="table-card" :class="{sel:!r._dir&&checked.has(r.name)}"
            @click="pickRow(r,$event)" @dblclick="openData(r)" @contextmenu.prevent="openCtx($event,r)">
@@ -32,6 +33,7 @@
               :row-height="25" :header-height="27" sort-icon-mode="always"
               :sort-key="sortKey" :sort-dir="sortDir" :selected-indexes="listSelIdx"
               @sort="({key}) => sortBy(key)" @row-click="(r, i, e) => pickRow(r, e)"
+              @blank-click="clearListSel"
               @row-dblclick="r => openData(r)" @row-contextmenu="(r, i, e) => openCtx(e, r)" /></div>
   </template>
 
@@ -99,11 +101,13 @@
       <button class="hx-icon-btn" :title="columnView?$t('行式视图'):$t('列式视图 (Ctrl+Alt+V)')" @click="columnView=!columnView"><v-icon size="16">{{ columnView?'mdi-view-sequential-outline':'mdi-view-column-outline' }}</v-icon></button>
       <span class="sp"></span>
       <span v-if="dataMsg" class="data-msg">{{ dataMsg }}</span>
-      <button class="tbtn plain" :title="$t('查看 ')+cfg.ddlLabel+' (Ctrl+Alt+S)'" @click="toggleDdl"><v-icon size="15">mdi-eye-off-outline</v-icon>{{ cfg.ddlLabel }} <span class="hotkey">(Ctrl+Alt+S)</span></button>
+      <DdlPopover :open="ddlOpen" :text="ddlText" :title="cfg.ddlLabel" @close="ddlOpen=false" @copy="copyText(ddlText,cfg.ddlLabel+$t(' 已复制'))">
+        <button class="tbtn plain" :class="{on:ddlOpen}" :title="$t('查看 ')+cfg.ddlLabel+' (Ctrl+Alt+S)'" @click="toggleDdl"><v-icon size="15">mdi-code-tags</v-icon>{{ cfg.ddlLabel }} <span class="hotkey">(Ctrl+Alt+S)</span></button>
+      </DdlPopover>
       <button class="hx-icon-btn" :title="$t('数据同步')" @click="showSync=true"><v-icon size="16">mdi-table-sync</v-icon></button>
+      <button class="hx-icon-btn" :title="$t('数据库工作台')" @click="showWorkbench=true"><v-icon size="16">mdi-view-dashboard-outline</v-icon></button>
       <button class="hx-icon-btn" :title="$t('查询历史')" @click="mode='history'"><v-icon size="16">mdi-history</v-icon></button>
     </div>
-    <div v-if="ddlOpen" class="ddl-pane"><div class="ddl-head">{{ cfg.ddlLabel }}<button class="hx-btn ghost" @click="copyText(ddlText,cfg.ddlLabel+$t(' 已复制'))">{{ $t('复制') }}</button><span class="sp"></span><button class="hx-icon-btn" @click="ddlOpen=false"><v-icon size="15">mdi-close</v-icon></button></div><pre class="ddl-body">{{ ddlText }}</pre></div>
     <div v-if="filterCol!==null" class="filter-bar">
       <span>{{ $t('筛选 {0} 包含', [dataCols[filterCol]]) }}</span>
       <input ref="filterInput" v-model="filterText" class="hx-input" :placeholder="$t('输入筛选值，Esc 清除')" @keyup.esc="clearFilter">
@@ -123,6 +127,7 @@
               :highlight-rows="highlightDisplayIdx" :locked-cols="lockedCols"
               :empty-text="loading ? $t('加载中…') : $t('暂无数据')"
               @row-click="onDataRowClick" @cell-edit="onDataCellEdit" @header-action="onDataHeaderAction"
+              @blank-click="clearDataSel"
               @input-row-change="(ci, v) => { if (draft) draft[ci] = v }"
               @row-contextmenu="(r, di, e, ci) => r && r._idx !== undefined && openDataCtx(e, r._idx, ci >= 0 ? ci : 0)" /></div>
       <aside v-if="cfg.docPane" class="doc-pane">
@@ -194,6 +199,7 @@
   <TransferDialog v-if="transfer" :asset="rawOf(props.asset)" :schema="transferSchema" :table="sel?.name||''" :sql="sql"
     :result-cols="resultCols" :result-rows="resultRows"
     :initial-mode="transfer.mode" :initial-kind="transfer.kind" @close="transfer=null" @done="onTransferDone" />
+  <DbWorkbench v-if="showWorkbench" :asset="rawOf(props.asset)" :asset-name="props.asset?.name||''" :database="db" :schemas="dbs" @close="showWorkbench=false" />
   <SyncDialog v-if="showSync" :source-asset="props.asset" :schema="schema||db" @close="showSync=false" />
   <div v-if="ctxMenu" class="hx-menu" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop>
     <div class="mi disabled">{{ $t('操作') }}</div><div class="sep"></div>
@@ -223,11 +229,14 @@ import { dbTablePage, dbExecute, mongoQuery, mongoAggregate,
   esCreateIndex, esDeleteIndex, esRenameIndex } from '../../api/tauri.js'
 import { isReal, rawOf } from '../../api/real.js'
 import TransferDialog from '../shared/TransferDialog.vue'
+import DbWorkbench from '../shared/DbWorkbench.vue'
 import ErDiagram from '../shared/ErDiagram.vue'
 import TableDesigner from '../shared/TableDesigner.vue'
 import SyncDialog from '../shared/SyncDialog.vue'
 import QueryHistory from '../shared/QueryHistory.vue'
+import DdlPopover from '../shared/DdlPopover.vue'
 import { takePendingFill, takePendingDbNav, clearPendingDbNav } from '../../api/tools.js'
+import { hashConn, parseAppHash, setAppHash } from '../../app-route.js'
 import AiSqlDialog from '../shared/AiSqlDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import { askAiAboutError } from '../../api/ai.js'
@@ -248,6 +257,7 @@ const cfg = CONFIG[type] || CONFIG.PostgreSQL
 const real = isReal(props.asset)
 const mode = ref('list'), cat = ref(''), kw = ref(''), sel = ref(null), checked = ref(new Set())
 const viewMode = ref('list'), sortKey = ref('name'), sortDir = ref(1), pinned = ref(new Set())
+const showWorkbench = ref(false)
 const dbs = ref(real ? [] : [...cfg.mockDbs]), db = ref(dbs.value[0]||'')
 const schemasByDb = ref(Object.fromEntries(dbs.value.map(d=>[d,[...(cfg.mockSchemas||[])]])))
 const schema = ref(real ? '' : (cfg.mockSchemas?.[0]||''))
@@ -312,6 +322,8 @@ function pickRow(r,e){
   else checked.value=new Set([r.name])
   if(real&&mode.value==='data') loadPage(1)
 }
+function clearListSel(){ checked.value=new Set(); sel.value=null }
+function clearDataSel(){ selData.value=null; selCell.value=null }
 function toast(msg){ dispatchEvent(new CustomEvent('lmdesk:toast',{detail:msg})) }
 async function copyText(t,msg){ try{ await navigator.clipboard.writeText(t); toast(msg||$t('已复制')) }catch{ toast($t('复制失败')) } }
 const refreshedAt = ref('')
@@ -461,10 +473,32 @@ function onFillEvent(e){ const d=e.detail
 // ---- 数据页 ----
 const connErr=ref(''), connecting=ref(false), loading=ref(false)
 const metaTables=ref([]), page=ref(1), pageSize=ref(50), total=ref(0), dataMs=ref(0), totalKnown=ref(true), hasNext=ref(false)
-const dataCols=ref([]), dataRows=ref([]), dataColTypes=ref([]), selData=ref(null), selCell=ref(null)
+const dataCols=ref([]), dataRows=ref([]), dataColTypes=ref([]), dataColComments=ref([]), selData=ref(null), selCell=ref(null)
 const editing=ref(null), draft=ref(null), dataMsg=ref('')
 const pendingEdits=ref({}), pendingDelete=ref(new Set())
 const filterCol=ref(null), filterText=ref(''), dataSort=ref({col:-1,dir:1}), autoRefresh=ref(false)
+const MOCK_COL_COMMENTS={ id:$t('主键'), _id:$t('文档ID'), name:$t('名称'), email:$t('邮箱'), age:$t('年龄'), created_at:$t('创建时间') }
+function applyMockColMeta(names){
+  dataColComments.value=names.map(n=>MOCK_COL_COMMENTS[n]||'')
+}
+async function loadColMetaFor(names){
+  if(!real||!sel.value?.name||!names?.length||cfg.queryKind) return
+  try{
+    const dbName=String(db.value||'').replace(/'/g,"''")
+    const sch=cfg.schemaLevel?String(schema.value||'public').replace(/'/g,"''"):dbName
+    const table=String(sel.value.name).replace(/'/g,"''")
+    const sql=type==='PostgreSQL'
+      ?`SELECT column_name, data_type, col_description(('${sch}.'||quote_ident('${table}'))::regclass, ordinal_position) FROM information_schema.columns WHERE table_schema='${sch}' AND table_name='${table}' ORDER BY ordinal_position`
+      :type==='SQLServer'
+      ?`SELECT c.name, t.name, ISNULL(ep.value,'') FROM sys.columns c JOIN sys.types t ON c.user_type_id=t.user_type_id LEFT JOIN sys.extended_properties ep ON ep.major_id=c.object_id AND ep.minor_id=c.column_id AND ep.name='MS_Description' WHERE c.object_id=OBJECT_ID('${sch}.${table}') ORDER BY c.column_id`
+      :`SELECT COLUMN_NAME, COLUMN_TYPE, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='${dbName}' AND TABLE_NAME='${table}' ORDER BY ORDINAL_POSITION`
+    const res=await dbExecute(rawOf(props.asset), sql)
+    const rows=res?.[0]?.rows||res?.rows||[]
+    const map=Object.fromEntries(rows.map(r=>[r[0],[r[1]||'', String(r[2]||'')]]))
+    dataColTypes.value=names.map(n=>map[n]?.[0]||'')
+    dataColComments.value=names.map(n=>map[n]?.[1]||'')
+  }catch{ /* 类型/注释取不到时保留已有 */ }
+}
 const hasPending=computed(()=>!!draft.value||pendingDelete.value.size>0||Object.keys(pendingEdits.value).length>0)
 const totalRows=computed(()=>real?total.value:dataRows.value.length)
 const totalPages=computed(()=>Math.max(1,Math.ceil(totalRows.value/pageSize.value)))
@@ -502,8 +536,12 @@ function openData(r){
   if(r){ sel.value=r; checked.value=new Set([r.name]) }
   mode.value='data'; rollbackPending(); selData.value=null; selCell.value=null; clearFilter()
   if(real){ if(!sel.value){ dataMsg.value=$t('请先选择')+cfg.objLabel; return } loadColumnsFor(sel.value); loadPage(1) }
-  else { dataCols.value=[...MOCK_USERS.cols]; dataColTypes.value=[...MOCK_USERS.types]
-    dataRows.value=MOCK_USERS.rows.map(x=>cfg.queryKind==='es'?['doc-'+x[0],...x]:[...x]); page.value=1; dataMs.value=9 }
+  else {
+    dataCols.value=[...MOCK_USERS.cols]
+    dataColTypes.value=cfg.queryKind==='es'?['keyword',...MOCK_USERS.types]:[...MOCK_USERS.types]
+    dataRows.value=MOCK_USERS.rows.map(x=>cfg.queryKind==='es'?['doc-'+x[0],...x]:[...x]); page.value=1; dataMs.value=9
+    applyMockColMeta(dataCols.value)
+  }
 }
 let loadSeq=0
 async function loadPage(p){
@@ -519,6 +557,7 @@ async function loadPage(p){
     dataRows.value=(r?.rows||[]).map(row=>Array.isArray(row)?row:dataCols.value.map(c=>row?.[c]))
     total.value=r?.total??dataRows.value.length; totalKnown.value=r?.total_known!==false; hasNext.value=!!r?.has_next; dataMs.value=Math.round(performance.now()-t0)
     selData.value=null; editing.value=null; draft.value=null
+    await loadColMetaFor(dataCols.value)
   }catch(e){ if(seq!==loadSeq) return
     dataMsg.value=$t('加载数据失败：')+errText(e); dataCols.value=[]; dataRows.value=[]; total.value=0
   }finally{ if(seq===loadSeq) loading.value=false }
@@ -654,10 +693,24 @@ function emitState(){
   if(!cfg.topCats&&db.value) crumb.push({icon:'mdi-database',label:cfg.schemaLevel?(schema.value||db.value):db.value})
   if(isData) crumb.push({icon:'mdi-table',label:sel.value.name})
   else if(mode.value==='query') crumb.push({icon:'mdi-console-line',label:$t('新建查询')})
+  const connDetail = isData ? {
+    view: 'data',
+    db: cfg.topCats ? null : (db.value || null),
+    schema: (!cfg.topCats && cfg.schemaLevel) ? (schema.value || sel.value?.schema || null) : null,
+    table: sel.value.name,
+  } : null
   dispatchEvent(new CustomEvent('lmdesk:db-state',{detail:{
     assetId:props.asset.id, backToList:true, treeRows:buildTreeRows(),
     breadcrumb:crumb, tabLabel:label, tabHidden:mode.value==='list',
+    db: connDetail?.db || db.value || null,
+    schema: connDetail?.schema || null,
+    table: connDetail?.table || null,
+    connDetail,
   }}))
+  // 仅当前地址指向本连接时写 hash，避免 KeepAlive 后台标签抢改 URL
+  const hp = parseAppHash()
+  if (hp.kind !== 'conn' || String(hp.id) === String(props.asset.id))
+    setAppHash(hashConn(props.asset.id, connDetail))
 }
 watch([db,schema,cat,mode,sel,dbs,rows,savedQueries,expandedDbs,expandedSchemas,expandedCats],emitState,{deep:true})
 /* 全局搜索点表定位：切到命中库/schema 后打开表数据。
@@ -745,7 +798,7 @@ onUnmounted(()=>{ removeEventListener('lmdesk:db-nav',onDbNav); removeEventListe
   removeEventListener('click',onDocClick); removeEventListener('lmdesk:hotkey',onHotkeyAction)
   removeEventListener('lmdesk:fill-sql',onFillEvent); clearInterval(autoTimer) })
 // ---- Canvas 网格适配（列定义/选中下标/编辑回写，工具栏与提交逻辑不变） ----
-const { listCols, listSelIdx, columnGridRows, columnGridCols, onColumnCellEdit, resultGridCols, dataGridCols, dataEditedCells, dataDeletedRows, dataActiveIdx, draftInputRow, dataGridRows, onDataHeaderAction, onDataCellEdit, onDataRowClick, setGridCols, setGridRows } = useDbGrid({ cfg, columns, groupedRows, checked, dataCols, dataColTypes, displayRows, page, pageSize, pendingEdits, editing, saveEdit, resultCols, colWidth, isPk, dataSort, pendingDelete, selData, draft, openFilter, sortDataBy, selectCell })
+const { listCols, listSelIdx, columnGridRows, columnGridCols, onColumnCellEdit, resultGridCols, dataGridCols, dataEditedCells, dataDeletedRows, dataActiveIdx, draftInputRow, dataGridRows, onDataHeaderAction, onDataCellEdit, onDataRowClick, setGridCols, setGridRows } = useDbGrid({ cfg, columns, groupedRows, checked, dataCols, dataColTypes, dataColComments, displayRows, page, pageSize, pendingEdits, editing, saveEdit, resultCols, colWidth, isPk, dataSort, pendingDelete, selData, draft, openFilter, sortDataBy, selectCell })
 
 </script>
 <style scoped>
@@ -756,6 +809,7 @@ const { listCols, listSelIdx, columnGridRows, columnGridCols, onColumnCellEdit, 
 .toolbar .tbtn:hover{background:var(--hover)}
 .toolbar .tbtn.green{color:#2E9E5B}.toolbar .tbtn.blue{color:#3671E8}.toolbar .tbtn.teal{color:#1FA8A0}
 .toolbar .tbtn.red{color:#D64545}.toolbar .tbtn.plain{color:var(--text-2)}
+.toolbar .tbtn.plain.on{background:var(--hover);color:var(--text)}
 .hotkey{font-size:9px;opacity:.75}
 .sel-info{font-size:12px;color:var(--text)}
 .list-search{width:175px;height:24px;font-size:12px;background:var(--input-light-bg)}
@@ -779,10 +833,6 @@ table.list-grid td:first-child,table.list-grid th:first-child{padding-left:10px}
 .table-card{display:flex;flex-direction:column;gap:4px;padding:14px;border:1px solid var(--border-soft);border-radius:6px;cursor:pointer}
 .table-card:hover{background:var(--hover)}.table-card.sel{background:var(--tree-selected)}
 .empty{text-align:center;color:var(--muted);padding:40px 0}
-.ddl-pane{flex:none;border-bottom:1px solid var(--border-soft);background:var(--surface-2)}
-.ddl-head{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;font-size:12px;font-weight:600}
-.ddl-head .sp{flex:1}
-.ddl-body{margin:0;padding:8px 12px;font-family:var(--mono);font-size:12px;line-height:1.6;max-height:220px;overflow:auto;white-space:pre-wrap}
 .split{flex:1;min-height:0;display:flex;flex-direction:column}
 .editor-wrap{flex:1;min-height:120px;display:flex;background:var(--editor);overflow:hidden}
 .editor-wrap{position:relative}

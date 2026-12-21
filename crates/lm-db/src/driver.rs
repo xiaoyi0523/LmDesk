@@ -67,6 +67,28 @@ pub trait DbDriver: Send + Sync {
     /// 执行 SQL（可含多条语句），每条语句对应一个 [`QueryResult`]。
     async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>>;
 
+    /// 打开一条固定会话（DB01/DB02/DB04）：同一会话的多次 execute 落在
+    /// 同一条服务端连接上，事务/保存点/会话变量跨调用保持；不同查询
+    /// 标签各开一条，互不影响。默认不支持（无会话语义的驱动），
+    /// MySQL/PostgreSQL/SQLite 已实现。
+    async fn open_session(&self, _p: &ConnectionParams) -> Result<Box<dyn DbSession>> {
+        Err(DbError::Unsupported(format!(
+            "{} 不支持固定会话（事务/查询中止需 MySQL/PostgreSQL/SQLite）",
+            display_kind(self.kind())
+        )))
+    }
+
+    /// 服务端中止指定会话正在执行的语句（DB01）：MySQL `KILL QUERY`、
+    /// PostgreSQL `pg_cancel_backend`。返回 Ok(true) 只表示中止请求已被
+    /// 服务端接受，不等于语句已终止——上层须等执行方返回后才可标
+    /// 「服务端已终止」。默认不支持：上层只能停止本地等待并标状态未知。
+    async fn cancel_server_query(&self, _p: &ConnectionParams, _server_id: &str) -> Result<bool> {
+        Err(DbError::Unsupported(format!(
+            "{} 不支持服务端中止查询",
+            display_kind(self.kind())
+        )))
+    }
+
     /// 全局搜索：在该连接的系统目录里按名称子串搜库/表/视图（不拉全量元数据树）。
     ///
     /// 默认实现走 [`search_objects_sql`] 生成的目录查询 + [`DbDriver::execute`]，
@@ -84,6 +106,21 @@ pub trait DbDriver: Send + Sync {
         let results = self.execute(p, &sql).await?;
         Ok(parse_search_objects(&results, keyword, limit))
     }
+}
+
+/// 一条固定数据库会话（DB01/DB02/DB04）：持有服务端连接，
+/// execute 与事务控制语句都在这条连接上顺序执行。
+#[async_trait::async_trait]
+pub trait DbSession: Send {
+    /// 服务端会话标识（MySQL CONNECTION_ID / PostgreSQL backend pid），
+    /// 供 [`DbDriver::cancel_server_query`] 中止本会话的语句；
+    /// 无服务端标识（如 SQLite 本地库）为 None。
+    fn server_id(&self) -> Option<String> {
+        None
+    }
+
+    /// 在本会话上执行 SQL（可含多条），语义同 [`DbDriver::execute`]。
+    async fn execute(&mut self, sql: &str) -> Result<Vec<QueryResult>>;
 }
 
 /// 全局搜索命中：一个库/表/视图/集合/索引。

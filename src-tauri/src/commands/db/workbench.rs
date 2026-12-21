@@ -1,0 +1,718 @@
+//! 数据库工作台命令（路线图 DB01–DB06、DB09、DB13）：
+//! 多查询标签固定会话、查询任务中止、事务、服务端筛选、草稿、
+//! 参数化模板、执行计划。状态持有在本模块静态注册表，不改 AppState。
+
+use crate::*;
+use lm_db::workbench as wb;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(crate) fn workbench_dir() -> PathBuf {
+    store_path()
+        .parent()
+        .map(|p| p.join("db-workbench"))
+        .unwrap_or_else(|| PathBuf::from(".lmdesk/db-workbench"))
+}
+
+static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn new_id(prefix: &str) -> String {
+    let n = ID_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{prefix}-{nanos:x}-{n}")
+}
+
+// ---------------------------------------------------------------------------
+// 会话与任务注册表
+// ---------------------------------------------------------------------------
+
+pub(crate) struct SessionEntry {
+    pub(crate) asset_id: String,
+    pub(crate) kind: AssetKind,
+    pub(crate) params: ConnectionParams,
+    pub(crate) session: Arc<tokio::sync::Mutex<Box<dyn lm_db::DbSession>>>,
+    pub(crate) tx: Arc<Mutex<wb::TxState>>,
+    pub(crate) database: Arc<Mutex<Option<String>>>,
+}
+
+static SESSIONS: std::sync::LazyLock<Mutex<HashMap<String, Arc<SessionEntry>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static TASKS: std::sync::LazyLock<wb::QueryTaskRegistry> =
+    std::sync::LazyLock::new(wb::QueryTaskRegistry::new);
+/// task_id -> (asset, params)，停止时按原连接发服务端中止。
+static TASK_META: std::sync::LazyLock<Mutex<HashMap<String, (Asset, ConnectionParams)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+async fn session_for_tab(
+    state: &AppState,
+    asset: &Asset,
+    tab_id: &str,
+) -> Result<Arc<SessionEntry>, String> {
+    if let Ok(guard) = SESSIONS.lock() {
+        if let Some(entry) = guard.get(tab_id) {
+            if entry.asset_id == asset.id {
+                return Ok(entry.clone());
+            }
+            // 标签换了连接：有未提交事务时拒绝静默丢弃
+            let warning = entry
+                .tx
+                .lock()
+                .ok()
+                .and_then(|tx| tx.uncommitted_warning());
+            if let Some(warning) = warning {
+                return Err(format!(
+                    "该标签在原连接上{warning}，请先提交/回滚再切换连接"
+                ));
+            }
+        }
+    }
+    let driver = driver_for(asset.kind)?;
+    let params = resolve_db_params(state, asset).await?;
+    let session = driver.open_session(&params).await.map_err(friendly)?;
+    let entry = Arc::new(SessionEntry {
+        asset_id: asset.id.clone(),
+        kind: asset.kind,
+        params,
+        session: Arc::new(tokio::sync::Mutex::new(session)),
+        tx: Arc::new(Mutex::new(wb::TxState::new())),
+        database: Arc::new(Mutex::new(asset.database.clone())),
+    });
+    if let Ok(mut guard) = SESSIONS.lock() {
+        guard.insert(tab_id.to_string(), entry.clone());
+    }
+    Ok(entry)
+}
+
+fn semaphore_for(state: &AppState, asset: &Asset, pool_size: usize) -> Arc<tokio::sync::Semaphore> {
+    let key = if asset.id.trim().is_empty() {
+        format!("name:{}:{}", asset.kind.as_str(), asset.name)
+    } else {
+        format!("asset:{}", asset.id)
+    };
+    if let Ok(mut guard) = state.db_semaphores.lock() {
+        if let Some((size, sem)) = guard.get(&key) {
+            if *size == pool_size {
+                return sem.clone();
+            }
+        }
+        let sem = Arc::new(tokio::sync::Semaphore::new(pool_size));
+        guard.insert(key, (pool_size, sem.clone()));
+        return sem;
+    }
+    Arc::new(tokio::sync::Semaphore::new(pool_size))
+}
+
+/// 切库语句（标签目标库变化时在会话上执行）。
+fn switch_database_sql(kind: AssetKind, database: &str) -> Option<String> {
+    match kind {
+        AssetKind::Mysql => Some(format!(
+            "USE {}",
+            lm_db::quote_ident(database, lm_db::IdentQuote::Backtick)
+        )),
+        AssetKind::Postgres => Some(format!(
+            "SET search_path TO {}",
+            lm_db::quote_ident(database, lm_db::IdentQuote::DoubleQuote)
+        )),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DB01/DB04/DB05 查询任务
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub(crate) struct WbQueryRequest {
+    pub tab_id: String,
+    pub sql: String,
+    #[serde(default)]
+    pub database: Option<String>,
+    /// 参数化实参（DB09）：模板含 {{参数}} 时必填。
+    #[serde(default)]
+    pub param_values: Option<serde_json::Value>,
+}
+
+/// 启动查询任务（立即返回排队快照，前端轮询 wb_query_status）。
+/// 同一标签已有任务运行则拒绝；不同标签并发互不影响。
+#[tauri::command]
+pub(crate) async fn wb_query_start(
+    state: State<'_, AppState>,
+    asset: Asset,
+    request: WbQueryRequest,
+) -> Result<wb::QueryTaskSnapshot, String> {
+    let sql = match &request.param_values {
+        Some(values) => wb::bind_template(asset.kind.as_str(), &request.sql, values)
+            .map_err(friendly)?,
+        None => {
+            let params = wb::extract_template_params(&request.sql).map_err(friendly)?;
+            if !params.is_empty() {
+                return Err(format!(
+                    "SQL 含 {} 个模板参数（{}），请先填写参数再执行",
+                    params.len(),
+                    params
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ));
+            }
+            request.sql.clone()
+        }
+    };
+    if sql.trim().is_empty() {
+        return Err("SQL 为空".into());
+    }
+    let entry = session_for_tab(state.inner(), &asset, &request.tab_id).await?;
+    let task_id = new_id("task");
+    let snapshot = TASKS
+        .register(&task_id, &request.tab_id, &asset.id)
+        .map_err(friendly)?;
+    if let Ok(mut guard) = TASK_META.lock() {
+        guard.insert(task_id.clone(), (asset.clone(), entry.params.clone()));
+    }
+
+    let app_state = state.inner().clone();
+    let timeout_secs = parse_setting_u64(
+        read_global_setting(state.inner(), QUERY_TIMEOUT_KEY).as_deref(),
+    )
+    .unwrap_or(QUERY_TIMEOUT_DEFAULT_SECS);
+    let pool_size =
+        parse_setting_u64(read_global_setting(state.inner(), POOL_SIZE_KEY).as_deref())
+            .map(|n| (n as usize).clamp(1, 128))
+            .unwrap_or(POOL_SIZE_DEFAULT);
+    let row_limit = lm_db::parse_query_row_limit(
+        read_global_setting(state.inner(), QUERY_ROW_LIMIT_KEY).as_deref(),
+    );
+    let semaphore = semaphore_for(state.inner(), &asset, pool_size);
+    let database = request.database.clone();
+    let tab_id = request.tab_id.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let started = std::time::Instant::now();
+        let _permit = match semaphore.acquire_owned().await {
+            Ok(permit) => permit,
+            Err(_) => {
+                TASKS.finish(
+                    &task_id,
+                    wb::QueryTaskState::Failed,
+                    "连接池已关闭，查询未执行",
+                    wb::outcomes_from_batch(&sql, Err("连接池已关闭".into()), 0),
+                );
+                return;
+            }
+        };
+        let server_id = {
+            let session = entry.session.lock().await;
+            session.server_id()
+        };
+        TASKS.mark_running(&task_id, server_id);
+
+        let entry_run = entry.clone();
+        let sql_run = sql.clone();
+        let run = async move {
+            let mut session = entry_run.session.lock().await;
+            // 切库（目标库与会话当前库不同时）
+            if let Some(db) = database.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                let current = entry_run
+                    .database
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                if current.as_deref() != Some(db) {
+                    if let Some(switch) = switch_database_sql(entry_run.kind, db) {
+                        session.execute(&switch).await.map_err(|e| e.to_string())?;
+                    }
+                    if let Ok(mut guard) = entry_run.database.lock() {
+                        *guard = Some(db.to_string());
+                    }
+                }
+            }
+            // 手动提交模式：执行前自动 BEGIN
+            let tx_snapshot = entry_run
+                .tx
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let pre = wb::tx_before_execute(entry_run.kind.as_str(), &tx_snapshot)
+                .map_err(|e| e.to_string())?;
+            for stmt in &pre {
+                session.execute(stmt).await.map_err(|e| e.to_string())?;
+                if let Ok(mut tx) = entry_run.tx.lock() {
+                    wb::tx_apply(&mut tx, &wb::TxAction::Begin);
+                }
+            }
+            let result = session
+                .execute(&sql_run)
+                .await
+                .map_err(|e| e.to_string());
+            if result.is_ok() {
+                if let Ok(mut tx) = entry_run.tx.lock() {
+                    wb::tx_note_executed(&mut tx, &sql_run);
+                }
+            }
+            result
+        };
+
+        let (result, timed_out) = if timeout_secs == 0 {
+            (run.await, false)
+        } else {
+            match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), run).await {
+                Ok(r) => (r, false),
+                Err(_) => (
+                    Err(format!(
+                        "查询超时：超过 {timeout_secs} 秒未完成，已停止等待，服务端语句可能仍在执行"
+                    )),
+                    true,
+                ),
+            }
+        };
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let snapshot_before = TASKS.get(&task_id);
+        let stop_requested = snapshot_before
+            .as_ref()
+            .map(|s| s.state == wb::QueryTaskState::StopRequested)
+            .unwrap_or(false);
+        let cancel_accepted = TASK_META
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.get(&format!("{task_id}:cancel-accepted"))
+                    .map(|_| true)
+            })
+            .unwrap_or(false);
+        let error_text = result.as_ref().err().cloned();
+        let final_state = wb::classify_finish(
+            stop_requested,
+            cancel_accepted,
+            timed_out,
+            error_text.as_deref(),
+        );
+        let message = match final_state {
+            wb::QueryTaskState::Completed => format!("执行完成 · {duration_ms} ms"),
+            wb::QueryTaskState::ServerTerminated => {
+                "服务端已终止该查询".to_string()
+            }
+            wb::QueryTaskState::Unknown => {
+                if timed_out {
+                    "客户端超时，服务端状态未知（可能仍在执行）".to_string()
+                } else {
+                    "已停止等待，服务端状态未知".to_string()
+                }
+            }
+            _ => error_text.clone().unwrap_or_else(|| "执行失败".into()),
+        };
+        let outcomes = match result {
+            Ok(mut results) => {
+                lm_db::truncate_results(&mut results, row_limit);
+                wb::outcomes_from_batch(&sql, Ok(results), duration_ms)
+            }
+            Err(e) => wb::outcomes_from_batch(&sql, Err(e), duration_ms),
+        };
+        // 查询历史（与 db_execute 同口径）
+        if let Ok(guard) = app_state.store.lock() {
+            if let Some(store) = guard.as_ref() {
+                let success = final_state == wb::QueryTaskState::Completed;
+                let _ = store.history_add(lm_core::QueryHistory {
+                    asset_id: asset.id.clone(),
+                    asset_name: asset.name.clone(),
+                    kind: asset.kind.as_str().to_string(),
+                    sql: sql.clone(),
+                    result_json: serde_json::to_string(&outcomes).unwrap_or_default(),
+                    duration_ms: duration_ms as i64,
+                    success,
+                    error: error_text.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+        if timed_out {
+            // 会话连接可能仍忙，丢弃会话下次重开，不把半截连接还给标签
+            if let Ok(mut guard) = SESSIONS.lock() {
+                guard.remove(&tab_id);
+            }
+        }
+        TASKS.finish(&task_id, final_state, message, outcomes);
+        if let Ok(mut guard) = TASK_META.lock() {
+            guard.remove(&format!("{task_id}:cancel-accepted"));
+        }
+    });
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub(crate) fn wb_query_status(task_id: String) -> Result<wb::QueryTaskSnapshot, String> {
+    TASKS
+        .get(&task_id)
+        .ok_or_else(|| "查询任务不存在或已清理".to_string())
+}
+
+/// 停止指定任务：先标记停止请求，再发服务端中止；
+/// 服务端不接受/不支持时任务保持「已请求停止」，执行方返回后
+/// 按 classify_finish 标未知，绝不冒充已终止。
+#[tauri::command]
+pub(crate) async fn wb_query_stop(task_id: String) -> Result<wb::QueryTaskSnapshot, String> {
+    let snapshot = TASKS.request_stop(&task_id).map_err(friendly)?;
+    let meta = TASK_META
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&task_id).cloned());
+    if let (Some((asset, params)), Some(server_id)) = (meta, snapshot.server_id.clone()) {
+        let driver = driver_for(asset.kind)?;
+        match driver.cancel_server_query(&params, &server_id).await {
+            Ok(true) => {
+                if let Ok(mut guard) = TASK_META.lock() {
+                    guard.insert(format!("{task_id}:cancel-accepted"), (asset, params));
+                }
+            }
+            Ok(false) => {
+                return Err("服务端未接受中止请求（语句可能已结束），等待执行结果确认".into());
+            }
+            Err(e) => {
+                return Err(format!(
+                    "服务端中止不可用（{e}），已标记停止请求，执行方返回后状态可能为未知"
+                ));
+            }
+        }
+    } else if snapshot.server_id.is_none() {
+        return Err(
+            "该连接无服务端会话标识，无法服务端中止；已标记停止请求，可放弃等待（状态未知）"
+                .into(),
+        );
+    }
+    TASKS
+        .get(&task_id)
+        .ok_or_else(|| "查询任务不存在".to_string())
+}
+
+/// 放弃等待：本地标状态未知并丢弃会话（服务端可能仍在执行）。
+#[tauri::command]
+pub(crate) fn wb_query_abandon(task_id: String) -> Result<wb::QueryTaskSnapshot, String> {
+    let snapshot = TASKS
+        .get(&task_id)
+        .ok_or_else(|| "查询任务不存在或已清理".to_string())?;
+    if snapshot.state.is_terminal() {
+        return Ok(snapshot);
+    }
+    if let Ok(mut guard) = SESSIONS.lock() {
+        guard.remove(&snapshot.tab_id);
+    }
+    Ok(TASKS
+        .finish(
+            &task_id,
+            wb::QueryTaskState::Unknown,
+            "已放弃等待，服务端状态未知（可能仍在执行）",
+            snapshot.outcomes.clone(),
+        )
+        .unwrap_or(snapshot))
+}
+
+/// 导出选中结果集（DB05：用已返回结果，不重跑原脚本）。
+#[tauri::command]
+pub(crate) fn wb_query_export_result(
+    task_id: String,
+    outcome_index: usize,
+    format: String,
+    path: String,
+) -> Result<String, String> {
+    let snapshot = TASKS
+        .get(&task_id)
+        .ok_or_else(|| "查询任务不存在或已清理".to_string())?;
+    let outcome = snapshot
+        .outcomes
+        .get(outcome_index)
+        .ok_or_else(|| "结果集序号不存在".to_string())?;
+    let result = outcome
+        .result
+        .as_ref()
+        .ok_or_else(|| "该语句没有可导出的结果集".to_string())?;
+    let bytes: Vec<u8> = match format.as_str() {
+        "csv" => wb::outcome_to_csv(outcome)
+            .map_err(friendly)?
+            .into_bytes(),
+        "xlsx" => wb::write_xlsx(&[wb::XlsxSheet {
+            name: format!("结果{}", outcome.index),
+            columns: result.columns.clone(),
+            rows: result.rows.clone(),
+            text_columns: Vec::new(),
+            date_columns: Vec::new(),
+        }])
+        .map_err(friendly)?,
+        "json" => serde_json::to_string_pretty(&result.rows)
+            .map_err(friendly)?
+            .into_bytes(),
+        other => return Err(format!("导出格式 {other} 不支持（csv/xlsx/json）")),
+    };
+    std::fs::write(&path, &bytes).map_err(|e| format!("写导出文件失败: {e}"))?;
+    Ok(path)
+}
+
+// ---------------------------------------------------------------------------
+// DB02 事务
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub(crate) async fn wb_tx_action(
+    state: State<'_, AppState>,
+    asset: Asset,
+    tab_id: String,
+    action: wb::TxAction,
+) -> Result<wb::TxState, String> {
+    let entry = session_for_tab(state.inner(), &asset, &tab_id).await?;
+    let tx_snapshot = entry.tx.lock().map(|g| g.clone()).unwrap_or_default();
+    let statements =
+        wb::tx_statements(asset.kind.as_str(), &tx_snapshot, &action).map_err(friendly)?;
+    if !statements.is_empty() {
+        let mut session = entry.session.lock().await;
+        for stmt in &statements {
+            session.execute(stmt).await.map_err(friendly)?;
+        }
+    }
+    let mut tx = entry.tx.lock().map_err(friendly)?;
+    wb::tx_apply(&mut tx, &action);
+    Ok(tx.clone())
+}
+
+#[tauri::command]
+pub(crate) fn wb_tx_state(tab_id: String) -> wb::TxState {
+    SESSIONS
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&tab_id).cloned())
+        .and_then(|entry| entry.tx.lock().ok().map(|tx| tx.clone()))
+        .unwrap_or_default()
+}
+
+/// 关闭标签会话：有未提交事务且未 force 时返回警告不关；
+/// force 时先回滚再关。返回提示文案。
+#[tauri::command]
+pub(crate) async fn wb_session_close(tab_id: String, force: bool) -> Result<String, String> {
+    let entry = SESSIONS
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&tab_id).cloned());
+    let Some(entry) = entry else {
+        return Ok("会话已关闭".into());
+    };
+    let warning = entry
+        .tx
+        .lock()
+        .ok()
+        .and_then(|tx| tx.uncommitted_warning());
+    if let Some(warning) = warning {
+        if !force {
+            return Err(warning);
+        }
+        let mut session = entry.session.lock().await;
+        let _ = session.execute("ROLLBACK").await;
+    }
+    if let Ok(mut guard) = SESSIONS.lock() {
+        guard.remove(&tab_id);
+    }
+    Ok("会话已关闭".into())
+}
+
+// ---------------------------------------------------------------------------
+// DB03 服务端筛选
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub(crate) struct WbFilterResult {
+    pub page: TablePage,
+    pub where_sql: String,
+    pub order_sql: String,
+    pub count_sql: String,
+    pub page_sql: String,
+}
+
+#[tauri::command]
+pub(crate) async fn wb_table_filter(
+    state: State<'_, AppState>,
+    asset: Asset,
+    schema: Option<String>,
+    table: String,
+    conditions: Vec<wb::FilterCondition>,
+    sorts: Vec<wb::SortKey>,
+    tiebreakers: Vec<String>,
+    page: u32,
+    page_size: u32,
+) -> Result<WbFilterResult, String> {
+    let driver = driver_for(asset.kind)?;
+    let params = resolve_db_params(state.inner(), &asset).await?;
+    let sql = wb::build_filtered_page_sql(
+        asset.kind.as_str(),
+        schema.as_deref(),
+        &table,
+        &conditions,
+        &sorts,
+        &tiebreakers,
+        page,
+        page_size,
+    )
+    .map_err(friendly)?;
+    let results = driver
+        .execute(&params, &format!("{};\n{}", sql.count_sql, sql.page_sql))
+        .await
+        .map_err(friendly)?;
+    let total = results
+        .first()
+        .and_then(|r| r.rows.first())
+        .and_then(|row| row.first())
+        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        .unwrap_or(0);
+    let page_result = results.get(1).cloned().unwrap_or_default();
+    Ok(WbFilterResult {
+        page: TablePage::new(page_result.columns, page_result.rows, total),
+        where_sql: sql.where_sql,
+        order_sql: sql.order_sql,
+        count_sql: sql.count_sql,
+        page_sql: sql.page_sql,
+    })
+}
+
+#[tauri::command]
+pub(crate) fn wb_filter_presets_list() -> Vec<wb::FilterPreset> {
+    wb::load_json_collection(&workbench_dir().join("filter-presets.json"))
+}
+
+#[tauri::command]
+pub(crate) fn wb_filter_preset_save(preset: wb::FilterPreset) -> Result<wb::FilterPreset, String> {
+    let path = workbench_dir().join("filter-presets.json");
+    let mut presets: Vec<wb::FilterPreset> = wb::load_json_collection(&path);
+    let mut preset = preset;
+    if preset.id.trim().is_empty() {
+        preset.id = new_id("filter");
+    }
+    preset.updated_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    presets.retain(|p| p.id != preset.id);
+    presets.push(preset.clone());
+    wb::save_json_collection(&path, &presets).map_err(friendly)?;
+    Ok(preset)
+}
+
+#[tauri::command]
+pub(crate) fn wb_filter_preset_delete(id: String) -> Result<bool, String> {
+    let path = workbench_dir().join("filter-presets.json");
+    let mut presets: Vec<wb::FilterPreset> = wb::load_json_collection(&path);
+    let before = presets.len();
+    presets.retain(|p| p.id != id);
+    wb::save_json_collection(&path, &presets).map_err(friendly)?;
+    Ok(presets.len() != before)
+}
+
+// ---------------------------------------------------------------------------
+// DB06 草稿 / DB09 片段模板
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub(crate) fn wb_drafts_list() -> Vec<wb::QueryDraft> {
+    wb::DraftStore::new(workbench_dir().join("drafts")).list()
+}
+
+#[tauri::command]
+pub(crate) fn wb_draft_save(draft: wb::QueryDraft) -> Result<(), String> {
+    wb::DraftStore::new(workbench_dir().join("drafts"))
+        .save(&draft)
+        .map_err(friendly)
+}
+
+#[tauri::command]
+pub(crate) fn wb_draft_delete(id: String) -> Result<bool, String> {
+    wb::DraftStore::new(workbench_dir().join("drafts"))
+        .delete(&id)
+        .map_err(friendly)
+}
+
+#[tauri::command]
+pub(crate) fn wb_snippets_list() -> Vec<wb::SqlSnippet> {
+    wb::load_json_collection(&workbench_dir().join("snippets.json"))
+}
+
+#[tauri::command]
+pub(crate) fn wb_snippet_save(snippet: wb::SqlSnippet) -> Result<wb::SqlSnippet, String> {
+    wb::validate_snippet(&snippet).map_err(friendly)?;
+    let path = workbench_dir().join("snippets.json");
+    let mut snippets: Vec<wb::SqlSnippet> = wb::load_json_collection(&path);
+    let mut snippet = snippet;
+    if snippet.id.trim().is_empty() {
+        snippet.id = new_id("snippet");
+    }
+    snippet.updated_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    snippets.retain(|s| s.id != snippet.id);
+    snippets.push(snippet.clone());
+    wb::save_json_collection(&path, &snippets).map_err(friendly)?;
+    Ok(snippet)
+}
+
+#[tauri::command]
+pub(crate) fn wb_snippet_delete(id: String) -> Result<bool, String> {
+    let path = workbench_dir().join("snippets.json");
+    let mut snippets: Vec<wb::SqlSnippet> = wb::load_json_collection(&path);
+    let before = snippets.len();
+    snippets.retain(|s| s.id != id);
+    wb::save_json_collection(&path, &snippets).map_err(friendly)?;
+    Ok(snippets.len() != before)
+}
+
+#[tauri::command]
+pub(crate) fn wb_template_params(sql: String) -> Result<Vec<wb::TemplateParam>, String> {
+    wb::extract_template_params(&sql).map_err(friendly)
+}
+
+// ---------------------------------------------------------------------------
+// DB13 执行计划
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub(crate) async fn wb_explain(
+    state: State<'_, AppState>,
+    asset: Asset,
+    sql: String,
+    analyze: bool,
+) -> Result<wb::ExplainResult, String> {
+    let driver = driver_for(asset.kind)?;
+    let params = resolve_db_params(state.inner(), &asset).await?;
+    let explain_sql = wb::explain_sql(asset.kind.as_str(), &sql, analyze).map_err(friendly)?;
+    let results = driver
+        .execute(&params, &explain_sql)
+        .await
+        .map_err(friendly)?;
+    let result = results
+        .into_iter()
+        .next()
+        .ok_or_else(|| "执行计划无结果".to_string())?;
+    wb::parse_explain_result(asset.kind.as_str(), &sql, analyze, &result).map_err(friendly)
+}
+
+#[derive(Serialize)]
+pub(crate) struct WbExplainCompare {
+    pub before: wb::ExplainResult,
+    pub after: wb::ExplainResult,
+    pub comparison: wb::PlanComparison,
+}
+
+#[tauri::command]
+pub(crate) async fn wb_explain_compare(
+    state: State<'_, AppState>,
+    asset: Asset,
+    sql_before: String,
+    sql_after: String,
+    analyze: bool,
+) -> Result<WbExplainCompare, String> {
+    let before = wb_explain(state.clone(), asset.clone(), sql_before, analyze).await?;
+    let after = wb_explain(state, asset, sql_after, analyze).await?;
+    let comparison = wb::compare_plans(&before, &after);
+    Ok(WbExplainCompare {
+        before,
+        after,
+        comparison,
+    })
+}

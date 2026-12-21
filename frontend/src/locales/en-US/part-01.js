@@ -8,6 +8,7 @@ export default {
  "暗色": "Dark",
  "亮色": "Light",
  "，点击打开主题选择": ", click to choose theme",
+ "，点击切换 · 右键打开主题选择": ", click to toggle · right-click for theme menu",
  "检查更新": "Check for Updates",
  "菜单": "Menu",
  "取消置顶": "Unpin",

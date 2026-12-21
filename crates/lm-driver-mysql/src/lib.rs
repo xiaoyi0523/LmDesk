@@ -27,6 +27,8 @@ use sqlx::{Column, Pool, MySql, Row, TypeInfo};
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MysqlDriver;
 
+mod session;
+
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 3306;
 const DEFAULT_USER: &str = "root";
@@ -209,7 +211,7 @@ pub fn clear_connection_cache() {
     POOL_CACHE.clear()
 }
 
-fn query_err(e: sqlx::Error) -> DbError {
+pub(crate) fn query_err(e: sqlx::Error) -> DbError {
 match e {
 sqlx::Error::Io(_)
 | sqlx::Error::Tls(_)
@@ -221,7 +223,7 @@ _ => DbError::Query(e.to_string()),
 
 /// 取一条连接：优先缓存连接池（多语句仍在同一条连接上执行，会话语义不变；
 /// 获取超时 5 秒，池内死连接由 sqlx 自动回收重连）。
-async fn connect(p: &ConnectionParams) -> Result<PoolConnection<MySql>> {
+pub(crate) async fn connect(p: &ConnectionParams) -> Result<PoolConnection<MySql>> {
     p.ensure_transport_resolved("MySQL")?;
     if let Some(pool) = POOL_CACHE.get(p) {
         return pool.acquire().await.map_err(|e| {
@@ -386,7 +388,7 @@ json!(v.format("%Y-%m-%d %H:%M:%S%.f").to_string())
 Json::String(format!("<无法解码: {ty}>"))
 }
 
-fn rows_to_result(rows: &[MySqlRow]) -> QueryResult {
+pub(crate) fn rows_to_result(rows: &[MySqlRow]) -> QueryResult {
 let columns = rows
 .first()
 .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
@@ -588,6 +590,14 @@ results.push(QueryResult::affected(done.rows_affected()));
 }
 }
 Ok(results)
+}
+
+async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
+session::open(p).await
+}
+
+async fn cancel_server_query(&self, p: &ConnectionParams, server_id: &str) -> Result<bool> {
+session::cancel(p, server_id).await
 }
 }
 

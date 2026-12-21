@@ -32,6 +32,9 @@ pub(crate) mod commands {
     pub(crate) mod mcp;
     pub(crate) mod mcp_tools;
     pub(crate) mod monitor;
+    pub(crate) mod roadmap_c;
+    pub(crate) mod roadmap_d;
+    pub(crate) mod safety_tasks;
 }
 pub(crate) use commands::state::*;
 pub(crate) use commands::app::*;
@@ -47,6 +50,9 @@ pub(crate) use commands::ai_agent::*;
 pub(crate) use commands::mcp::*;
 pub(crate) use commands::mcp_tools::*;
 pub(crate) use commands::monitor::*;
+pub(crate) use commands::roadmap_c::*;
+pub(crate) use commands::roadmap_d::*;
+pub(crate) use commands::safety_tasks::*;
 
 /// 托盘是否建成功。无托盘宿主的环境（如无 session bus 的 Linux）建托盘会失败，
 /// 此时应用照常运行，关闭行为 tray 回退为每次询问，避免窗口隐藏后找不回来。
@@ -225,7 +231,25 @@ pub fn run() {
             monitor_connections, monitor_overview, monitor_tray_metrics, monitor_tray_set_enabled,
             monitor_sampler_start, monitor_sampler_stop, monitor_sampler_status,
             monitor_history_config, monitor_history_query, monitor_history_at, monitor_history_events, monitor_recent_points, monitor_history_stats, monitor_history_prune,
-            monitor_gpu, monitor_smart, monitor_file_holders
+            monitor_gpu, monitor_smart, monitor_file_holders,
+            roadmap_diag_collect, roadmap_diag_kill, roadmap_alert_evaluate, roadmap_alert_preview, roadmap_disk_forecast,
+            roadmap_space_apply, roadmap_check_evaluate, roadmap_ai_sql_insight, roadmap_ai_health, roadmap_ai_plan, roadmap_ai_doc,
+            audit_append, audit_list, task_upsert, task_list, task_clear_finished, task_reconcile,
+            schedule_upsert, schedule_list, schedule_delete,
+            ssh_admin, file_roadmap, docker_roadmap,
+            wb_query_start, wb_query_status, wb_query_stop, wb_query_abandon, wb_query_export_result,
+            wb_tx_action, wb_tx_state, wb_session_close, wb_table_filter,
+            wb_filter_presets_list, wb_filter_preset_save, wb_filter_preset_delete,
+            wb_drafts_list, wb_draft_save, wb_draft_delete,
+            wb_snippets_list, wb_snippet_save, wb_snippet_delete, wb_template_params,
+            wb_explain, wb_explain_compare,
+            wb_xlsx_preview, wb_xlsx_import, wb_xlsx_export, wb_dictionary_export,
+            wb_migrate_plan, wb_migrate_execute,
+            wb_testdata_preview, wb_testdata_apply, wb_testdata_cleanup,
+            wb_batch_edit_preview, wb_batch_edit_apply,
+            wb_backup_create, wb_backup_list, wb_backup_restore,
+            wb_backup_plans_list, wb_backup_plan_save, wb_backup_plan_delete, wb_backup_run_due,
+            wb_store_backup_preview, wb_store_restore
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -20,6 +20,8 @@
 //!   [`agent::ToolExecutor`]。
 
 pub mod prompts;
+/// 路线图任务D：AI 辅助诊断 AI01-05（证据组装/关联/审批/知识库/健康摘要）
+pub mod insight;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

@@ -6,7 +6,20 @@ import { inTauriEnv, recentRecord } from './api/tauri.js'
 import { settingBool } from './api/app-settings.js'
 import { checkAssetHealth } from './api/health.js'
 import { t as $t } from './locales/index.js'
-import { hashConn, hashList, setAppHash } from './app-route.js'
+import { hashConn, hashList, hashMonitor, parseAppHash, setAppHash } from './app-route.js'
+
+function isMonitorAsset(asset) {
+  return asset?.type === '资源监控' || asset?.type === 'Resource Monitor' || String(asset?.id || '').startsWith('monitor:')
+}
+function hashForAsset(asset, tabOrDetail) {
+  if (isMonitorAsset(asset)) {
+    const sid = asset.monitorSource?.id || String(asset.id).replace(/^monitor:/, '')
+    const tab = typeof tabOrDetail === 'string' ? tabOrDetail : 'overview'
+    return hashMonitor(sid, tab || 'overview')
+  }
+  const detail = tabOrDetail && typeof tabOrDetail === 'object' ? tabOrDetail : null
+  return hashConn(asset.id, detail)
+}
 
 export function useAppTabs({ keyword, menu, submenu, panelMode, showAssets, railActive, showToast, tabs, activeTab, groups }){
 const quickCmds = ref(JSON.parse(localStorage.getItem('lmdesk-quick-commands')||'[]'))
@@ -37,18 +50,32 @@ function openQuickCmdMenu(e,q){
 }
 function openAsset(asset, opts = {}){
   let t = tabs.value.find(x=>x.assetId===asset.id)
-  if(!t){ t={assetId:asset.id,asset}; tabs.value.push(t) }
+  if(!t){ t={assetId:asset.id,asset,connDetail:null}; tabs.value.push(t) }
+  else if (asset.monitorSource) t.asset = { ...t.asset, ...asset }
   activeTab.value=t; t.flash=false
-  if(!opts.skipHash) setAppHash(hashConn(asset.id))
+  if(!opts.skipHash) {
+    if (isMonitorAsset(asset)) setAppHash(hashForAsset(asset, opts.monitorTab))
+    else setAppHash(hashForAsset(asset, opts.connDetail || t.connDetail))
+  }
   persistTabs()
   // 最近打开记录（真连接，fire-and-forget 不阻塞打开）
   if(asset.raw?.id && inTauriEnv()) recentRecord(asset.raw.id).catch(()=>{})
   // 打开时自动检测该连接（不阻塞打开；10 秒内刚检测过则跳过，防连点重复探活）
-  checkAssetHealth(asset,{minIntervalMs:10000}).catch(()=>{})
+  if (!isMonitorAsset(asset)) checkAssetHealth(asset,{minIntervalMs:10000}).catch(()=>{})
 }
 function activateTab(t){
   t.flash=false; activeTab.value=t
-  setAppHash(hashConn(t.assetId))
+  if (isMonitorAsset(t.asset)) {
+    panelMode.value = 'monitor'
+    showAssets.value = true
+    railActive.value = 'monitor'
+    const p = parseAppHash()
+    const sid = t.asset.monitorSource?.id || String(t.assetId).replace(/^monitor:/, '')
+    const keepTab = (p.kind === 'monitor' && p.sourceId === sid && p.tab) ? p.tab : 'overview'
+    setAppHash(hashForAsset(t.asset, keepTab))
+  } else {
+    setAppHash(hashForAsset(t.asset, t.connDetail))
+  }
 }
 function middleCloseTab(t){ if(settingBool('general/标签/中键关闭标签') || settingBool('general/基本/中键关闭标签')) closeTab(t) }
 function closeTab(t){
@@ -59,7 +86,7 @@ function closeTab(t){
   if(activeTab.value===t){
     const next=tabs.value[tabs.value.length-1]||null
     activeTab.value=next
-    setAppHash(next ? hashConn(next.assetId) : hashList())
+    setAppHash(next ? hashForAsset(next.asset, next.connDetail) : hashList())
   }
   persistTabs()
 }

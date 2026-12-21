@@ -44,16 +44,16 @@ let store = AssetStore::open(&dir.join("assets.db"), "cov-master-pw").unwrap();
 
 /// Altare 真环境：数据库经 SSH 隧道（及代理+隧道链式）连接。
 /// 凭据只从环境读（source ~/.lmdesk-test-env），默认忽略：
-/// cargo test -p lmdesk-app db_transport_remote -- --ignored --nocapture
+/// cargo test -p lmdesk-app db_transport_altare -- --ignored --nocapture
 #[tokio::test]
 #[ignore]
-async fn db_transport_remote_tunnel_and_proxy_chain() {
+async fn db_transport_altare_tunnel_and_proxy_chain() {
 use tauri::Manager as _;
 let env = |k: &str| std::env::var(k).unwrap_or_default();
-let (app, dir) = unlocked_app("db-transport-remote");
+let (app, dir) = unlocked_app("db-transport-altare");
 let state = app.state::<AppState>();
 let mut ssh = Asset::new("Altare SSH", AssetKind::Ssh);
-ssh.host = Some("ssh.example.com".into());
+ssh.host = Some("sg-sgp06.altare.global".into());
 ssh.port = Some(25540);
 ssh.username = Some("root".into());
 ssh.extra = serde_json::json!({"private_key_path": format!("{}/.ssh/id_ed25519", env("HOME"))});

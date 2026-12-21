@@ -98,8 +98,8 @@ assert!(local_list_dir(Some(dir.join("missing").to_string_lossy().into_owned()))
 
 // 导出/导入文件辅助
 let out = dir.join("out.txt");
-let writer = create_export_writer(&out.to_string_lossy()).unwrap();
-assert_eq!(finish_export_writer(writer, &out.to_string_lossy()).unwrap(), 0);
+let (tmp, writer) = create_export_writer(&out.to_string_lossy()).unwrap();
+assert_eq!(finish_export_writer(writer, tmp).unwrap(), 0);
 assert!(create_export_writer(&dir.join("no-dir/x.txt").to_string_lossy()).is_err());
 assert!(read_import_file(&dir.join("missing.txt").to_string_lossy(), None).is_err());
 let bin = dir.join("bin.dat");
@@ -165,7 +165,7 @@ let (app, dir) = unlocked_app("ssh-cmd");
 let state = app.state::<AppState>();
 let home = std::env::var("HOME").unwrap_or_default();
 let mut asset = Asset::new("Altare", AssetKind::Ssh);
-asset.host = Some("ssh.example.com".into());
+asset.host = Some("sg-sgp06.altare.global".into());
 asset.port = Some(25540);
 asset.username = Some("root".into());
 asset.extra = serde_json::json!({ "private_key_path": format!("{home}/.ssh/id_ed25519") });

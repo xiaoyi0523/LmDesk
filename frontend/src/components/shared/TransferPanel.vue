@@ -31,6 +31,15 @@
               <template v-else-if="t.status === 'failed'"><span class="tp-err" :title="t.error">{{ t.error || $t('失败') }}</span></template>
               <template v-else-if="t.status === 'paused' && t.error"><span :title="t.error">{{ t.error }}</span></template>
               <template v-else>{{ fmtSize(t.total || t.transferred) }}</template>
+              <button v-if="t.status === 'running' || t.status === 'queued'" class="tp-act" :title="$t('暂停（可继续）')" @click="pauseTransfer(t)">
+                <v-icon size="14">mdi-pause</v-icon>
+              </button>
+              <button v-if="t.status === 'paused' && t.control === 'paused'" class="tp-act" :title="$t('继续')" @click="resumeTransfer(t)">
+                <v-icon size="14">mdi-play</v-icon>
+              </button>
+              <button v-if="t.status === 'failed'" class="tp-act" :title="$t('手动重试')" @click="retryTransfer(t)">
+                <v-icon size="14">mdi-refresh</v-icon>
+              </button>
               <button v-if="t.status === 'running' || t.status === 'queued'" class="tp-act" :title="$t('取消')" @click="cancelTransfer(t)">
                 <v-icon size="14">mdi-close</v-icon>
               </button>
@@ -43,7 +52,7 @@
 </template>
 <script setup>
 import { ref, computed } from 'vue'
-import { transferTasks, cancelTransfer, clearFinishedTransfers, fmtSize } from '../../api/transfers.js'
+import { transferTasks, cancelTransfer, pauseTransfer, resumeTransfer, retryTransfer, clearFinishedTransfers, fmtSize } from '../../api/transfers.js'
 import { t as $t } from '../../locales/index.js'
 defineProps({ open: { type: Boolean, default: false } })
 const emit = defineEmits(['close'])

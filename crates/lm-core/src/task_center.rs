@@ -1,0 +1,287 @@
+//! 统一任务中心（路线图 TASK01-04）：任务记录持久化、重启核对、定时计划计算。
+//! 执行本身仍在各模块（查询/传输/同步/AI…），这里统一 ID/状态/取消与重试口径。
+use super::*;
+use crate::audit::{ensure_safety_tables, redact_text};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus { Queued, Running, Paused, Completed, Partial, Failed, Cancelled, Unknown }
+impl TaskStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self { Self::Queued=>"queued",Self::Running=>"running",Self::Paused=>"paused",
+            Self::Completed=>"completed",Self::Partial=>"partial",Self::Failed=>"failed",
+            Self::Cancelled=>"cancelled",Self::Unknown=>"unknown" }
+    }
+    pub fn parse(s: &str) -> Self {
+        match s { "running"=>Self::Running,"paused"=>Self::Paused,"completed"=>Self::Completed,
+            "partial"=>Self::Partial,"failed"=>Self::Failed,"cancelled"=>Self::Cancelled,
+            "unknown"=>Self::Unknown,_=>Self::Queued }
+    }
+    pub fn is_finished(&self) -> bool {
+        matches!(self, Self::Completed|Self::Partial|Self::Failed|Self::Cancelled)
+    }
+    pub fn label(&self) -> &'static str {
+        match self { Self::Queued=>"排队中",Self::Running=>"运行中",Self::Paused=>"已暂停",
+            Self::Completed=>"已完成",Self::Partial=>"部分成功",Self::Failed=>"失败",
+            Self::Cancelled=>"已取消",Self::Unknown=>"结果未知，需核对" }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRecord {
+    #[serde(default)] pub id: String,
+    /// query/backup/transfer/sync/script/docker_build/ai/…
+    pub kind: String,
+    #[serde(default)] pub title: String,
+    #[serde(default)] pub source: String,
+    #[serde(default)] pub project: String,
+    #[serde(default)] pub asset_id: String,
+    #[serde(default)] pub target: String,
+    #[serde(default = "default_status")] pub status: TaskStatus,
+    /// 0..=1，未知进度用 -1（界面显示不确定进度，不假装百分比）。
+    #[serde(default = "unknown_progress")] pub progress: f64,
+    #[serde(default)] pub started_at: i64,
+    #[serde(default)] pub finished_at: i64,
+    #[serde(default)] pub error: String,
+    #[serde(default)] pub detail: String,
+    #[serde(default)] pub supports_pause: bool,
+    #[serde(default = "yes")] pub supports_cancel: bool,
+    #[serde(default)] pub supports_retry: bool,
+    /// 写入类任务：结果未知时禁止直接重试（TASK03）。
+    #[serde(default)] pub is_write: bool,
+    /// 传输已确认偏移：重启后可续传的依据。
+    #[serde(default)] pub resume_offset: Option<i64>,
+}
+fn default_status() -> TaskStatus { TaskStatus::Queued }
+fn unknown_progress() -> f64 { -1.0 }
+fn yes() -> bool { true }
+impl TaskRecord {
+    pub fn new(kind: &str, title: &str) -> Self {
+        Self { id: uuid::Uuid::new_v4().to_string(), kind: kind.into(), title: title.into(),
+            source: String::new(), project: String::new(), asset_id: String::new(),
+            target: String::new(), status: TaskStatus::Queued, progress: -1.0,
+            started_at: 0, finished_at: 0, error: String::new(), detail: String::new(),
+            supports_pause: false, supports_cancel: true, supports_retry: false,
+            is_write: false, resume_offset: None }
+    }
+    pub fn duration_ms(&self, now: i64) -> i64 {
+        if self.started_at == 0 { return 0; }
+        let end = if self.finished_at > 0 { self.finished_at } else { now };
+        (end - self.started_at).max(0) * 1000
+    }
+    /// 只展示真正支持的操作（TASK02）。
+    pub fn available_actions(&self) -> Vec<&'static str> {
+        let mut a = vec!["detail"];
+        if self.supports_pause && self.status == TaskStatus::Running { a.push("pause"); }
+        if self.supports_cancel && matches!(self.status, TaskStatus::Queued|TaskStatus::Running) {
+            a.push("cancel");
+        }
+        if self.can_retry() { a.push("retry"); }
+        a
+    }
+    pub fn can_retry(&self) -> bool {
+        // TASK03：写入结果未知禁止直接重复执行，必须先核对。
+        if self.status == TaskStatus::Unknown && self.is_write { return false; }
+        self.supports_retry && matches!(self.status,
+            TaskStatus::Failed|TaskStatus::Cancelled|TaskStatus::Partial|TaskStatus::Paused)
+    }
+    pub fn retry_block_reason(&self) -> Option<&'static str> {
+        if self.status == TaskStatus::Unknown && self.is_write {
+            Some("写入结果未知，请先核对目标数据，确认未生效后才能重试")
+        } else if !self.supports_retry { Some("该任务不支持重试") } else { None }
+    }
+}
+
+/// TASK03 重启核对：运行中/排队任务按类型落位，返回变更后的记录。
+/// 写入 -> Unknown（需核对）；可续传传输（有已确认偏移）-> Paused（可恢复）；
+/// 只读查询等 -> Cancelled（重启后不自动重跑）。
+pub fn reconcile_task(mut task: TaskRecord, now: i64) -> TaskRecord {
+    if !matches!(task.status, TaskStatus::Running | TaskStatus::Queued) { return task; }
+    if task.kind == "transfer" && task.resume_offset.is_some() {
+        task.status = TaskStatus::Paused;
+        task.detail = format!("应用重启，已确认偏移 {} 字节，可继续传输",
+            task.resume_offset.unwrap_or(0));
+    } else if task.is_write {
+        task.status = TaskStatus::Unknown;
+        task.error = "应用重启时任务未完成，写入结果未知，请核对后再决定是否重试".into();
+    } else {
+        task.status = TaskStatus::Cancelled;
+        task.error = "应用重启，任务未自动重跑".into();
+    }
+    task.finished_at = now;
+    task
+}
+
+// ---------- TASK04 定时任务 ----------
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissedPolicy { Skip, RunOnce, RunAll }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConcurrencyPolicy { SkipIfRunning, Queue, AllowParallel }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Schedule {
+    #[serde(default)] pub id: String,
+    #[serde(default)] pub name: String,
+    /// interval（每 N 分钟）| daily（每天 HH:MM）| weekly（每周 weekday HH:MM，0=周日）
+    pub kind: String,
+    #[serde(default)] pub interval_minutes: u32,
+    #[serde(default)] pub hour: u32, #[serde(default)] pub minute: u32,
+    #[serde(default)] pub weekday: u32,
+    /// 时区偏移分钟（东八区 480）；按此时区墙钟计算。
+    #[serde(default = "default_tz")] pub tz_offset_minutes: i32,
+    #[serde(default = "default_missed")] pub missed: MissedPolicy,
+    #[serde(default = "default_concurrency")] pub concurrency: ConcurrencyPolicy,
+    #[serde(default = "yes")] pub notify_on_failure: bool,
+    #[serde(default = "yes")] pub enabled: bool,
+    #[serde(default)] pub payload: serde_json::Value,
+}
+fn default_tz() -> i32 { 480 }
+fn default_missed() -> MissedPolicy { MissedPolicy::RunOnce }
+fn default_concurrency() -> ConcurrencyPolicy { ConcurrencyPolicy::SkipIfRunning }
+impl Schedule {
+    /// 应用退出后无调度能力（进程内调度），界面必须明示。
+    pub const EXIT_NOTE: &'static str = "定时任务由 LmDesk 进程内调度，应用退出后不会执行；下次启动按错过策略处理";
+    fn local(&self, ts: i64) -> i64 { ts + i64::from(self.tz_offset_minutes) * 60 }
+    fn utc(&self, local: i64) -> i64 { local - i64::from(self.tz_offset_minutes) * 60 }
+    /// 严格晚于 after 的下一次执行时间（Unix 秒）。
+    pub fn next_run(&self, after: i64) -> Option<i64> {
+        if !self.enabled { return None; }
+        match self.kind.as_str() {
+            "interval" => {
+                if self.interval_minutes == 0 { return None; }
+                Some(after + i64::from(self.interval_minutes) * 60)
+            }
+            "daily" | "weekly" => {
+                if self.hour > 23 || self.minute > 59 || self.weekday > 6 { return None; }
+                let local = self.local(after);
+                let day_start = local.div_euclid(86400) * 86400;
+                let tod = i64::from(self.hour) * 3600 + i64::from(self.minute) * 60;
+                // 1970-01-01 为周四：weekday(0=周日) = (days + 4) mod 7
+                for add in 0..8i64 {
+                    let cand = day_start + add * 86400 + tod;
+                    if cand <= local { continue; }
+                    if self.kind == "weekly" {
+                        let days = cand.div_euclid(86400);
+                        if (days + 4).rem_euclid(7) != i64::from(self.weekday) { continue; }
+                    }
+                    return Some(self.utc(cand));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+    /// (last_run, now] 内错过的执行次数（interval/daily/weekly 均按 next_run 迭代，上限防爆）。
+    pub fn missed_count(&self, last_run: i64, now: i64) -> usize {
+        let mut count = 0usize; let mut cursor = last_run;
+        while count < 1000 {
+            match self.next_run(cursor) {
+                Some(t) if t <= now => { count += 1; cursor = t; }
+                _ => break,
+            }
+        }
+        count
+    }
+    /// 启动时应补跑次数：skip=0，run_once 至多 1，run_all 全部但上限 100。
+    pub fn catchup_runs(&self, last_run: i64, now: i64) -> usize {
+        let missed = self.missed_count(last_run, now);
+        match self.missed { MissedPolicy::Skip => 0,
+            MissedPolicy::RunOnce => missed.min(1), MissedPolicy::RunAll => missed.min(100) }
+    }
+    pub fn should_start(&self, running_same: usize) -> bool {
+        match self.concurrency {
+            ConcurrencyPolicy::AllowParallel => true,
+            ConcurrencyPolicy::SkipIfRunning | ConcurrencyPolicy::Queue => running_same == 0,
+        }
+    }
+}
+
+impl AssetStore {
+    pub fn task_upsert(&self, mut task: TaskRecord) -> Result<TaskRecord> {
+        ensure_safety_tables(&self.conn)?;
+        if task.id.trim().is_empty() { task.id = uuid::Uuid::new_v4().to_string(); }
+        task.error = redact_text(&task.error);
+        task.detail = redact_text(&task.detail);
+        self.conn.execute(
+            "INSERT OR REPLACE INTO task_records(id,kind,title,source,project,asset_id,target,\
+             status,progress,started_at,finished_at,error,detail,supports_pause,supports_cancel,\
+             supports_retry,is_write,resume_offset) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+            params![task.id, task.kind, task.title, task.source, task.project, task.asset_id,
+                task.target, task.status.as_str(), task.progress, task.started_at,
+                task.finished_at, task.error, task.detail, i64::from(task.supports_pause),
+                i64::from(task.supports_cancel), i64::from(task.supports_retry),
+                i64::from(task.is_write), task.resume_offset])?;
+        Ok(task)
+    }
+    pub fn task_list(&self, project: Option<&str>, status: Option<&str>, limit: usize)
+        -> Result<Vec<TaskRecord>> {
+        ensure_safety_tables(&self.conn)?;
+        let limit = if limit == 0 { 200 } else { limit.min(1000) };
+        let mut sql = String::from("SELECT id,kind,title,source,project,asset_id,target,status,\
+            progress,started_at,finished_at,error,detail,supports_pause,supports_cancel,\
+            supports_retry,is_write,resume_offset FROM task_records WHERE 1=1");
+        let mut vals: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(p) = project.map(str::trim).filter(|s| !s.is_empty()) {
+            sql.push_str(" AND project=?"); vals.push(p.to_string().into());
+        }
+        if let Some(s) = status.map(str::trim).filter(|s| !s.is_empty()) {
+            sql.push_str(" AND status=?"); vals.push(s.to_string().into());
+        }
+        sql.push_str(" ORDER BY started_at DESC, rowid DESC LIMIT ?");
+        vals.push((limit as i64).into());
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(vals.iter()), |r| {
+            Ok(TaskRecord { id: r.get(0)?, kind: r.get(1)?, title: r.get(2)?,
+                source: r.get(3)?, project: r.get(4)?, asset_id: r.get(5)?,
+                target: r.get(6)?, status: TaskStatus::parse(&r.get::<_, String>(7)?),
+                progress: r.get(8)?, started_at: r.get(9)?, finished_at: r.get(10)?,
+                error: r.get(11)?, detail: r.get(12)?,
+                supports_pause: r.get::<_, i64>(13)? != 0,
+                supports_cancel: r.get::<_, i64>(14)? != 0,
+                supports_retry: r.get::<_, i64>(15)? != 0,
+                is_write: r.get::<_, i64>(16)? != 0, resume_offset: r.get(17)? })
+        })?.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+    pub fn task_clear_finished(&self) -> Result<usize> {
+        ensure_safety_tables(&self.conn)?;
+        Ok(self.conn.execute(
+            "DELETE FROM task_records WHERE status IN ('completed','partial','failed','cancelled')",
+            [])?)
+    }
+    /// 重启核对全部未完成任务并落盘，返回核对后的记录（界面启动时提示）。
+    pub fn task_reconcile_on_startup(&self) -> Result<Vec<TaskRecord>> {
+        let now = now_secs();
+        let mut changed = Vec::new();
+        for task in self.task_list(None, None, 1000)? {
+            if matches!(task.status, TaskStatus::Running | TaskStatus::Queued) {
+                changed.push(self.task_upsert(reconcile_task(task, now))?);
+            }
+        }
+        Ok(changed)
+    }
+    pub fn schedule_upsert(&self, mut schedule: Schedule) -> Result<Schedule> {
+        ensure_safety_tables(&self.conn)?;
+        if schedule.id.trim().is_empty() { schedule.id = uuid::Uuid::new_v4().to_string(); }
+        let payload = serde_json::to_string(&schedule)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO schedules(id,name,kind,payload,enabled,updated_at) \
+             VALUES(?1,?2,?3,?4,?5,?6)",
+            params![schedule.id, schedule.name, schedule.kind, payload,
+                i64::from(schedule.enabled), now_secs()])?;
+        Ok(schedule)
+    }
+    pub fn schedule_list(&self) -> Result<Vec<Schedule>> {
+        ensure_safety_tables(&self.conn)?;
+        let mut stmt = self.conn.prepare("SELECT payload FROM schedules ORDER BY updated_at DESC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows.iter().map(|p| serde_json::from_str(p).map_err(CoreError::from)).collect()
+    }
+    pub fn schedule_delete(&self, id: &str) -> Result<bool> {
+        ensure_safety_tables(&self.conn)?;
+        Ok(self.conn.execute("DELETE FROM schedules WHERE id=?1", params![id])? > 0)
+    }
+}

@@ -37,6 +37,7 @@ pub use conn::*;
 mod convert;
 pub(crate) use convert::*;
 mod driver_impl;
+mod session;
 #[cfg(test)]
 mod tests {
 use super::*;

@@ -14,3 +14,4 @@ encoding_rs = "0.8"
 serde_json = { workspace = true }
 # 本地终端真 PTY：Unix PTY + Windows ConPTY 跨平台封装
 portable-pty = "0.9"
+chrono = { workspace = true }

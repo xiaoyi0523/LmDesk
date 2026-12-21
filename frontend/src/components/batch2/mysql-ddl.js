@@ -3,7 +3,68 @@ import { ref } from 'vue'
 import { dbExecute } from '../../api/tauri.js'
 import { rawOf, quoteIdent } from '../../api/real.js'
 import { errText } from '../../utils/errors.js'
+import { tableColumns } from '../../mock/data.js'
 import { t as $t } from '../../locales/index.js'
+
+function colLine(c) {
+  const nullSql = c.nullable === 'NO' ? ' NOT NULL' : ''
+  let def = ''
+  if (c.default !== undefined && c.default !== '') {
+    def = /^CURRENT_TIMESTAMP$/i.test(c.default)
+      ? ` DEFAULT ${c.default}`
+      : ` DEFAULT '${String(c.default).replace(/'/g, "''")}'`
+  }
+  const auto = c.key === 'PRI' && /int/i.test(c.type) ? ' AUTO_INCREMENT' : ''
+  const comment = c.comment ? ` COMMENT '${String(c.comment).replace(/'/g, "''")}'` : ''
+  return `  \`${c.name}\` ${c.type}${nullSql}${auto}${def}${comment}`
+}
+
+function mockCreateTable(name, cols, extra = '') {
+  const lines = cols.map(colLine)
+  const pri = cols.filter(c => c.key === 'PRI').map(c => c.name)
+  const uni = cols.filter(c => c.key === 'UNI').map(c => c.name)
+  const mul = cols.filter(c => c.key === 'MUL').map(c => c.name)
+  if (pri.length) lines.push(`  PRIMARY KEY (\`${pri.join('`,`')}\`)`)
+  for (const u of uni) lines.push(`  UNIQUE KEY \`uk_${u}\` (\`${u}\`)`)
+  for (const m of mul) lines.push(`  KEY \`idx_${m}\` (\`${m}\`)`)
+  return `CREATE TABLE \`${name}\` (\n${lines.join(',\n')}\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4${extra ? ' ' + extra : ''};`
+}
+
+const MOCK_DDL = {
+  users: () => mockCreateTable('users', [
+    { name: 'id', type: 'bigint', nullable: 'NO', key: 'PRI', default: '', comment: '主键' },
+    { name: 'name', type: 'varchar(64)', nullable: 'YES', key: '', default: '', comment: '昵称' },
+    { name: 'email', type: 'varchar(128)', nullable: 'YES', key: 'UNI', default: '', comment: '邮箱' },
+    { name: 'age', type: 'int', nullable: 'YES', key: '', default: '', comment: '年龄' },
+    { name: 'level', type: 'varchar(16)', nullable: 'YES', key: '', default: '普通', comment: '会员等级' },
+    { name: 'city', type: 'varchar(32)', nullable: 'YES', key: 'MUL', default: '', comment: '城市' },
+    { name: 'created_at', type: 'datetime', nullable: 'YES', key: '', default: 'CURRENT_TIMESTAMP', comment: '创建时间' },
+  ], "COMMENT='用户表'"),
+  orders: () => mockCreateTable('orders', tableColumns.length ? tableColumns : [
+    { name: 'id', type: 'bigint unsigned', nullable: 'NO', key: 'PRI', default: '', comment: '主键' },
+    { name: 'order_no', type: 'varchar(32)', nullable: 'NO', key: 'UNI', default: '', comment: '订单号' },
+    { name: 'user_id', type: 'bigint', nullable: 'NO', key: 'MUL', default: '0', comment: '用户ID' },
+    { name: 'amount', type: 'decimal(12,2)', nullable: 'NO', key: '', default: '0.00', comment: '金额' },
+    { name: 'status', type: 'tinyint', nullable: 'NO', key: 'MUL', default: '0', comment: '状态' },
+    { name: 'created_at', type: 'datetime', nullable: 'NO', key: '', default: 'CURRENT_TIMESTAMP', comment: '创建时间' },
+  ], "COMMENT='订单表'"),
+  products: () => mockCreateTable('products', [
+    { name: 'id', type: 'bigint', nullable: 'NO', key: 'PRI', default: '', comment: '主键' },
+    { name: 'name', type: 'varchar(128)', nullable: 'NO', key: '', default: '', comment: '商品名' },
+    { name: 'price', type: 'decimal(12,2)', nullable: 'NO', key: '', default: '0.00', comment: '售价' },
+    { name: 'stock', type: 'int', nullable: 'NO', key: '', default: '0', comment: '库存' },
+    { name: 'category_id', type: 'bigint', nullable: 'YES', key: 'MUL', default: '', comment: '类目' },
+    { name: 'created_at', type: 'datetime', nullable: 'YES', key: '', default: 'CURRENT_TIMESTAMP', comment: '创建时间' },
+  ], "COMMENT='商品表'"),
+  payments: () => mockCreateTable('payments', [
+    { name: 'id', type: 'bigint', nullable: 'NO', key: 'PRI', default: '', comment: '主键' },
+    { name: 'order_id', type: 'bigint', nullable: 'NO', key: 'MUL', default: '', comment: '订单ID' },
+    { name: 'amount', type: 'decimal(12,2)', nullable: 'NO', key: '', default: '0.00', comment: '金额' },
+    { name: 'channel', type: 'varchar(16)', nullable: 'YES', key: '', default: '', comment: '渠道' },
+    { name: 'status', type: 'tinyint', nullable: 'NO', key: 'MUL', default: '0', comment: '状态' },
+    { name: 'created_at', type: 'datetime', nullable: 'YES', key: '', default: 'CURRENT_TIMESTAMP', comment: '创建时间' },
+  ], "COMMENT='支付流水'"),
+}
 
 export function useMysqlDdl({ props, real, db, sel, routineRows, cats, toast }) {
   const ddlOpen=ref(false), ddlText=ref('')
@@ -11,8 +72,14 @@ export function useMysqlDdl({ props, real, db, sel, routineRows, cats, toast }) 
     const name=row?.name||sel.value?.name; if(!name) return $t('-- 请先选择一张表')
     if(real){ try{ const res=await dbExecute(rawOf(props.asset),'SHOW CREATE TABLE '+quoteIdent(db.value)+'.'+quoteIdent(name))
       return res?.[0]?.rows?.[0]?.[1]||JSON.stringify(res) }catch(e){ return '-- 获取 DDL 失败：'+errText(e) } }
-    if(name==='users') return 'CREATE TABLE `users` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `name` varchar(64) DEFAULT NULL,\n  `email` varchar(128) DEFAULT NULL,\n  `age` int DEFAULT NULL,\n  `created_at` datetime DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
-    return 'CREATE TABLE `'+name+'` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+    if (MOCK_DDL[name]) return MOCK_DDL[name]()
+    if (String(name).startsWith('v_')) {
+      return `CREATE VIEW \`${name}\` AS\nSELECT 1 AS id, NOW() AS created_at;`
+    }
+    return mockCreateTable(name, [
+      { name: 'id', type: 'bigint', nullable: 'NO', key: 'PRI', default: '', comment: '主键' },
+      { name: 'created_at', type: 'datetime', nullable: 'YES', key: '', default: 'CURRENT_TIMESTAMP', comment: '创建时间' },
+    ])
   }
   async function toggleDdl(){ if(ddlOpen.value){ ddlOpen.value=false; return } ddlText.value=await fetchDdl(sel.value); ddlOpen.value=true }
   async function loadRoutines(t){

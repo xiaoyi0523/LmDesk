@@ -314,6 +314,9 @@ function onBell(){
 }
 // 会话日志：设置开启时输出真落盘 ~/.lmdesk/logs/（后端 terminal_log_append）
 function logOutput(text){
+  // SSH06 终端录制：面板开启时把输出事件喂给全局录制缓冲（输入不录，脱敏在后端落盘时做）
+  const rec = window.__lmRecording
+  if(rec?.active) rec.events.push([(Date.now()-rec.startedAt)/1000, 'o', text])
   if(!settingBool('ssh/SSH/保存终端会话日志')) return
   if(!logFile){
     const ts=new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')

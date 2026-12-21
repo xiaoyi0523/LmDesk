@@ -14,6 +14,10 @@ pub mod sync;
 /// 表设计器后端（9 方言建表/改表 SQL 生成、结构回填、类型列表）。
 pub mod designer;
 
+/// 数据库工作台（路线图 DB01–DB15：任务中止/事务/筛选/草稿/
+/// 备份恢复/参数化/XLSX/数据字典/迁移/执行计划/测试数据/批量编辑）。
+pub mod workbench;
+
 /// 连接高级配置解析（SSH 隧道/代理/SSL/参数表/超时统一口径）。
 pub mod conn_config;
 

@@ -40,6 +40,17 @@ export const componentLoaders = {
   SerialView: () => import('./components/batch9/SerialView.vue'),
   TelnetView: () => import('./components/batch9/TelnetView.vue'),
   MonitorView: () => import('./components/monitor/MonitorView.vue'),
+  // 路线图任务D：诊断/告警/项目空间/巡检/AI 洞察面板
+  DiagPanel: () => import('./components/roadmap-d/DiagPanel.vue'),
+  AlertPanel: () => import('./components/roadmap-d/AlertPanel.vue'),
+  SpacePanel: () => import('./components/roadmap-d/SpacePanel.vue'),
+  CheckPanel: () => import('./components/roadmap-d/CheckPanel.vue'),
+  AiInsightPanel: () => import('./components/roadmap-d/AiInsightPanel.vue'),
+  // 路线图任务A：任务中心/审计/安全徽标 + 集成枢纽
+  TaskCenterPanel: () => import('./components/task-center/TaskCenterPanel.vue'),
+  AuditLogPanel: () => import('./components/safety/AuditLogPanel.vue'),
+  SafetyBadge: () => import('./components/safety/SafetyBadge.vue'),
+  RoadmapHub: () => import('./components/roadmap-hub/RoadmapHub.vue'),
 }
 
 // 缓存异步组件定义：避免 computed 每次重算都新建 defineAsyncComponent 导致视图反复挂载

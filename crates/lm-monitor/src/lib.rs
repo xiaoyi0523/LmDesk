@@ -13,7 +13,12 @@
 //! lm-ssh 以 default-features=false 只用模型与纯解析器。
 
 pub mod aggregate;
+/// 路线图任务D：数据库诊断 DIAG / 告警 ALERT / 项目空间 SPACE / 巡检 CHECK
+pub mod alert;
+pub mod check;
+pub mod diag;
 pub mod model;
+pub mod space;
 pub mod parse;
 pub mod platform;
 

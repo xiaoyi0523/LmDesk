@@ -33,7 +33,7 @@
 <script setup>
 /*
  * CanvasGrid —— Canvas 数据网格（对齐原版 AdvancedTable 规格）
- * 参考表格组件样式：
+ * 原版 CSS（hexhub-macos-arm64 前端拆解 AdvancedTable-*.css）：
  *   表头高 30px、字号 12px、th-bg 底；斑马纹 tr-striped-bg（偶数行）；
  *   选中 selected-list-bg / selected-font-color；边框 .5px border-light-color；
  *   排序按钮 absolute right:8px top:4px、图标 14px、asc 时 rotateX(180deg)；
@@ -97,10 +97,11 @@ const props = defineProps({
   highlightRows: { type: [Array, Set], default: null }, // 显示行下标高亮（行高亮）
   lockedCols: { type: Number, default: 0 }, // 左侧冻结列数（列锁定，横滚不移）
   stripeMode: { type: String, default: 'odd' }, // odd=下标奇数(Advanced/Canvas) third=每3行(SimpleDataTable nth-child(3n)/6n) // 原版滚动按行高取整
+  rowDrag: Boolean, // 行拖出（文件列表）；Shift 仍走框选
 })
 const emit = defineEmits(['row-click', 'row-dblclick', 'row-contextmenu', 'selection',
   'cell-click', 'cell-edit', 'sort', 'header-action', 'header-contextmenu',
-  'input-row-change', 'copy', 'keydown'])
+  'input-row-change', 'copy', 'keydown', 'blank-click', 'row-drag-start'])
 
 const wrapEl = ref(null), scrollEl = ref(null), canvasEl = ref(null), editEl = ref(null)
 const viewportW = ref(0), viewportH = ref(0)
@@ -257,7 +258,7 @@ function draw() {
       const isActiveCell = props.cellSelect && act.r === di && act.c === ci
       if (isActiveCell) { ctx.fillStyle = theme.selBg; ctx.fillRect(x, y, cw, rh) }
       else if (isEdited(di, ci)) { ctx.fillStyle = theme.edited; ctx.fillRect(x, y, cw, rh) }
-      else if (spec.bg) { ctx.fillStyle = spec.bg; ctx.fillRect(x, y, cw, rh) }
+      else if (spec.bg && !(isSel && !props.cellSelect)) { ctx.fillStyle = spec.bg; ctx.fillRect(x, y, cw, rh) }
       if (props.bordered) { ctx.fillStyle = theme.borderSoft; ctx.fillRect(Math.round(x + cw) + .5, y, 1, rh) }
 
       const pad = col.pad ?? props.cellPad
@@ -410,7 +411,7 @@ function paintLocked(ctx, w, h, st, hh, rh, rows, sel, act, start, end) {
       const isActiveCell = props.cellSelect && act.r === di && act.c === ci
       if (isActiveCell) { ctx.fillStyle = theme.selBg; ctx.fillRect(x, y, cw, rh) }
       else if (isEdited(di, ci)) { ctx.fillStyle = theme.edited; ctx.fillRect(x, y, cw, rh) }
-      else if (spec.bg) { ctx.fillStyle = spec.bg; ctx.fillRect(x, y, cw, rh) }
+      else if (spec.bg && !(isSel && !props.cellSelect)) { ctx.fillStyle = spec.bg; ctx.fillRect(x, y, cw, rh) }
       if (props.bordered) { ctx.fillStyle = theme.borderSoft; ctx.fillRect(Math.round(x + cw) + .5, y, 1, rh) }
       const pad = col.pad ?? props.cellPad
       let tx = x + pad + (spec.indent || 0)
@@ -545,7 +546,15 @@ function onClick(e) {
     }
     return
   }
-  if (h.di < 0 || h.di >= display.value.length) return
+  if (h.di < 0 || h.di >= display.value.length) {
+    // 点在行区域外（底部占位/空白）：取消选中
+    if (selectedSet.value.size || active.value.r >= 0) {
+      setSelection(new Set(), -1, -1)
+      anchor.value = -1
+    }
+    emit('blank-click', e)
+    return
+  }
   const { row, i } = display.value[h.di]
   if (h.inCheck) { // 复选框切换（不改变 active 行语义外仍发 row-click 供父级同步）
     const set = new Set(selectedSet.value)
@@ -599,7 +608,11 @@ function onMouseMove(e) {
   scrollEl.value.style.cursor = rc >= 0 ? 'ew-resize' : 'default'
   const zone = h.inHeader ? headerZones.find(z => h.x >= z.x && h.x < z.x + z.w) : null
   if (zone?.title) hoverTitle.value = zone.title
-  else if (!h.inHeader && h.di >= 0 && h.ci >= 0 && display.value[h.di]) {
+  else if (h.inHeader && h.ci >= 0) {
+    const col = props.columns[h.ci]
+    const bits = [col?.title, col?.sub, col?.subSuffix].filter(Boolean)
+    hoverTitle.value = bits.join('\n')
+  } else if (!h.inHeader && h.di >= 0 && h.ci >= 0 && display.value[h.di]) {
     const spec = cellSpec(display.value[h.di].row, props.columns[h.ci], h.di)
     hoverTitle.value = spec.text && spec.text.length > 24 ? spec.text : ''
   } else hoverTitle.value = ''
@@ -629,17 +642,31 @@ function onMouseDown(e) {
   }
   addEventListener('mousemove', move); addEventListener('mouseup', up)
 }
-/* 拖动框选（原版 AdvancedTable/CanvasTable：移动 >3px 进入框选，边缘自动滚动） */
+/* 拖动框选（原版 AdvancedTable/CanvasTable：移动 >3px 进入框选，边缘自动滚动）
+ * rowDrag 开启时：非 Shift 拖行为文件拖出；Shift 仍框选 */
 function startDragSelect(e) {
   if (e.button !== 0) return
   const h = hit(e)
   if (h.inHeader || h.inCheck || h.di < 0 || h.di >= display.value.length) return
-  const startDi = h.di, startY = e.clientY, additive = e.ctrlKey || e.metaKey
+  const startDi = h.di, startX = e.clientX, startY = e.clientY, additive = e.ctrlKey || e.metaKey
   const base = new Set(selectedSet.value)
-  let moved = false
+  const wantFileDrag = props.rowDrag && !e.shiftKey
+  let moved = false, fileDragging = false
   const move = ev => {
-    if (!moved && Math.abs(ev.clientY - startY) <= 3) return
+    if (fileDragging) return
+    if (!moved && Math.abs(ev.clientY - startY) <= 4 && Math.abs(ev.clientX - startX) <= 4) return
     moved = true; dragMoved = true
+    if (wantFileDrag) {
+      fileDragging = true
+      removeEventListener('mousemove', move); removeEventListener('mouseup', up)
+      let idxs = [...selectedSet.value]
+      if (!idxs.includes(startDi)) {
+        idxs = [startDi]
+        setSelection(new Set([startDi]), startDi, h.ci)
+      }
+      emit('row-drag-start', { indexes: idxs.sort((a, b) => a - b), event: ev })
+      return
+    }
     const el = scrollEl.value, rect = el.getBoundingClientRect()
     if (ev.clientY < rect.top + headerH.value) el.scrollTop -= Math.min(32, Math.max(4, rect.top + headerH.value - ev.clientY))
     else if (ev.clientY > rect.bottom) el.scrollTop += Math.min(32, Math.max(4, ev.clientY - rect.bottom))

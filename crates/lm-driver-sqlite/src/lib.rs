@@ -21,6 +21,8 @@ use sqlx::{Column, Pool, Row, Sqlite, TypeInfo};
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SqliteDriver;
 
+mod session;
+
 /// 取数据库路径：优先 `database` 字段，其次 `extra.path`。
 fn db_path(p: &ConnectionParams) -> Option<String> {
 p.database
@@ -62,7 +64,7 @@ pub fn clear_connection_cache() {
 POOL_CACHE.clear()
 }
 
-fn query_err(e: sqlx::Error) -> DbError {
+pub(crate) fn query_err(e: sqlx::Error) -> DbError {
 match e {
 sqlx::Error::Io(_)
 | sqlx::Error::Tls(_)
@@ -74,7 +76,7 @@ _ => DbError::Query(e.to_string()),
 
 /// 取一条连接：文件库走缓存连接池（多语句仍在同一条连接上执行，
 /// 会话语义不变），内存库每次新建单连接池。
-async fn connect(p: &ConnectionParams) -> Result<PoolConnection<Sqlite>> {
+pub(crate) async fn connect(p: &ConnectionParams) -> Result<PoolConnection<Sqlite>> {
 // 本地文件库：隧道/代理/SSL 无意义，启用了明确报错不假装
 if p.transport_needed()? {
 return Err(DbError::Unsupported(
@@ -269,7 +271,7 @@ try_decode!(bool, |v: bool| json!(v));
 Json::String(format!("<无法解码: {ty}>"))
 }
 
-fn rows_to_result(rows: &[SqliteRow]) -> QueryResult {
+pub(crate) fn rows_to_result(rows: &[SqliteRow]) -> QueryResult {
 let columns = rows
 .first()
 .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
@@ -429,6 +431,10 @@ results.push(QueryResult::affected(done.rows_affected()));
 }
 }
 Ok(results)
+}
+
+async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
+session::open(p).await
 }
 }
 

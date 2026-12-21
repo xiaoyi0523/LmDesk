@@ -81,6 +81,9 @@
       <div class="drawer-head"><b>{{ $t('服务器概览') }}</b><span class="sp"></span>
         <button class="hx-icon-btn" :title="$t('关闭')" @click="showServer=false"><v-icon size="16">mdi-close</v-icon></button></div>
       <ServerInfoSummary :asset="asset" />
+      <div class="drawer-tabs"><button :class="{on:drawerTab==='admin'}" @click="drawerTab='admin'">{{ $t('服务器管理') }}</button><button :class="{on:drawerTab==='files'}" @click="drawerTab='files'">{{ $t('文件同步') }}</button></div>
+      <ServerAdminPanel v-if="drawerTab==='admin'" :asset="asset" @terminal-command="runCmd" />
+      <FileSyncPanel v-else :asset="asset" />
     </aside>
 
     <!-- 输入广播 / 历史命令弹层（原版顶栏图标） -->
@@ -177,6 +180,8 @@
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import SshTerminal from './SshTerminal.vue'
 import ServerInfoSummary from './ServerInfoSummary.vue'
+import ServerAdminPanel from './ServerAdminPanel.vue'
+import FileSyncPanel from './FileSyncPanel.vue'
 import AiCommandDialog from '../shared/AiCommandDialog.vue'
 import HxDialog from '../shared/HxDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
@@ -184,6 +189,7 @@ import { isReal, rawOf } from '../../api/real.js'
 import { sshExec, sshSftpList, sftpUpload, sftpDownload, sftpUploadDir, sftpDownloadDir,
   sftpRename, sftpRemove, sftpMkdir, scpUpload, scpDownload, remoteFileOp, inTauriEnv } from '../../api/tauri.js'
 import { startTransfer, transferPanelOpen } from '../../api/transfers.js'
+import { loadTransferSettings } from '../../api/roadmap-c.js'
 import { getAppSetting, settingBool, setAppSetting, onSettingsChange } from '../../api/app-settings.js'
 import { formatFromSaveName, FORMAT_EXT, uniqueName, baseName, joinRemote, joinLocal,
   copyText, pickLocalFile, pickLocalDir, pickDownloadDir, loadFavPaths, loadFavPathsRemote,
@@ -199,7 +205,7 @@ const port = computed(()=>isSsh.value?(props.asset.port||22):22)
 const user = computed(()=>isSsh.value&&props.asset.user?props.asset.user:'deploy')
 const termRef = ref(null), term2Ref = ref(null), splitDir = ref(''), notice = ref('')
 const aiCmd = ref(false), histKw = ref(''), activePane = ref(1)
-const showFiles = ref(true), showServer = ref(false), pop = ref('')
+const showFiles = ref(true), showServer = ref(false), pop = ref(''), drawerTab = ref('admin')
 const broadcastOn = ref(true), broadcastOn2 = ref(true)
 const history = ref(inTauriEnv() ? [] : [
   {cmd:'docker compose ps',time:'13:58'},{cmd:'tail -f logs/app.log',time:'13:52'},
@@ -481,7 +487,9 @@ async function doCompress(items, saveName){
 // ---- 传输（进传输面板，带 transferId 可真取消）----
 async function runTransfer(name_, direction, realRun, mockTotal){
   transferPanelOpen.open=true
+  const ts=loadTransferSettings()
   const task=await startTransfer({name:name_,assetName:props.asset?.name||name.value,direction,
+    concurrency:ts.concurrency,maxAutoRetries:ts.maxAutoRetries,
     run:(tid,t)=> real.value ? realRun(tid) : mockTransferRun(mockTotal)(tid,t)})
   return task
 }
@@ -720,6 +728,7 @@ watch(()=>props.asset?.id,()=>{ favPaths.value=loadFavPaths(assetKey.value); ref
 .server-drawer{position:absolute;right:0;top:0;bottom:0;width:380px;z-index:30;background:var(--surface);
   border-left:1px solid var(--border-soft);box-shadow:var(--shadow);padding:10px;overflow:auto}
 .drawer-head{display:flex;align-items:center;height:34px;font-size:15px}
+.drawer-tabs{display:flex;gap:4px;margin:10px 0}.drawer-tabs button{flex:1;padding:5px;border:1px solid var(--border-soft);border-radius:6px;background:var(--surface);color:var(--muted);cursor:pointer}.drawer-tabs button.on{background:var(--primary);color:#fff;border-color:var(--primary)}
 .sp{flex:1}
 .top-pop{position:fixed;right:120px;top:44px;z-index:60;width:300px;background:var(--menu-bg);
   border:.5px solid var(--border-soft);border-radius:8px;box-shadow:var(--shadow-menu);padding:10px;font-size:12px}

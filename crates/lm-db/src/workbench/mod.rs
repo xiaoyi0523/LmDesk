@@ -1,0 +1,136 @@
+//! 数据库工作台（路线图 DB01–DB15）：查询任务与中止、事务、服务端
+//! 筛选排序、多查询标签与多结果集、草稿、业务库备份恢复、参数化
+//! 模板、XLSX 导入导出、数据字典、跨库迁移、执行计划、测试数据、
+//! 表格批量编辑。
+//!
+//! 本模块以纯逻辑 + 经 [`DbDriver`]/[`DbSession`] 执行的引擎为主，
+//! 命令层（src-tauri `commands/db/workbench*.rs`）负责状态持有与
+//! 文件落盘，前端 `DbWorkbench.vue` 负责交互。连接库恢复向导
+//! （DB08）在命令层实现（涉及连接库文件替换与状态重开）。
+
+pub(crate) use serde::{Deserialize, Serialize};
+pub(crate) use serde_json::Value;
+
+pub(crate) use crate::sync::{ColumnSchema, TableSchema};
+pub(crate) use crate::{
+    canonical_kind, display_kind, qualified_name, quote_ident, split_sql_statements,
+    DbError, IdentQuote, QueryResult, Result,
+};
+
+mod backup;
+mod batchedit;
+mod dictionary;
+mod draft;
+mod explain;
+mod filter;
+mod inflate;
+mod migrate;
+mod params;
+mod session;
+mod task;
+mod testdata;
+mod xlsx;
+
+pub use backup::*;
+pub use batchedit::*;
+pub use dictionary::*;
+pub use draft::*;
+pub use explain::*;
+pub use filter::*;
+pub use migrate::*;
+pub use params::*;
+pub use session::*;
+pub use task::*;
+pub use testdata::*;
+pub use xlsx::*;
+
+/// 工作台支持的 SQL 方言（路线图第一批：MySQL/PostgreSQL/SQLite，
+/// 其余 SQL 驱动按同族语法尽力支持并在各功能处标注）。
+pub fn workbench_kind(kind: &str) -> Result<&'static str> {
+    canonical_kind(kind).ok_or_else(|| {
+        DbError::Unsupported(format!("{} 不是 SQL 数据库连接", display_kind(kind)))
+    })
+}
+
+/// 方言标识符引用风格。
+pub(crate) fn quote_style(canonical: &str) -> IdentQuote {
+    match canonical {
+        "mysql" | "doris" | "starrocks" => IdentQuote::Backtick,
+        "sql_server" => IdentQuote::Bracket,
+        _ => IdentQuote::DoubleQuote,
+    }
+}
+
+/// 按方言引用字符串字面量（MySQL 反斜杠双写，其余单引号双写）。
+pub(crate) fn str_literal(canonical: &str, value: &str) -> String {
+    crate::sql_literal(canonical, value)
+}
+
+/// JSON 值 -> SQL 字面量（拼语句用；标识符另走 quote_ident）。
+/// 字符串按方言转义，数字原样（非有限浮点拒绝），布尔按方言
+/// （MySQL/SQLite 用 1/0，PostgreSQL 用 TRUE/FALSE），
+/// 对象/数组序列化为 JSON 文本字面量。
+pub fn value_literal(canonical: &str, value: &Value) -> Result<String> {
+    Ok(match value {
+        Value::Null => "NULL".to_string(),
+        Value::Bool(b) => match canonical {
+            "postgres" | "duckdb" => {
+                if *b {
+                    "TRUE".into()
+                } else {
+                    "FALSE".into()
+                }
+            }
+            _ => {
+                if *b {
+                    "1".into()
+                } else {
+                    "0".into()
+                }
+            }
+        },
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i.to_string()
+            } else if let Some(u) = n.as_u64() {
+                u.to_string()
+            } else if let Some(f) = n.as_f64() {
+                if !f.is_finite() {
+                    return Err(DbError::Query("数值不是有限数，无法生成 SQL 字面量".into()));
+                }
+                // 整数外观浮点补 .0，避免目标列为浮点时被当整数截断语义
+                let s = format!("{f}");
+                s
+            } else {
+                n.to_string()
+            }
+        }
+        Value::String(s) => str_literal(canonical, s),
+        Value::Array(_) | Value::Object(_) => {
+            str_literal(canonical, &serde_json::to_string(value)?)
+        }
+    })
+}
+
+/// FNV-1a 64 位校验和（备份清单/迁移核对用，标注算法不冒充加密哈希）。
+pub fn fnv1a_hex(data: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in data {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("fnv1a64:{hash:016x}")
+}
+
+/// 当前 Unix 秒（草稿/备份时间戳）。
+pub(crate) fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests_common;
+#[cfg(test)]
+mod tests_data;

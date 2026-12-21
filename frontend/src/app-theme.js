@@ -14,9 +14,90 @@ function applyThemeSetting(v){
   else return
   localStorage.setItem('hx-theme',dark.value?'dark':'light'); applyTheme()
 }
-function toggleTheme(){
-  dark.value=!dark.value; localStorage.setItem('hx-theme',dark.value?'dark':'light'); applyTheme()
+function commitThemeToggle(){
+  dark.value=!dark.value
+  localStorage.setItem('hx-theme',dark.value?'dark':'light')
+  applyTheme()
   if(inTauriEnv()) settingSet('theme',dark.value?'dark':'light').catch(()=>{})
+}
+function themeRippleOrigin(e){
+  const x = e?.clientX
+  const y = e?.clientY
+  if(typeof x === 'number' && typeof y === 'number') return { x, y }
+  return { x: Math.max(8, window.innerWidth - 48), y: 20 }
+}
+function themeRippleRadius(x, y){
+  return Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y))
+}
+function runThemeRippleFallback(x, y, goingDark, onDone){
+  const r = themeRippleRadius(x, y)
+  const layer = document.createElement('div')
+  layer.className = 'theme-ripple-layer'
+  let done = false
+  const finish = () => {
+    if(done) return
+    done = true
+    layer.removeEventListener('transitionend', finish)
+    layer.remove()
+  }
+  if(goingDark){
+    // 暗色从点击处扩散覆盖浅色，结束后切主题
+    layer.style.cssText = [
+      'position:fixed','inset:0','z-index:100000','pointer-events:none',
+      'background:#222427',
+      `clip-path:circle(0px at ${x}px ${y}px)`,
+      'transition:clip-path .48s cubic-bezier(.4,0,.2,1)',
+    ].join(';')
+    document.documentElement.appendChild(layer)
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => { layer.style.clipPath = `circle(${r}px at ${x}px ${y}px)` })
+    })
+    const end = () => { finish(); onDone() }
+    layer.addEventListener('transitionend', end)
+    setTimeout(end, 560)
+    return
+  }
+  // 切回浅色：先切主题，暗色遮罩从左下角收回
+  onDone()
+  layer.style.cssText = [
+    'position:fixed','inset:0','z-index:100000','pointer-events:none',
+    'background:#222427',
+    `clip-path:circle(${r}px at ${x}px ${y}px)`,
+    'transition:clip-path .48s cubic-bezier(.4,0,.2,1)',
+  ].join(';')
+  document.documentElement.appendChild(layer)
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => { layer.style.clipPath = `circle(0px at ${x}px ${y}px)` })
+  })
+  layer.addEventListener('transitionend', finish)
+  setTimeout(finish, 560)
+}
+function toggleTheme(e){
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const goingDark = !dark.value
+  if(reduce){ commitThemeToggle(); return }
+  const root = document.documentElement
+  // 进暗色：从按钮扩散；回浅色：暗色收回到按钮（左下先空出，最后收入按钮）
+  const { x, y } = themeRippleOrigin(e)
+  const endR = themeRippleRadius(x, y)
+  root.style.setProperty('--theme-ripple-x', x + 'px')
+  root.style.setProperty('--theme-ripple-y', y + 'px')
+  root.style.setProperty('--theme-ripple-r', endR + 'px')
+  root.classList.remove('theme-to-dark', 'theme-to-light')
+  root.classList.add(goingDark ? 'theme-to-dark' : 'theme-to-light')
+  const clearRipple = () => {
+    root.classList.remove('theme-to-dark', 'theme-to-light')
+    root.style.removeProperty('--theme-ripple-x')
+    root.style.removeProperty('--theme-ripple-y')
+    root.style.removeProperty('--theme-ripple-r')
+  }
+  if(typeof document.startViewTransition === 'function'){
+    const vt = document.startViewTransition(() => commitThemeToggle())
+    vt.finished.catch(()=>{}).finally(clearRipple)
+    return
+  }
+  runThemeRippleFallback(x, y, goingDark, () => commitThemeToggle())
+  setTimeout(clearRipple, 560)
 }
 applyTheme()
 // accent 配色启动恢复：与设置页共用 accent 键（--primary / --primary-soft）。

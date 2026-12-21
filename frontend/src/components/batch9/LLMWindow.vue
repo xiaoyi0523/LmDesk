@@ -1,12 +1,14 @@
 <template>
   <!-- Agent 独立页面（原版 LLMWindow：左侧历史栏 220 + 右侧会话区，占主内容区，非弹窗） -->
-  <div class="llm-window" :class="{panel}">
+  <div class="llm-window" :class="{panel, 'hist-collapsed': panel && histCollapsed}">
     <div class="llm-split">
-      <!-- 左：历史会话（原版 .llm-history 220px padding 6 radius 8） -->
-      <aside v-if="!panel" class="llm-history">
+      <!-- 左：历史会话（原版 .llm-history 220px；面板态常显，收起用宽度过渡动画） -->
+      <aside class="llm-history" :class="{collapsed: panel && histCollapsed}">
         <div class="history-toolbar">
-          <input v-model="kw" class="agents-filter-input" :placeholder="$t('搜索会话...')">
-          <button class="hx-btn primary new-session-btn" @click="newSession"><v-icon size="15">mdi-plus</v-icon>{{ $t('新建会话') }}</button>
+          <input v-model="kw" class="agents-filter-input" :placeholder="panel ? $t('搜索 Agent...') : $t('搜索会话...')">
+          <button class="hx-btn primary new-session-btn" @click="newSession">
+            <v-icon size="15">mdi-plus</v-icon>{{ panel ? $t('新建 Agent') : $t('新建会话') }}
+          </button>
         </div>
         <div class="history-list">
           <button v-for="s in filteredSessions" :key="s.id" class="history-item" :class="{active:s.id===activeId}" @click="selectSession(s)">
@@ -14,20 +16,25 @@
             <span class="item-time">{{ fmtTime(s.updated_at || s.created_at) }}</span>
             <v-icon size="14" class="delete-btn" :title="$t('删除会话')" @click.stop="removeSession(s)">mdi-close</v-icon>
           </button>
-          <div v-if="!filteredSessions.length" class="history-state">{{ loading ? $t('加载中…') : $t('暂无会话，点上方新建') }}</div>
+          <div v-if="!filteredSessions.length" class="history-state">
+            {{ loading ? $t('加载中…') : (panel ? $t('暂无持久化会话') : $t('暂无会话，点上方新建')) }}
+          </div>
         </div>
-        <div v-if="usageTotal" class="token">
+        <div v-if="!panel && usageTotal" class="token">
           <div>{{ $t('本会话真实用量累计') }}</div>
           <div>{{ $t('输入 {0} · 输出 {1} · 共 {2} tokens', [usageTotal.prompt, usageTotal.completion, usageTotal.total]) }}</div>
         </div>
-        <div v-else-if="!real" class="token">{{ $t('浏览器本地保存会话') }}</div>
+        <div v-else-if="!panel && !real" class="token">{{ $t('浏览器本地保存会话') }}</div>
       </aside>
       <!-- 右：会话区（原版 .session-panel grid 1fr/auto + .content-shell radius 8） -->
       <section class="ll-session">
+        <button v-if="panel" class="hist-toggle" :title="histCollapsed ? $t('展开对话列表') : $t('收起对话列表')"
+                @click="histCollapsed=!histCollapsed">
+          <v-icon size="14" class="hist-chev" :class="{flipped: histCollapsed}">mdi-chevron-left</v-icon>
+        </button>
         <div v-if="panel" class="panel-tools">
           <span class="sp"></span>
-          <button class="hx-icon-btn" :title="$t('在对话中查找')" @click="findOpen=!findOpen;historyOpen=false"><v-icon size="16">mdi-magnify</v-icon></button>
-          <button class="hx-icon-btn" :class="{on:historyOpen}" :title="$t('历史会话')" @click="historyOpen=!historyOpen;findOpen=false"><v-icon size="16">mdi-history</v-icon></button>
+          <button class="hx-icon-btn" :title="$t('在对话中查找')" @click="findOpen=!findOpen"><v-icon size="16">mdi-magnify</v-icon></button>
           <button class="hx-icon-btn" :title="$t('开始新对话')" @click="newSession"><v-icon size="16">mdi-plus</v-icon></button>
         </div>
         <!-- 原版查找条：输入框 + Aa/整词/正则 + 0/0 + 上下 + 关闭 -->
@@ -42,19 +49,6 @@
           <button class="hx-icon-btn" :title="$t('上一个')" :disabled="!findTotal" @click="findNext(-1)"><v-icon size="15">mdi-chevron-up</v-icon></button>
           <button class="hx-icon-btn" :title="$t('下一个')" :disabled="!findTotal" @click="findNext(1)"><v-icon size="15">mdi-chevron-down</v-icon></button>
           <button class="hx-icon-btn find-close" :title="$t('关闭查找')" @click="findOpen=false;findKw=''"><v-icon size="15">mdi-close</v-icon></button>
-        </div>
-        <!-- 原版历史弹层：搜索 Agent... + 会话列表/暂无持久化会话 -->
-        <div v-if="panel&&historyOpen" class="history-pop">
-          <input v-model="kw" class="history-pop-search" :placeholder="$t('搜索 Agent...')">
-          <div class="history-pop-list">
-            <button v-for="s in filteredSessions" :key="s.id" class="history-item" :class="{active:s.id===activeId}"
-                    @click="selectSession(s);historyOpen=false">
-              <span class="item-title">{{ $t(s.title || '未命名会话') }}</span>
-              <span class="item-time">{{ fmtTime(s.updated_at || s.created_at) }}</span>
-              <v-icon size="14" class="delete-btn" :title="$t('删除会话')" @click.stop="removeSession(s)">mdi-close</v-icon>
-            </button>
-            <div v-if="!filteredSessions.length" class="history-state">{{ loading ? $t('加载中…') : $t('暂无持久化会话') }}</div>
-          </div>
         </div>
         <div class="session-panel">
           <div class="card-container">
@@ -151,7 +145,7 @@
                 <select v-else v-model="modelId" class="toolbar-pill model-sel" :title="$t('选择模型')" @change="onModelChange">
                   <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name || m.model }}</option>
                 </select>
-                <button class="toolbar-icon" :title="$t('刷新模型与会话')" @click="reloadAll"><v-icon size="15">mdi-refresh</v-icon></button>
+                <button v-if="!panel" class="toolbar-icon" :title="$t('刷新模型与会话')" @click="reloadAll"><v-icon size="15">mdi-refresh</v-icon></button>
                 <span class="silent-wrap">
                   <button ref="silentBtn" class="toolbar-icon" :class="{on:silentOpen||silentAnyOn}" :title="$t('静默权限')"
                           @click.stop="toggleSilentPanel"><v-icon size="15">mdi-shield-outline</v-icon></button>
@@ -177,8 +171,7 @@
                     </div>
                   </Transition>
                 </Teleport>
-                <button class="toolbar-icon" :class="{on:!!presetId}" :title="$t('提示词预设')" @click="cyclePreset"><v-icon size="15">mdi-star-outline</v-icon></button>
-                <button class="toolbar-icon" :title="$t('添加图片')" @click="pickImage"><v-icon size="15">mdi-image-outline</v-icon></button>
+                <button v-if="!panel" class="toolbar-icon" :title="$t('添加图片')" @click="pickImage"><v-icon size="15">mdi-image-outline</v-icon></button>
                 <input ref="fileInput" type="file" accept="image/*" multiple hidden @change="onPickImage">
                 <select v-if="presets.length" v-model="presetId" class="toolbar-pill model-sel preset-sel" :title="$t('提示词预设')">
                   <option value="">{{ $t('默认预设') }}</option>
@@ -246,7 +239,7 @@ import AgentApprovalDialog from './agent/AgentApprovalDialog.vue'
 import { createAgentState, applyAgentEvent, resolveApproval } from './agent/agent-events.js'
 
 const props = defineProps({ asset: { type: Object, default: null }, preview: Boolean, panel: Boolean, assets: { type: Array, default: () => [] } })
-const historyOpen = ref(false)
+const histCollapsed = ref(false)
 const findOpen = ref(false), findKw = ref(''), findCase = ref(false), findWord = ref(false), findRegex = ref(false), findIndex = ref(0)
 const findInput = ref(null), fileInput = ref(null)
 const attachments = ref([])
@@ -365,11 +358,6 @@ function onPaste(e) {
 }
 function pickImage() { fileInput.value?.click() }
 function onPickImage(e) { [...e.target.files].forEach(addAttachment); e.target.value = '' }
-function cyclePreset() {
-  if (!presets.value.length) { error.value = $t('暂无提示词预设，可在设置页 AI 分区添加'); return }
-  const i = presets.value.findIndex(p => p.id === presetId.value)
-  presetId.value = i + 1 < presets.value.length ? presets.value[i + 1].id : ''
-}
 const silentOpen = ref(false)
 const silentBtn = ref(null)
 const silentPanelStyle = ref({})
@@ -711,14 +699,24 @@ onUnmounted(() => {
 .llm-window{height:100%;min-height:0;padding:0 8px 8px;background:var(--bg)}
 /* 原版 Agent 面板形态：左侧宽面板，顶部搜索/历史/+，底部输入卡 */
 .llm-window.panel{padding:0;background:transparent}
-.llm-window.panel .ll-session{flex-direction:column}
+.llm-window.panel .ll-session{position:relative;flex-direction:column;background:var(--surface);border-radius:8px;min-width:0;padding-left:0}
 .llm-window.panel .session-header{display:none}
 .llm-window.panel .no-model{display:none}
 .llm-window.panel .content-shell{border:none;background:transparent}
-.llm-window.panel .content-card{padding:16px 20px}
+.llm-window.panel .content-card{padding:12px 14px}
 .llm-window.panel .empty-tip{font-size:13px}
 .llm-window.panel .input-container{margin-top:8px}
+.llm-window.panel .llm-history{width:200px;min-width:200px;margin-right:0;padding:8px 6px;background:var(--bg);border-radius:0;
+  transition:width .22s var(--ease,ease),min-width .22s var(--ease,ease),padding .22s var(--ease,ease),opacity .18s var(--ease,ease)}
+.llm-window.panel .llm-history.collapsed{width:0;min-width:0;padding-left:0;padding-right:0;opacity:0;pointer-events:none}
 .panel-tools{display:flex;align-items:center;gap:2px;height:32px;flex:none;padding:0 4px}
+.hist-toggle{position:absolute;left:-1px;top:50%;z-index:5;transform:translateY(-50%);
+  width:14px;height:36px;padding:0;border:1px solid var(--border-soft);border-left:none;
+  border-radius:0 4px 4px 0;background:var(--surface-2);color:var(--muted);
+  display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.hist-toggle:hover{background:var(--hover);color:var(--text)}
+.hist-toggle .hist-chev{transition:transform .22s var(--ease,ease)}
+.hist-toggle .hist-chev.flipped{transform:rotate(180deg)}
 .llm-history.overlay{position:absolute;z-index:5;height:calc(100% - 8px);background:var(--surface);box-shadow:var(--shadow)}
 .llm-split{height:100%;display:flex;position:relative}
 .llm-history{width:220px;min-width:220px;flex:none;display:flex;flex-direction:column;margin-right:6px;
@@ -787,10 +785,18 @@ onUnmounted(() => {
 
 /* ---- Agent 面板细节（原版量测：顶图标 28、开始新对话左距约 41、输入卡独立） ---- */
 .llm-window.panel .panel-tools{height:37px;padding:5px 12px 0 4px}
-.llm-window.panel .content-card{padding:16px 41px}
+.llm-window.panel .content-card{padding:12px 14px}
 .llm-window.panel .empty-tip{font-size:13px;margin:0;padding:0}
 .llm-window.panel .card-container{padding-bottom:6px}
-.llm-window.panel .input-shell{min-height:104px;padding:12px 16px 10px}
+.llm-window.panel .input-shell{min-height:104px;padding:10px 10px 8px}
+.llm-window.panel .toolbar{flex-wrap:nowrap;gap:4px;padding-left:0;padding-right:0}
+.llm-window.panel .toolbar-pill{flex:1 1 auto;min-width:96px;max-width:140px;height:28px;padding:0 20px 0 8px;font-size:11px}
+.llm-window.panel .add-model{flex:0 0 auto;min-width:0;max-width:none;padding:0 10px;white-space:nowrap}
+.llm-window.panel .preset-sel{flex:1 1 110px;min-width:110px}
+.llm-window.panel .model-sel:not(.preset-sel){flex:1 1 100px;min-width:100px}
+.llm-window.panel .toolbar-icon,.llm-window.panel .send-btn{width:28px;min-width:28px;height:28px}
+.llm-window.panel .usage-ring{margin-right:0}
+.llm-window.panel .sp{flex:1 1 0;min-width:2px}
 .panel-tools .hx-icon-btn{width:28px;height:28px;border-radius:8px}
 .panel-tools .hx-icon-btn.on{background:var(--active);color:var(--text)}
 .find-bar{position:absolute;top:6px;right:12px;z-index:6;display:flex;align-items:center;gap:4px;

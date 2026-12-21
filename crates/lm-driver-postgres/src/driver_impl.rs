@@ -186,5 +186,12 @@ results.push(QueryResult::affected(done.rows_affected()));
 }
 Ok(results)
 }
+
+async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
+crate::session::open(p).await
 }
 
+async fn cancel_server_query(&self, p: &ConnectionParams, server_id: &str) -> Result<bool> {
+crate::session::cancel(p, server_id).await
+}
+}

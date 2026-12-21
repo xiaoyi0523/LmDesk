@@ -1,4 +1,4 @@
-//! 后端补齐真验：Altare 真 SSH（ssh.example.com:25540，root，
+//! 后端补齐真验：Altare 真 SSH（sg-sgp06.altare.global:25540，root，
 //! ~/.ssh/id_ed25519）。覆盖目录递归传、取消清理、递归删除、
 //! 远程 move/compress(多格式+级别)/decompress、SCP 文件/目录/取消。
 //! 运行：cargo run -p lm-transfer --example transfer_backend_live
@@ -26,7 +26,7 @@ async fn exec_ok(conn: &SshConnection, cmd: &str) -> String {
 #[tokio::main]
 async fn main() {
     let home = std::env::var("HOME").unwrap();
-    let mut sp = SshParams::new("ssh.example.com", "root");
+    let mut sp = SshParams::new("sg-sgp06.altare.global", "root");
     sp.port = 25540;
     sp.private_key_path = Some(format!("{home}/.ssh/id_ed25519"));
     let conn = Arc::new(SshConnection::connect(&sp).await.expect("SSH connect"));

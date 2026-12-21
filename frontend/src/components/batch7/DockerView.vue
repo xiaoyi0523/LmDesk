@@ -2,10 +2,12 @@
   <div class="docker-view">
     <div v-if="errMsg" class="err-bar">{{ errMsg }}</div>
 
+    <DockerAdvancedPanel v-if="showAdvanced" :asset="asset" />
     <!-- 分类列表 -->
-    <template v-if="mode === 'list'">
+    <template v-else-if="mode === 'list'">
       <div class="toolbar">
         <button class="tb-btn teal" @click="refreshAll"><v-icon size="15">mdi-table-refresh</v-icon>{{ $t('刷新') }}</button>
+        <button class="tb-btn" @click="showAdvanced=!showAdvanced"><v-icon size="15">mdi-cog-outline</v-icon>{{ $t('高级管理') }}</button>
         <template v-if="tab === 'containers'">
           <button class="tb-btn blue" @click="pullOpen = true"><v-icon size="15">mdi-download-box-outline</v-icon>{{ $t('拉取镜像') }}</button>
         </template>
@@ -289,6 +291,7 @@ import '@xterm/xterm/css/xterm.css'
 import HxDialog from '../shared/HxDialog.vue'
 import MetricCards from '../shared/MetricCards.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
+import DockerAdvancedPanel from './DockerAdvancedPanel.vue'
 import { containers, images } from '../../mock/data.js'
 import { isReal, rawOf } from '../../api/real.js'
 import { dockerContainerLogs, dockerStats, dockerExecOpen, dockerExecWrite,
@@ -311,6 +314,7 @@ const errMsg = ref(''); const busy = ref(false)
 function fail(e) { errMsg.value = $t('错误：') + friendlyError(e); notice.value = '' }
 function sim(label) { notice.value = label + $t('（模拟）') }
 // 数据映射与全量加载见 docker-data.js（调用在列表状态定义之后）
+const showAdvanced = ref(false)
 const tab = ref('containers'); const filter = ref(''); const stateFilter = ref(''); const notice = ref('')
 const checked = ref(new Set()); const selected = ref(null); const selectedImage = ref(null)
 const detailTab = ref('summary')

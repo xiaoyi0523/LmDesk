@@ -2,7 +2,7 @@
 import { ref, computed } from 'vue'
 import { getBindings, formatComboKeys } from './utils/hotkeys.js'
 import { t as $t } from './locales/index.js'
-import { hashAgent, hashList, setAppHash } from './app-route.js'
+import { hashAgent, hashConn, hashList, hashMonitor, parseAppHash, setAppHash } from './app-route.js'
 
 export function useAppRail({ activeTab, tabs, groups, menu, submenu, openAsset, openAssetMenu }){
 const rail = [
@@ -35,7 +35,8 @@ function openAiPanel(){
 }
 function leaveStandaloneRoute(){
   const h = location.hash.replace(/^#\/?/,'')
-  if(h.startsWith('setting')||h.startsWith('editor')||h==='monitor'||h.startsWith('monitor/')){
+  // 资源监控用 #/monitor/... 挂在主页，不作为独立页清掉
+  if(h.startsWith('setting')||h.startsWith('editor')){
     setAppHash(hashList())
     return true
   }
@@ -53,7 +54,17 @@ function railClick(r){
   showAssets.value=true; railActive.value=r.key; panelMode.value=target
   if(target==='assets') category.value=r.key
   if(r.key==='ai') setAppHash(hashAgent())
-  else if(activeTab.value) setAppHash(`#/conn/${encodeURIComponent(String(activeTab.value.assetId))}`)
+  else if(r.key==='monitor'){
+    const mon = activeTab.value?.asset?.type === '资源监控' || activeTab.value?.asset?.type === 'Resource Monitor'
+      || String(activeTab.value?.assetId || '').startsWith('monitor:')
+    if (mon) {
+      const sid = activeTab.value.asset.monitorSource?.id || String(activeTab.value.assetId).replace(/^monitor:/, '')
+      const p = parseAppHash()
+      const keep = (p.kind === 'monitor' && p.tab) ? p.tab : 'overview'
+      setAppHash(hashMonitor(sid, keep))
+    } else setAppHash(hashMonitor())
+  }
+  else if(activeTab.value) setAppHash(hashConn(activeTab.value.assetId, activeTab.value.connDetail))
   else setAppHash(hashList())
 }
 function railOn(r){
@@ -79,7 +90,11 @@ function onDbState(e){
     expandedCats: prev.expandedCats||[],
   }}
   const t=tabs.value.find(x=>x.assetId===d.assetId)
-  if(t){ t.label=d.tabLabel||null; t.hidden=!!d.tabHidden }
+  if(t){
+    t.label=d.tabLabel||null
+    t.hidden=!!d.tabHidden
+    t.connDetail = d.connDetail || null
+  }
 }
 function dbNav(assetId,payload){
   const a=groups.value.flatMap(g=>g.assets).find(x=>x.id===assetId)

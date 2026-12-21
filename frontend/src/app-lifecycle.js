@@ -6,26 +6,67 @@ import { initHealth } from './api/health.js'
 import { appSettings, loadAppSettings, setAppSetting, settingBool } from './api/app-settings.js'
 import { t as $t } from './locales/index.js'
 import { parseAppHash, hashList, setAppHash } from './app-route.js'
+import { syncSources, selectSource, monitorState } from './api/monitor-store.js'
+import { setPendingDbNav } from './api/tools.js'
+import { startScheduleTicker, stopScheduleTicker } from './api/write-guard.js'
+import { taskReconcile } from './api/safety-tasks.js'
 
-export function useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice, closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset, loadAppearanceSettings }){
+export function useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice, closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset, loadAppearanceSettings, openMonitor, railActive }){
 const route = ref('home')
-const routeCompName = computed(()=>({setting:'Setting',editor:'Editor',monitor:'MonitorView'})[route.value])
+const routeCompName = computed(()=>({setting:'Setting',editor:'Editor'})[route.value])
 const aiPanelComp = computed(()=> asyncComponent('LLMWindow'))
 const routeComponent = computed(()=> asyncComponent(routeCompName.value))
 function findAssetById(id){
   return groups.value.flatMap(g=>g.assets).find(a=>String(a.id)===String(id))
+}
+function restoreMonitorRoute(p){
+  route.value = 'home'
+  panelMode.value = 'monitor'
+  showAssets.value = true
+  if (railActive) railActive.value = 'monitor'
+  const flat = groups.value.flatMap(g => g.assets)
+  syncSources(flat)
+  const sid = p.sourceId || monitorState.selectedId || 'local'
+  const src = monitorState.sources.find(s => s.id === sid) || monitorState.sources[0]
+  if (!src) return
+  selectSource(src.id)
+  const tabKey = p.tab || 'overview'
+  const aid = 'monitor:' + src.id
+  // 已打开同一监控标签：只靠 hash 切子页，避免重复 open 打断 KeepAlive
+  if (activeTab.value?.assetId === aid) return
+  if (typeof openMonitor === 'function') openMonitor(src, tabKey)
+  else openAsset({ id: aid, name: src.name + ' · 监控', type: '资源监控',
+    host: src.host || '', monitorSource: src }, { monitorTab: tabKey })
 }
 /** 按地址栏 hash 切到对应页；conn 打开时 skipHash 避免回写循环 */
 function syncRoute(){
   const p = parseAppHash()
   if(p.kind==='setting'){ route.value='setting'; return }
   if(p.kind==='editor'){ route.value='editor'; return }
-  if(p.kind==='monitor'){ route.value='monitor'; return }
+  if(p.kind==='monitor'){ restoreMonitorRoute(p); return }
   route.value='home'
   if(p.kind==='agent'){ openAiPanel(); return }
   if(p.kind==='conn' && p.id){
+    // 兼容旧链接 #/conn/monitor:<sourceId>
+    if (String(p.id).startsWith('monitor:')) {
+      restoreMonitorRoute({ sourceId: String(p.id).slice('monitor:'.length), tab: 'overview' })
+      return
+    }
     const a = findAssetById(p.id)
-    if(a) openAsset(a, { skipHash: true })
+    if(!a) return
+    const already = activeTab.value?.assetId === a.id
+    if (!already) openAsset(a, { skipHash: true })
+    // 表数据详情：#/conn/<id>/data/<db>[/<schema>]/<table>
+    if (p.view === 'data' && p.table) {
+      const cur = activeTab.value?.connDetail
+      const same = cur?.view === 'data' && cur?.table === p.table
+        && (cur?.db || null) === (p.db || null)
+        && (cur?.schema || null) === (p.schema || null)
+      if (same) return
+      const nav = { assetId: a.id, db: p.db || null, schema: p.schema || null, table: p.table }
+      setPendingDbNav(nav)
+      setTimeout(() => dispatchEvent(new CustomEvent('lmdesk:db-nav', { detail: nav })), 60)
+    }
     return
   }
   // list / 空 hash：回到连接列表（保留已打开标签，只取消激活）
@@ -51,10 +92,17 @@ onMounted(async ()=>{
   // CLI 请求打开连接（lmdesk open/claim，后端轮询请求文件后 emit cli-open）
   if(inTauriEnv()) onEvent('cli-open',onCliOpen).then(off=>{ offCliOpen = off }).catch(()=>{})
   installHotkeys()
+  // TASK03/04：启动先核对未完成任务（写入结果未知禁止直接重试），
+  // 再启动进程内定时调度 tick（应用退出后不执行，见任务中心说明）
+  taskReconcile().then(rows=>{
+    const unknown=(rows||[]).filter(t=>t.status==='unknown').length
+    if(unknown) showToast($t('有 {0} 个写入任务结果未知，请到任务中心核对后再决定是否重试',[unknown]))
+  }).catch(()=>{})
+  startScheduleTicker()
 })
 let offCloseAsk = null
 let offCliOpen = null
-onUnmounted(()=>{ removeEventListener('wheel',onWheelZoom); removeEventListener('lmdesk:tab-activity',onTabActivity); removeEventListener('hashchange',syncRoute); removeEventListener('click',closeMenus); removeEventListener('lmdesk:open-dialog',onOpenDialogEvent); removeEventListener('lmdesk:toast',onToastEvent); removeEventListener('lmdesk:db-state',onDbState); offCloseAsk?.(); offCliOpen?.(); uninstallHotkeys() })
+onUnmounted(()=>{ removeEventListener('wheel',onWheelZoom); removeEventListener('lmdesk:tab-activity',onTabActivity); removeEventListener('hashchange',syncRoute); removeEventListener('click',closeMenus); removeEventListener('lmdesk:open-dialog',onOpenDialogEvent); removeEventListener('lmdesk:toast',onToastEvent); removeEventListener('lmdesk:db-state',onDbState); offCloseAsk?.(); offCliOpen?.(); uninstallHotkeys(); stopScheduleTicker() })
 async function onCliOpen(payload){
   // C10: 指定 id 时绝不回退到同名连接，避免打开错误目标
   const findAsset = () => {

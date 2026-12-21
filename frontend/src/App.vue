@@ -9,6 +9,8 @@
           <span class="crumb"><v-icon size="14">{{ c.icon }}</v-icon>{{ $t(c.label) }}</span>
         </template>
       </nav>
+      <SafetyBadge v-if="activeTab && envOf(activeTab.asset)" :asset="activeTab.asset"
+        :grant="activeGrant" @request-grant="onRequestGrant" />
       <span class="top-spacer"></span>
       <template v-if="sshTab && settingBool('general/基本/服务器指标')">
         <button class="ext-btn" :title="$t('终端输入广播')" @click.stop="sshAction('broadcast')"><v-icon size="16">mdi-broadcast</v-icon></button>
@@ -16,8 +18,13 @@
         <button class="ext-btn" :title="$t('显示服务器面板')" @click.stop="sshAction('server')"><v-icon size="16">mdi-server</v-icon></button>
       </template>
       <div class="top-actions" :class="{'close-left':showWinControls && settingBool('general/基本/关闭按钮位置')}">
+        <button class="ext-btn" :title="$t('任务中心 / 诊断 / 巡检')" @click.stop="openHub('tasks')"><v-icon size="16">mdi-format-list-checks</v-icon></button>
+        <button class="ext-btn" :title="$t('操作审计')" @click.stop="openHub('audit')"><v-icon size="16">mdi-history</v-icon></button>
         <button class="transfer-pill" :title="$t('文件传输')" @click.stop="transferPanelOpen.open=!transferPanelOpen.open"><v-icon size="16">mdi-progress-download</v-icon><span v-if="transferActive" class="transfer-badge">{{ transferActive }}</span></button>
-        <button class="ext-btn" :title="$t('当前主题：')+(dark?$t('暗色'):$t('亮色'))+$t('，点击打开主题选择')" @click.stop="openThemeMenu($event)"><v-icon size="14">mdi-theme-light-dark</v-icon></button>
+        <button class="ext-btn" :title="$t('当前主题：')+(dark?$t('暗色'):$t('亮色'))+$t('，点击切换 · 右键打开主题选择')"
+                @click.stop="toggleTheme($event)" @contextmenu.prevent.stop="openThemeMenu($event)">
+          <v-icon size="14">mdi-theme-light-dark</v-icon>
+        </button>
         <button class="ext-btn" :title="$t('检查更新')" @click="checkUpdate"><v-icon size="14">mdi-arrow-up-circle-outline</v-icon></button>
         <button class="ext-btn" :title="$t('菜单')" @click.stop="openTopMenu($event)"><v-icon size="14">mdi-dots-vertical</v-icon></button>
         <!-- 桌面壳：Mac 用原生红绿灯，只留置顶；Win/Linux 显示完整窗口按钮；Web 全部隐藏 -->
@@ -135,6 +142,7 @@
                   <v-icon v-if="dbTrees[row.asset.id]" size="15" class="asset-chev" @click.stop="toggleAssetExpand(row.asset)">{{ dbTrees[row.asset.id].expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
                   <v-icon size="18" :color="typeColor[row.asset.type]||'#888'">{{ typeIcon[row.asset.type]||'mdi-database' }}</v-icon>
                   <span class="asset-name" :class="{bold:!!dbTrees[row.asset.id]?.expanded}" :title="rowTitle(row.asset)">{{ $t(row.asset.name) }}</span>
+                  <span v-if="envOf(row.asset)==='生产'" class="env-chip">{{ $t('生产') }}</span>
                   <button v-if="dbTrees[row.asset.id]?.expanded" class="fav-btn db-more" :title="$t('更多')" @click.stop="assetMore($event,row.asset)"><v-icon size="15">mdi-dots-horizontal</v-icon></button>
                   <span v-if="settingBool('appearance/界面/显示连接延迟') && healthRecord(row.asset.id)?.latency_ms!=null" class="ping">{{ healthRecord(row.asset.id).latency_ms }}ms</span>
                   <button class="fav-btn" :class="{on:row.asset.favorite}" :title="row.asset.favorite?$t('取消收藏'):$t('收藏')"
@@ -170,7 +178,6 @@
                 <div v-for="s in shortcuts" :key="s.label" class="sc-row"><span class="sc-label">{{ s.label }}</span>
                   <span class="sc-keys"><kbd v-for="k in s.keys" :key="k" class="key">{{ k }}</kbd></span></div>
               </div>
-              <button class="hx-btn" @click="showAssets=!showAssets"><v-icon size="15">{{ showAssets?'mdi-chevron-up':'mdi-chevron-down' }}</v-icon>{{ showAssets?$t('隐藏连接列表'):$t('显示连接列表') }}</button>
             </div>
           </div>
         </template>
@@ -265,6 +272,9 @@
       <div style="height:min(66vh,620px)"><QueryHistory @fill-sql="onHistoryFill" /></div>
     </HxDialog>
     <SyncDialog v-if="syncAsset" :source-asset="syncAsset" :assets="allFlatAssets" @close="syncAsset=null" />
+    <HxDialog v-if="hubOpen" :title="$t('任务与诊断')" :width="980" preview @close="hubOpen=false">
+      <RoadmapHub :asset="activeTab?.asset || null" :assets="allFlatAssets" :initial-tab="hubTab" />
+    </HxDialog>
     <LocalServiceScan v-if="scanOpen" :existing="groups.flatMap(g=>g.assets)" @close="scanOpen=false" @imported="onScanImported" />
     <Transition name="lm-pop"><div v-if="tagEditAsset" class="lm-mask">
       <div class="lm-dialog wide">
@@ -372,6 +382,10 @@ const QueryHistory = defineAsyncComponent(() => import('./components/shared/Quer
 const SyncDialog = defineAsyncComponent(() => import('./components/shared/SyncDialog.vue'))
 const LocalServiceScan = defineAsyncComponent(() => import('./components/shared/LocalServiceScan.vue'))
 const MonitorPanel = defineAsyncComponent(() => import('./components/monitor/MonitorPanel.vue'))
+const SafetyBadge = defineAsyncComponent(() => import('./components/safety/SafetyBadge.vue'))
+const RoadmapHub = defineAsyncComponent(() => import('./components/roadmap-hub/RoadmapHub.vue'))
+import { assetEnvOf as envOf } from './components/safety/safety.js'
+import { grantFor, requestGrant } from './api/write-guard.js'
 import { useAppTheme } from './app-theme.js'
 import { useAppAssets } from './app-assets.js'
 import { useAppRail } from './app-rail.js'
@@ -406,7 +420,7 @@ const tabs = ref([]); const activeTab = ref(null)
 const menu = ref(null); const submenu = ref(null)
 const dialogComp = shallowRef(null); const searchComp = shallowRef(null); const historyComp = shallowRef(null)
 
-const { dark, isMac, applyThemeSetting, loadAppearanceSettings, toast, showToast,
+const { dark, isMac, applyThemeSetting, toggleTheme, loadAppearanceSettings, toast, showToast,
   confirmBox, closeAskOpen, closeAskChoice, closeAskTrayOk, closeAskRemember, confirmCloseAsk } = useAppTheme()
 // 窗口控件按运行环境：Web 无；Mac 桌面仅置顶（Overlay 红绿灯）；Win/Linux 桌面完整按钮
 const isDesktop = inTauriEnv()
@@ -439,10 +453,14 @@ const { quickCmds, filteredQuickCmds, quickCmdFormOpen, quickCmdForm, quickNameI
   middleCloseTab, closeTab, restoreTabs, activeView } =
   useAppTabs({ keyword, menu, submenu, panelMode, showAssets, railActive, showToast,
     tabs, activeTab, groups })
-// 资源监控：面板点数据源 -> 伪连接标签页（type 资源监控 -> MonitorView）
-function openMonitor(source){
-  openAsset({ id:'monitor:'+source.id, name:source.name+' · '+$t('监控'), type:'资源监控',
-    host:source.host||'', monitorSource:source })
+// 资源监控：面板点数据源 -> 伪连接标签页；hash #/monitor/<sourceId>/<tab>
+function openMonitor(source, tab = 'overview'){
+  if (!source) return
+  panelMode.value = 'monitor'
+  showAssets.value = true
+  railActive.value = 'monitor'
+  openAsset({ id: 'monitor:' + source.id, name: source.name + ' · ' + $t('监控'), type: '资源监控',
+    host: source.host || '', monitorSource: source }, { monitorTab: tab || 'overview' })
 }
 const { bindingsVersion, shortcuts, menuHotkey, closeMenus, clipboard, openAssetMenu, copyAsset,
   pasteClipboard, locateCurrent, checkUpdate, pinned, togglePin, openTopMenu, feedbackOpen,
@@ -464,11 +482,23 @@ const { dirDialogOpen, dirName, dirNameInput, createDirectory, quickPickOpen, qu
     onlyFavorite, toggleDensity, cycleSort, unlockOpen, dialogComp, searchComp, historyComp,
     rail, railClick, closeTab, bindingsVersion, dbNav, newWindow, winControl, checkUpdate,
     feedbackOpen, cleanInvalidData })
+// 路线图枢纽（任务/审计/诊断/告警/空间/巡检/AI）与生产临时授权
+const hubOpen = ref(false); const hubTab = ref('tasks')
+function openHub(tab){ hubTab.value = tab; hubOpen.value = true }
+const grantTick = ref(0)
+const activeGrant = computed(()=>{ void grantTick.value
+  return activeTab.value ? grantFor(activeTab.value.assetId) : null })
+async function onRequestGrant(){
+  if(!activeTab.value) return
+  try{ const g = await requestGrant(activeTab.value.asset)
+    if(g){ grantTick.value++; showToast($t('临时写入授权已生效，到期自动回收')) } }
+  catch(e){ showToast(String(e?.message || e)) }
+}
 const { route, aiPanelComp, routeComponent } =
   useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets,
     closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice,
     closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset,
-    loadAppearanceSettings })
+    loadAppearanceSettings, openMonitor, railActive })
 </script>
 <style scoped>
 .app{height:100%;display:flex;flex-direction:column}
@@ -477,7 +507,7 @@ const { route, aiPanelComp, routeComponent } =
 .logo{display:flex;align-items:center;gap:6px;font-weight:700;font-size:14px;height:20px}
 .logo-mark{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:4px;background:var(--text);color:var(--bg);font-size:12px;font-weight:800}
 .top-actions{display:flex;align-items:center;gap:0}
-.transfer-pill{width:59px;height:22px;padding:0;border:1px solid var(--border);border-radius:4px;background:transparent;color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;margin-right:0}
+.transfer-pill{width:59px;height:22px;padding:0;border:1px solid var(--border);border-radius:4px;background:transparent;color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;margin-right:8px}
 .transfer-pill:hover{background:var(--hover);position:relative}
 .transfer-badge{position:absolute;top:-5px;right:-5px;min-width:15px;height:15px;padding:0 4px;border-radius:8px;background:var(--primary,#3671e8);color:#fff;font-size:10px;line-height:15px;text-align:center}
 .ext-btn{width:34px;height:22px;padding:0 8px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;color:var(--text-2)}
@@ -495,7 +525,7 @@ const { route, aiPanelComp, routeComponent } =
 .crumbs{display:flex;align-items:center;gap:5px;margin-left:16px;font-size:12px;color:var(--text-2);white-space:nowrap;overflow:hidden}
 .crumb{display:inline-flex;align-items:center;gap:4px}.crumb-sep{opacity:.6}
 .top-spacer{flex:1}
-.asset-panel.ai-panel{width:551px}
+.asset-panel.ai-panel{width:551px;background:var(--bg);border-color:transparent}
 .asset-panel.monitor-panel{width:292px}
 .asset-panel{width:247px;flex:none;display:flex;flex-direction:column;overflow:hidden;background:var(--asset-bg);margin-right:5px;padding:4px 2px}
 .asset-head{display:flex;align-items:center;height:32px;flex:none;padding:0 5px 0 2px}
@@ -568,6 +598,7 @@ const { route, aiPanelComp, routeComponent } =
 .tnode-sp{width:15px;flex:none}
 .tnode-dot{width:7px;height:7px;border-radius:50%;flex:none}
 .ping{font-size:11px}
+.env-chip{flex:none;padding:0 6px;border-radius:8px;background:rgba(214,69,69,.14);color:var(--danger,#d64545);font-size:10.5px;line-height:16px;font-weight:600}
 .asset-empty{text-align:center;color:var(--text-2);padding:380px 16px 24px;line-height:1.7;font-size:12px}
 .quick-row{padding-left:28px}
 .asset-state{display:flex;flex-direction:column;align-items:center;gap:10px;padding:56px 16px;color:var(--muted);font-size:12.5px}
