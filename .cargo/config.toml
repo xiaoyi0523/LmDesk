@@ -1,0 +1,5 @@
+# DuckDB 预编译动态库（见 README「DuckDB 动态库」）：默认指向本机 linux-x64，
+# 其他平台改路径或用环境变量 DUCKDB_LIB_DIR / DUCKDB_INCLUDE_DIR 覆盖。
+[env]
+DUCKDB_LIB_DIR = { value = "vendor/duckdb/linux-x64", relative = true }
+DUCKDB_INCLUDE_DIR = { value = "vendor/duckdb/linux-x64", relative = true }

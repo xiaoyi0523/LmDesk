@@ -1,0 +1,46 @@
+# Rust / Tauri
+/target/
+src-tauri/target/
+src-tauri/gen/
+
+# 前端
+**/node_modules/
+frontend/dist/
+
+# 本地产物与截图
+/screenshots/
+.tmp-build/
+*.zip
+*.tar.gz
+
+# DuckDB 预编译库（按 README 下载放进 vendor，不进仓库）
+vendor/duckdb/**/*.so
+vendor/duckdb/**/*.dylib
+vendor/duckdb/**/*.dll
+
+# 环境与密钥
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# 系统与编辑器
+.DS_Store
+.idea/
+.vscode/
+
+# 本地工作文档与截图（不公开）
+/进度.md
+/未完成清单.md
+/UI对照清单.md
+/P3核对.md
+/性能报告.md
+/架构设计.md
+/覆盖率报告.md
+/设置消费清单.md
+/资源监控方案.md
+/功能清单.md
+/LmDesk*.md
+/任务*.md
+/tools/

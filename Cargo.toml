@@ -1,0 +1,53 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lm-core",
+    "crates/lm-db",
+    "crates/lm-driver-mysql",
+    "crates/lm-driver-postgres",
+    "crates/lm-driver-sqlite",
+    "crates/lm-driver-duckdb",
+    "crates/lm-driver-sqlserver",
+    "crates/lm-driver-mongo",
+    "crates/lm-driver-redis",
+    "crates/lm-driver-clickhouse",
+    "crates/lm-driver-elasticsearch",
+    "crates/lm-driver-cassandra",
+    "crates/lm-driver-mysql-compat",
+    "crates/lm-driver-doris",
+    "crates/lm-driver-starrocks",
+    "crates/lm-driver-tdengine",
+    "crates/lm-ssh",
+    "crates/lm-transfer",
+    "crates/lm-docker",
+    "crates/lm-remote",
+    "crates/lm-ai",
+    "crates/lm-monitor",
+    "crates/lm-cli",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# 发布版优化：thin LTO + 4 个 codegen 单元在体积/速度与编译时长之间取平衡
+# （fat LTO + codegen-units=1 收益边际递减，但链接时间在低核机器上成倍增长；
+# strip 去符号表直接减小分发体积。panic 保持 unwind，Tauri 插件与终端会话
+# 依赖栈展开做清理，不改 abort。）
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

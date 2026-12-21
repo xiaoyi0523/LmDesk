@@ -1,0 +1,41 @@
+//! 数据库抽象层：DbDriver trait、元数据树、表数据、查询结果统一模型。
+//!
+//! 各驱动 crate（lm-driver-*）实现 [`DbDriver`]，上层只依赖本 crate 的
+//! 统一模型，不感知具体数据库的协议差异。
+
+pub(crate) use serde::{Deserialize, Serialize};
+
+/// 数据导入导出引擎（CSV/JSON/SQL 导出、DDL 导出、CSV/SQL 导入）。
+pub mod transfer;
+
+/// 结构/数据同步与 ER 图后端（结构拉取、差异对比、ER 编辑 SQL 生成）。
+pub mod sync;
+
+/// 表设计器后端（9 方言建表/改表 SQL 生成、结构回填、类型列表）。
+pub mod designer;
+
+/// 连接高级配置解析（SSH 隧道/代理/SSL/参数表/超时统一口径）。
+pub mod conn_config;
+
+/// 代理本地转发（HTTP CONNECT / SOCKS5）。
+pub mod transport;
+
+pub use conn_config::{ProxyConfig, ProxyMode, SslConfig, SslVerify};
+
+// 按功能拆分的子模块（单文件 ≤1000 行规范）；公开 API 经此处原样再导出，路径不变。
+mod model;
+mod cache;
+mod tree;
+mod driver;
+mod sql_text;
+mod inspect;
+
+pub use model::*;
+pub use cache::*;
+pub use tree::*;
+pub use driver::*;
+pub use sql_text::*;
+pub use inspect::*;
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,15 @@
+[package]
+name = "lm-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AI 层：OpenAI 兼容客户端（流式 SSE）、自写场景提示词、危险 SQL/命令判定，不依赖 Tauri"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+# 与 lm-driver-clickhouse 一致：关默认特性（无 system-proxy），rustls，
+# builder 显式 no_proxy() 直连，不读 egress 代理环境变量。
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }

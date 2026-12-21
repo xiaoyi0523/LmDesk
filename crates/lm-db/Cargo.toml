@@ -1,0 +1,15 @@
+[package]
+name = "lm-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "数据库抽象层：DbDriver trait、元数据树、表数据、查询结果统一模型"
+
+[dependencies]
+lm-core = { path = "../lm-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+async-trait = "0.1"
+encoding_rs = "0.8"
+tokio = { workspace = true }

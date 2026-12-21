@@ -1,0 +1,17 @@
+[package]
+name = "lm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "核心层：资产模型、加密存储（SQLite+AES-GCM）、设置、错误与事件类型，不依赖 Tauri"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+rusqlite = { version = "0.32", features = ["bundled"] }
+aes-gcm = "0.10"
+argon2 = "0.5"
+rand = "0.8"
+base64 = "0.22"
