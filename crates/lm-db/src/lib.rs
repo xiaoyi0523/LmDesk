@@ -33,6 +33,9 @@ mod tree;
 mod driver;
 mod sql_text;
 mod inspect;
+mod dialect;
+mod format_sql;
+mod encoding;
 
 pub use model::*;
 pub use cache::*;
@@ -40,6 +43,9 @@ pub use tree::*;
 pub use driver::*;
 pub use sql_text::*;
 pub use inspect::*;
+pub use dialect::*;
+pub use format_sql::format_sql;
+pub use encoding::*;
 
 #[cfg(test)]
 mod tests;

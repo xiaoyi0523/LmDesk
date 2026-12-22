@@ -19,6 +19,18 @@ fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("Mozilla/5.0 (compatible; LmDesk/0.1)")
+        .build()
+        .map_err(|e| format!("构建 HTTP 客户端失败：{e}"))
+}
+fn pinned_client(host: &str, addr: std::net::SocketAddr) -> Result<reqwest::Client, String> {
+    // 锁定已校验 IP 防 DNS rebinding；SNI/Host 仍按原主机名（5）
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve(host, addr)
         .user_agent("Mozilla/5.0 (compatible; LmDesk/0.1)")
         .build()
         .map_err(|e| format!("构建 HTTP 客户端失败：{e}"))
@@ -261,81 +273,219 @@ pub async fn web_search(args: &Value) -> Result<ToolOutcome, String> {
     ))
 }
 
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FetchRisk { Public, Private(String), Block(String) }
+
+/// IP 写法归一化：十进制/八进制/十六进制整数、点分各段进制（5）。
+pub fn parse_ip_loose(host: &str) -> Option<std::net::IpAddr> {
+    let h = host.trim().trim_matches(['[', ']']);
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() { return Some(ip); }
+    let parse_num = |t: &str| -> Option<u64> {
+        if let Some(x) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+            u64::from_str_radix(x, 16).ok()
+        } else if t.len() > 1 && t.starts_with('0') && t.bytes().all(|b| b.is_ascii_digit()) {
+            u64::from_str_radix(t, 8).ok()
+        } else { t.parse::<u64>().ok() }
+    };
+    if !h.contains('.') {
+        let n = parse_num(h)?;
+        if n <= u64::from(u32::MAX) {
+            return Some(std::net::IpAddr::V4(std::net::Ipv4Addr::from(n as u32)));
+        }
+        return None;
+    }
+    let parts: Vec<&str> = h.split('.').collect();
+    if parts.len() == 4 && parts.iter().all(|p| parse_num(p).map(|n| n <= 255).unwrap_or(false)) {
+        let b: Vec<u8> = parts.iter().map(|p| parse_num(p).unwrap() as u8).collect();
+        return Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(b[0], b[1], b[2], b[3])));
+    }
+    None
+}
+pub fn ip_is_private(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback()
+            || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast()
+            || v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]), // CGNAT
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified()
+            || (v6.segments()[0] & 0xfe00) == 0xfc00      // ULA
+            || (v6.segments()[0] & 0xffc0) == 0xfe80,     // link-local
+    }
+}
+fn is_metadata_host(host: &str, ip: Option<std::net::IpAddr>) -> bool {
+    matches!(host, "metadata.google.internal" | "metadata")
+        || ip.map(|i| matches!(i.to_string().as_str(),
+            "169.254.169.254" | "169.254.170.2" | "100.100.100.200")).unwrap_or(false)
+}
+struct ParsedUrl { scheme: String, host: String, port: u16, path: String }
+fn parse_url(url: &str) -> Result<ParsedUrl, String> {
+    let url = url.trim();
+    let (scheme, rest) = url.split_once("://")
+        .ok_or_else(|| "webfetch 只支持 http/https 网址".to_string())?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return Err("webfetch 只支持 http/https 网址".into());
+    }
+    let (authority, path) = match rest.find(['/', '?', '#']) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if authority.contains('@') {
+        return Err("webfetch 拒绝带 userinfo 的网址（防混淆目标主机）".into());
+    }
+    let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
+        let (h, tail) = stripped.split_once(']')
+            .ok_or_else(|| "网址主机无效".to_string())?;
+        (h.to_string(), tail.strip_prefix(':').and_then(|p| p.parse().ok())
+            .unwrap_or(if scheme == "https" { 443 } else { 80 }))
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if p.bytes().all(|b| b.is_ascii_digit()) && !p.is_empty() {
+            (h.to_string(), p.parse().map_err(|_| "网址端口无效".to_string())?)
+        } else { (authority.to_string(), if scheme == "https" { 443 } else { 80 }) }
+    } else { (authority.to_string(), if scheme == "https" { 443 } else { 80 }) };
+    if host.is_empty() { return Err("网址缺少主机".into()); }
+    Ok(ParsedUrl { scheme, host: host.to_ascii_lowercase(), port,
+        path: if path.is_empty() { "/".into() } else { path.into() } })
+}
+/// 静态风险判定（分类器用）：字面 IP/元数据/userinfo。
+pub fn fetch_url_risk(url: &str) -> FetchRisk {
+    let parsed = match parse_url(url) { Ok(p) => p, Err(e) => return FetchRisk::Block(e) };
+    let ip = parse_ip_loose(&parsed.host);
+    if is_metadata_host(&parsed.host, ip) {
+        return FetchRisk::Block("webfetch 已拦截云元数据地址".into());
+    }
+    if parsed.host == "localhost" || parsed.host.ends_with(".local") {
+        return FetchRisk::Private(format!("{} 为本机/局域网主机", parsed.host));
+    }
+    match ip {
+        Some(ip) if ip_is_private(&ip) =>
+            FetchRisk::Private(format!("{ip} 为私网/环回/链路本地网段")),
+        _ => FetchRisk::Public,
+    }
+}
+/// 分类阶段同步解析主机名（5）：解析到私网转审批，元数据硬拦。
+/// 解析失败按 Public 处理，执行阶段 resolve_checked 仍会拦截。
+pub fn fetch_url_risk_resolved(url: &str) -> FetchRisk {
+    let risk = fetch_url_risk(url);
+    if risk != FetchRisk::Public { return risk; }
+    let parsed = match parse_url(url) { Ok(p) => p, Err(e) => return FetchRisk::Block(e) };
+    use std::net::ToSocketAddrs;
+    let addrs: Vec<std::net::SocketAddr> =
+        match (parsed.host.as_str(), parsed.port).to_socket_addrs() {
+            Ok(iter) => iter.collect(),
+            Err(_) => return FetchRisk::Public,
+        };
+    for addr in &addrs {
+        if is_metadata_host(&parsed.host, Some(addr.ip())) {
+            return FetchRisk::Block("webfetch 已拦截云元数据地址".into());
+        }
+        if ip_is_private(&addr.ip()) {
+            return FetchRisk::Private(format!(
+                "{} 解析到内网地址 {}", parsed.host, addr.ip()));
+        }
+    }
+    FetchRisk::Public
+}
 fn check_fetch_url(url: &str) -> Result<(), String> {
-    let lower = url.trim().to_ascii_lowercase();
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
-        return Err("webfetch 只支持 http/https 网址".to_string());
+    match fetch_url_risk(url) {
+        FetchRisk::Block(r) => Err(r),
+        _ => Ok(()),
     }
-    // 云元数据端点硬拦截（SSRF 偷实例凭证）
-    let host = lower
-        .split("://")
-        .nth(1)
-        .unwrap_or("")
-        .split(['/', ':', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .trim_matches(['[', ']']);
-    if matches!(
-        host,
-        "169.254.169.254" | "169.254.170.2" | "metadata.google.internal" | "metadata"
-            | "100.100.100.200"
-    ) {
-        return Err("webfetch 已拦截云元数据地址".to_string());
+}
+/// 解析并校验全部 A/AAAA；返回锁定地址。allow_private=审批已批准单次放行。
+async fn resolve_checked(parsed: &ParsedUrl, allow_private: bool)
+    -> Result<std::net::SocketAddr, String> {
+    if let Some(ip) = parse_ip_loose(&parsed.host) {
+        if is_metadata_host(&parsed.host, Some(ip)) {
+            return Err("webfetch 已拦截云元数据地址".into());
+        }
+        if ip_is_private(&ip) && !allow_private {
+            return Err(format!("webfetch 目标 {ip} 为内网地址，需用户审批后单次放行"));
+        }
+        return Ok(std::net::SocketAddr::new(ip, parsed.port));
     }
-    Ok(())
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host(
+        (parsed.host.as_str(), parsed.port)).await
+        .map_err(|e| format!("域名解析失败 {}：{e}", parsed.host))?.collect();
+    if addrs.is_empty() { return Err(format!("域名无解析结果：{}", parsed.host)); }
+    for addr in &addrs {
+        if is_metadata_host(&parsed.host, Some(addr.ip())) {
+            return Err("webfetch 已拦截云元数据地址".into());
+        }
+        if ip_is_private(&addr.ip()) && !allow_private {
+            return Err(format!("webfetch 域名 {} 解析到内网地址 {}，需用户审批后单次放行",
+                parsed.host, addr.ip()));
+        }
+    }
+    Ok(addrs[0])
 }
 
 pub async fn web_fetch(args: &Value) -> Result<ToolOutcome, String> {
-    let url = arg_str(args, "url").trim();
-    if url.is_empty() {
-        return Err("webfetch 缺少 url".to_string());
-    }
-    check_fetch_url(url)?;
-    let mut resp = http_client()?
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("抓取 {url} 失败：{e}"))?;
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let mut bytes: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("读取 {url} 失败：{e}"))?
-    {
-        bytes.extend_from_slice(&chunk);
-        if bytes.len() >= FETCH_CAP_BYTES {
-            break;
+    web_fetch_approved(args, false).await
+}
+/// allow_private 只能由审批通过的执行路径传入（模型参数里的同名字段不采信，
+/// 见 agent 层剥离 __ 前缀参数）。
+pub async fn web_fetch_approved(args: &Value, allow_private: bool)
+    -> Result<ToolOutcome, String> {
+    let mut url = arg_str(args, "url").trim().to_string();
+    if url.is_empty() { return Err("webfetch 缺少 url".to_string()); }
+    let mut resp = None;
+    for hop in 0..=5 {
+        let parsed = parse_url(&url)?;
+        let addr = resolve_checked(&parsed, allow_private).await?;
+        let client = if parse_ip_loose(&parsed.host).is_some() {
+            http_client()?
+        } else { pinned_client(&parsed.host, addr)? };
+        let r = client.get(&url).send().await
+            .map_err(|e| format!("抓取 {url} 失败：{e}"))?;
+        if r.status().is_redirection() {
+            if hop == 5 { return Err("webfetch 重定向超过 5 跳".into()); }
+            let loc = r.headers().get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+            if loc.is_empty() { return Err("重定向缺少 Location".into()); }
+            url = if loc.starts_with("http://") || loc.starts_with("https://") { loc }
+                else if let Some(rest) = loc.strip_prefix("//") {
+                    format!("{}://{rest}", parsed.scheme)
+                } else if loc.starts_with('/') {
+                    format!("{}://{}:{}{loc}", parsed.scheme, parsed.host, parsed.port)
+                } else {
+                    format!("{}://{}:{}/{}", parsed.scheme, parsed.host, parsed.port, loc)
+                };
+            // 逐跳重新校验在下一轮 resolve_checked 完成（含内网审批）
+            continue;
         }
+        resp = Some(r);
+        break;
+    }
+    let mut resp = resp.ok_or("webfetch 无响应")?;
+    let status = resp.status();
+    let content_type = resp.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    if !content_type.is_empty()
+        && !(content_type.contains("text") || content_type.contains("html")
+            || content_type.contains("json") || content_type.contains("xml")) {
+        return Err(format!("webfetch 不抓取该内容类型：{content_type}"));
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await
+        .map_err(|e| format!("读取 {url} 失败：{e}"))? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() >= FETCH_CAP_BYTES { break; }
     }
     if !status.is_success() {
-        return Err(format!(
-            "抓取 {url} 返回 HTTP {}",
-            status.as_u16()
-        ));
+        return Err(format!("抓取 {url} 返回 HTTP {}", status.as_u16()));
     }
     let raw = String::from_utf8_lossy(&bytes).into_owned();
     let (title, mut text) = if content_type.contains("html") || raw.trim_start().starts_with('<') {
         (extract_title(&raw), html_to_text(&raw))
-    } else {
-        (String::new(), raw)
-    };
+    } else { (String::new(), raw) };
     let mut note = String::new();
     if text.chars().count() > FETCH_CAP_CHARS {
         text = text.chars().take(FETCH_CAP_CHARS).collect();
         note = "\n（正文过长已截断）".to_string();
     }
-    let head = if title.is_empty() {
-        format!("URL: {url}\n\n")
-    } else {
-        format!("标题: {title}\nURL: {url}\n\n")
-    };
+    let head = if title.is_empty() { format!("URL: {url}\n\n") }
+        else { format!("标题: {title}\nURL: {url}\n\n") };
     Ok(ToolOutcome::ok(format!("{head}{text}{note}")))
 }
 
@@ -390,7 +540,8 @@ mod tests {
                 let _ = socket.write_all(resp.as_bytes()).await;
             }
         });
-        let out = web_fetch(&json!({"url": format!("http://{addr}/page")}))
+        assert!(web_fetch(&json!({"url": format!("http://{addr}/page")})).await.is_err(), "内网未审批应拦");
+        let out = web_fetch_approved(&json!({"url": format!("http://{addr}/page")}), true)
             .await
             .unwrap();
         assert!(out.content.contains("本地页"), "{}", out.content);

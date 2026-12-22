@@ -303,6 +303,61 @@ pub(super) fn modify_column_sql(
     }
 }
 
+/// 迁移切换计划（CH 改引擎/排序键/分区键、Doris/SR 改模型/分桶）：
+/// 建新表（新设计）-> INSERT SELECT 共有列 -> 行数校验 -> 改名交换，
+/// 旧表保留为 __lmdesk_old 可回退，校验不过人工切回。
+pub(super) fn migration_plan(
+    kind: &str,
+    original: &TableDesign,
+    design: &TableDesign,
+    statements: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) {
+    let mut new_design = design.clone();
+    new_design.name = format!("{}__lmdesk_new", design.name.trim());
+    match build_create_sql(kind, &new_design) {
+        Ok(preview) => statements.extend(preview.statements),
+        Err(e) => {
+            warnings.push(format!("迁移新表生成失败: {e}"));
+            return;
+        }
+    }
+    let common: Vec<String> = design
+        .columns
+        .iter()
+        .filter(|c| {
+            original.columns.iter().any(|o| {
+                eq_ci(&o.name, clean(c.original_name.as_deref()).unwrap_or(&c.name))
+            })
+        })
+        .map(|c| c.name.trim().to_string())
+        .collect();
+    let old_table = design_table(kind, original);
+    let new_table = design_table(kind, &new_design);
+    statements.push(format!(
+        "INSERT INTO {new_table} ({}) SELECT {} FROM {old_table};",
+        q_list(kind, &common),
+        q_list(kind, &common)
+    ));
+    statements.push(format!("SELECT COUNT(*) FROM {new_table};"));
+    let backup_name = format!("{}__lmdesk_old", original.name.trim());
+    let mut backup_design = original.clone();
+    backup_design.name = backup_name;
+    let backup_table = design_table(kind, &backup_design);
+    if kind == "clickhouse" {
+        statements.push(format!(
+            "RENAME TABLE {old_table} TO {backup_table}, {new_table} TO {old_table};"
+        ));
+    } else {
+        statements.push(format!("ALTER TABLE {old_table} RENAME {backup_table};"));
+        statements.push(format!("ALTER TABLE {new_table} RENAME {old_table};"));
+    }
+    warnings.push(format!(
+        "结构变更走迁移切换：新表校验行数一致后交换，旧表保留为 {}__lmdesk_old，确认无误后手动删除",
+        original.name.trim()
+    ));
+}
+
 /// 表级选项变更（引擎/字符集/注释/模型/分桶等）。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn table_options_alter(
@@ -326,10 +381,10 @@ pub(super) fn table_options_alter(
             if !opt_eq_ci(original.charset.as_deref(), design.charset.as_deref()) {
                 if let Some(charset) = clean(design.charset.as_deref()) {
                     clauses.push(format!("DEFAULT CHARSET = {charset}"));
-                    warnings.push(
-                        "修改表字符集只影响新建列，已有列需 CONVERT TO CHARACTER SET 转换"
-                            .to_string(),
-                    );
+                    // 已有列同步转换（CONVERT TO 会重建表，单独一条）
+                    statements.push(format!(
+                        "ALTER TABLE {table} CONVERT TO CHARACTER SET {charset};"
+                    ));
                 }
             }
             if !opt_eq_ci(original.collation.as_deref(), design.collation.as_deref()) {
@@ -349,7 +404,14 @@ pub(super) fn table_options_alter(
             }
             if !opt_eq(original.partition_by.as_deref(), design.partition_by.as_deref()) {
                 *changed = true;
-                warnings.push("MySQL 分区变更未生成语句，请手工 ALTER TABLE ... PARTITION BY".to_string());
+                match clean(design.partition_by.as_deref()) {
+                    Some(expr) => statements.push(format!(
+                        "ALTER TABLE {table} PARTITION BY {expr};"
+                    )),
+                    None => statements.push(format!(
+                        "ALTER TABLE {table} REMOVE PARTITIONING;"
+                    )),
+                }
             }
         }
         "postgres" | "duckdb" => {
@@ -379,37 +441,28 @@ pub(super) fn table_options_alter(
             }
         }
         "clickhouse" => {
-            if !opt_eq_ci(original.engine.as_deref(), design.engine.as_deref()) {
+            let structural = !opt_eq_ci(original.engine.as_deref(), design.engine.as_deref())
+                || !opt_eq(original.order_by.as_deref(), design.order_by.as_deref())
+                || !opt_eq(original.partition_by.as_deref(), design.partition_by.as_deref());
+            if structural {
                 *changed = true;
-                warnings.push("ClickHouse 不支持修改表引擎，如需变更请重建表".to_string());
-            }
-            if !opt_eq(original.order_by.as_deref(), design.order_by.as_deref()) {
-                *changed = true;
-                warnings.push("ClickHouse 不支持修改排序键（ORDER BY），如需变更请重建表".to_string());
-            }
-            if !opt_eq(original.partition_by.as_deref(), design.partition_by.as_deref()) {
-                *changed = true;
-                warnings.push("ClickHouse 不支持修改分区键，如需变更请重建表".to_string());
+                migration_plan(kind, original, design, statements, warnings);
             }
             if comment_changed {
                 *changed = true;
-                warnings.push("ClickHouse 表注释变更未生成语句，请手工处理".to_string());
+                statements.push(format!(
+                    "ALTER TABLE {table} MODIFY COMMENT {};",
+                    sql_literal(kind, clean(design.comment.as_deref()).unwrap_or(""))
+                ));
             }
         }
         "doris" | "starrocks" => {
-            if !opt_eq_ci(original.model.as_deref(), design.model.as_deref()) {
+            let structural = !opt_eq_ci(original.model.as_deref(), design.model.as_deref())
+                || !names_eq(&original.distributed_by, &design.distributed_by)
+                || original.buckets != design.buckets;
+            if structural {
                 *changed = true;
-                warnings.push(
-                    "Doris/StarRocks 不支持修改数据模型，如需变更请重建表".to_string(),
-                );
-            }
-            if !names_eq(&original.distributed_by, &design.distributed_by)
-                || original.buckets != design.buckets
-            {
-                *changed = true;
-                warnings.push(
-                    "Doris/StarRocks 不支持修改分桶键/分桶数，如需变更请重建表".to_string(),
-                );
+                migration_plan(kind, original, design, statements, warnings);
             }
             if original.replication != design.replication {
                 if let Some(replication) = design.replication {

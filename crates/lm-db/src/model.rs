@@ -78,6 +78,9 @@ pub struct ConnectionParams {
     /// 种类特有的扩展参数（SSL、文件路径、Redis DB 编号等），透传连接的 extra。
     #[serde(default)]
     pub extra: serde_json::Value,
+    /// 连接池大小（设置页「连接池大小」下发，审计四-24）；None 用驱动默认 5。
+    #[serde(default)]
+    pub pool_size: Option<u32>,
 }
 
 impl From<&lm_core::Asset> for ConnectionParams {
@@ -90,11 +93,17 @@ impl From<&lm_core::Asset> for ConnectionParams {
             password: asset.password.clone(),
             database: asset.database.clone(),
             extra: asset.extra.clone(),
+            pool_size: None,
         }
     }
 }
 
 impl ConnectionParams {
+    /// 有效连接池大小：设置值夹在 1..=50，缺失用默认 5。
+    pub fn pool_size_or_default(&self) -> u32 {
+        self.pool_size.filter(|n| *n > 0).map(|n| n.min(50)).unwrap_or(5)
+    }
+
     /// host（为空/缺失时返回连接错误，供驱动在连接前统一校验）。
     pub fn require_host(&self) -> Result<&str> {
         match self.host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {

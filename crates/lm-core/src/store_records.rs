@@ -75,6 +75,71 @@ impl AssetStore {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// 分页查询历史（审计四-16）：offset/limit + 总数 + 时间范围筛选，
+    /// 不再只能看最新 200 条。返回 (本页记录, 符合条件总数)。
+    pub fn history_page(
+        &self,
+        search: Option<&str>,
+        asset_id: Option<&str>,
+        only_favorite: bool,
+        from_ts: Option<i64>,
+        to_ts: Option<i64>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<QueryHistory>, i64)> {
+        let limit = if limit == 0 { 100 } else { limit.min(500) };
+        let mut where_sql = String::from(" WHERE 1=1");
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if only_favorite {
+            where_sql.push_str(" AND favorite != 0");
+        }
+        if let Some(asset_id) = asset_id.map(str::trim).filter(|s| !s.is_empty()) {
+            where_sql.push_str(" AND asset_id = ?");
+            values.push(asset_id.to_string().into());
+        }
+        if let Some(term) = search.map(str::trim).filter(|s| !s.is_empty()) {
+            let pattern = format!("%{}%", escape_like(&term.to_lowercase()));
+            where_sql.push_str(
+                " AND (sql LIKE ? ESCAPE '\\' OR asset_name LIKE ? ESCAPE '\\')",
+            );
+            values.push(pattern.clone().into());
+            values.push(pattern.into());
+        }
+        if let Some(from) = from_ts.filter(|v| *v > 0) {
+            where_sql.push_str(" AND created_at >= ?");
+            values.push(from.into());
+        }
+        if let Some(to) = to_ts.filter(|v| *v > 0) {
+            where_sql.push_str(" AND created_at <= ?");
+            values.push(to.into());
+        }
+        let total: i64 = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM query_history{where_sql}"),
+            rusqlite::params_from_iter(values.iter().cloned()),
+            |r| r.get(0),
+        )?;
+        let sql = format!(
+            "SELECT {HISTORY_COLUMNS} FROM query_history{where_sql} \
+             ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?"
+        );
+        values.push((limit as i64).into());
+        values.push((offset as i64).into());
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), history_row)?;
+        Ok((rows.collect::<std::result::Result<_, _>>()?, total))
+    }
+
+    /// 批量删除查询历史，返回删除条数。
+    pub fn history_delete_many(&self, ids: &[String]) -> Result<usize> {
+        let mut n = 0;
+        for id in ids {
+            n += self
+                .conn
+                .execute("DELETE FROM query_history WHERE id = ?1", params![id])?;
+        }
+        Ok(n)
+    }
+
     /// 删除一条查询历史，返回是否确实删掉了一条。
     pub fn history_delete(&self, id: &str) -> Result<bool> {
         let affected = self

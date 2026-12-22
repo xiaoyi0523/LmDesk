@@ -5,12 +5,44 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-pub fn cli_dir() -> PathBuf {
+/// 数据目录解析与桌面端 settings_backend::lmdesk_home 同口径：
+/// LMDESK_DATA_DIR > 自定义指针 > 平台标准目录 > 旧 ~/.lmdesk。
+pub fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("LMDESK_DATA_DIR").map(PathBuf::from) {
+        if !dir.as_os_str().is_empty() {
+            return dir;
+        }
+    }
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".lmdesk").join("cli")
+        .map(PathBuf::from);
+    if let Some(home) = &home {
+        let legacy = home.join(".lmdesk");
+        if let Ok(text) = std::fs::read_to_string(legacy.join("data-dir.txt")) {
+            let path = PathBuf::from(text.trim());
+            if !path.as_os_str().is_empty() {
+                return path;
+            }
+        }
+        let standard = match std::env::consts::OS {
+            "windows" => std::env::var_os("APPDATA")
+                .map(|a| PathBuf::from(a).join("LmDesk"))
+                .unwrap_or_else(|| home.join("AppData").join("Roaming").join("LmDesk")),
+            "macos" => home.join("Library").join("Application Support").join("LmDesk"),
+            _ => std::env::var_os("XDG_DATA_HOME")
+                .map(|x| PathBuf::from(x).join("LmDesk"))
+                .unwrap_or_else(|| home.join(".local").join("share").join("LmDesk")),
+        };
+        if standard.join("assets.db").exists() || !legacy.join("assets.db").exists() {
+            return standard;
+        }
+        return legacy;
+    }
+    std::env::temp_dir().join("LmDesk-unresolved-home")
+}
+
+pub fn cli_dir() -> PathBuf {
+    data_dir().join("cli")
 }
 pub fn log_path() -> PathBuf {
     cli_dir().join("cli.log")
@@ -53,10 +85,21 @@ pub fn request(kind: &str, arg: Option<&str>, timeout: Duration) -> Result<Value
     std::fs::create_dir_all(&req_dir).map_err(|e| format!("创建 CLI 目录失败：{e}"))?;
     std::fs::create_dir_all(&resp_dir).map_err(|e| format!("创建 CLI 目录失败：{e}"))?;
     let id = uuid::Uuid::new_v4().to_string();
-    let payload = json!({ "id": id, "kind": kind, "arg": arg,
+    // 鉴权令牌：应用启动时生成存 cli/token（0600），无令牌请求会被拒绝
+    let token = std::fs::read_to_string(dir.join("token"))
+        .map(|t| t.trim().to_string())
+        .unwrap_or_default();
+    let payload = json!({ "id": id, "kind": kind, "arg": arg, "token": token,
+        "pid": std::process::id(),
         "ts": chrono::Local::now().timestamp() });
     let tmp = req_dir.join(format!("{id}.json.tmp"));
     std::fs::write(&tmp, payload.to_string()).map_err(|e| format!("写入请求失败：{e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(&req_dir, std::fs::Permissions::from_mode(0o700));
+    }
     std::fs::rename(&tmp, req_dir.join(format!("{id}.json")))
         .map_err(|e| format!("提交请求失败：{e}"))?;
     log_line("info", &format!("request {kind} {}", arg.unwrap_or("")));
@@ -84,7 +127,7 @@ pub fn request(kind: &str, arg: Option<&str>, timeout: Duration) -> Result<Value
     }
 }
 
-pub const HELP: &str = "LmDesk CLI\n用法：\n  lmdesk list              列出连接（名称/类型/主机）\n  lmdesk open <连接名>     在应用中打开连接\n  lmdesk claim <连接名>    认领连接会话（需在设置中允许）\n  lmdesk status            查看应用与 CLI 状态\n  lmdesk version           版本\n  lmdesk help              帮助\n";
+pub const HELP: &str = "LmDesk CLI\n用法：\n  lmdesk list              列出连接（名称/类型/主机）\n  lmdesk open <连接名>     在应用中打开连接\n  lmdesk claim <连接名>    认领连接会话（需在设置中允许；认领后应用内标签只读镜像，输入走 send）\n  lmdesk send <连接名> <文本>  向已认领会话发送输入（文本后自动回车）\n  lmdesk release <连接名>  释放认领，应用恢复控制\n  lmdesk status            查看应用与 CLI 状态\n  lmdesk version           版本\n  lmdesk help              帮助\n退出码：0 成功，1 应用拒绝/未响应，2 用法错误\n";
 
 /// CLI 入口：args 为子命令及参数。返回进程退出码。
 pub fn run(args: &[String]) -> i32 {
@@ -123,7 +166,20 @@ pub fn run(args: &[String]) -> i32 {
                 1
             }
         },
-        "open" | "claim" => {
+        "send" => {
+            let (Some(name), Some(text)) = (arg.filter(|s| !s.trim().is_empty()), args.get(2)) else {
+                eprintln!("用法：lmdesk send <连接名> <文本>");
+                return 2;
+            };
+            match request("send", Some(&format!("{name}\n{text}")), timeout) {
+                Ok(v) => {
+                    println!("{}", v.get("message").and_then(|m| m.as_str()).unwrap_or("已发送"));
+                    0
+                }
+                Err(e) => { eprintln!("{e}"); log_line("error", &e); 1 }
+            }
+        }
+        "open" | "claim" | "release" => {
             let Some(name) = arg.filter(|s| !s.trim().is_empty()) else {
                 eprintln!("用法：lmdesk {cmd} <连接名>");
                 return 2;

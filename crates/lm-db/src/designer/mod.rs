@@ -41,12 +41,15 @@ pub(crate) mod alter;
 pub(crate) mod alter_ops;
 pub(crate) mod fetch;
 pub(crate) mod fetch_dialects;
+pub(crate) mod cassandra;
+pub(crate) mod apply;
 
 pub use model::*;
 pub use types::dialect_types;
 pub use create::build_create_sql;
 pub use alter::build_alter_sql;
 pub use fetch::fetch_table_design;
+pub use apply::*;
 use common::*;
 use validate::*;
 use render::*;

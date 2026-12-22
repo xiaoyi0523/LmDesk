@@ -56,9 +56,10 @@ pub use agent::{
     run_agent, AgentEvent, AgentOptions, AgentOutcome, Approver, ApprovalRequest,
     StaticApprover, ToolExecutor, ToolOutcome,
 };
+pub mod file_ledger;
 mod local_files;
 mod local_shell;
-mod local_web;
+pub mod local_web;
 pub mod local;
 pub use local::LocalTools;
 pub use local_files::glob_match;

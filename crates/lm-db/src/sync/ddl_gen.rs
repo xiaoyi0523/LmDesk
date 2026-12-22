@@ -9,10 +9,7 @@ use super::*;
 /// compare_schema 用的方言归一化：未知种类按 ANSI（双引号）尽力生成，
 /// 调用方应先用 fetch_schema / ensure 类函数校验种类。
 pub(crate) fn dialect(kind: &str) -> &'static str {
-    match canonical_kind(kind) {
-        Some(canonical @ ("mysql" | "postgres" | "sqlite")) => canonical,
-        _ => "ansi",
-    }
+    canonical_kind(kind).unwrap_or("ansi")
 }
 
 pub(crate) fn q(kind: &str, ident: &str) -> String {
@@ -398,7 +395,10 @@ pub(crate) fn create_table_sql(kind: &str, table: &TableSchema) -> String {
             }
         })
         .collect();
-    if !pk.is_empty() && !sqlite_auto_pk {
+    if !pk.is_empty()
+        && !sqlite_auto_pk
+        && !matches!(kind, "doris" | "starrocks" | "clickhouse")
+    {
         lines.push(format!("  PRIMARY KEY ({})", q_list(kind, &pk)));
     }
     for fk in &table.foreign_keys {
@@ -407,8 +407,39 @@ pub(crate) fn create_table_sql(kind: &str, table: &TableSchema) -> String {
         }
         lines.push(format!("  {}", fk_clause(kind, &table.name, fk)));
     }
+    let suffix = match kind {
+        "clickhouse" => {
+            let order = if pk.is_empty() {
+                "tuple()".to_string()
+            } else {
+                q_list(kind, &pk)
+            };
+            format!(" ENGINE = MergeTree ORDER BY {order}")
+        }
+        "doris" | "starrocks" => {
+            if pk.is_empty() {
+                let first = table
+                    .columns
+                    .first()
+                    .map(|c| q(kind, &c.name))
+                    .unwrap_or_default();
+                format!(
+                    " ENGINE = OLAP DUPLICATE KEY({first}) DISTRIBUTED BY HASH({first}) \
+                     BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\")"
+                )
+            } else {
+                format!(
+                    " ENGINE = OLAP UNIQUE KEY({}) DISTRIBUTED BY HASH({}) BUCKETS 1 \
+                     PROPERTIES (\"replication_num\" = \"1\")",
+                    q_list(kind, &pk),
+                    q_list(kind, &pk)
+                )
+            }
+        }
+        _ => String::new(),
+    };
     let mut statements = vec![format!(
-        "CREATE TABLE {} (\n{}\n);",
+        "CREATE TABLE {} (\n{}\n){suffix};",
         q(kind, &table.name),
         lines.join(",\n")
     )];
@@ -556,4 +587,60 @@ pub(crate) fn modify_column_sql(
         ),
         _ => pg_modify_sql(table, column, Some(target), comment_changed),
     }
+}
+
+/// SQLite 表重建脚本（审计第 8 条）：建新表（源定义）-> 拷贝共有列
+/// 数据 -> 删旧表 -> 改名 -> 重建索引，全程事务内、关外键检查。
+/// 改列类型/可空/默认值/主键/外键都走这条真路径，不再生成注释占位。
+pub(crate) fn sqlite_rebuild_sql(src_table: &TableSchema, tgt_table: &TableSchema) -> String {
+    let kind = "sqlite";
+    let tmp_name = format!("__lmdesk_new_{}", src_table.name);
+    let mut new_table = src_table.clone();
+    new_table.name = tmp_name.clone();
+    let create = create_table_sql(kind, &new_table);
+    // create_table_sql 附带索引语句（索引名与原表冲突），重建时
+    // 索引在改名后单独建，这里只取建表语句本体
+    let create_body = create
+        .split(";\nCREATE")
+        .next()
+        .unwrap_or(&create)
+        .trim()
+        .trim_end_matches(';')
+        .to_string();
+    let common: Vec<String> = src_table
+        .columns
+        .iter()
+        .filter(|c| tgt_table.column(&c.name).is_some())
+        .map(|c| c.name.clone())
+        .collect();
+    let mut statements = vec![
+        "PRAGMA foreign_keys = OFF".to_string(),
+        "BEGIN".to_string(),
+        create_body,
+        format!(
+            "INSERT INTO {} ({}) SELECT {} FROM {}",
+            q(kind, &tmp_name),
+            q_list(kind, &common),
+            q_list(kind, &common),
+            q(kind, &tgt_table.name)
+        ),
+        format!("DROP TABLE {}", q(kind, &tgt_table.name)),
+        format!(
+            "ALTER TABLE {} RENAME TO {}",
+            q(kind, &tmp_name),
+            q(kind, &src_table.name)
+        ),
+    ];
+    for index in &src_table.indexes {
+        if !index.columns.is_empty() {
+            statements.push(
+                create_index_sql(kind, &src_table.name, index)
+                    .trim_end_matches(';')
+                    .to_string(),
+            );
+        }
+    }
+    statements.push("COMMIT".to_string());
+    statements.push("PRAGMA foreign_keys = ON".to_string());
+    statements.join(";\n") + ";"
 }

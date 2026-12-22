@@ -357,6 +357,134 @@ impl AssetStore {
         )?)
     }
 
+    // -- 标签全局管理 / 空分组（审计四-32） --------------------------------
+
+    /// 全部标签及引用计数（未删除连接），按计数降序、名称升序。
+    pub fn tag_list(&self) -> Result<Vec<(String, String, i64)>> {
+        let assets = self.list(None)?;
+        let mut map: std::collections::BTreeMap<String, (String, i64)> =
+            std::collections::BTreeMap::new();
+        for asset in assets {
+            for tag in asset.tags {
+                let entry = map
+                    .entry(tag.name.clone())
+                    .or_insert((tag.color.clone(), 0));
+                entry.1 += 1;
+            }
+        }
+        let mut out: Vec<(String, String, i64)> =
+            map.into_iter().map(|(n, (c, k))| (n, c, k)).collect();
+        out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        Ok(out)
+    }
+
+    /// 全局改名标签：目标名已存在时合并（同连接去重，保留目标颜色）。
+    /// 返回受影响连接数。
+    pub fn tag_rename(&self, old: &str, new: &str) -> Result<usize> {
+        let old = old.trim();
+        let new = new.trim();
+        if old.is_empty() || new.is_empty() || old == new {
+            return Ok(0);
+        }
+        let mut affected = 0;
+        for mut asset in self.list(None)? {
+            if !asset.tags.iter().any(|t| t.name == old) {
+                continue;
+            }
+            let mut seen = std::collections::HashSet::new();
+            asset.tags = asset
+                .tags
+                .into_iter()
+                .map(|mut t| {
+                    if t.name == old {
+                        t.name = new.to_string();
+                    }
+                    t
+                })
+                .filter(|t| seen.insert(t.name.clone()))
+                .collect();
+            self.update(asset)?;
+            affected += 1;
+        }
+        Ok(affected)
+    }
+
+    /// 全局删除标签，返回受影响连接数。
+    pub fn tag_delete(&self, name: &str) -> Result<usize> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(0);
+        }
+        let mut affected = 0;
+        for mut asset in self.list(None)? {
+            let before = asset.tags.len();
+            asset.tags.retain(|t| t.name != name);
+            if asset.tags.len() != before {
+                self.update(asset)?;
+                affected += 1;
+            }
+        }
+        Ok(affected)
+    }
+
+    /// 空分组清单（存连接库 settings，不再只存 localStorage）。
+    pub fn empty_groups(&self) -> Result<Vec<String>> {
+        let raw = self.setting_get("empty_groups")?;
+        Ok(raw
+            .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn empty_groups_set(&self, groups: &[String]) -> Result<()> {
+        let mut seen = std::collections::HashSet::new();
+        let cleaned: Vec<String> = groups
+            .iter()
+            .map(|g| g.trim().to_string())
+            .filter(|g| !g.is_empty() && seen.insert(g.clone()))
+            .collect();
+        self.setting_set("empty_groups", &serde_json::to_string(&cleaned)?)
+    }
+
+    /// 全局改名分组（含空分组清单与连接的 grp），返回受影响连接数。
+    pub fn group_rename(&self, old: &str, new: &str) -> Result<usize> {
+        let old = old.trim();
+        let new = new.trim();
+        if old.is_empty() || new.is_empty() || old == new {
+            return Ok(0);
+        }
+        let affected = self.conn.execute(
+            "UPDATE assets SET grp = ?2 WHERE grp = ?1 AND deleted_at IS NULL",
+            params![old, new],
+        )?;
+        let mut groups = self.empty_groups()?;
+        for g in groups.iter_mut() {
+            if g == old {
+                *g = new.to_string();
+            }
+        }
+        self.empty_groups_set(&groups)?;
+        Ok(affected)
+    }
+
+    /// 删除分组：连接移回未分组，空分组清单同步移除。返回受影响连接数。
+    pub fn group_delete(&self, name: &str) -> Result<usize> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(0);
+        }
+        let affected = self.conn.execute(
+            "UPDATE assets SET grp = NULL WHERE grp = ?1 AND deleted_at IS NULL",
+            params![name],
+        )?;
+        let groups: Vec<String> = self
+            .empty_groups()?
+            .into_iter()
+            .filter(|g| g != name)
+            .collect();
+        self.empty_groups_set(&groups)?;
+        Ok(affected)
+    }
+
     // -- 隧道配置 -----------------------------------------------------------
 
     /// 列出全部隧道配置，按创建时间升序、名称升序。

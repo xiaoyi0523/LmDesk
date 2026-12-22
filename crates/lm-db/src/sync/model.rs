@@ -81,6 +81,24 @@ pub struct TableSchema {
     pub indexes: Vec<IndexSchema>,
     #[serde(default)]
     pub foreign_keys: Vec<ForeignKeySchema>,
+    /// 表注释（驱动能取到时填）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    /// 引擎/模型（CH MergeTree、Doris 模型、TD 超级表等）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+}
+
+/// 逻辑关系（无原生外键的库：按列名/类型推断或用户手工连线）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LogicalRelation {
+    pub from_table: String,
+    pub from_column: String,
+    pub to_table: String,
+    pub to_column: String,
+    /// inferred（自动推断）/ confirmed（用户确认）/ manual（手工）。
+    #[serde(default)]
+    pub origin: String,
 }
 
 impl TableSchema {
@@ -106,6 +124,9 @@ pub struct SchemaInfo {
     pub database: String,
     #[serde(default)]
     pub tables: Vec<TableSchema>,
+    /// 无原生外键时的逻辑关系（推断 + 用户确认后持久化恢复）。
+    #[serde(default)]
+    pub logical_relations: Vec<LogicalRelation>,
 }
 
 impl SchemaInfo {
@@ -127,6 +148,9 @@ pub struct SyncItem {
     pub table: String,
     pub description: String,
     pub sql: String,
+    /// 需人工处理项：预览中明示，执行时计 skipped 永不计成功。
+    #[serde(default)]
+    pub manual: bool,
 }
 
 /// 一张表的数据差异对比结果。

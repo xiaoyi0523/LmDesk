@@ -349,12 +349,13 @@ pub(crate) fn params_fingerprint(params: &ConnectionParams) -> String {
         .map(|pw| format!("{:016x}", fnv1a(pw.as_bytes())))
         .unwrap_or_default();
     format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|pool={}",
         params.host.as_deref().unwrap_or_default(),
         params.port.map(|p| p.to_string()).unwrap_or_default(),
         params.username.as_deref().unwrap_or_default(),
         password_hash,
         params.database.as_deref().unwrap_or_default(),
         params.extra,
+        params.pool_size_or_default(),
     )
 }

@@ -11,11 +11,11 @@ pub(super) fn design_kind(kind: &str) -> Result<&'static str> {
     match canonical_kind(kind) {
         Some(
             canonical @ ("mysql" | "postgres" | "sqlite" | "duckdb" | "sql_server"
-            | "clickhouse" | "doris" | "starrocks" | "tdengine"),
+            | "clickhouse" | "doris" | "starrocks" | "tdengine" | "cassandra"
+            | "mongo" | "elasticsearch"),
         ) => Ok(canonical),
         _ => Err(DbError::Unsupported(format!(
-            "{} 不支持表设计器（仅支持 mysql / postgres / sqlite / duckdb / \
-             sql_server / clickhouse / doris / starrocks / tdengine）",
+            "{} 不支持表设计器",
             display_kind(kind)
         ))),
     }

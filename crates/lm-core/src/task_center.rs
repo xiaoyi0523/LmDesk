@@ -52,7 +52,14 @@ pub struct TaskRecord {
     #[serde(default)] pub is_write: bool,
     /// 传输已确认偏移：重启后可续传的依据。
     #[serde(default)] pub resume_offset: Option<i64>,
+    /// 真执行 payload（动作/目标/脚本，29/30 重试按此重跑）。
+    #[serde(default)] pub payload: serde_json::Value,
+    #[serde(default)] pub log: String,
+    #[serde(default = "one")] pub attempt: u32,
+    #[serde(default)] pub parent_id: String,
+    #[serde(default)] pub schedule_id: String,
 }
+fn one() -> u32 { 1 }
 fn default_status() -> TaskStatus { TaskStatus::Queued }
 fn unknown_progress() -> f64 { -1.0 }
 fn yes() -> bool { true }
@@ -63,7 +70,9 @@ impl TaskRecord {
             target: String::new(), status: TaskStatus::Queued, progress: -1.0,
             started_at: 0, finished_at: 0, error: String::new(), detail: String::new(),
             supports_pause: false, supports_cancel: true, supports_retry: false,
-            is_write: false, resume_offset: None }
+            is_write: false, resume_offset: None, payload: serde_json::Value::Null,
+            log: String::new(), attempt: 1, parent_id: String::new(),
+            schedule_id: String::new() }
     }
     pub fn duration_ms(&self, now: i64) -> i64 {
         if self.started_at == 0 { return 0; }
@@ -93,6 +102,18 @@ impl TaskRecord {
     }
 }
 
+/// 任务状态机（30）：非法转换拒绝。
+pub fn valid_transition(from: TaskStatus, to: TaskStatus) -> bool {
+    use TaskStatus::*;
+    if from == to { return true; }
+    matches!((from, to),
+        (Queued, Running) | (Queued, Cancelled) | (Queued, Paused)
+        | (Running, Paused) | (Running, Completed) | (Running, Partial)
+        | (Running, Failed) | (Running, Cancelled) | (Running, Unknown)
+        | (Paused, Running) | (Paused, Cancelled) | (Paused, Queued)
+        | (Failed, Queued) | (Cancelled, Queued) | (Partial, Queued)
+        | (Unknown, Queued) | (Unknown, Cancelled))
+}
 /// TASK03 重启核对：运行中/排队任务按类型落位，返回变更后的记录。
 /// 写入 -> Unknown（需核对）；可续传传输（有已确认偏移）-> Paused（可恢复）；
 /// 只读查询等 -> Cancelled（重启后不自动重跑）。
@@ -114,13 +135,13 @@ pub fn reconcile_task(mut task: TaskRecord, now: i64) -> TaskRecord {
 }
 
 // ---------- TASK04 定时任务 ----------
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MissedPolicy { Skip, RunOnce, RunAll }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MissedPolicy { Skip, #[default] RunOnce, RunAll }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ConcurrencyPolicy { SkipIfRunning, Queue, AllowParallel }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ConcurrencyPolicy { #[default] SkipIfRunning, Queue, AllowParallel }
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Schedule {
     #[serde(default)] pub id: String,
     #[serde(default)] pub name: String,
@@ -136,11 +157,48 @@ pub struct Schedule {
     #[serde(default = "yes")] pub notify_on_failure: bool,
     #[serde(default = "yes")] pub enabled: bool,
     #[serde(default)] pub payload: serde_json::Value,
+    /// interval 锚点（创建/上次计划时刻），next 以锚点网格计算不漂移（31）。
+    #[serde(default)] pub anchor_at: i64,
+    #[serde(default)] pub last_run_at: i64,
+    #[serde(default)] pub next_run_at: i64,
+    /// IANA 时区名（空=系统时区）；tz_offset_minutes 为其当前偏移缓存。
+    #[serde(default)] pub tz_name: String,
+    #[serde(default)] pub timeout_secs: u64,
+    #[serde(default)] pub failure_policy: String,
 }
 fn default_tz() -> i32 { 480 }
 fn default_missed() -> MissedPolicy { MissedPolicy::RunOnce }
 fn default_concurrency() -> ConcurrencyPolicy { ConcurrencyPolicy::SkipIfRunning }
+/// 系统时区当前偏移分钟（31：不再写死 480）。
+pub fn system_tz_offset_minutes() -> i32 {
+    use chrono::Offset as _;
+    chrono::Local::now().offset().fix().local_minus_utc() / 60
+}
 impl Schedule {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        match self.kind.as_str() {
+            "interval" if self.interval_minutes == 0 =>
+                Err("间隔分钟必须大于 0".into()),
+            "daily" | "weekly" if self.hour > 23 || self.minute > 59 || self.weekday > 6 =>
+                Err("执行时间/星期无效".into()),
+            "interval" | "daily" | "weekly" => {
+                let action = self.payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
+                if !matches!(action, "sql"|"script"|"transfer"|"check"|"backup"|"remind"|"sync") {
+                    return Err("定时任务必须选择动作类型（执行 SQL/脚本/传输/巡检/备份/同步/仅提醒）".into());
+                }
+                if !self.tz_name.trim().is_empty()
+                    && self.tz_name.trim().parse::<chrono_tz::Tz>().is_err() {
+                    return Err(format!("未知时区：{}（须为 IANA 名称，如 Asia/Shanghai）", self.tz_name));
+                }
+                if matches!(action, "sql"|"script") {
+                    let body = self.payload.get("body").and_then(|v| v.as_str()).unwrap_or("");
+                    if body.trim().is_empty() { return Err("SQL/脚本内容不能为空".into()); }
+                }
+                Ok(())
+            }
+            other => Err(format!("未知定时类型：{other}")),
+        }
+    }
     /// 应用退出后无调度能力（进程内调度），界面必须明示。
     pub const EXIT_NOTE: &'static str = "定时任务由 LmDesk 进程内调度，应用退出后不会执行；下次启动按错过策略处理";
     fn local(&self, ts: i64) -> i64 { ts + i64::from(self.tz_offset_minutes) * 60 }
@@ -151,10 +209,47 @@ impl Schedule {
         match self.kind.as_str() {
             "interval" => {
                 if self.interval_minutes == 0 { return None; }
-                Some(after + i64::from(self.interval_minutes) * 60)
+                let step = i64::from(self.interval_minutes) * 60;
+                if self.anchor_at > 0 {
+                    // 锚点网格：严格晚于 after 的第一个网格点，不随执行耗时漂移
+                    let k = (after - self.anchor_at).div_euclid(step) + 1;
+                    Some(self.anchor_at + k.max(1) * step)
+                } else { Some(after + step) }
             }
             "daily" | "weekly" => {
                 if self.hour > 23 || self.minute > 59 || self.weekday > 6 { return None; }
+                if let Ok(tz) = self.tz_name.trim().parse::<chrono_tz::Tz>() {
+                    // IANA 时区 + 夏令时：按该时区墙钟逐日找候选，
+                    // DST 跳变日不存在的墙钟取跳变后首个有效时刻（earliest），
+                    // 重复墙钟取第一次（earliest），口径固定可测。
+                    use chrono::{Datelike, LocalResult, TimeZone, Timelike};
+                    let start = tz.timestamp_opt(after, 0).single()?;
+                    for add in 0..9i64 {
+                        let date = start.date_naive() + chrono::Duration::days(add);
+                        if self.kind == "weekly"
+                            && date.weekday().num_days_from_sunday() != self.weekday { continue; }
+                        let naive = date.and_hms_opt(self.hour, self.minute, 0)?;
+                        let cand = match tz.from_local_datetime(&naive) {
+                            LocalResult::Single(dt) => dt,
+                            LocalResult::Ambiguous(first, _) => first,
+                            LocalResult::None => {
+                                // DST 春跳：墙钟不存在，顺延到跳变后 1 小时内首个有效点
+                                let mut found = None;
+                                for m in 1..=180 {
+                                    let n2 = naive + chrono::Duration::minutes(m);
+                                    if let LocalResult::Single(dt) = tz.from_local_datetime(&n2) {
+                                        found = Some(dt); break;
+                                    }
+                                }
+                                found?
+                            }
+                        };
+                        let ts = cand.timestamp();
+                        let _ = cand.hour();
+                        if ts > after { return Some(ts); }
+                    }
+                    return None;
+                }
                 let local = self.local(after);
                 let day_start = local.div_euclid(86400) * 86400;
                 let tod = i64::from(self.hour) * 3600 + i64::from(self.minute) * 60;
@@ -204,15 +299,19 @@ impl AssetStore {
         if task.id.trim().is_empty() { task.id = uuid::Uuid::new_v4().to_string(); }
         task.error = redact_text(&task.error);
         task.detail = redact_text(&task.detail);
+        task.log = redact_text(&task.log);
+        if task.log.len() > 256 * 1024 { task.log = task.log[task.log.len()-256*1024..].to_string(); }
         self.conn.execute(
             "INSERT OR REPLACE INTO task_records(id,kind,title,source,project,asset_id,target,\
              status,progress,started_at,finished_at,error,detail,supports_pause,supports_cancel,\
-             supports_retry,is_write,resume_offset) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+             supports_retry,is_write,resume_offset,payload,log,attempt,parent_id,schedule_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
             params![task.id, task.kind, task.title, task.source, task.project, task.asset_id,
                 task.target, task.status.as_str(), task.progress, task.started_at,
                 task.finished_at, task.error, task.detail, i64::from(task.supports_pause),
                 i64::from(task.supports_cancel), i64::from(task.supports_retry),
-                i64::from(task.is_write), task.resume_offset])?;
+                i64::from(task.is_write), task.resume_offset,
+                serde_json::to_string(&task.payload)?, task.log,
+                i64::from(task.attempt.max(1)), task.parent_id, task.schedule_id])?;
         Ok(task)
     }
     pub fn task_list(&self, project: Option<&str>, status: Option<&str>, limit: usize)
@@ -221,7 +320,7 @@ impl AssetStore {
         let limit = if limit == 0 { 200 } else { limit.min(1000) };
         let mut sql = String::from("SELECT id,kind,title,source,project,asset_id,target,status,\
             progress,started_at,finished_at,error,detail,supports_pause,supports_cancel,\
-            supports_retry,is_write,resume_offset FROM task_records WHERE 1=1");
+            supports_retry,is_write,resume_offset,payload,log,attempt,parent_id,schedule_id FROM task_records WHERE 1=1");
         let mut vals: Vec<rusqlite::types::Value> = Vec::new();
         if let Some(p) = project.map(str::trim).filter(|s| !s.is_empty()) {
             sql.push_str(" AND project=?"); vals.push(p.to_string().into());
@@ -241,9 +340,15 @@ impl AssetStore {
                 supports_pause: r.get::<_, i64>(13)? != 0,
                 supports_cancel: r.get::<_, i64>(14)? != 0,
                 supports_retry: r.get::<_, i64>(15)? != 0,
-                is_write: r.get::<_, i64>(16)? != 0, resume_offset: r.get(17)? })
+                is_write: r.get::<_, i64>(16)? != 0, resume_offset: r.get(17)?,
+                payload: serde_json::from_str(&r.get::<_, String>(18)?).unwrap_or_default(),
+                log: r.get(19)?, attempt: r.get::<_, i64>(20)? as u32,
+                parent_id: r.get(21)?, schedule_id: r.get(22)? })
         })?.collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+    pub fn task_get(&self, id: &str) -> Result<Option<TaskRecord>> {
+        Ok(self.task_list(None, None, 1000)?.into_iter().find(|t| t.id == id))
     }
     pub fn task_clear_finished(&self) -> Result<usize> {
         ensure_safety_tables(&self.conn)?;
@@ -264,7 +369,18 @@ impl AssetStore {
     }
     pub fn schedule_upsert(&self, mut schedule: Schedule) -> Result<Schedule> {
         ensure_safety_tables(&self.conn)?;
+        schedule.validate().map_err(CoreError::Invalid)?;
         if schedule.id.trim().is_empty() { schedule.id = uuid::Uuid::new_v4().to_string(); }
+        if schedule.anchor_at == 0 { schedule.anchor_at = now_secs(); }
+        if schedule.tz_name.trim().is_empty() {
+            schedule.tz_offset_minutes = system_tz_offset_minutes();
+        } else if let Ok(tz) = schedule.tz_name.trim().parse::<chrono_tz::Tz>() {
+            use chrono::{Offset, TimeZone};
+            if let Some(dt) = tz.timestamp_opt(now_secs(), 0).single() {
+                schedule.tz_offset_minutes = dt.offset().fix().local_minus_utc() / 60;
+            }
+        }
+        schedule.next_run_at = schedule.next_run(now_secs()).unwrap_or(0);
         let payload = serde_json::to_string(&schedule)?;
         self.conn.execute(
             "INSERT OR REPLACE INTO schedules(id,name,kind,payload,enabled,updated_at) \

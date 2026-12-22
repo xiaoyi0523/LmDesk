@@ -208,6 +208,8 @@ pub enum AgentEvent {
 /// Agent 循环选项。
 #[derive(Debug, Clone)]
 pub struct AgentOptions {
+    /// 工具结果原文回填豁免资产（6，默认关；命中仍审计由应用层记录）。
+    pub raw_result_exempt: bool,
     /// 工具执行轮数上限（防死循环），默认 10。
     pub max_steps: usize,
     /// 单次审批等待超时（秒），超时按拒绝，默认 120。
@@ -223,6 +225,7 @@ pub struct AgentOptions {
 impl Default for AgentOptions {
     fn default() -> Self {
         AgentOptions {
+            raw_result_exempt: false,
             max_steps: 10,
             approval_timeout_secs: 120,
             tool_timeout_secs: 300,
@@ -259,6 +262,31 @@ fn cap_text(text: &str, cap: usize) -> String {
     out
 }
 
+fn truncate_history(messages: &mut Vec<Value>, char_budget: usize) {
+    let total: usize = messages.iter().map(|m| m.to_string().len()).sum();
+    if total <= char_budget { return; }
+    // 工具结果摘要化：超长 tool 内容截到 2000 字并标注
+    for m in messages.iter_mut() {
+        if m.get("role").and_then(|v| v.as_str()) == Some("tool") {
+            if let Some(c) = m.get("content").and_then(|v| v.as_str()) {
+                if c.chars().count() > 2000 {
+                    let head: String = c.chars().take(2000).collect();
+                    m["content"] = json!(format!("{head}\n（历史工具结果已摘要截断）"));
+                }
+            }
+        }
+    }
+    // 仍超：从最早非 system 轮次丢弃（保留最近 12 条）
+    while messages.iter().map(|m| m.to_string().len()).sum::<usize>() > char_budget
+        && messages.len() > 13 {
+        let idx = messages.iter().position(|m|
+            m.get("role").and_then(|v| v.as_str()) != Some("system")).unwrap_or(1);
+        messages.remove(idx);
+        // 清理孤儿 tool 消息
+        while messages.get(idx).and_then(|m| m.get("role")).and_then(|v| v.as_str())
+            == Some("tool") { messages.remove(idx); }
+    }
+}
 fn add_usage(total: &mut Option<Usage>, next: Option<Usage>) {
     if let Some(u) = next {
         let entry = total.get_or_insert_with(Usage::default);
@@ -332,6 +360,8 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
             step: step.min(max_steps + 1),
             max_steps,
         });
+        // 历史 token 预算截断（9）：保留 system + 最近轮次，工具结果摘要化
+        if step > 1 { truncate_history(&mut messages_json, 120_000); }
         let payload = if step == 1 {
             first_payload.clone()
         } else if final_round {
@@ -399,13 +429,28 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
         add_usage(&mut outcome.usage, round.usage);
 
         // 无工具调用（或收尾轮）：结束
-        let calls: Vec<ToolCall> = round
+        let mut calls: Vec<ToolCall> = round
             .tool_calls
             .into_iter()
             .filter(|c| !c.name.trim().is_empty())
             .collect();
-        if calls.is_empty() || final_round {
-            outcome.stopped_reason = if final_round && step > 1 {
+        // 空 tool_call.id 本地生成稳定 ID 并回填 assistant 轮（9）
+        for (i, c) in calls.iter_mut().enumerate() {
+            if c.id.trim().is_empty() { c.id = format!("call_{step}_{i}"); }
+        }
+        if final_round && step > max_steps + 1 && !calls.is_empty() {
+            // 收尾轮仍调工具：明示未执行清单，不静默丢弃（9）
+            let names: Vec<String> = calls.iter().map(|c| c.name.clone()).collect();
+            on_event(AgentEvent::Content { delta: format!(
+                "\n（步数上限，以下工具调用未执行：{}）", names.join("、")) });
+            outcome.stopped_reason = "step_limit".to_string();
+            on_event(AgentEvent::Done { steps: outcome.steps,
+                tool_calls: outcome.tool_calls, usage: outcome.usage,
+                stopped_reason: "step_limit".to_string() });
+            return Ok(outcome);
+        }
+        if calls.is_empty() {
+            outcome.stopped_reason = if step > max_steps && step > 1 {
                 "step_limit".to_string()
             } else {
                 "stop".to_string()
@@ -452,8 +497,17 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                     card,
                 });
             };
+            // enabled_tools 执行层强制（8）：未启用即使模型幻觉调用也拒绝
+            if let Some(enabled) = &options.enabled_tools {
+                if !enabled.iter().any(|t| t == &call.name) {
+                    let text = format!("工具 {} 未启用，已拒绝执行", call.name);
+                    emit_result(&mut on_event, &text, true, None);
+                    messages_json.push(json!({"role":"tool","tool_call_id":call_id,"content":text}));
+                    continue;
+                }
+            }
             // 参数解析
-            let args = match call.args_json() {
+            let mut args = match call.args_json() {
                 Ok(args) => args,
                 Err(e) => {
                     emit_result(&mut on_event, &e, true, None);
@@ -463,7 +517,12 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                     continue;
                 }
             };
+            // 剥离模型伪造的内部标记（__approved_private 等只能审批后注入）
+            if let Some(obj) = args.as_object_mut() {
+                obj.retain(|k, _| !k.starts_with("__"));
+            }
             // 审批判定
+            let mut approved_by_user = false;
             match executor.approval(&call.name, &args) {
                 ApprovalDecision::Block(reason) => {
                     let text = format!("工具 {} 已被拦截：{reason}", call.name);
@@ -534,6 +593,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                         approved,
                         timed_out,
                     });
+                    approved_by_user = approved;
                     if !approved {
                         let text = if timed_out {
                             format!(
@@ -556,6 +616,11 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                 ApprovalDecision::Direct => {}
             }
 
+            if approved_by_user && call.name == "webfetch" {
+                if let Some(obj) = args.as_object_mut() {
+                    obj.insert("__approved_private".into(), json!(true));
+                }
+            }
             on_event(AgentEvent::ToolStart {
                 tool_call_id: call_id.clone(),
                 name: call.name.clone(),
@@ -592,7 +657,17 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
             for event in &tool_outcome.events {
                 on_event(event.clone());
             }
-            let content = cap_text(&tool_outcome.content, options.tool_result_cap_chars);
+            let (redacted, hits) = if options.raw_result_exempt {
+                (tool_outcome.content.clone(), Vec::new())
+            } else {
+                lm_core::guard::redact_full(&tool_outcome.content, &[])
+            };
+            let mut content = cap_text(&redacted, options.tool_result_cap_chars);
+            if !hits.is_empty() {
+                let desc: Vec<String> = hits.iter()
+                    .map(|(c, n)| format!("{c}×{n}")).collect();
+                content.push_str(&format!("\n（回填前已脱敏：{}）", desc.join("、")));
+            }
             emit_result(
                 &mut on_event,
                 &content,

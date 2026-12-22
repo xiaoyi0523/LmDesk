@@ -87,6 +87,8 @@ pub mod audit;
 pub use audit::{AuditEntry, AuditFilter, AuditResult};
 /// TASK01-04 统一任务中心与定时计划。
 pub mod task_center;
+/// 安全守卫：脱敏/加密状态/加密快照/changeset 恢复。
+pub mod guard;
 pub use task_center::{Schedule, TaskRecord, TaskStatus};
 // ---------------------------------------------------------------------------
 // 测试
@@ -755,5 +757,64 @@ mod tests {
         assert_eq!(restored.count().unwrap(), 1);
         drop(restored);
         let _ = std::fs::remove_file(&dest);
+    }
+
+    #[test]
+    fn tag_group_and_history_page() {
+        let db = TempDb::new();
+        let store = db.open("pw").unwrap();
+        let mut a = Asset::new("A", AssetKind::Mysql);
+        a.group = Some("旧组".into());
+        a.tags = vec![Tag { name: "生产".into(), color: "#f00".into() }];
+        let a = store.create(a).unwrap();
+        let mut b = Asset::new("B", AssetKind::Redis);
+        b.group = Some("旧组".into());
+        b.tags = vec![
+            Tag { name: "生产".into(), color: "#f00".into() },
+            Tag { name: "核心".into(), color: "#00f".into() },
+        ];
+        store.create(b).unwrap();
+        // 标签计数/改名合并/删除（审计四-32）
+        let tags = store.tag_list().unwrap();
+        assert_eq!(tags[0], ("生产".to_string(), "#f00".to_string(), 2));
+        assert_eq!(store.tag_rename("生产", "核心").unwrap(), 2);
+        let after = store.get(&a.id).unwrap().unwrap();
+        assert_eq!(after.tags.len(), 1);
+        assert_eq!(after.tags[0].name, "核心");
+        assert_eq!(store.tag_delete("核心").unwrap(), 2);
+        assert!(store.tag_list().unwrap().is_empty());
+        // 空分组入连接库 + 分组改名/删除
+        store.empty_groups_set(&["空组".into(), "旧组".into()]).unwrap();
+        assert_eq!(store.empty_groups().unwrap(), vec!["空组", "旧组"]);
+        assert_eq!(store.group_rename("旧组", "新组").unwrap(), 2);
+        assert_eq!(store.empty_groups().unwrap(), vec!["空组", "新组"]);
+        assert_eq!(store.group_delete("新组").unwrap(), 2);
+        assert_eq!(store.get(&a.id).unwrap().unwrap().group, None);
+        // 历史分页/总数/时间筛选（审计四-16）
+        for i in 0..5 {
+            store.history_add(QueryHistory {
+                id: String::new(),
+                asset_id: a.id.clone(),
+                asset_name: "A".into(),
+                kind: "query".into(),
+                sql: format!("SELECT {i}"),
+                result_json: String::new(),
+                duration_ms: 1,
+                success: true,
+                error: None,
+                favorite: i == 0,
+                created_at: 1_700_000_000 + i,
+            }).unwrap();
+        }
+        let (page, total) = store.history_page(None, None, false, None, None, 0, 2).unwrap();
+        assert_eq!((page.len(), total), (2, 5));
+        let (page2, _) = store.history_page(None, None, false, None, None, 4, 2).unwrap();
+        assert_eq!(page2.len(), 1);
+        let (_, fav_total) = store.history_page(None, None, true, None, None, 0, 10).unwrap();
+        assert_eq!(fav_total, 1);
+        let (_, range_total) = store
+            .history_page(None, None, false, Some(1_700_000_002), Some(1_700_000_003), 0, 10)
+            .unwrap();
+        assert_eq!(range_total, 2);
     }
 }

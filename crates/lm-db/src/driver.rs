@@ -67,15 +67,32 @@ pub trait DbDriver: Send + Sync {
     /// 执行 SQL（可含多条语句），每条语句对应一个 [`QueryResult`]。
     async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>>;
 
-    /// 打开一条固定会话（DB01/DB02/DB04）：同一会话的多次 execute 落在
-    /// 同一条服务端连接上，事务/保存点/会话变量跨调用保持；不同查询
-    /// 标签各开一条，互不影响。默认不支持（无会话语义的驱动），
-    /// MySQL/PostgreSQL/SQLite 已实现。
+    /// 打开一条固定会话（审计数据源第 1 条）：同一会话的多次 execute
+    /// 落在同一条物理连接/服务端会话上下文上，事务/当前库/临时对象
+    /// 跨调用保持；不同查询标签各开一条，互不影响。全部 13 种驱动
+    /// 均已实现（SQL 驱动钉连接，CH 用 HTTP session_id 上下文，
+    /// Mongo 用 ClientSession，ES 用 index/PIT 上下文，Cassandra 钉
+    /// keyspace 上下文，TDengine 钉当前库，Redis 钉连接+MULTI）。
     async fn open_session(&self, _p: &ConnectionParams) -> Result<Box<dyn DbSession>> {
         Err(DbError::Unsupported(format!(
-            "{} 不支持固定会话（事务/查询中止需 MySQL/PostgreSQL/SQLite）",
+            "{} 不支持固定会话",
             display_kind(self.kind())
         )))
+    }
+
+    /// 限流执行（审计数据源第 7 条）：按 `limit + 1` 探行取数，
+    /// 取满即停拉并释放服务端游标，结果 `truncated` 标记是否还有
+    /// 更多。默认实现走全量 execute 后截断（仅作兜底）；流式驱动
+    /// 覆写为真流式（sqlx fetch 流 / HTTP 流 / paging / cursor）。
+    async fn execute_limited(
+        &self,
+        p: &ConnectionParams,
+        sql: &str,
+        limit: usize,
+    ) -> Result<Vec<QueryResult>> {
+        let mut results = self.execute(p, sql).await?;
+        truncate_results(&mut results, limit);
+        Ok(results)
     }
 
     /// 服务端中止指定会话正在执行的语句（DB01）：MySQL `KILL QUERY`、
@@ -121,6 +138,99 @@ pub trait DbSession: Send {
 
     /// 在本会话上执行 SQL（可含多条），语义同 [`DbDriver::execute`]。
     async fn execute(&mut self, sql: &str) -> Result<Vec<QueryResult>>;
+
+    /// 会话限流执行：行数上限下传到会话层。默认走 execute 后截断
+    /// （兜底）；流式会话可覆写为 limit+1 探行停拉。
+    async fn execute_limited(
+        &mut self,
+        sql: &str,
+        limit: usize,
+    ) -> Result<Vec<QueryResult>> {
+        let mut results = self.execute(sql).await?;
+        truncate_results(&mut results, limit);
+        Ok(results)
+    }
+
+    /// 会话种类（规范名）。
+    fn kind(&self) -> &'static str {
+        ""
+    }
+
+    /// 会话状态回读（事务中/当前库/连接是否存活），前端状态徽标
+    /// 以此为准，不靠本地猜测。默认按 server_id 推断存活。
+    fn state(&self) -> SessionState {
+        SessionState {
+            kind: self.kind().to_string(),
+            server_id: self.server_id(),
+            connected: true,
+            ..Default::default()
+        }
+    }
+
+    /// 探活：真发一条轻查询确认连接可用。
+    async fn ping(&mut self) -> Result<()> {
+        let probe = match self.kind() {
+            "redis" => "PING",
+            "mongo" => "db.runCommand({ ping: 1 })",
+            "elasticsearch" => "GET /",
+            "cassandra" => "SELECT release_version FROM system.local",
+            "tdengine" => "SHOW DATABASES",
+            "sql_server" => "SELECT 1",
+            _ => "SELECT 1",
+        };
+        self.execute(probe).await.map(|_| ())
+    }
+
+    /// 开启事务（按 kind 语义：真事务 / 批处理收集 / 补偿批）。
+    async fn begin(&mut self) -> Result<()> {
+        self.execute("BEGIN").await.map(|_| ())
+    }
+
+    /// 提交事务。
+    async fn commit(&mut self) -> Result<()> {
+        self.execute("COMMIT").await.map(|_| ())
+    }
+
+    /// 回滚事务。
+    async fn rollback(&mut self) -> Result<()> {
+        self.execute("ROLLBACK").await.map(|_| ())
+    }
+
+    /// prepared 批量执行（导入路径）：同形状语句只 prepare 一次，
+    /// rows 为占位符参数行。默认不支持，Cassandra 已实现。
+    async fn execute_prepared_batch(
+        &mut self,
+        _sql: &str,
+        _rows: Vec<Vec<serde_json::Value>>,
+    ) -> Result<u64> {
+        Err(DbError::Unsupported(
+            "该驱动不支持 prepared 批量执行".into(),
+        ))
+    }
+
+    /// 关闭会话（回滚未提交事务后释放连接）。默认直接丢弃。
+    async fn close(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// 工作台会话状态（后端回读，前端徽标数据源）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionState {
+    pub kind: String,
+    #[serde(default)]
+    pub server_id: Option<String>,
+    #[serde(default)]
+    pub database: Option<String>,
+    #[serde(default)]
+    pub schema: Option<String>,
+    #[serde(default)]
+    pub in_transaction: bool,
+    #[serde(default)]
+    pub connected: bool,
+    /// 断线重连后原事务结局：rolled_back / unknown / None。
+    #[serde(default)]
+    pub last_tx_outcome: Option<String>,
 }
 
 /// 全局搜索命中：一个库/表/视图/集合/索引。
@@ -186,11 +296,16 @@ pub fn parse_search_objects(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
+    let kw = keyword.trim().to_lowercase();
     let hits = results
         .iter()
         .flat_map(|r| r.rows.iter())
         .filter_map(|row| {
             let name = cell(row, 2)?;
+            // 目录全量回传的方言（Cassandra 无子串查询）在此过滤
+            if !kw.is_empty() && !name.to_lowercase().contains(&kw) {
+                return None;
+            }
             Some(SearchObject {
                 database: cell(row, 0),
                 schema: cell(row, 1),
@@ -250,6 +365,15 @@ pub fn search_objects_sql(kind: &str, keyword: &str, limit: usize) -> Result<Str
             "clickhouse" => (
                 Box::new(|c: &str| format!("positionCaseInsensitive({c}, {lit}) > 0")),
                 Box::new(|c: &str| format!("positionCaseInsensitive({c}, {lit}) = 1")),
+            ),
+            "tdengine" => (
+                Box::new(|c: &str| format!("LOWER({c}) LIKE CONCAT('%', LOWER({lit}), '%')")),
+                Box::new(|c: &str| format!("LOWER({c}) LIKE CONCAT(LOWER({lit}), '%')")),
+            ),
+            // Cassandra CQL 无目录子串查询：全量拉目录名，Rust 侧过滤
+            "cassandra" => (
+                Box::new(|_: &str| "1 = 1".to_string()),
+                Box::new(|_: &str| "1 = 0".to_string()),
             ),
             _ => {
                 return Err(DbError::Unsupported(format!(
@@ -351,9 +475,44 @@ pub fn search_objects_sql(kind: &str, keyword: &str, limit: usize) -> Result<Str
             contains("name"),
             contains("name"),
         ),
+        "tdengine" => format!(
+            "SELECT name AS database_name, '' AS schema_name, name AS object_name, \
+             'database' AS object_kind FROM information_schema.ins_databases \
+             WHERE {} \
+             UNION ALL \
+             SELECT db_name, '', table_name, \
+             CASE WHEN type = 'SUPER_TABLE' THEN 'super_table' ELSE 'table' END \
+             FROM information_schema.ins_tables WHERE {} \
+             UNION ALL \
+             SELECT db_name, table_name, col_name, 'column' \
+             FROM information_schema.ins_columns WHERE {} \
+            ",
+            contains("name"),
+            contains("table_name"),
+            contains("col_name"),
+        ),
+        "cassandra" => format!(
+            "SELECT keyspace_name AS database_name, '' AS schema_name, \
+             keyspace_name AS object_name, 'database' AS object_kind \
+             FROM system_schema.keyspaces \
+             UNION ALL \
+             SELECT keyspace_name, '', table_name, 'table' \
+             FROM system_schema.tables \
+             UNION ALL \
+             SELECT keyspace_name, table_name, column_name, 'column' \
+             FROM system_schema.columns \
+             UNION ALL \
+             SELECT keyspace_name, table_name, index_name, 'index' \
+             FROM system_schema.indexes \
+            "
+        ),
         _ => unreachable!("canonical 已在上方过滤"),
     };
-    if canonical == "sql_server" {
+    if canonical == "cassandra" {
+        // CQL 无子查询/ORDER BY 表达式：目录名全量回传后 Rust 侧
+        // 过滤排序截断（parse_search_objects + sort_search_objects）
+        Ok(sql.trim().to_string())
+    } else if canonical == "sql_server" {
         Ok(format!("{sql} {order}"))
     } else {
         Ok(format!(

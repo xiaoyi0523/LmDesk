@@ -124,6 +124,7 @@ pub(super) async fn fetch_sqlserver(
             comment: row.get(8).and_then(cell_string).filter(|s| !s.is_empty()),
             primary_key: false,
             auto_increment: cell_bool(row.get(6).unwrap_or(&Value::Null)),
+            ..Default::default()
         });
     }
     // 主键与索引
@@ -300,6 +301,7 @@ pub(super) async fn fetch_clickhouse(
             comment: row.get(4).and_then(cell_string).filter(|s| !s.is_empty()),
             primary_key,
             auto_increment: false,
+            ..Default::default()
         });
     }
     if let Some(result) = query_opt(
@@ -443,6 +445,7 @@ pub(super) async fn fetch_doris_like(
                 .and_then(cell_string)
                 .map(|extra| extra.to_ascii_lowercase().contains("auto_increment"))
                 .unwrap_or(false),
+            ..Default::default()
         });
     }
     // 表注释
@@ -613,6 +616,7 @@ pub(super) async fn fetch_tdengine(
             comment: None,
             primary_key: false,
             auto_increment: false,
+            ..Default::default()
         };
         if note.to_ascii_uppercase().contains("TAG") {
             design.tags.push(column);

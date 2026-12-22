@@ -119,14 +119,21 @@ pub fn realtime_queries(kind: &str) -> Result<Vec<&'static str>> {
              FROM system.processes ORDER BY elapsed DESC",
         ]),
         Some("elasticsearch") => Ok(vec![
-            "{\"query\":{\"match_all\":{}},\"size\":0,\"aggs\":{\"indices\":{\"terms\":{\"field\":\"_index\",\"size\":100}}}}",
+            "GET /_cat/nodes?v",
+            "GET /_cluster/health",
+            "GET /_cat/indices?v&s=index",
         ]),
         Some("cassandra") => Ok(vec![
             "SELECT cluster_name, data_center, rack, release_version, native_protocol_version FROM system.local",
             "SELECT peer, data_center, rack, release_version FROM system.peers",
         ]),
         Some("doris") | Some("starrocks") => Ok(vec!["SHOW PROCESSLIST", "SHOW BACKENDS"]),
-        Some("tdengine") => Ok(vec!["SHOW DNODES", "SHOW MNODES"]),
+        Some("tdengine") => Ok(vec![
+            "SHOW DNODES",
+            "SHOW MNODES",
+            "SELECT * FROM information_schema.ins_queries",
+        ]),
+        Some("redis") => Ok(vec!["INFO", "INFO commandstats", "SLOWLOG GET 20"]),
         Some("mongo") => Err(DbError::Unsupported(
             "mongo 不支持通过 SQL 查询实时指标，serverStatus 由驱动层提供".to_string(),
         )),
@@ -174,15 +181,13 @@ pub fn users_query(kind: &str) -> Result<&'static str> {
         Some("cassandra") => Ok("SELECT role, is_superuser, can_login FROM system_auth.roles"),
         Some("doris") | Some("starrocks") => Ok("SHOW USERS"),
         Some("tdengine") => Ok("SHOW USERS"),
-        Some("elasticsearch") => Err(DbError::Unsupported(
-            "elasticsearch 账号走 _security API，不通过 SQL 通用层查询".to_string(),
-        )),
-        Some("sqlite") => Err(DbError::Unsupported(
-            "sqlite 无账号体系，不支持账号列表".to_string(),
-        )),
-        Some("duckdb") => Err(DbError::Unsupported(
-            "duckdb 无账号体系，不支持账号列表".to_string(),
-        )),
+        // ES 账号走 _security API，经驱动 REST 控制台执行
+        Some("elasticsearch") => Ok("GET /_security/user"),
+        // SQLite/DuckDB 无服务端账号：应用层账号档案（连接配置
+        // extra.config.accounts），list_users 特判返回档案，
+        // 执行时由驱动按档案强制表级读写权限（见 account_profiles）。
+        Some("sqlite") | Some("duckdb") => Ok(""),
+        Some("redis") => Ok("ACL USERS"),
         Some(other) => Err(DbError::Unsupported(format!(
             "{other} 不支持通过 SQL 查询账号列表"
         ))),
@@ -199,8 +204,114 @@ pub async fn list_users(
     driver: &dyn DbDriver,
     params: &ConnectionParams,
 ) -> Result<Vec<QueryResult>> {
+    if matches!(canonical_kind(driver.kind()), Some("sqlite" | "duckdb")) {
+        // 应用层账号档案：无档案时给出当前连接身份一行（管理员），
+        // 档案在连接配置中增删改，权限在执行层强制。
+        let profiles = account_profiles(params);
+        let rows = if profiles.is_empty() {
+            vec![vec![
+                serde_json::json!("(当前连接)"),
+                serde_json::json!("admin"),
+                serde_json::json!("未配置账号档案，默认管理员；可在连接配置 accounts 中添加只读/读写档案"),
+            ]]
+        } else {
+            profiles
+                .iter()
+                .map(|a| {
+                    vec![
+                        serde_json::json!(a.name),
+                        serde_json::json!(a.role),
+                        serde_json::json!(a.tables.len()),
+                    ]
+                })
+                .collect()
+        };
+        return Ok(vec![QueryResult::new(
+            vec!["账号".into(), "角色".into(), "表级权限条数".into()],
+            rows,
+        )]);
+    }
     let sql = users_query(driver.kind())?;
     driver.execute(params, sql).await
+}
+
+/// 应用层账号档案（SQLite/DuckDB，审计第 13 条）：存连接配置
+/// `extra.config.accounts = [{name, role, tables:{表: read|write|none}}]`，
+/// 当前账号 `extra.config.current_account`。role: admin/readwrite/readonly。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AccountProfile {
+    pub name: String,
+    #[serde(default = "default_admin_role")]
+    pub role: String,
+    #[serde(default)]
+    pub tables: std::collections::HashMap<String, String>,
+}
+
+fn default_admin_role() -> String {
+    "admin".to_string()
+}
+
+pub fn account_profiles(params: &ConnectionParams) -> Vec<AccountProfile> {
+    params
+        .extra
+        .get("config")
+        .and_then(|c| c.get("accounts"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// 当前账号档案（未配置/未指定返回 None = 管理员全权限）。
+pub fn current_account(params: &ConnectionParams) -> Option<AccountProfile> {
+    let name = params
+        .extra
+        .get("config")
+        .and_then(|c| c.get("current_account"))
+        .and_then(|v| v.as_str())?;
+    account_profiles(params)
+        .into_iter()
+        .find(|a| a.name == name)
+}
+
+/// 按账号档案强制权限：readonly 拦截全部写语句；表级 none/read
+/// 拦截对该表的写。语句涉及表名用词元匹配（保守拦截，宁可误拦
+/// 也不放行；管理员与未配置档案不拦截）。
+pub fn ensure_account_permission(params: &ConnectionParams, sql: &str) -> Result<()> {
+    let Some(account) = current_account(params) else {
+        return Ok(());
+    };
+    let role = account.role.to_ascii_lowercase();
+    if role == "admin" {
+        return Ok(());
+    }
+    for stmt in split_sql_statements(sql) {
+        if !is_write_statement(&stmt) {
+            continue;
+        }
+        if role == "readonly" {
+            return Err(DbError::Query(format!(
+                "账号 {} 为只读档案，已拦截写语句",
+                account.name
+            )));
+        }
+        let words: Vec<String> = stmt
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect();
+        for (table, perm) in &account.tables {
+            if perm.eq_ignore_ascii_case("write") {
+                continue;
+            }
+            if words.iter().any(|w| w == &table.to_ascii_lowercase()) {
+                return Err(DbError::Query(format!(
+                    "账号 {} 对表 {table} 权限为 {perm}，已拦截写语句",
+                    account.name
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 索引列表 SQL（按种类），`schema` / `table` 为可选过滤
@@ -334,12 +445,31 @@ pub fn indexes_query(kind: &str, schema: Option<&str>, table: Option<&str>) -> R
             let where_clause = if conditions.is_empty() { String::new() } else { format!(" WHERE {}", conditions.join(" AND ")) };
             Ok(format!("SELECT keyspace_name AS schema_name, table_name, index_name, kind AS index_type, options FROM system_schema.indexes{where_clause}"))
         }
-        Some("tdengine") => Err(DbError::Unsupported(
-            "tdengine 无二级索引概念，不支持索引列表".to_string(),
-        )),
-        Some("elasticsearch") => Err(DbError::Unsupported(
-            "elasticsearch 索引即表，请看元数据树".to_string(),
-        )),
+        Some(canonical @ "tdengine") => {
+            // TDengine 索引面：超级表 tag 列（tag 索引）+ 子表归属
+            let mut conditions = vec!["col_type = 'TAG'".to_string()];
+            if let Some(schema) = schema {
+                conditions.push(format!("db_name = {}", sql_literal(canonical, schema)));
+            }
+            if let Some(table) = table {
+                conditions.push(format!(
+                    "table_name = {}",
+                    sql_literal(canonical, table)
+                ));
+            }
+            Ok(format!(
+                "SELECT db_name AS schema_name, table_name, col_name AS index_name, \
+                 col_type AS index_type FROM information_schema.ins_columns \
+                 WHERE {} ORDER BY db_name, table_name, col_name",
+                conditions.join(" AND ")
+            ))
+        }
+        // ES 索引管理走 REST：列表/别名/设置经驱动 REST 控制台
+        Some("elasticsearch") => Ok(match table {
+            Some(index) => format!("GET /{index}"),
+            None => "GET /_cat/indices?v&s=index".to_string(),
+        }),
+        Some("redis") => Ok("INFO keyspace".to_string()),
         Some(other) => Err(DbError::Unsupported(format!(
             "{other} 不支持通过 SQL 查询索引列表"
         ))),

@@ -124,6 +124,12 @@ pub fn build_alter_sql(
     design: &TableDesign,
 ) -> Result<DesignPreview> {
     let kind = design_kind(kind)?;
+    if kind == "cassandra" {
+        return super::cassandra::build_alter_cassandra(original, design);
+    }
+    if kind == "mongo" || kind == "elasticsearch" {
+        return build_create_sql(kind, design);
+    }
     if original.name.trim().is_empty() {
         return Err(err("原表名不能为空"));
     }
@@ -298,6 +304,34 @@ pub fn build_alter_sql(
         }
         // 简单变更继续走通用路径（warnings 已被 move，重新校验取警告）
         warnings = validate_design(kind, design)?;
+    }
+
+    // ---- 结构性变更走迁移计划（建新表→拷贝→校验→改名交换，旧表保留）----
+    // CH/Doris/SR/DuckDB 改主键、DuckDB 增删外键、TD 超级表改名、
+    // 不支持原地改 schema 的方言改 schema：不再只警告忽略。
+    let fk_structural = kind == "duckdb"
+        && (!dropped_fks.is_empty()
+            || fk_pairs.iter().any(|(old, new)| {
+                old.is_none()
+                    || fk_changed(kind, old.unwrap(), new, &renames)
+            }));
+    let pk_structural = pk_changed
+        && matches!(kind, "clickhouse" | "doris" | "starrocks" | "duckdb");
+    let td_super_rename =
+        kind == "tdengine" && tdengine_is_super(original) && table_renamed;
+    let schema_structural = schema_changed
+        && !matches!(kind, "postgres" | "mysql");
+    if pk_structural || fk_structural || td_super_rename || schema_structural {
+        if td_super_rename {
+            warnings.push(
+                "TDengine 超级表改名走迁移计划：新超级表建好后子表需按新超级表重建并迁数据，旧超级表保留核对".to_string(),
+            );
+        }
+        migration_plan(kind, original, design, &mut statements, &mut warnings);
+        return Ok(DesignPreview {
+            statements,
+            warnings,
+        });
     }
 
     let old_table = qualified(kind, original.schema.as_deref(), &original.name);

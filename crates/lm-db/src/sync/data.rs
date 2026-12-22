@@ -365,6 +365,37 @@ pub(crate) async fn compare_table_data(
         let src_aligned = align_rows(&page_columns, &src_rows, &sync_names, table_name, "源")?;
         // A05: 同一连接事务内 DELETE + INSERT，失败则驱动回滚（单次 execute 共用连接）
         // A04: DELETE/INSERT 带目标 schema 限定名
+        if matches!(kind, "mongo" | "elasticsearch" | "redis") {
+            let clear = match kind {
+                "mongo" => format!("db.{table_name}.deleteMany({{}})"),
+                "elasticsearch" => format!(
+                    "POST /{table_name}/_delete_by_query\n{{\"query\":{{\"match_all\":{{}}}}}}"
+                ),
+                _ => format!("SCAN 0 MATCH {table_name}:* COUNT 1000"),
+            };
+            let mut statements = vec![clear];
+            for row in &src_aligned {
+                statements.push(row_insert_sql(
+                    kind,
+                    tgt_schema_name,
+                    table_name,
+                    &sync_names,
+                    row,
+                    &primary_key,
+                ));
+            }
+            let item = sync_item(
+                "full_replace",
+                table_name,
+                table_name,
+                format!(
+                    "全量替换表 {table_name}（清空目标后插入源 {} 行）",
+                    src_aligned.len()
+                ),
+                statements.join("\n"),
+            );
+            return Ok(finish(primary_key, vec![item], warnings));
+        }
         let begin = if matches!(kind, "mysql" | "mariadb") {
             "START TRANSACTION;"
         } else {
@@ -504,12 +535,13 @@ pub(crate) async fn compare_table_data(
                         table_name,
                         key, // B06: 类型化键作 ID，展示串只进 description
                         format!("插入行 {table_name} ({display})"),
-                        build_insert(
+                        row_insert_sql(
                             kind,
                             tgt_schema_name,
                             table_name,
                             &sync_names,
-                            std::slice::from_ref(src_row),
+                            src_row,
+                            &primary_key,
                         ),
                     ),
                 ));
@@ -529,20 +561,22 @@ pub(crate) async fn compare_table_data(
                     .collect();
                 if !changed.is_empty() {
                     let display = pk_display(src_row);
-                    let set_clause = changed
+                    let pk_pairs: Vec<(String, Value)> = primary_key
+                        .iter()
+                        .zip(&pk_indices)
+                        .map(|(name, &idx)| {
+                            (name.clone(), tgt_row.get(idx).cloned().unwrap_or(Value::Null))
+                        })
+                        .collect();
+                    let change_pairs: Vec<(String, Value)> = changed
                         .iter()
                         .map(|&idx| {
-                            format!(
-                                "{} = {}",
-                                q(kind, &sync_names[idx]),
-                                sql_value_literal(
-                                    kind,
-                                    src_row.get(idx).unwrap_or(&Value::Null),
-                                )
+                            (
+                                sync_names[idx].clone(),
+                                src_row.get(idx).cloned().unwrap_or(Value::Null),
                             )
                         })
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                        .collect();
                     updates.push((
                         key.clone(),
                         sync_item(
@@ -557,10 +591,13 @@ pub(crate) async fn compare_table_data(
                                     .collect::<Vec<_>>()
                                     .join(", ")
                             ),
-                            format!(
-                                "UPDATE {} SET {set_clause} WHERE {};",
-                                q_table(kind, tgt_schema_name, table_name),
-                                pk_where(tgt_row)
+                            row_write_sql(
+                                kind,
+                                tgt_schema_name,
+                                table_name,
+                                &pk_pairs,
+                                &change_pairs,
+                                false,
                             ),
                         ),
                     ));
@@ -578,10 +615,22 @@ pub(crate) async fn compare_table_data(
                     table_name,
                     key,
                     format!("删除行 {table_name} ({display})（目标多出）"),
-                    format!(
-                        "DELETE FROM {} WHERE {};",
-                        q_table(kind, tgt_schema_name, table_name),
-                        pk_where(tgt_row)
+                    row_write_sql(
+                        kind,
+                        tgt_schema_name,
+                        table_name,
+                        &primary_key
+                            .iter()
+                            .zip(&pk_indices)
+                            .map(|(name, &idx)| {
+                                (
+                                    name.clone(),
+                                    tgt_row.get(idx).cloned().unwrap_or(Value::Null),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                        &[],
+                        true,
                     ),
                 ),
             ));
@@ -640,4 +689,190 @@ pub(crate) fn align_rows(
                 .collect()
         })
         .collect())
+}
+
+/// 行级插入语句按目标方言生成（审计第 8 条）：SQL 方言 INSERT，
+/// Mongo insertOne，ES _bulk，Redis HSET（key=表:主键）。
+pub(crate) fn row_insert_sql(
+    kind: &str,
+    schema: Option<&str>,
+    table: &str,
+    columns: &[String],
+    row: &[Value],
+    primary_key: &[String],
+) -> String {
+    match kind {
+        "mongo" => {
+            let doc: serde_json::Map<String, Value> = columns
+                .iter()
+                .cloned()
+                .zip(row.iter().cloned())
+                .collect();
+            format!("db.{table}.insertOne({})", Value::Object(doc))
+        }
+        "elasticsearch" => {
+            let doc: serde_json::Map<String, Value> = columns
+                .iter()
+                .cloned()
+                .zip(row.iter().cloned())
+                .collect();
+            format!(
+                "POST /{table}/_bulk\n{{\"index\":{{}}}}\n{}",
+                Value::Object(doc)
+            )
+        }
+        "redis" => {
+            let pk_value = primary_key
+                .first()
+                .and_then(|pk| {
+                    columns
+                        .iter()
+                        .position(|c| c.eq_ignore_ascii_case(pk))
+                        .and_then(|i| row.get(i))
+                })
+                .map(display_value)
+                .unwrap_or_default();
+            let fields: Vec<String> = columns
+                .iter()
+                .zip(row.iter())
+                .map(|(c, v)| format!("{c} {}", redis_arg(&display_value(v))))
+                .collect();
+            format!("HSET {table}:{pk_value} {}", fields.join(" "))
+        }
+        _ => build_insert(kind, schema, table, columns, std::slice::from_ref(&row.to_vec())),
+    }
+}
+
+fn redis_arg(value: &str) -> String {
+    if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c == '"') {
+        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        value.to_string()
+    }
+}
+
+/// 行级更新/删除语句按目标方言生成。`pk_pairs` 为主键列=值，
+/// `changes` 为变化列=新值（删除时为空）。
+pub(crate) fn row_write_sql(
+    kind: &str,
+    schema: Option<&str>,
+    table: &str,
+    pk_pairs: &[(String, Value)],
+    changes: &[(String, Value)],
+    delete: bool,
+) -> String {
+    match kind {
+        "mongo" => {
+            let filter: serde_json::Map<String, Value> =
+                pk_pairs.iter().cloned().collect();
+            if delete {
+                format!("db.{table}.deleteOne({})", Value::Object(filter))
+            } else {
+                let set: serde_json::Map<String, Value> =
+                    changes.iter().cloned().collect();
+                format!(
+                    "db.{table}.updateOne({}, {{ $set: {} }})",
+                    Value::Object(filter),
+                    Value::Object(set)
+                )
+            }
+        }
+        "elasticsearch" => {
+            if delete {
+                let query: serde_json::Map<String, Value> = pk_pairs
+                    .iter()
+                    .map(|(k, v)| (k.clone(), serde_json::json!({ "term": { k: v } })))
+                    .collect();
+                let _ = query;
+                let must: Vec<Value> = pk_pairs
+                    .iter()
+                    .map(|(k, v)| serde_json::json!({ "term": { k: v } }))
+                    .collect();
+                format!(
+                    "POST /{table}/_delete_by_query\n{}",
+                    serde_json::json!({ "query": { "bool": { "must": must } } })
+                )
+            } else {
+                let must: Vec<Value> = pk_pairs
+                    .iter()
+                    .map(|(k, v)| serde_json::json!({ "term": { k: v } }))
+                    .collect();
+                let source = changes
+                    .iter()
+                    .map(|(k, _)| format!("ctx._source.{k} = params.{k};"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let params: serde_json::Map<String, Value> =
+                    changes.iter().cloned().collect();
+                format!(
+                    "POST /{table}/_update_by_query\n{}",
+                    serde_json::json!({
+                        "query": { "bool": { "must": must } },
+                        "script": { "source": source, "params": params }
+                    })
+                )
+            }
+        }
+        "redis" => {
+            let pk_value = pk_pairs
+                .first()
+                .map(|(_, v)| display_value(v))
+                .unwrap_or_default();
+            if delete {
+                format!("DEL {table}:{pk_value}")
+            } else {
+                let fields: Vec<String> = changes
+                    .iter()
+                    .map(|(c, v)| format!("{c} {}", redis_arg(&display_value(v))))
+                    .collect();
+                format!("HSET {table}:{pk_value} {}", fields.join(" "))
+            }
+        }
+        "clickhouse" => {
+            let where_sql = pk_pairs
+                .iter()
+                .map(|(k, v)| format!("{} = {}", q(kind, k), sql_value_literal(kind, v)))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            if delete {
+                format!(
+                    "ALTER TABLE {} DELETE WHERE {where_sql};",
+                    q_table(kind, schema, table)
+                )
+            } else {
+                let set_clause = changes
+                    .iter()
+                    .map(|(k, v)| format!("{} = {}", q(kind, k), sql_value_literal(kind, v)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "ALTER TABLE {} UPDATE {set_clause} WHERE {where_sql};",
+                    q_table(kind, schema, table)
+                )
+            }
+        }
+        _ => {
+            let where_sql = pk_pairs
+                .iter()
+                .map(|(k, v)| format!("{} = {}", q(kind, k), sql_value_literal(kind, v)))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            if delete {
+                format!(
+                    "DELETE FROM {} WHERE {where_sql};",
+                    q_table(kind, schema, table)
+                )
+            } else {
+                let set_clause = changes
+                    .iter()
+                    .map(|(k, v)| format!("{} = {}", q(kind, k), sql_value_literal(kind, v)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "UPDATE {} SET {set_clause} WHERE {where_sql};",
+                    q_table(kind, schema, table)
+                )
+            }
+        }
+    }
 }

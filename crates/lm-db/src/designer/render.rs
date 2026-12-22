@@ -149,6 +149,30 @@ pub(super) fn column_def(
     if auto && matches!(kind, "mysql" | "doris" | "starrocks") {
         parts.push("AUTO_INCREMENT".to_string());
     }
+    // Doris/StarRocks 聚合模型：非键列聚合函数（SUM/REPLACE 等）
+    if matches!(kind, "doris" | "starrocks")
+        && design
+            .model
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case("aggregate"))
+        && !column.primary_key
+    {
+        let agg = clean(column.aggregate.as_deref())
+            .unwrap_or("REPLACE")
+            .to_ascii_uppercase();
+        let agg = match agg.as_str() {
+            "SUM" | "REPLACE" | "MAX" | "MIN" | "REPLACE_IF_NOT_NULL" | "HLL_UNION"
+            | "BITMAP_UNION" => agg,
+            other => {
+                warnings.push(format!(
+                    "列 {} 聚合函数 {other} 不在支持列表，已按 REPLACE 生成",
+                    column.name
+                ));
+                "REPLACE".to_string()
+            }
+        };
+        parts.push(agg);
+    }
     if matches!(kind, "mysql" | "doris" | "starrocks") {
         match clean(column.comment.as_deref()) {
             Some(comment) => parts.push(format!("COMMENT {}", sql_literal(kind, comment))),

@@ -14,7 +14,7 @@ use crate::local_files::{
     grep_files, list_dir, make_dir, move_path, read_file, write_file,
 };
 use crate::local_shell::ShellRegistry;
-use crate::local_web::{web_fetch, web_search};
+use crate::local_web::{web_fetch_approved, web_search};
 use crate::tools::validate_chart;
 
 /// 本机工具集合（持有 Shell 注册表，Clone 共享后台会话）。
@@ -23,6 +23,8 @@ pub struct LocalTools {
     pub shells: ShellRegistry,
     /// B18: 本轮 Agent 取消标志，前台 bash 轮询并杀进程
     cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// Agent 会话键（request_id）：前台 Shell 按会话隔离取消（11）
+    session: Arc<Mutex<String>>,
 }
 
 impl LocalTools {
@@ -30,6 +32,7 @@ impl LocalTools {
         LocalTools {
             shells,
             cancel: Arc::new(Mutex::new(None)),
+            session: Arc::new(Mutex::new(String::new())),
         }
     }
 
@@ -40,6 +43,14 @@ impl LocalTools {
         }
     }
 
+    pub fn bind_session(&self, session: &str) {
+        if let Ok(mut guard) = self.session.lock() {
+            *guard = session.to_string();
+        }
+    }
+    pub fn session_key(&self) -> String {
+        self.session.lock().map(|g| g.clone()).unwrap_or_default()
+    }
     /// 该工具是否由本机执行器负责（应用层据此分发）。
     pub fn handles(name: &str) -> bool {
         matches!(
@@ -63,7 +74,7 @@ impl LocalTools {
             "move" => move_path(args),
             "copy" => copy_path(args),
             "webSearch" => web_search(args).await,
-            "webfetch" => web_fetch(args).await,
+            "webfetch" => web_fetch_approved(args, arg_bool(args, "__approved_private")).await,
             "bash" => self.bash(args).await,
             "bashOutput" => self.bash_output(args),
             "killShell" => self.kill_shell(args),
@@ -144,11 +155,12 @@ impl LocalTools {
             .and_then(|g| g.clone());
         let (output, code, aborted) = self
             .shells
-            .run_foreground_cancellable(
+            .run_foreground_session(
                 command,
                 cwd.as_deref(),
                 timeout,
                 cancel.as_deref(),
+                &self.session_key(),
             )
             .await?;
         let mut text = output;
@@ -209,6 +221,8 @@ impl LocalTools {
         ))
         .with_card(json!({
             "shell_id": shell_id, "running": running, "exit_code": code,
+            "spill_path": self.shells.spill_path(shell_id)
+                .map(|p| p.display().to_string()),
         })))
     }
 

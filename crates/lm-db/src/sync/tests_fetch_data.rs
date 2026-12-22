@@ -165,9 +165,20 @@ fn fetch_schema_sqlite_parsing() {
 
 #[test]
 fn fetch_schema_unsupported_and_missing_database() {
-    let driver = CannedDriver::new("redis", vec![]);
+    // redis 结构拉取走 SCAN 前缀分组（空结果 = 空结构）
+    let driver = CannedDriver::new("redis", vec![result(vec![])]);
+    let info = block_on(fetch_schema(
+        &driver,
+        &ConnectionParams::default(),
+        "redis",
+        None,
+    ))
+    .unwrap();
+    assert!(info.tables.is_empty());
+    // 未知种类仍 Unsupported
+    let driver = CannedDriver::new("ssh", vec![]);
     assert!(matches!(
-        block_on(fetch_schema(&driver, &ConnectionParams::default(), "redis", None)),
+        block_on(fetch_schema(&driver, &ConnectionParams::default(), "ssh", None)),
         Err(DbError::Unsupported(_))
     ));
     // MySQL 库不存在：存在性校验返回空 → Query 错误而非空结构
@@ -555,7 +566,7 @@ fn compare_data_pagination_over_1000_rows() {
 }
 
 #[test]
-fn compare_data_unsupported_kind() {
+fn compare_data_unknown_kind_unsupported() {
     let driver = MockDriver {
         schemas: HashMap::new(),
         data: HashMap::new(),
@@ -566,7 +577,7 @@ fn compare_data_unsupported_kind() {
             &params("a"),
             &driver,
             &params("b"),
-            "redis",
+            "ssh",
             None,
             None,
             &[],

@@ -51,47 +51,88 @@ fn require_path(args: &Value, key: &str) -> Result<PathBuf, String> {
     Ok(expand_home(raw))
 }
 
+/// 原子写：临时文件 + fsync + rename（7），中途杀进程原文件完整。
+pub fn atomic_write(path: &Path, content: &[u8]) -> Result<(), String> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let tmp = parent.join(format!(".lmdesk-tmp-{}-{}",
+        std::process::id(), std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+    {
+        use std::io::Write as _;
+        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(content).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    #[cfg(unix)] if let Ok(m) = std::fs::metadata(path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&tmp,
+            std::fs::Permissions::from_mode(m.permissions().mode()));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })
+}
+/// 变更前账本快照（1/7）：超限且未确认不可撤销时拒绝写入。
+fn ledger_before(args: &Value, path: &Path)
+    -> Result<Option<crate::file_ledger::LedgerEntry>, String> {
+    match crate::file_ledger::snapshot_before(path) {
+        Ok(e) => Ok(Some(e)),
+        Err(e) if arg_bool(args, "allow_irreversible") => {
+            let _ = e; Ok(None)
+        }
+        Err(e) => Err(format!("{e}；确认不可撤销请带 allow_irreversible=true 重新调用")),
+    }
+}
 fn file_changes(changes: Value) -> AgentEvent {
     AgentEvent::FileChanges { changes }
 }
 
 pub fn read_file(args: &Value) -> Result<ToolOutcome, String> {
     let path = require_path(args, "path")?;
-    let meta = std::fs::metadata(&path)
+    let meta = std::fs::symlink_metadata(&path)
         .map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
     if meta.is_dir() {
         return Err(format!("{} 是目录，列目录请用 ls", path.display()));
     }
-    let bytes = std::fs::read(&path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
-    if bytes.contains(&0) {
-        return Err(format!("{} 是二进制文件，read 只读文本", path.display()));
+    if !meta.is_file() && !meta.file_type().is_symlink() {
+        return Err(format!("{} 不是常规文件（FIFO/设备文件拒绝读取，防阻塞/OOM）", path.display()));
     }
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    // 流式分块读（7）：只读需要的行范围 + 上限，不整文件入内存
+    use std::io::{BufRead as _, Read as _};
+    let file = std::fs::File::open(&path)
+        .map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
     let offset = arg_u64(args, "offset").unwrap_or(1).max(1) as usize;
     let limit = arg_u64(args, "limit").map(|v| v as usize);
-    let lines: Vec<&str> = text.lines().collect();
-    let total = lines.len();
-    let start = (offset - 1).min(total);
-    let end = match limit {
-        Some(n) => (start + n).min(total),
-        None => total,
-    };
-    let mut body: String = lines[start..end]
-        .iter()
-        .enumerate()
-        .map(|(i, line)| format!("{}\t{line}", start + i + 1))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut reader = std::io::BufReader::new(file.take(64 * 1024 * 1024));
+    let mut body_lines: Vec<String> = Vec::new();
+    let mut total = 0usize; let mut bytes_read = 0usize; let mut binary = false;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(n) => {
+                total += 1; bytes_read += n;
+                if line.contains(&0) { binary = true; break; }
+                if total >= offset && limit.map(|l| body_lines.len() < l).unwrap_or(true)
+                    && body_lines.iter().map(|l| l.len()).sum::<usize>() <= READ_CAP {
+                    body_lines.push(format!("{}\t{}",
+                        total, String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r'])));
+                }
+                if bytes_read > 64 * 1024 * 1024 { break; }
+            }
+            Err(e) => return Err(format!("读取 {} 失败：{e}", path.display())),
+        }
+    }
+    if binary { return Err(format!("{} 是二进制文件，read 只读文本", path.display())); }
+    let mut body = body_lines.join("\n");
     let mut note = String::new();
     if body.chars().count() > READ_CAP {
         body = body.chars().take(READ_CAP).collect();
-        note = format!(
-            "\n（内容过长已截断，共 {total} 行；用 offset/limit 分段读）"
-        );
-    } else if end < total || start > 0 {
-        note = format!("\n（共 {total} 行，本次返回第 {}–{} 行）", start + 1, end);
+        note = format!("\n（内容过长已截断，共 {total} 行；用 offset/limit 分段读）");
+    } else if offset > 1 || limit.is_some() {
+        note = format!("\n（共 {total} 行，本次从第 {offset} 行起）");
     }
-    Ok(ToolOutcome::ok(format!("{}{note}", body)))
+    Ok(ToolOutcome::ok(format!("{body}{note}")))
 }
 
 pub fn write_file(args: &Value) -> Result<ToolOutcome, String> {
@@ -106,7 +147,10 @@ pub fn write_file(args: &Value) -> Result<ToolOutcome, String> {
         }
     }
     let old = std::fs::read_to_string(&path).ok();
-    std::fs::write(&path, content).map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+    let mut ledger = ledger_before(args, &path)?;
+    atomic_write(&path, content.as_bytes())
+        .map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+    if let Some(e) = &mut ledger { crate::file_ledger::mark_after(e); }
     let action = if old.is_some() { "modified" } else { "created" };
     let mut outcome = ToolOutcome::ok(format!(
         "已{} {}（{} 字节）",
@@ -153,7 +197,10 @@ pub fn edit_file(args: &Value) -> Result<ToolOutcome, String> {
         ));
     }
     let updated = content.replacen(old_text, new_text, 1);
-    std::fs::write(&path, &updated).map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+    let mut ledger = ledger_before(args, &path)?;
+    atomic_write(&path, updated.as_bytes())
+        .map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+    if let Some(e) = &mut ledger { crate::file_ledger::mark_after(e); }
     Ok(ToolOutcome::ok(format!("已修改 {}", path.display()))
         .with_event(file_changes(json!([{
             "path": path.display().to_string(),
@@ -169,6 +216,15 @@ pub fn edit_file(args: &Value) -> Result<ToolOutcome, String> {
 pub fn delete_path(args: &Value) -> Result<ToolOutcome, String> {
     let path = require_path(args, "path")?;
     let display = path.display().to_string();
+    // 符号链接只删链接本身（7）；删目标须 delete_target=true 单独审批
+    if std::fs::symlink_metadata(&path).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+        && !arg_bool(args, "delete_target") {
+        let mut ledger = ledger_before(args, &path)?;
+        std::fs::remove_file(&path).map_err(|e| format!("删除链接 {display} 失败：{e}"))?;
+        if let Some(e) = &mut ledger { crate::file_ledger::mark_after(e); }
+        return Ok(ToolOutcome::ok(format!("已删除符号链接 {display}（目标未动）"))
+            .with_event(file_changes(json!([{"path": display, "action": "deleted"}]))));
+    }
     // 硬拒绝：根目录、家目录本身、. / ..
     let canonical = std::fs::canonicalize(&path)
         .map_err(|e| format!("删除 {display} 失败：{e}"))?;
@@ -178,6 +234,7 @@ pub fn delete_path(args: &Value) -> Result<ToolOutcome, String> {
         return Err(format!("拒绝删除 {display}（根目录/家目录本身不允许删除）"));
     }
     let meta = std::fs::metadata(&canonical).map_err(|e| e.to_string())?;
+    let mut ledger = ledger_before(args, &path)?;
     if meta.is_dir() {
         if arg_bool(args, "recursive") {
             std::fs::remove_dir_all(&canonical)
@@ -191,6 +248,7 @@ pub fn delete_path(args: &Value) -> Result<ToolOutcome, String> {
         std::fs::remove_file(&canonical)
             .map_err(|e| format!("删除 {display} 失败：{e}"))?;
     }
+    if let Some(e) = &mut ledger { crate::file_ledger::mark_after(e); }
     Ok(ToolOutcome::ok(format!("已删除 {display}")).with_event(file_changes(json!([{
         "path": display, "action": "deleted",
     }]))))
@@ -236,25 +294,46 @@ pub fn list_dir(args: &Value) -> Result<ToolOutcome, String> {
 
 pub fn make_dir(args: &Value) -> Result<ToolOutcome, String> {
     let path = require_path(args, "path")?;
+    let mut ledger = ledger_before(args, &path)?;
     std::fs::create_dir_all(&path)
         .map_err(|e| format!("新建目录 {} 失败：{e}", path.display()))?;
+    if let Some(entry) = ledger.as_mut() {
+        crate::file_ledger::mark_after(entry);
+    }
     Ok(ToolOutcome::ok(format!("已新建目录 {}", path.display())).with_event(
         file_changes(json!([{"path": path.display().to_string(), "action": "created"}])),
     ))
 }
 
 fn copy_recursive(from: &Path, to: &Path) -> Result<u64, String> {
-    let meta = std::fs::metadata(from).map_err(|e| e.to_string())?;
-    if meta.is_dir() {
-        std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
-        let mut total = 0u64;
-        for entry in std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
-            total += copy_recursive(&entry.path(), &to.join(entry.file_name()))?;
+    fn inner(from: &Path, to: &Path, visited: &mut std::collections::HashSet<PathBuf>,
+        depth: usize) -> Result<u64, String> {
+        if depth > 32 { return Err("复制深度超过 32，已停止（疑似链接环）".into()); }
+        let meta = std::fs::symlink_metadata(from).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            // 默认不跟随符号链接（7）：敏感目标拒绝，其余复制为链接
+            if path_is_sensitive(&from.display().to_string()) {
+                return Err(format!("拒绝复制指向敏感位置的符号链接：{}", from.display()));
+            }
+            let target = std::fs::read_link(from).map_err(|e| e.to_string())?;
+            #[cfg(unix)] std::os::unix::fs::symlink(&target, to).map_err(|e| e.to_string())?;
+            #[cfg(windows)] std::os::windows::fs::symlink_file(&target, to).map_err(|e| e.to_string())?;
+            return Ok(0);
         }
-        Ok(total)
-    } else {
-        std::fs::copy(from, to).map_err(|e| e.to_string())
+        if meta.is_dir() {
+            let canon = std::fs::canonicalize(from).unwrap_or_else(|_| from.to_path_buf());
+            if !visited.insert(canon) { return Ok(0); } // 防环
+            std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+            let mut total = 0u64;
+            for entry in std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
+                total += inner(&entry.path(), &to.join(entry.file_name()), visited, depth + 1)?;
+            }
+            Ok(total)
+        } else {
+            std::fs::copy(from, to).map_err(|e| e.to_string())
+        }
     }
+    inner(from, to, &mut std::collections::HashSet::new(), 0)
 }
 
 pub fn move_path(args: &Value) -> Result<ToolOutcome, String> {
@@ -263,6 +342,8 @@ pub fn move_path(args: &Value) -> Result<ToolOutcome, String> {
     if to.exists() {
         return Err(format!("目标已存在：{}（不覆盖，先 delete 或换目标）", to.display()));
     }
+    let mut ledger_from = ledger_before(args, &from)?;
+    let mut ledger_to = ledger_before(args, &to)?;
     if std::fs::rename(&from, &to).is_err() {
         // 跨文件系统：复制后删源
         copy_recursive(&from, &to)?;
@@ -272,6 +353,8 @@ pub fn move_path(args: &Value) -> Result<ToolOutcome, String> {
             std::fs::remove_file(&from).map_err(|e| e.to_string())?;
         }
     }
+    if let Some(e) = &mut ledger_from { crate::file_ledger::mark_after(e); }
+    if let Some(e) = &mut ledger_to { crate::file_ledger::mark_after(e); }
     Ok(ToolOutcome::ok(format!(
         "已移动 {} → {}",
         from.display(),
@@ -289,7 +372,9 @@ pub fn copy_path(args: &Value) -> Result<ToolOutcome, String> {
     if to.exists() {
         return Err(format!("目标已存在：{}（不覆盖，先 delete 或换目标）", to.display()));
     }
+    let mut ledger_to = ledger_before(args, &to)?;
     let bytes = copy_recursive(&from, &to)?;
+    if let Some(e) = &mut ledger_to { crate::file_ledger::mark_after(e); }
     Ok(ToolOutcome::ok(format!(
         "已复制 {} → {}（{bytes} 字节）",
         from.display(),
@@ -341,11 +426,15 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
 
 fn walk_files(root: &Path, max_depth: usize) -> Vec<PathBuf> {
     let mut out = Vec::new();
+    let mut visited: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
         if out.len() >= SCAN_CAP {
             break;
         }
+        // 已访 canonical 目录防链接环（7）；默认不跟随符号链接目录
+        let canon = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if !visited.insert(canon) { continue; }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -359,7 +448,9 @@ fn walk_files(root: &Path, max_depth: usize) -> Vec<PathBuf> {
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            if file_type.is_dir() {
+            if file_type.is_symlink() {
+                continue; // 不跟随链接（敏感判定已在上）
+            } else if file_type.is_dir() {
                 if depth < max_depth {
                     stack.push((path, depth + 1));
                 }
@@ -396,7 +487,7 @@ pub fn glob_files(args: &Value) -> Result<ToolOutcome, String> {
         (root, rest.join("/"))
     } else {
         let root = if raw_root.is_empty() {
-            expand_home("~")
+            std::env::current_dir().unwrap_or_else(|_| expand_home("~"))
         } else {
             expand_home(raw_root)
         };
@@ -440,7 +531,7 @@ pub fn grep_files(args: &Value) -> Result<ToolOutcome, String> {
     }
     let raw = arg_str(args, "path").trim();
     let root = if raw.is_empty() {
-        expand_home("~")
+        std::env::current_dir().unwrap_or_else(|_| expand_home("~"))
     } else {
         expand_home(raw)
     };

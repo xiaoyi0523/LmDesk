@@ -22,6 +22,43 @@ pub(crate) fn ensure_name(value: &str, what: &str) -> Result<()> {
 ///   列，这三种情况返回 [`DbError::Unsupported`]（需重建表）。
 pub fn alter_add_column_sql(kind: &str, table: &str, column: &ColumnSchema) -> Result<String> {
     let kind = ensure_supported(kind, "ER 编辑")?;
+    if kind == "redis" {
+        return Err(DbError::Unsupported(
+            "redis 无表结构，ER 编辑不适用（key 前缀分组见结构拉取）".into(),
+        ));
+    }
+    match kind {
+        "mongo" => {
+            return Ok(format!(
+                "db.runCommand({{ collMod: {}, validator: {{ $jsonSchema: {{ bsonType: \"object\", properties: {{ {}: {{ bsonType: {} }} }} }} }} }})",
+                serde_json::to_string(table).unwrap_or_default(),
+                serde_json::to_string(&column.name).unwrap_or_default(),
+                serde_json::to_string(&column.data_type).unwrap_or_default()
+            ))
+        }
+        "elasticsearch" => {
+            return Ok(format!(
+                "PUT /{table}/_mapping\n{}",
+                serde_json::json!({ "properties": { &column.name: { "type": column.data_type } } })
+            ))
+        }
+        "cassandra" | "clickhouse" | "tdengine" => {
+            return Ok(format!(
+                "ALTER TABLE {} ADD COLUMN {} {};",
+                q(kind, table),
+                q(kind, &column.name),
+                column.data_type
+            ))
+        }
+        "sql_server" => {
+            return Ok(format!(
+                "ALTER TABLE {} ADD {};",
+                q(kind, table),
+                column_def(kind, column, false)
+            ))
+        }
+        _ => {}
+    }
     ensure_name(table, "表名")?;
     ensure_name(&column.name, "列名")?;
     if kind == "sqlite" {
@@ -75,6 +112,51 @@ pub fn alter_drop_column_sql(kind: &str, table: &str, column: &str) -> Result<St
 /// - SQLite：返回 [`DbError::Unsupported`]（改列需重建表）。
 pub fn alter_modify_column_sql(kind: &str, table: &str, column: &ColumnSchema) -> Result<String> {
     let kind = ensure_supported(kind, "ER 编辑")?;
+    match kind {
+        "clickhouse" => {
+            return Ok(format!(
+                "ALTER TABLE {} MODIFY COLUMN {} {};",
+                q(kind, table),
+                q(kind, &column.name),
+                column.data_type
+            ))
+        }
+        "cassandra" => {
+            return Ok(format!(
+                "ALTER TABLE {} ALTER {} TYPE {};",
+                q(kind, table),
+                q(kind, &column.name),
+                column.data_type
+            ))
+        }
+        "sql_server" => {
+            return Ok(format!(
+                "ALTER TABLE {} ALTER COLUMN {};",
+                q(kind, table),
+                column_def(kind, column, false)
+            ))
+        }
+        "doris" | "starrocks" => {
+            return Ok(format!(
+                "ALTER TABLE {} MODIFY COLUMN {};",
+                q(kind, table),
+                column_def(kind, column, true)
+            ))
+        }
+        "elasticsearch" => {
+            return Ok(format!(
+                "PUT /{table}/_mapping\n{}",
+                serde_json::json!({ "properties": { &column.name: { "type": column.data_type } } })
+            ))
+        }
+        "mongo" | "redis" | "tdengine" => {
+            return Err(DbError::Unsupported(format!(
+                "{} 改列走结构同步/设计器流程",
+                display_kind(kind)
+            )))
+        }
+        _ => {}
+    }
     ensure_name(table, "表名")?;
     ensure_name(&column.name, "列名")?;
     match kind {

@@ -113,6 +113,7 @@ pub(super) fn design_column_from_schema(kind: &str, column: &ColumnSchema) -> De
         comment: column.comment.clone(),
         primary_key: column.primary_key,
         auto_increment: column.auto_increment,
+        ..Default::default()
     }
 }
 
@@ -165,7 +166,7 @@ pub async fn fetch_table_design(
         return Err(err("表名不能为空"));
     }
     match kind {
-        "mysql" | "postgres" | "sqlite" => {
+        "mysql" | "postgres" | "sqlite" | "cassandra" | "mongo" | "elasticsearch" => {
             fetch_via_schema(driver, params, kind, schema, table).await
         }
         "duckdb" => fetch_duckdb(driver, params, schema, table).await,
@@ -297,6 +298,7 @@ pub(super) async fn fetch_duckdb(
             comment: None,
             primary_key: false,
             auto_increment: auto,
+            ..Default::default()
         });
     }
     // 主键/索引：duckdb_indexes 的 expressions 是列名列表文本

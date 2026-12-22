@@ -19,6 +19,7 @@ pub(crate) fn sync_item(
         table: table.to_string(),
         description,
         sql,
+        manual: false,
     }
 }
 
@@ -230,6 +231,17 @@ pub fn compare_schema(src: &SchemaInfo, tgt: &SchemaInfo, kind: &str) -> Vec<Syn
                         if kind == "sqlite" {
                             description.push_str("；SQLite 需重建表才能修改列定义");
                         }
+                        let sql = if kind == "sqlite" {
+                            sqlite_rebuild_sql(src_table, tgt_table)
+                        } else {
+                            modify_column_sql(
+                                kind,
+                                table,
+                                src_col,
+                                tgt_col,
+                                comment_changed,
+                            )
+                        };
                         push(
                             &mut pending,
                             4,
@@ -238,13 +250,7 @@ pub fn compare_schema(src: &SchemaInfo, tgt: &SchemaInfo, kind: &str) -> Vec<Syn
                                 table,
                                 &src_col.name,
                                 description,
-                                modify_column_sql(
-                                    kind,
-                                    table,
-                                    src_col,
-                                    tgt_col,
-                                    comment_changed,
-                                ),
+                                sql,
                             ),
                         );
                     }
@@ -283,27 +289,46 @@ pub fn compare_schema(src: &SchemaInfo, tgt: &SchemaInfo, kind: &str) -> Vec<Syn
                 .iter()
                 .all(|c| tgt_pk.iter().any(|t| t.eq_ignore_ascii_case(c)));
         if !pk_same {
-            push(
-                &mut pending,
-                4,
-                sync_item(
-                    "modify_column",
-                    table,
-                    "__primary_key__",
+            let (sql, manual) = match kind {
+                "sqlite" => (sqlite_rebuild_sql(src_table, tgt_table), false),
+                "mysql" | "doris" | "starrocks" => {
+                    let mut parts = Vec::new();
+                    if !tgt_pk.is_empty() {
+                        parts.push(format!("ALTER TABLE {} DROP PRIMARY KEY;", q(kind, table)));
+                    }
+                    if !src_pk.is_empty() {
+                        parts.push(format!(
+                            "ALTER TABLE {} ADD PRIMARY KEY ({});",
+                            q(kind, table),
+                            q_list(kind, &src_pk)
+                        ));
+                    }
+                    (parts.join("\n"), false)
+                }
+                _ => (
                     format!(
-                        "表 {table} 主键不一致（源：{}；目标：{}），需手动调整",
-                        if src_pk.is_empty() { "无".into() } else { src_pk.join(", ") },
-                        if tgt_pk.is_empty() { "无".into() } else { tgt_pk.join(", ") }
-                    ),
-                    format!(
-                        "-- 表 {} 主键不一致（源：{}；目标：{}），\
-                         同步工具不自动调整主键，请手动处理",
+                        "-- 表 {} 主键不一致（源：{}；目标：{}），需人工调整",
                         q(kind, table),
                         if src_pk.is_empty() { "无".into() } else { src_pk.join(", ") },
                         if tgt_pk.is_empty() { "无".into() } else { tgt_pk.join(", ") }
                     ),
+                    true,
                 ),
+            };
+            let mut item = sync_item(
+                "modify_column",
+                table,
+                "__primary_key__",
+                format!(
+                    "表 {table} 主键不一致（源：{}；目标：{}）{}",
+                    if src_pk.is_empty() { "无".into() } else { src_pk.join(", ") },
+                    if tgt_pk.is_empty() { "无".into() } else { tgt_pk.join(", ") },
+                    if manual { "，需人工处理" } else { "，将自动调整" }
+                ),
+                sql,
             );
+            item.manual = manual;
+            push(&mut pending, 4, item);
         }
 
         // 索引：新增 / 定义变化（删+加） / 目标多出删除
@@ -384,11 +409,7 @@ pub fn compare_schema(src: &SchemaInfo, tgt: &SchemaInfo, kind: &str) -> Vec<Syn
             let name = fk_name(table, src_fk);
             let add_item = |description: String| {
                 let sql = if kind == "sqlite" {
-                    format!(
-                        "-- SQLite 不支持 ALTER 添加外键：表 {} 外键 {} 需重建表后手动执行",
-                        q(kind, table),
-                        q(kind, &name)
-                    )
+                    sqlite_rebuild_sql(src_table, tgt_table)
                 } else {
                     add_fk_sql(kind, table, src_fk)
                 };
@@ -411,7 +432,7 @@ pub fn compare_schema(src: &SchemaInfo, tgt: &SchemaInfo, kind: &str) -> Vec<Syn
                     push(
                         &mut pending,
                         1,
-                        drop_fk_item(kind, table, &tgt_fk.name, "定义变化，重建"),
+                        drop_fk_item(kind, table, &tgt_fk.name, "定义变化，重建", Some((src_table, tgt_table))),
                     );
                     let mut description =
                         format!("表 {table} 重建外键 {name}（定义变化）");
@@ -429,7 +450,7 @@ pub fn compare_schema(src: &SchemaInfo, tgt: &SchemaInfo, kind: &str) -> Vec<Syn
                 push(
                     &mut pending,
                     1,
-                    drop_fk_item(kind, table, &tgt_fk.name, "目标多出"),
+                    drop_fk_item(kind, table, &tgt_fk.name, "目标多出", Some((src_table, tgt_table))),
                 );
             }
         }
@@ -439,13 +460,22 @@ pub fn compare_schema(src: &SchemaInfo, tgt: &SchemaInfo, kind: &str) -> Vec<Syn
     pending.into_iter().map(|(_, _, item)| item).collect()
 }
 
-pub(crate) fn drop_fk_item(kind: &str, table: &str, name: &str, reason: &str) -> SyncItem {
+pub(crate) fn drop_fk_item(
+    kind: &str,
+    table: &str,
+    name: &str,
+    reason: &str,
+    tables: Option<(&TableSchema, &TableSchema)>,
+) -> SyncItem {
     let sql = if kind == "sqlite" {
-        format!(
-            "-- SQLite 不支持 ALTER 删除外键：表 {} 外键 {} 需重建表后手动执行",
-            q(kind, table),
-            q(kind, name)
-        )
+        match tables {
+            Some((src_table, tgt_table)) => sqlite_rebuild_sql(src_table, tgt_table),
+            None => format!(
+                "-- SQLite 删除外键需重建表：表 {} 外键 {}",
+                q(kind, table),
+                q(kind, name)
+            ),
+        }
     } else {
         drop_fk_sql(kind, table, name)
     };

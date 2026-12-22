@@ -4,15 +4,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 // ---------- SAFE01 环境保护 ----------
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum EnvKind { Local, Dev, Test, Staging, Production, Unknown }
+pub enum EnvKind { Local, Dev, Test, Staging, Production, #[default] Unknown }
 impl EnvKind {
     pub fn parse(s: &str) -> Self {
-        match s.trim() {
+        match s.trim().to_ascii_lowercase().as_str() {
             "本地" | "local" => Self::Local, "开发" | "dev" | "development" => Self::Dev,
-            "测试" | "test" => Self::Test, "预发" | "staging" => Self::Staging,
-            "生产" | "production" | "prod" => Self::Production, _ => Self::Unknown,
+            "测试" | "test" | "testing" | "qa" => Self::Test,
+            "预发" | "staging" | "stage" | "preprod" | "pre-prod" => Self::Staging,
+            "生产" | "production" | "prod" | "live" | "online" => Self::Production,
+            _ => Self::Unknown,
         }
     }
     pub fn label(&self) -> &'static str {
@@ -20,6 +22,8 @@ impl EnvKind {
             Self::Staging=>"预发",Self::Production=>"生产",Self::Unknown=>"未标记" }
     }
     pub fn is_production(&self) -> bool { matches!(self, Self::Production) }
+    /// 未标记按需确认保护档（36）：不得默认无保护。
+    pub fn needs_protection(&self) -> bool { matches!(self, Self::Production | Self::Unknown) }
 }
 
 /// 从连接 extra.config 读环境（与前端 assetEnv 同口径）。
@@ -67,8 +71,32 @@ impl WriteGrant {
             expires_at: now + i64::from(minutes) * 60, reason: reason.into() })
     }
     pub fn active_for(&self, asset_id: &str, now: i64) -> bool {
-        self.asset_id == asset_id && now < self.expires_at
+        // ID 类型归一化：数字 id 与字符串 id 同一连接（36）
+        normalize_id(&self.asset_id) == normalize_id(asset_id) && now < self.expires_at
     }
+    pub fn expired(&self, now: i64) -> bool { now >= self.expires_at }
+}
+
+/// grant/asset ID 归一化：去空白、纯数字去前导零（"001"=="1"）。
+pub fn normalize_id(id: &str) -> String {
+    let t = id.trim();
+    if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) {
+        let s = t.trim_start_matches('0');
+        return if s.is_empty() { "0".into() } else { s.into() };
+    }
+    t.into()
+}
+/// 授权分钟校验：正数且不超上限（负数/零在 JSON 层以 i64 传入时拒绝，36）。
+pub fn validate_grant_minutes(minutes: i64, policy: &ProtectionPolicy) -> Result<u32, String> {
+    if minutes <= 0 { return Err("临时授权时长必须为正数分钟".into()); }
+    if minutes > i64::from(policy.grant_max_minutes) {
+        return Err(format!("临时授权最长 {} 分钟", policy.grant_max_minutes));
+    }
+    Ok(minutes as u32)
+}
+/// 清理过期 grant（不占位堵确认，36），返回保留的。
+pub fn prune_expired_grants(grants: Vec<WriteGrant>, now: i64) -> Vec<WriteGrant> {
+    grants.into_iter().filter(|g| !g.expired(now)).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,12 +107,22 @@ pub enum WriteDecision { Allowed, AllowedByGrant, NeedsConfirm, BlockedReadonly,
 pub fn evaluate_write(env: EnvKind, explicit_readonly: bool, policy: &ProtectionPolicy,
     grant: Option<&WriteGrant>, asset_id: &str, now: i64) -> WriteDecision {
     if explicit_readonly { return WriteDecision::BlockedReadonly; }
+    if env == EnvKind::Unknown {
+        // 未标记默认需确认（36），授权有效则放行
+        if let Some(g) = grant { if g.active_for(asset_id, now) {
+            return WriteDecision::AllowedByGrant; } }
+        return WriteDecision::NeedsConfirm;
+    }
     if !env.is_production() || policy.production_mode == ProtectionMode::Off {
         return WriteDecision::Allowed;
     }
     if let Some(g) = grant {
         if g.active_for(asset_id, now) { return WriteDecision::AllowedByGrant; }
-        if g.asset_id == asset_id { return WriteDecision::BlockedGrantExpired; }
+        // 过期 grant 不占位：confirm 模式回落确认，readonly 模式报过期（36）
+        if normalize_id(&g.asset_id) == normalize_id(asset_id)
+            && policy.production_mode == ProtectionMode::DefaultReadonly {
+            return WriteDecision::BlockedGrantExpired;
+        }
     }
     match policy.production_mode {
         ProtectionMode::DefaultReadonly => WriteDecision::BlockedReadonly,
@@ -108,7 +146,7 @@ pub struct FieldChange {
     #[serde(default)] pub before: Option<String>,
     #[serde(default)] pub after: Option<String>,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChangePreview {
     pub asset_id: String, pub asset_name: String, pub env: EnvKind,
     #[serde(default)] pub database: String, #[serde(default)] pub schema: String,
@@ -118,14 +156,20 @@ pub struct ChangePreview {
     /// None=未知，绝不显示为 0。
     #[serde(default)] pub estimated_rows: Option<u64>,
     #[serde(default)] pub filter: String,
+    /// 关键参数（语句/参数 JSON 等，37：全部进指纹）。
+    #[serde(default)] pub params: String,
+    #[serde(default)] pub env_label: String,
     pub created_at: i64,
 }
 impl ChangePreview {
     /// 指纹绑定目标+筛选+变更内容：任一变化旧预览失效。
     pub fn fingerprint(&self) -> String {
-        let mut parts = vec![self.asset_id.clone(), self.database.clone(),
+        let mut parts = vec![self.asset_id.clone(), self.asset_name.clone(),
+            format!("{:?}", self.env), self.database.clone(),
             self.schema.clone(), self.table.clone(), self.filter.clone(),
-            self.delete_count.to_string()];
+            self.params.clone(), self.env_label.clone(),
+            self.delete_count.to_string(),
+            self.estimated_rows.map(|n| n.to_string()).unwrap_or_else(|| "unknown".into())];
         for c in &self.changes {
             parts.push(format!("{}={:?}->{:?}", c.field, c.before, c.after));
         }
@@ -181,7 +225,7 @@ pub struct ConfirmSpec {
 pub fn confirm_spec(action: RiskAction, env: EnvKind, target: &str) -> ConfirmSpec {
     ConfirmSpec { action, title: format!("{}：{}", action.label(), target),
         target: target.into(),
-        require_typed_confirm: env.is_production() && action.destructive(),
+        require_typed_confirm: env.needs_protection() && action.destructive(),
         default_checked: false, cancel_means_no_write: true }
 }
 
@@ -192,11 +236,11 @@ pub enum DataExit { Screen, Copy, Export, Ai }
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PrivacyPolicy {
     #[serde(default = "yes")] pub screen: bool, #[serde(default = "yes")] pub copy: bool,
-    #[serde(default)] pub export: bool, #[serde(default = "yes")] pub ai: bool,
+    #[serde(default = "yes")] pub export: bool, #[serde(default = "yes")] pub ai: bool,
 }
 fn yes() -> bool { true }
 impl Default for PrivacyPolicy {
-    fn default() -> Self { Self { screen: true, copy: true, export: false, ai: true } }
+    fn default() -> Self { Self { screen: true, copy: true, export: true, ai: true } }
 }
 impl PrivacyPolicy {
     pub fn masks(&self, exit: DataExit) -> bool {

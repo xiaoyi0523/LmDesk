@@ -275,12 +275,30 @@ fn arg_str<'a>(args: &'a Value, key: &str) -> &'a str {
 
 /// 路径是否命中密钥/凭证类敏感位置（与 MCP file_read 同口径）。
 pub fn path_is_sensitive(path: &str) -> bool {
+    // 符号链接解析后判定（4）：链接指向 .env/密钥同样敏感
+    let expanded = crate::local_files::expand_home(path);
+    if let Ok(canon) = std::fs::canonicalize(&expanded) {
+        if canon != expanded && path_is_sensitive_raw(&canon.display().to_string()) {
+            return true;
+        }
+    }
+    path_is_sensitive_raw(path)
+}
+fn path_is_sensitive_raw(path: &str) -> bool {
     let lower = path.replace('\\', "/").to_ascii_lowercase();
     let file_name = lower.rsplit('/').next().unwrap_or("");
-    let sensitive_dir = ["/.ssh/", "/.gnupg/", "/.lmdesk/", "/.aws/", "/.kube/"]
+    let sensitive_dir = ["/.ssh/", "/.gnupg/", "/.lmdesk/", "/.aws/", "/.kube/",
+        "/.azure/", "/.config/gcloud/", "/.docker/", "/library/keychains/",
+        "/appdata/roaming/mozilla/", "/appdata/local/google/chrome/user data/",
+        "/.config/google-chrome/", "/.mozilla/"]
         .iter()
         .any(|seg| lower.contains(seg) || lower.ends_with(seg.trim_end_matches('/')));
     let sensitive_file = file_name == ".env"
+        || [".netrc", ".npmrc", ".pypirc", ".git-credentials", "shadow", "gshadow",
+            "sudoers", ".dockercfg", "credentials", "passwd.bak"]
+            .contains(&file_name)
+        || lower.ends_with("/etc/shadow") || lower.ends_with("/etc/gshadow")
+        || lower.ends_with("/etc/sudoers")
         || file_name.starts_with(".env.")
         || file_name.starts_with("id_rsa")
         || file_name.starts_with("id_ed25519")
@@ -302,6 +320,15 @@ pub fn sql_is_write(sql: &str) -> bool {
             .filter(|w| !w.is_empty())
             .collect();
         let Some(first) = words.first() else { continue };
+        // 危险函数/锁/外写一律写判定（4），解析不出首词 fail-closed
+        if words.iter().any(|w| matches!(*w,
+            "load_extension" | "attach" | "detach" | "vacuum" | "reindex"))
+            || cleaned.contains("for update") || cleaned.contains("for share")
+            || cleaned.contains("copy ") && (cleaned.contains(" to ") || cleaned.contains(" from "))
+            || cleaned.contains("into outfile") || cleaned.contains("into dumpfile")
+            || cleaned.contains("load_file") || cleaned.contains("xp_cmdshell") {
+            return true;
+        }
         let write = match *first {
             "select" | "table" | "values" => words.iter().any(|w| *w == "into"),
             "show" | "describe" | "desc" | "use" => false,
@@ -312,7 +339,8 @@ pub fn sql_is_write(sql: &str) -> bool {
                         | "drop" | "into"
                 )
             }),
-            "pragma" => cleaned.contains('='),
+            "pragma" => cleaned.contains('=') || words.iter().any(|w| matches!(*w,
+                "writable_schema" | "journal_mode" | "user_version" | "application_id")),
             _ => true,
         };
         if write {
@@ -373,15 +401,23 @@ const REDIS_READONLY: &[&str] = &[
     "HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HLEN", "HEXISTS", "HSCAN", "HSTRLEN",
     "LRANGE", "LLEN", "LINDEX", "SMEMBERS", "SCARD", "SISMEMBER", "SSCAN", "SRANDMEMBER",
     "ZRANGE", "ZREVRANGE", "ZCARD", "ZSCORE", "ZSCAN", "ZCOUNT", "XRANGE", "XREVRANGE",
-    "XLEN", "XINFO", "JSON.GET", "JSON.TYPE", "INFO", "PING", "ECHO", "TIME", "DBSIZE",
-    "MEMORY", "OBJECT", "BITCOUNT", "GETBIT", "PFCOUNT", "GEOPOS", "GEODIST", "SORT_RO",
+    "XLEN", "JSON.GET", "JSON.TYPE", "PING", "ECHO", "TIME", "DBSIZE",
+    "BITCOUNT", "GETBIT", "PFCOUNT", "GEOPOS", "GEODIST", "SORT_RO",
 ];
 
 /// Redis 命令文本（可多行）是否含写命令。
 pub fn redis_is_write(command: &str) -> bool {
     command.lines().any(|line| {
-        let first = line.trim().split_whitespace().next().unwrap_or("");
-        !first.is_empty() && !REDIS_READONLY.contains(&first.to_ascii_uppercase().as_str())
+        let mut parts = line.trim().split_whitespace();
+        let first = parts.next().unwrap_or("").to_ascii_uppercase();
+        if first.is_empty() { return false; }
+        // 子命令逐项审查（4）：MEMORY/OBJECT/CLIENT/CONFIG/DEBUG 等管理类不只读
+        if matches!(first.as_str(), "MEMORY"|"OBJECT"|"CLIENT"|"CONFIG"|"DEBUG"|"INFO"
+            |"KEYS"|"SLOWLOG"|"LATENCY"|"ACL"|"COMMAND"|"MODULE"|"FUNCTION"|"SCRIPT") {
+            return true;
+        }
+        if first == "SORT" { return true; } // SORT 可 STORE 写
+        !REDIS_READONLY.contains(&first.as_str())
     })
 }
 
@@ -399,7 +435,23 @@ const BASH_READONLY_HEADS: &[&str] = &[
 /// Shell 命令是否可免审批直接执行：单条、无管道/重定向/命令替换/
 /// 串联、首词在只读白名单、不碰敏感路径、无写型参数（find -delete、
 /// sed -i、awk 写文件、sysctl -w、journalctl --vacuum 等）。
+/// Windows cmd/PowerShell 分类（11）：危险/写命令不只读，未知 fail-closed。
+pub fn windows_command_is_readonly(command: &str) -> bool {
+    let c = command.trim().to_ascii_lowercase();
+    if c.is_empty() || c.contains(['>', '|', '&', ';', '`']) || c.contains("$(") {
+        return false;
+    }
+    let head = c.split_whitespace().next().unwrap_or("");
+    matches!(head, "dir"|"type"|"echo"|"whoami"|"hostname"|"ipconfig"|"systeminfo"
+        |"tasklist"|"ver"|"where"|"get-childitem"|"get-content"|"get-process"
+        |"get-service"|"get-date"|"pwd"|"ls"|"cat")
+        && ![".env","id_rsa","credential","secret",".pem","shadow"].iter().any(|p| c.contains(p))
+}
 pub fn bash_is_readonly(command: &str) -> bool {
+    #[cfg(windows)]
+    { return windows_command_is_readonly(command); }
+    #[cfg(not(windows))]
+    {
     let c = command.trim();
     if c.is_empty() {
         return false;
@@ -472,6 +524,7 @@ pub fn bash_is_readonly(command: &str) -> bool {
         return false;
     }
     !write_flags.iter().any(|f| c.contains(f))
+    }
 }
 
 /// 按工具名 + 参数判定审批（应用层执行器可在此基础上叠加
@@ -480,12 +533,31 @@ pub fn classify_tool(name: &str, args: &Value) -> ApprovalDecision {
     use ApprovalDecision::*;
     match name {
         // 纯只读 / 无副作用
-        "list_assets" | "list_db_objects" | "db_table_ddl" | "bashOutput" | "killShell"
-        | "glob" | "ls" | "webSearch" | "webfetch" | "ssh_tunnel_status" | "docker_list"
+        "list_assets" | "list_db_objects" | "db_table_ddl" | "bashOutput"
+        | "glob" | "ls" | "webSearch" | "ssh_tunnel_status" | "docker_list"
         | "docker_logs" | "server_metrics" | "render_chart" | "todo_write" => Direct,
+        "killShell" => {
+            // 杀自己会话低风险、外部 PID 高风险（4），均需审批
+            if args.get("pid").is_some() {
+                Approve("终止外部进程（killShell 带 pid），可能误杀其他程序".into())
+            } else {
+                Approve("停止后台 Shell 会话".into())
+            }
+        }
+        "webfetch" => {
+            match crate::local_web::fetch_url_risk(arg_str(args, "url")) {
+                crate::local_web::FetchRisk::Block(r) => Block(r),
+                crate::local_web::FetchRisk::Private(r) =>
+                    Approve(format!("webfetch 访问内网地址（{r}），批准后单次放行")),
+                crate::local_web::FetchRisk::Public => Direct,
+            }
+        }
         "grep" => {
             let path = arg_str(args, "path");
-            if !path.is_empty() && path_is_sensitive(path) {
+            if path.trim().is_empty() {
+                // 空路径限定当前工作区（执行层），不扫家目录；仍审批明示范围
+                Approve("grep 未指定路径，将限定在当前工作目录搜索".into())
+            } else if path_is_sensitive(path) {
                 Approve(format!("grep 目标是敏感路径 {path}，可能读到密钥/凭证内容"))
             } else {
                 Direct

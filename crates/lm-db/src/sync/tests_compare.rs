@@ -217,7 +217,7 @@ fn compare_index_fk_add_drop_and_definition_change() {
 }
 
 #[test]
-fn compare_sqlite_modify_and_fk_are_comment_sql() {
+fn compare_sqlite_modify_and_fk_rebuild_table() {
     let mut src_table = table(
         "users",
         vec![pk_col("id", "INTEGER"), col("name", "TEXT")],
@@ -240,11 +240,12 @@ fn compare_sqlite_modify_and_fk_are_comment_sql() {
         "sqlite",
     );
     let modify = items.iter().find(|i| i.category == "modify_column").unwrap();
-    assert!(modify.sql.starts_with("-- SQLite 不支持"), "{}", modify.sql);
-    assert!(modify.description.contains("需重建表"), "{}", modify.description);
+    assert!(modify.sql.contains("__lmdesk_new_users"), "{}", modify.sql);
+    assert!(modify.sql.contains("INSERT INTO"), "{}", modify.sql);
+    assert!(!modify.manual);
     let add_fk = items.iter().find(|i| i.category == "add_fk").unwrap();
-    assert!(add_fk.sql.starts_with("-- SQLite 不支持"), "{}", add_fk.sql);
-    assert!(add_fk.description.contains("需重建表"), "{}", add_fk.description);
+    assert!(add_fk.sql.contains("__lmdesk_new_users"), "{}", add_fk.sql);
+    assert!(!add_fk.manual);
 }
 
 #[test]
@@ -315,7 +316,7 @@ fn compare_postgres_serial_create_modify_and_synonyms() {
 }
 
 #[test]
-fn compare_pk_mismatch_is_hint_only() {
+fn compare_pk_mismatch_mysql_auto_adjust() {
     let src = schema_info("app", vec![table("users", vec![pk_col("id", "bigint")])]);
     let tgt = schema_info(
         "app",
@@ -331,7 +332,8 @@ fn compare_pk_mismatch_is_hint_only() {
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].category, "modify_column");
     assert_eq!(items[0].id, "modify_column:users:__primary_key__");
-    assert!(items[0].sql.starts_with("--"), "{}", items[0].sql);
+    assert!(items[0].sql.contains("ADD PRIMARY KEY"), "{}", items[0].sql);
+    assert!(!items[0].manual);
     assert!(items[0].description.contains("主键不一致"));
 }
 

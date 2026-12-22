@@ -50,49 +50,14 @@ pub struct AuditFilter {
     #[serde(default)] pub project: String, #[serde(default)] pub target: String,
     #[serde(default)] pub entrypoint: String, #[serde(default)] pub result: String,
     #[serde(default)] pub task_id: String, #[serde(default)] pub limit: usize,
+    #[serde(default)] pub offset: usize, #[serde(default)] pub asset_id: String,
 }
 
 const SECRET_KEYS: &[&str] = &["password","passwd","pwd","token","secret","api_key",
     "apikey","authorization","private_key","credential","密码","令牌","密钥"];
 
-/// 脱敏任意文本：key=value / "key":"value" / Bearer xxx / sk-xxx 形态。
-pub fn redact_text(input: &str) -> String {
-    let mut out = input.to_string();
-    for key in SECRET_KEYS {
-        // 逐个定位键名（大小写不敏感近似：同时处理原样与首字母大写）
-        for variant in [key.to_string(), capitalize(key)] {
-            let mut search_from = 0;
-            while let Some(pos) = out[search_from..].find(&variant) {
-                let start = search_from + pos + variant.len();
-                let rest = &out[start..];
-                let sep_len = rest.len() - rest.trim_start_matches(['"', '\'', ' ', ':', '=']).len();
-                let val_start = start + sep_len;
-                let val_end = out[val_start..].find(['"', '\'', ' ', ',', ';', '\n', '}'])
-                    .map(|i| val_start + i).unwrap_or(out.len());
-                if val_end > val_start {
-                    out.replace_range(val_start..val_end, "***");
-                    search_from = val_start + 3;
-                } else { break; }
-            }
-        }
-    }
-    for marker in ["Bearer ", "bearer ", "sk-"] {
-        let mut from = 0;
-        while let Some(pos) = out[from..].find(marker) {
-            let start = from + pos + marker.len();
-            let end = out[start..].find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-                .map(|i| start + i).unwrap_or(out.len());
-            if end > start { out.replace_range(start..end, "***"); from = start + 3; }
-            else { break; }
-        }
-    }
-    out
-}
-fn capitalize(s: &str) -> String {
-    let mut c = s.chars(); match c.next() {
-        Some(f) => f.to_ascii_uppercase().to_string() + c.as_str(), None => String::new() }
-}
-
+/// 脱敏任意文本：统一走 guard 脱敏引擎（34/38）。
+pub fn redact_text(input: &str) -> String { crate::guard::redact_str(input) }
 pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS audit_log(
@@ -118,6 +83,21 @@ pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
            id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,
            payload TEXT NOT NULL DEFAULT '{}', enabled INTEGER NOT NULL DEFAULT 1,
            updated_at INTEGER NOT NULL DEFAULT 0);")?;
+    // 审计链式哈希 + 任务 payload/日志/尝试 列（幂等补列）
+    for (table, col, ddl) in [
+        ("audit_log","prev_hash","ALTER TABLE audit_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''"),
+        ("audit_log","hash","ALTER TABLE audit_log ADD COLUMN hash TEXT NOT NULL DEFAULT ''"),
+        ("task_records","payload","ALTER TABLE task_records ADD COLUMN payload TEXT NOT NULL DEFAULT '{}'"),
+        ("task_records","log","ALTER TABLE task_records ADD COLUMN log TEXT NOT NULL DEFAULT ''"),
+        ("task_records","attempt","ALTER TABLE task_records ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1"),
+        ("task_records","parent_id","ALTER TABLE task_records ADD COLUMN parent_id TEXT NOT NULL DEFAULT ''"),
+        ("task_records","schedule_id","ALTER TABLE task_records ADD COLUMN schedule_id TEXT NOT NULL DEFAULT ''"),
+    ] {
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name=?2",
+            params![table, col], |r| r.get(0)).unwrap_or(0);
+        if exists == 0 { conn.execute(ddl, [])?; }
+    }
     Ok(())
 }
 
@@ -126,14 +106,23 @@ impl AssetStore {
         ensure_safety_tables(&self.conn)?;
         if entry.id.trim().is_empty() { entry.id = uuid::Uuid::new_v4().to_string(); }
         if entry.created_at == 0 { entry.created_at = now_secs(); }
-        entry.detail = redact_text(&entry.detail);
-        entry.action = redact_text(&entry.action);
+        let custom = self.custom_redact_rules();
+        entry.detail = crate::guard::redact_full(&entry.detail, &custom).0;
+        entry.action = crate::guard::redact_full(&entry.action, &custom).0;
+        entry.target = crate::guard::redact_full(&entry.target, &custom).0;
+        let prev_hash: String = self.conn.query_row(
+            "SELECT hash FROM audit_log ORDER BY rowid DESC LIMIT 1", [],
+            |r| r.get(0)).unwrap_or_default();
+        let hash = crate::guard::fnv_hex(format!("{prev_hash}|{}|{}|{}|{}|{}|{}",
+            entry.id, entry.created_at, entry.entrypoint, entry.action,
+            entry.result.as_str(), entry.detail).as_bytes());
         self.conn.execute(
             "INSERT OR REPLACE INTO audit_log(id,created_at,project,asset_id,asset_name,env,\
-             target,entrypoint,action,result,task_id,detail) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+             target,entrypoint,action,result,task_id,detail,prev_hash,hash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
             params![entry.id, entry.created_at, entry.project, entry.asset_id,
                 entry.asset_name, entry.env, entry.target, entry.entrypoint,
-                entry.action, entry.result.as_str(), entry.task_id, entry.detail])?;
+                entry.action, entry.result.as_str(), entry.task_id, entry.detail,
+                prev_hash, hash])?;
         Ok(entry)
     }
     pub fn audit_list(&self, filter: &AuditFilter) -> Result<Vec<AuditEntry>> {
@@ -149,7 +138,8 @@ impl AssetStore {
         if let Some(f) = filter.from { add(&mut sql, " AND created_at>=?", f.into()); }
         if let Some(t) = filter.to { add(&mut sql, " AND created_at<=?", t.into()); }
         for (col, v) in [("project",&filter.project),("entrypoint",&filter.entrypoint),
-                         ("result",&filter.result),("task_id",&filter.task_id)] {
+                         ("result",&filter.result),("task_id",&filter.task_id),
+                         ("asset_id",&filter.asset_id)] {
             if !v.trim().is_empty() {
                 add(&mut sql, &format!(" AND {col}=?"), v.trim().to_string().into());
             }
@@ -160,8 +150,9 @@ impl AssetStore {
             vals.push(format!("%{}%", filter.target.trim()).into());
             vals.push(filter.target.trim().to_string().into());
         }
-        sql.push_str(" ORDER BY created_at DESC, rowid DESC LIMIT ?");
+        sql.push_str(" ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?");
         vals.push((limit as i64).into());
+        vals.push((filter.offset as i64).into());
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(vals.iter()), |r| {
             Ok(AuditEntry { id: r.get(0)?, created_at: r.get(1)?, project: r.get(2)?,
@@ -171,6 +162,49 @@ impl AssetStore {
                 task_id: r.get(10)?, detail: r.get(11)? })
         })?.collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+    pub fn audit_count(&self, filter: &AuditFilter) -> Result<usize> {
+        ensure_safety_tables(&self.conn)?;
+        let mut sql = String::from("SELECT COUNT(*) FROM audit_log WHERE 1=1");
+        let mut vals: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(f) = filter.from { sql.push_str(" AND created_at>=?"); vals.push(f.into()); }
+        if let Some(t) = filter.to { sql.push_str(" AND created_at<=?"); vals.push(t.into()); }
+        for (col, v) in [("project",&filter.project),("entrypoint",&filter.entrypoint),
+                         ("result",&filter.result),("task_id",&filter.task_id),
+                         ("asset_id",&filter.asset_id)] {
+            if !v.trim().is_empty() {
+                sql.push_str(&format!(" AND {col}=?"));
+                vals.push(v.trim().to_string().into());
+            }
+        }
+        if !filter.target.trim().is_empty() {
+            sql.push_str(" AND (target LIKE ? OR asset_name LIKE ? OR asset_id=?)");
+            vals.push(format!("%{}%", filter.target.trim()).into());
+            vals.push(format!("%{}%", filter.target.trim()).into());
+            vals.push(filter.target.trim().to_string().into());
+        }
+        let n: i64 = self.conn.query_row(&sql,
+            rusqlite::params_from_iter(vals.iter()), |r| r.get(0))?;
+        Ok(n as usize)
+    }
+    /// 链式哈希校验（40）：返回首个被篡改的审计 id，None=完好。
+    pub fn audit_verify_chain(&self) -> Result<Option<String>> {
+        ensure_safety_tables(&self.conn)?;
+        let mut stmt = self.conn.prepare("SELECT id,created_at,entrypoint,action,result,detail,prev_hash,hash FROM audit_log ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| Ok((
+            r.get::<_,String>(0)?, r.get::<_,i64>(1)?, r.get::<_,String>(2)?,
+            r.get::<_,String>(3)?, r.get::<_,String>(4)?, r.get::<_,String>(5)?,
+            r.get::<_,String>(6)?, r.get::<_,String>(7)?)))?
+            .collect::<std::result::Result<Vec<_>,_>>()?;
+        let mut prev = String::new();
+        for (id, at, ep, action, result, detail, ph, hash) in rows {
+            if hash.is_empty() { continue; } // 链启用前旧记录跳过
+            if ph != prev { return Ok(Some(id)); }
+            let expect = crate::guard::fnv_hex(format!("{ph}|{id}|{at}|{ep}|{action}|{result}|{detail}").as_bytes());
+            if expect != hash { return Ok(Some(id)); }
+            prev = hash;
+        }
+        Ok(None)
     }
     /// 清理早于 cutoff 的审计（返回删除条数）。
     pub fn audit_prune(&self, cutoff: i64) -> Result<usize> {

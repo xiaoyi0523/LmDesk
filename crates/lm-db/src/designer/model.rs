@@ -55,6 +55,10 @@ pub struct TableDesign {
     pub indexes: Vec<DesignIndex>,
     #[serde(default)]
     pub foreign_keys: Vec<DesignForeignKey>,
+    /// 方言表选项（Cassandra compaction/compression/TTL/复制策略，
+    /// Doris/StarRocks 分区等），键值原文拼入 WITH/PROPERTIES。
+    #[serde(default)]
+    pub options: std::collections::HashMap<String, String>,
 }
 
 /// 设计中的一列。
@@ -80,6 +84,16 @@ pub struct DesignColumn {
     pub primary_key: bool,
     #[serde(default)]
     pub auto_increment: bool,
+    /// Doris/StarRocks 聚合模型聚合函数（SUM/REPLACE/MAX/MIN/
+    /// REPLACE_IF_NOT_NULL/HLL_UNION/BITMAP_UNION）。
+    #[serde(default)]
+    pub aggregate: Option<String>,
+    /// Cassandra clustering 列排序方向（ASC/DESC）；有值即 clustering key。
+    #[serde(default)]
+    pub clustering_order: Option<String>,
+    /// Cassandra 静态列。
+    #[serde(default)]
+    pub static_column: bool,
 }
 
 pub(super) fn default_true() -> bool {

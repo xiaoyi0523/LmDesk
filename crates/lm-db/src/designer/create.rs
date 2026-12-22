@@ -9,6 +9,39 @@ use super::*;
 /// 生成建表 SQL（9 方言）。不支持项进 warnings，设计不合法返回中文错误。
 pub fn build_create_sql(kind: &str, design: &TableDesign) -> Result<DesignPreview> {
     let kind = design_kind(kind)?;
+    if kind == "cassandra" {
+        return super::cassandra::build_create_cassandra(design);
+    }
+    if kind == "mongo" || kind == "elasticsearch" {
+        // 文档/索引设计：复用跨类型结构生成（validator / mapping）
+        let info = crate::sync::SchemaInfo {
+            database: design.schema.clone().unwrap_or_default(),
+            tables: vec![crate::sync::TableSchema {
+                name: design.name.clone(),
+                columns: design
+                    .columns
+                    .iter()
+                    .map(|c| crate::sync::ColumnSchema {
+                        name: c.name.clone(),
+                        data_type: c.data_type.clone(),
+                        nullable: c.nullable,
+                        default: c.default.clone(),
+                        primary_key: c.primary_key,
+                        auto_increment: false,
+                        comment: c.comment.clone(),
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            logical_relations: Vec::new(),
+        };
+        let empty = crate::sync::SchemaInfo::default();
+        let items = crate::sync::compare_schema_cross(&info, &empty, kind, kind);
+        return Ok(DesignPreview {
+            statements: items.into_iter().map(|i| i.sql).collect(),
+            warnings: Vec::new(),
+        });
+    }
     if kind == "tdengine" && tdengine_is_child(design) {
         return Err(err(
             "TDengine 子表不能单独建表，请通过超级表创建（CREATE TABLE 子表 USING 超级表 TAGS (...)）",
@@ -188,10 +221,7 @@ pub fn build_create_sql(kind: &str, design: &TableDesign) -> Result<DesignPrevie
             let model_clause = match model.as_str() {
                 "unique" => format!("UNIQUE KEY ({})", q_list(kind, &key_columns)),
                 "aggregate" => {
-                    warnings.push(
-                        "聚合模型非键列需要聚合函数（如 SUM/REPLACE），设计器暂不支持，生成 SQL 需手工补充"
-                            .to_string(),
-                    );
+                    // 非键列聚合函数逐列渲染（见下方 lines 重建）
                     format!("AGGREGATE KEY ({})", q_list(kind, &key_columns))
                 }
                 "primary" if kind == "starrocks" => {

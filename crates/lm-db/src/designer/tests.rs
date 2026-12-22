@@ -208,13 +208,14 @@ fn create_doris_and_starrocks_models() {
         assert!(sql.contains("PROPERTIES (\"replication_num\" = \"1\")"), "{kind}: {sql}");
         assert!(sql.contains("INDEX `idx_users_name` (`name`)"), "{kind}: {sql}");
     }
-    // aggregate 警告
+    // aggregate：非键列聚合函数逐列渲染
     let mut design = base_design();
     design.model = Some("AGGREGATE".to_string());
     design.foreign_keys.clear();
+    design.columns[1].aggregate = Some("SUM".to_string());
     let preview = build_create_sql("doris", &design).unwrap();
     assert!(joined(&preview).contains("AGGREGATE KEY (`id`)"));
-    assert!(preview.warnings.iter().any(|w| w.contains("聚合函数")), "{:?}", preview.warnings);
+    assert!(joined(&preview).contains("SUM"), "{}", joined(&preview));
 }
 
 #[test]
@@ -281,7 +282,8 @@ fn validation_errors_chinese() {
     design.columns[1].length = Some("abc".to_string());
     assert!(build_create_sql("mysql", &design).unwrap_err().to_string().contains("长度不合法"));
 
-    assert!(build_create_sql("mongo", &base_design()).is_err());
+    assert!(build_create_sql("mongo", &base_design()).is_ok());
+    assert!(joined(&build_create_sql("cassandra", &base_design()).unwrap()).contains("PRIMARY KEY"));
     assert!(dialect_types("redis").is_err());
 }
 
@@ -403,7 +405,7 @@ fn alter_sqlserver_rename_and_identity_warning() {
 }
 
 #[test]
-fn alter_clickhouse_order_change_unsupported() {
+fn alter_clickhouse_order_change_migrates() {
     let mut base = base_design();
     base.columns[0] = DesignColumn {
         nullable: false,
@@ -421,11 +423,12 @@ fn alter_clickhouse_order_change_unsupported() {
     let preview = build_alter_sql("clickhouse", &original, &design).unwrap();
     let sql = joined(&preview);
     assert!(sql.contains("ADD COLUMN `email` Nullable(String)"), "{sql}");
-    assert!(preview.warnings.iter().any(|w| w.contains("不支持修改排序键")), "{:?}", preview.warnings);
+    assert!(sql.contains("__lmdesk_new"), "{sql}");
+    assert!(sql.contains("RENAME TABLE"), "{sql}");
 }
 
 #[test]
-fn alter_doris_model_change_unsupported_and_replication() {
+fn alter_doris_model_change_migrates_and_replication() {
     let mut base = base_design();
     base.model = Some("DUPLICATE".to_string());
     base.distributed_by = vec!["id".to_string()];
@@ -439,7 +442,7 @@ fn alter_doris_model_change_unsupported_and_replication() {
     let preview = build_alter_sql("doris", &original, &design).unwrap();
     let sql = joined(&preview);
     assert!(sql.contains("SET (\"replication_num\" = \"3\")"), "{sql}");
-    assert!(preview.warnings.iter().any(|w| w.contains("不支持修改数据模型")), "{:?}", preview.warnings);
+    assert!(sql.contains("__lmdesk_new"), "{sql}");
 }
 
 #[test]

@@ -41,7 +41,7 @@ fn safe02_preview_unknown_rows_stale_and_threshold() {
         table: "orders".into(),
         changes: vec![FieldChange { field: "status".into(),
             before: Some("待支付".into()), after: Some("已取消".into()) }],
-        delete_count: 3, estimated_rows: None, filter: "id>10".into(), created_at: 1 };
+        delete_count: 3, estimated_rows: None, filter: "id>10".into(), created_at: 1, ..Default::default() };
     assert_eq!(base.estimated_rows_label(), "预计影响行数未知"); // 未知不显示为零
     assert!(base.needs_reconfirm(&ProtectionPolicy::default()));
     let mut changed = base.clone(); changed.filter = "id>20".into();
@@ -97,12 +97,12 @@ fn safe04_audit_filter_and_redaction() {
 
 #[test]
 fn safe05_masking_per_exit_and_save_guard() {
-    let policy = PrivacyPolicy::default(); // 屏幕/复制/AI 脱敏，导出不脱敏
+    let policy = PrivacyPolicy::default(); // 四出口默认全脱敏（审计34：导出默认开）
     let phone = "13812345678";
     assert_eq!(mask_for_exit("phone", phone, DataExit::Screen, &policy), "138****5678");
     assert_eq!(mask_for_exit("phone", phone, DataExit::Copy, &policy), "138****5678");
     assert_eq!(mask_for_exit("phone", phone, DataExit::Ai, &policy), "138****5678");
-    assert_eq!(mask_for_exit("phone", phone, DataExit::Export, &policy), phone);
+    assert_eq!(mask_for_exit("phone", phone, DataExit::Export, &policy), "138****5678");
     assert_eq!(mask_value("email", "alice@example.com"), "a***@example.com");
     assert_eq!(mask_for_exit("name", "张三", DataExit::Screen, &policy), "张三");
     assert!(guard_save_masked("phone", phone, "138****5678").is_err());
@@ -171,7 +171,7 @@ fn task04_schedule_tz_missed_concurrency() {
     let daily = Schedule { id: String::new(), name: "每日备份".into(), kind: "daily".into(),
         interval_minutes: 0, hour: 2, minute: 30, weekday: 0, tz_offset_minutes: 480,
         missed: MissedPolicy::RunOnce, concurrency: ConcurrencyPolicy::SkipIfRunning,
-        notify_on_failure: true, enabled: true, payload: serde_json::Value::Null };
+        notify_on_failure: true, enabled: true, payload: serde_json::json!({"action":"backup"}), ..Default::default() };
     // 2026-12-22 00:00 东八区 = 2026-12-21 16:00 UTC
     let after = 1_767_225_600; // 2026-01-01? 用相对校验：下一次须为东八区 02:30
     let next = daily.next_run(after).unwrap();

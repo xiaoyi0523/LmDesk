@@ -9,9 +9,9 @@ use super::*;
 /// 种类是否受同步/ER 后端支持；支持时返回规范名。
 pub(crate) fn ensure_supported(kind: &str, action: &str) -> Result<&'static str> {
     match canonical_kind(kind) {
-        Some(canonical @ ("mysql" | "postgres" | "sqlite")) => Ok(canonical),
+        Some(canonical) => Ok(canonical),
         _ => Err(DbError::Unsupported(format!(
-            "{} 不支持{action}（仅支持 mysql / postgres / sqlite）",
+            "{} 不支持{action}（未知数据源种类）",
             display_kind(kind)
         ))),
     }
@@ -128,7 +128,22 @@ pub async fn fetch_schema(
     match canonical {
         "mysql" => fetch_schema_mysql(driver, p, schema).await,
         "postgres" => fetch_schema_postgres(driver, p, schema).await,
-        _ => fetch_schema_sqlite(driver, p, schema).await,
+        "sqlite" => fetch_schema_sqlite(driver, p, schema).await,
+        "sql_server" => fetch_schema_sqlserver(driver, p, schema).await,
+        "duckdb" => fetch_schema_duckdb(driver, p, schema).await,
+        "clickhouse" => fetch_schema_clickhouse(driver, p, schema).await,
+        "doris" | "starrocks" => {
+            fetch_schema_mysql_compat(driver, p, schema, canonical).await
+        }
+        "tdengine" => fetch_schema_tdengine(driver, p, schema).await,
+        "cassandra" => fetch_schema_cassandra(driver, p, schema).await,
+        "mongo" => fetch_schema_mongo(driver, p, schema).await,
+        "elasticsearch" => fetch_schema_elasticsearch(driver, p, schema).await,
+        "redis" => fetch_schema_redis(driver, p, schema).await,
+        _ => Err(DbError::Unsupported(format!(
+            "{} 不支持结构拉取",
+            display_kind(kind)
+        ))),
     }
 }
 
@@ -334,6 +349,7 @@ pub(crate) async fn fetch_schema_mysql(
     Ok(SchemaInfo {
         database,
         tables: builder.tables,
+        logical_relations: Vec::new(),
     })
 }
 
@@ -502,6 +518,7 @@ pub(crate) async fn fetch_schema_postgres(
     Ok(SchemaInfo {
         database,
         tables: builder.tables,
+        logical_relations: Vec::new(),
     })
 }
 
@@ -668,5 +685,6 @@ pub(crate) async fn fetch_schema_sqlite(
     Ok(SchemaInfo {
         database,
         tables: builder.tables,
+        logical_relations: Vec::new(),
     })
 }

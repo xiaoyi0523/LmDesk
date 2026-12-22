@@ -48,6 +48,7 @@ pub(crate) fn schema_info(database: &str, tables: Vec<TableSchema>) -> SchemaInf
     SchemaInfo {
         database: database.to_string(),
         tables,
+        logical_relations: Vec::new(),
     }
 }
 
