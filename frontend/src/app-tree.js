@@ -97,7 +97,14 @@ watch(keyword,kw=>{
   clearTimeout(searchTimer)
   searchTimer=setTimeout(()=>loadRealAssets(kw.trim()||null),250)
 })
-function toggleAllGroups(){ const anyOpen=groups.value.some(g=>!collapsed[g.name]); groups.value.forEach(g=>collapsed[g.name]=anyOpen) }
+// 与按钮标题一致：有收起的就全部展开，全展开才全部收缩；导航模式下先退出导航，否则点了看不见变化
+function toggleAllGroups(){
+  const wasNav=navMode.value
+  navMode.value=false
+  const visible=filteredGroups.value.length?filteredGroups.value:groups.value
+  const expand=wasNav||visible.some(g=>collapsed[g.name])
+  groups.value.forEach(g=>collapsed[g.name]=!expand)
+}
 function pinTreeObj(row){
   if(!row?.assetId||!row?.name) return
   toggleObjPin(row.assetId, row.db, row.cat, row.name)

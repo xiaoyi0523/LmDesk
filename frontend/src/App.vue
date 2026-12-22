@@ -55,15 +55,15 @@
         <div v-if="panelMode!=='ai' && panelMode!=='monitor'" class="asset-head">
           <span class="asset-title">{{ $t(panelMode==='quick' ? $t('快捷命令') : $t('连接列表')) }}</span>
           <div class="asset-tools">
-            <button class="tool-btn" :title="$t('搜索')" @click="searching=!searching"><v-icon size="16">mdi-magnify</v-icon></button>
-            <button class="tool-btn" :title="$t('定位到选中项')" :disabled="!activeTab" @click="locateCurrent"><v-icon size="16">mdi-crosshairs-gps</v-icon></button>
-            <button class="tool-btn" :title="anyCollapsed?$t('点击全部展开'):$t('点击全部收缩')" @click="toggleAllGroups"><v-icon size="16">mdi-expand-all</v-icon></button>
-            <button class="tool-btn" :class="{on:showEmptyGroups}" :title="showEmptyGroups?$t('点击隐藏空目录'):$t('点击显示空目录')" @click="showEmptyGroups=!showEmptyGroups"><v-icon size="16">mdi-folder-eye-outline</v-icon></button>
-            <button class="tool-btn" :class="{on:navMode}" :title="$t('导航模式（仅显示文件夹）')" @click="navMode=!navMode"><v-icon size="16">mdi-file-tree</v-icon></button>
+            <button class="tool-btn" :class="{on:searching}" :title="$t('搜索')" @click="toggleSearch"><v-icon size="16">mdi-magnify</v-icon></button>
+            <button class="tool-btn" :title="$t('定位到选中项')" @click="assetTool(locateCurrent)"><v-icon size="16">mdi-crosshairs-gps</v-icon></button>
+            <button class="tool-btn" :title="(anyCollapsed||navMode)?$t('点击全部展开'):$t('点击全部收缩')" @click="assetTool(toggleAllGroups)"><v-icon size="16">{{ (anyCollapsed||navMode)?'mdi-expand-all':'mdi-collapse-all' }}</v-icon></button>
+            <button class="tool-btn" :class="{on:showEmptyGroups}" :title="showEmptyGroups?$t('点击隐藏空目录'):$t('点击显示空目录')" @click="assetTool(()=>showEmptyGroups=!showEmptyGroups)"><v-icon size="16">mdi-folder-eye-outline</v-icon></button>
+            <button class="tool-btn" :class="{on:navMode}" :title="$t('导航模式（仅显示文件夹）')" @click="assetTool(()=>navMode=!navMode)"><v-icon size="16">mdi-file-tree</v-icon></button>
             <button class="tool-btn" :title="panelMode==='quick'?$t('创建快捷命令'):$t('创建连接')" @click.stop="panelMode==='quick'?openQuickCmdForm():openCreateMenu($event)"><v-icon size="16">mdi-link-plus</v-icon></button>
           </div>
         </div>
-        <div v-if="searching && panelMode!=='ai' && panelMode!=='monitor'" class="asset-search"><v-icon size="15">mdi-magnify</v-icon><input ref="searchInput" v-model="keyword" :placeholder="panelMode==='quick'?$t('搜索快捷命令...'):$t('搜索连接...')"></div>
+        <div v-if="searching && panelMode!=='ai' && panelMode!=='monitor'" class="asset-search"><v-icon size="15">mdi-magnify</v-icon><input ref="searchInput" v-model="keyword" :placeholder="panelMode==='quick'?$t('搜索快捷命令...'):$t('搜索连接...')" @keydown.esc="toggleSearch"></div>
         <div v-if="panelMode==='assets' && (healthFilter!=='all'||onlyFavorite||activeTag||envFilter)" class="asset-filter">
           <button v-for="f in healthFilters" :key="f.key" class="filter-chip" :class="{on:healthFilter===f.key}"
                   :title="$t('按健康状态筛选：')+f.label" @click="healthFilter=f.key">
@@ -438,6 +438,10 @@ import { healthRecord } from './api/health.js'
 const searching = ref(false); const keyword = ref('')
 const searchInput = ref(null)
 watch(searching,v=>{ if(v) nextTick(()=>searchInput.value?.focus()) })
+// 关闭搜索必须清关键词，否则搜索框没了列表还被筛选，看起来像按钮死了
+function toggleSearch(){ searching.value=!searching.value; if(!searching.value) keyword.value='' }
+// 快捷命令面板里点连接列表工具：先切回连接列表再执行，不做死按钮
+function assetTool(fn){ if(panelMode.value==='quick') panelMode.value='assets'; fn() }
 const showEmptyGroups = ref(false); const navMode = ref(false)
 const collapsed = reactive({})
 const realGroups = ref(null)
@@ -523,12 +527,13 @@ const { bindingsVersion, shortcuts, menuHotkey, closeMenus, clipboard, openAsset
   openQuickAddMenu, openRecentViews,
   transferActive, winControl, noIconSub, submenuIcon, openSubmenu, openCreateMenu } =
   useAppMenus({ menu, submenu, showToast, confirmBox, activeTab, tabs, flatRows, treeEl,
-    collapsed, keyword, loadRealAssets, mockGroups, typeKind })
+    collapsed, keyword, loadRealAssets, mockGroups, typeKind, navMode, category,
+    onlyFavorite, activeTag, envFilter, healthFilter })
 const { dirDialogOpen, dirName, dirNameInput, createDirectory, quickPickOpen, quickPickKw,
   quickPickSel, quickPickList, toggleQuickPick, confirmQuickPick, batchDialog, batchText,
   batchErr, batchBusy, doBatchCreate, menuClick, submenuClick, onDialogClose, onSearchSelect,
   openDialog, onHistorySelect, installHotkeys, uninstallHotkeys } =
-  useAppActions({ groups, emptyGroups, showToast, openAsset, keyword, loadRealAssets, mockGroups,
+  useAppActions({ groups, emptyGroups, showEmptyGroups, showToast, openAsset, keyword, loadRealAssets, mockGroups,
     kindType, menu, closeMenus, searching, showAssets, panelMode, openCreateMenu,
     openAiPanel, applyThemeSetting, activeTab, tabs, tunnelOpen, queryHistoryOpen, syncAsset,
     scanOpen, allFlatAssets, confirmBox, deleteAsset, clipboard, copyAsset, pasteClipboard,
@@ -648,7 +653,8 @@ const { route, aiPanelComp, routeComponent } =
 /* 仅有展开箭头时收紧左边距；SSH 等无箭头连接勿因 expanded 状态左移 */
 .asset-row.has-chev{padding-left:8px}
 .asset-chev{flex:none;margin-right:-2px}
-.db-more{opacity:1}
+.db-more{opacity:1;pointer-events:auto}
+.fav-btn:focus-visible{opacity:1;pointer-events:auto;outline:1px solid var(--primary)}
 .db-row,.cat-row{display:flex;align-items:center;gap:5px;height:30px;cursor:pointer;font-size:12px;color:var(--text);transition:background-color .2s var(--ease)}
 .db-row{padding:0 5px 0 38px}.cat-row{padding:0 8px 0 48px}
 .db-row:hover,.cat-row:hover{background:var(--hover)}

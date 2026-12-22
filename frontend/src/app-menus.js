@@ -10,7 +10,7 @@ import { transferTasks } from './api/transfers.js'
 import { isBuiltinAsset } from './builtin-assets.js'
 import { t as $t } from './locales/index.js'
 
-export function useAppMenus({ menu, submenu, showToast, confirmBox, activeTab, tabs, flatRows, treeEl, collapsed, keyword, loadRealAssets, mockGroups, typeKind }){
+export function useAppMenus({ menu, submenu, showToast, confirmBox, activeTab, tabs, flatRows, treeEl, collapsed, keyword, loadRealAssets, mockGroups, typeKind, navMode, category, onlyFavorite, activeTag, envFilter, healthFilter }){
 const bindingsVersion = ref(0)
 const shortcuts = computed(()=>{
   void bindingsVersion.value
@@ -96,10 +96,18 @@ async function pasteClipboard(targetGroup){
 function locateCurrent(){
   const asset = activeTab.value?.asset
   if(!asset){ showToast($t('还没有打开的连接，先点一个连接再定位')); return }
-  if(collapsed[asset.group]) collapsed[asset.group]=false
+  // 真定位：清掉挡住它的导航模式/分类/筛选/搜索，展开所在目录，再滚动过去
+  if(navMode) navMode.value=false
+  if(category) category.value='all'
+  if(keyword) keyword.value=''
+  if(onlyFavorite) onlyFavorite.value=false
+  if(activeTag) activeTag.value=''
+  if(envFilter) envFilter.value=''
+  if(healthFilter) healthFilter.value='all'
+  if(asset.group) collapsed[asset.group]=false
   nextTick(()=>{
     const i = flatRows.value.findIndex(r=>r.kind==='asset' && r.asset.id===asset.id)
-    if(i<0){ showToast($t('当前连接被筛选条件挡住了，清除筛选后再定位')); return }
+    if(i<0){ showToast($t('当前连接不在列表中，刷新后再定位')); return }
     const y = flatRows.value.slice(0,i).reduce((n,r)=>n+r.h,0)
     if(treeEl.value) treeEl.value.scrollTop = Math.max(0,y-60)
     showToast($t('已定位到「')+asset.name+'」')
@@ -273,8 +281,9 @@ function openSubmenu(m,e){
 }
 // 面板「创建连接」菜单（参考实现：目录/本地终端/Docker/远程连接›/数据库›，子菜单向左展开）
 function openCreateMenu(e){
+  if(menu.value?.kind==='create'){ closeMenus(); return }
   const r=e?.currentTarget?.getBoundingClientRect()
-  menu.value={x:r?Math.max(8,r.right-96):183,y:r?r.bottom+4:79,width:165,asset:null,group:null,submenuSide:'left',items:[
+  menu.value={kind:'create',x:r?Math.max(8,r.right-96):183,y:r?r.bottom+4:79,width:165,asset:null,group:null,submenuSide:'left',items:[
     {label:$t('目录'),icon:'mdi-folder-plus-outline',action:'newGroup'},
     {label:$t('本地终端'),icon:'mdi-console',action:'newType:本地终端'},
     {label:'Docker',icon:'mdi-docker',action:'newType:Docker'},

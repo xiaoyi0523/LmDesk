@@ -10,7 +10,7 @@ import { t as $t } from './locales/index.js'
 import { isBuiltinAsset } from './builtin-assets.js'
 import { hashList, hashConn, setAppHash } from './app-route.js'
 
-export function useAppActions({ groups, emptyGroups, showToast, openAsset, keyword, loadRealAssets, mockGroups, kindType, menu, closeMenus, searching, showAssets, panelMode, openCreateMenu, openAiPanel, applyThemeSetting, activeTab, tabs, tunnelOpen, queryHistoryOpen, syncAsset, scanOpen, allFlatAssets, confirmBox, deleteAsset, clipboard, copyAsset, pasteClipboard, checkOneAsset, checkAllAssets, toggleFavorite, openTagEditor, openQuickCmdForm, copyQuickCmd, quickCmds, openAssetForm, typeKind, healthFilter, envFilters, envFilter, allTags, activeTag, onlyFavorite, toggleDensity, cycleSort, unlockOpen, dialogComp, searchComp, historyComp, rail, railClick, closeTab, bindingsVersion, dbNav, newWindow, winControl, checkUpdate, feedbackOpen, cleanInvalidData, togglePin }){
+export function useAppActions({ groups, emptyGroups, showEmptyGroups, showToast, openAsset, keyword, loadRealAssets, mockGroups, kindType, menu, closeMenus, searching, showAssets, panelMode, openCreateMenu, openAiPanel, applyThemeSetting, activeTab, tabs, tunnelOpen, queryHistoryOpen, syncAsset, scanOpen, allFlatAssets, confirmBox, deleteAsset, clipboard, copyAsset, pasteClipboard, checkOneAsset, checkAllAssets, toggleFavorite, openTagEditor, openQuickCmdForm, copyQuickCmd, quickCmds, openAssetForm, typeKind, healthFilter, envFilters, envFilter, allTags, activeTag, onlyFavorite, toggleDensity, cycleSort, unlockOpen, dialogComp, searchComp, historyComp, rail, railClick, closeTab, bindingsVersion, dbNav, newWindow, winControl, checkUpdate, feedbackOpen, cleanInvalidData, togglePin }){
 const dirDialogOpen=ref(false); const dirName=ref(''); const dirNameInput=ref(null)
 function openDirDialog(){ dirName.value=''; dirDialogOpen.value=true; nextTick(()=>dirNameInput.value?.focus()) }
 function createDirectory(){
@@ -21,6 +21,7 @@ function createDirectory(){
   localStorage.setItem('lmdesk-empty-groups',JSON.stringify(emptyGroups.value))
   if(inTauriEnv()) invoke('empty_groups_set',{groups:emptyGroups.value})
     .then(()=>localStorage.removeItem('lmdesk-empty-groups')).catch(()=>{})
+  if(showEmptyGroups) showEmptyGroups.value=true // 新建空目录立刻可见
   dirDialogOpen.value=false; showToast($t('目录「{0}」已创建，右键目录可新建连接', [name]))
 }
 // 添加快捷连接选择器（参考实现请选择资产：搜索+多选+已选择 N 个/确定；确定打开所选连接）

@@ -10,7 +10,7 @@ import { ENV_VALUES, assetEnv } from './utils/db-features.js'
 import { isBuiltinAsset, persistBuiltinFavorite } from './builtin-assets.js'
 
 export function useAppFilters({ groups, category, dbKindTypes, consoleTypes, keyword, collapsed, showEmptyGroups, emptyGroups, typeKind, showToast, loadRealAssets, openAsset }){
-const anyCollapsed = computed(()=> groups.value.some(g=>collapsed[g.name]))
+const anyCollapsed = computed(()=> filteredGroups.value.some(g=>collapsed[g.name]))
 const onlyFavorite = ref(false); const activeTag = ref(''); const envFilter = ref('')
 const sortMode = ref('favorite') // favorite 收藏优先 / name 名称 / type 类型
 const sortLabel = computed(()=>({favorite:$t('收藏优先'),name:$t('名称'),type:$t('类型')})[sortMode.value])
@@ -95,7 +95,7 @@ const filteredGroups = computed(()=> groups.value.map(g=>({...g,assets:g.assets
   // 收藏置顶（后端已排序，前端筛选/分组后仍保持组内收藏在前）
   .sort((x,y)=> sortMode.value==='name' ? x.name.localeCompare(y.name,'zh')
     : sortMode.value==='type' ? (x.type||'').localeCompare(y.type||'') || x.name.localeCompare(y.name,'zh')
-    : (y.favorite?1:0)-(x.favorite?1:0) || x.name.localeCompare(y.name,'zh'))})).filter(g=>g.assets.length||showEmptyGroups.value||(category.value==='all'&&emptyGroups.value.includes(g.name)&&!keyword.value)))
+    : (y.favorite?1:0)-(x.favorite?1:0) || x.name.localeCompare(y.name,'zh'))})).filter(g=>g.assets.length||(showEmptyGroups.value&&!keyword.value)))
 const tunnelOpen = ref(false); const queryHistoryOpen = ref(false); const syncAsset = ref(null); const scanOpen = ref(false)
 function onScanImported(){ if(inTauriEnv()) loadRealAssets(keyword.value||null) }
 async function toggleFavorite(asset){
