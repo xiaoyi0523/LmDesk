@@ -4,145 +4,112 @@
 
 # LmDesk
 
-**数据库、SSH、Docker 一站式桌面工具**
-
-一个应用管全部连接：数据库、服务器、容器在同一窗口操作，数据只存本地。
+数据库、SSH、Docker，还有一堆平时要开好几个工具才能干完的活，都在这一个窗口里。
 
 [![Release](https://img.shields.io/github/v/release/xiaoyi0523/LmDesk?label=最新版&color=2f7fc4)](https://github.com/xiaoyi0523/LmDesk/releases)
 [![Downloads](https://img.shields.io/github/downloads/xiaoyi0523/LmDesk/total?label=下载量&color=2ea36b)](https://github.com/xiaoyi0523/LmDesk/releases)
 [![License](https://img.shields.io/github/license/xiaoyi0523/LmDesk?label=许可证&color=green)](LICENSE)
-[![Platform](https://img.shields.io/badge/平台-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#下载安装)
+[![Platform](https://img.shields.io/badge/平台-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#下载)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
 [![Rust](https://img.shields.io/badge/Rust-stable-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)](https://vuejs.org)
 
-**全部功能免费开放 · 无需注册登录 · 本地优先**
+不用注册，没有会员。连接信息只存在你自己的电脑上。
 
-[下载安装](#下载安装) · [界面预览](#界面预览) · [功能总览](#功能总览) · [快速开始](#快速开始) · [架构](#架构) · [参与开发](#参与开发) · [更新日志](CHANGELOG.md)
+[下载](#下载) · [长什么样](#长什么样) · [能干什么](#能干什么) · [自己编译](#自己编译) · [更新日志](CHANGELOG.md)
 
-![LmDesk 主界面](docs/images/main.jpg)
+![智能动态首页](docs/images/home.jpg)
 
 </div>
 
-## 为什么用 LmDesk
+## 这东西是干嘛的
 
-日常开发要在数据库客户端、SSH 终端、文件传输、Docker 面板、监控工具之间来回切换，连接信息散落各处，生产库和测试库长得一样还容易改错。LmDesk 把这些收进一个应用：
+平时查个库、登个服务器、看一眼容器日志，要在三四个软件之间来回切，连接信息还各存一份。LmDesk 把这些收进一个应用，连接列表只有一份，数据库、服务器、容器共用。
 
-| | |
-|---|---|
-| 🔒 **本地优先** | 连接与设置只存本机，不上传任何服务器；可选主密码加密（Argon2id + AES-256-GCM） |
-| 🆓 **无账号无会员** | 打开就能用，全部功能开放，不锁功能、不弹付费墙 |
-| 🛡️ **生产保护** | 生产连接红色标记、默认只读、临时授权写入到期自动回收，变更前预览目标与影响范围 |
-| ⚡ **性能** | Rust 后端 + Canvas 数据网格与监控曲线，万行表格滚动流畅，刷新 60 帧不卡 |
-| 🧭 **一站式** | 数据库、SSH、文件、Docker、监控、巡检、AI 共用一份连接列表 |
+打开先看到的不是连接列表，是智能动态首页。它在本地记每个连接平时什么样：延迟多少、磁盘涨多快、慢查询多不多。偏离了就推一张卡片告诉你，卡片上带数据，点一下直达出问题的地方。磁盘快满了它会算还能撑几天，算的时候把依据和置信度都写在卡片上，预测到期还会回头验证自己准不准，错了就修正下一次的增速。这套学习全在本地跑，不调大模型，也不用联网。
 
-## 界面预览
+## 长什么样
 
-| 数据库 | SSH 终端 |
+| 智能动态首页 | 定时任务 |
 |:---:|:---:|
-| ![数据库视图](docs/images/database.jpg) | ![SSH 终端](docs/images/ssh.jpg) |
+| ![智能动态首页](docs/images/home.jpg) | ![定时任务](docs/images/schedule.jpg) |
+| **磁盘分析** | **Redis 大 key 分析** |
+| ![磁盘分析](docs/images/disk.jpg) | ![Redis 大 key 分析](docs/images/redis.jpg) |
+| **数据库** | **SSH 终端** |
+| ![数据库](docs/images/database.jpg) | ![SSH 终端](docs/images/ssh.jpg) |
 | **资源监控** | **AI 助手** |
 | ![资源监控](docs/images/monitor.jpg) | ![AI 助手](docs/images/ai.jpg) |
 
-## 功能总览
+## 能干什么
 
-### 🗄️ 数据库
+### 定时任务
 
-支持 **MySQL、PostgreSQL、SQLite、Redis、DuckDB、SQLServer、MongoDB、ClickHouse、Elasticsearch、Cassandra、Doris、StarRocks、TDengine**。
+左侧有专门的入口。任务不只是跑一条命令，可以串成流水线：先备份数据库，校验通过再上传，失败了发通知。执行类型包括本地和 SSH 命令、SQL、备份、数据同步、文件传输、磁盘分析、执行 URL、Docker 操作等等，目标可以多选，一台服务器或者十台一起跑。
 
-- 元数据树、表数据分页浏览与编辑、多查询标签、查询中止、事务手动提交 / 回滚
-- 服务端筛选排序、多结果集、草稿自动保存与崩溃恢复、参数化查询与 SQL 片段
-- 表设计器（9 种方言建表 / 改表、SQL 预览）、ER 图、结构与数据同步
-- 业务库备份与恢复、CSV / JSON / SQL / XLSX 导入导出、数据字典导出、跨库迁移
-- Redis 键扫描、多格式查看编辑、TTL、集群 / 哨兵；SSH 隧道、代理、SSL 连接
-- 慢 SQL 排名、活跃连接与阻塞链、可视化执行计划
+比如每天 23:30 扫一遍服务器磁盘，只删判定为可放心清的垃圾，谨慎和禁删的一律不动，删之前有单次上限兜底，结果推到首页动态。内置了 14 个模板，改个目标就能用。调度支持 cron、间隔、一次性，也支持文件变化、指标阈值、Webhook 这类触发器。执行历史、日历视图、健康分都有，失败了能从失败那一步继续。
 
-### 🖥️ SSH 与文件
+### 磁盘分析
 
-- 多页签终端（内置默认「本地终端」，真 PTY）、快捷命令、广播输入
-- SFTP / FTP / FTPS 双栏文件管理、传输队列与进度、断点续传、完整性校验
-- SCP、压缩解压、目录对比同步、远程编辑与冲突检测
-- 端口转发隧道（本地 / 远程 / 动态 SOCKS5）
-- 服务器概览、systemd 服务管理、Crontab 可视化、日志实时追踪、脚本库批量执行
+扫完不只是列大小。每一项都告诉你这是什么、谁产生的、能不能清、清了有什么影响：node_modules 和构建缓存标可放心清，数据库数据文件和 Docker overlay 标禁删，认不出来的老实标未识别，不乱判。左边列表右边矩形树图，点一块就下钻。本机和 SSH 服务器都能扫，服务器上不用装任何东西。Windows 整卷扫描优先直读 NTFS 索引，读不了自动退回遍历；Mac 上会提醒 APFS 快照和可清除空间带来的口径偏差。
 
-### 🐳 Docker
+### AI 助手
 
-- 容器 / 镜像 / 网络 / 卷管理、日志、exec、Compose 项目
-- 远程 Docker（SSH 隧道）、TLS 连接、容器更新前对比与失败恢复、数据卷备份
+接 OpenAI 兼容接口，模型自己配。它不是只能聊天：33 个工具能查表、跑 SQL、执行终端命令、读写文件、画图表、开 SSH 隧道、管 Docker。危险操作会先弹审批，你点头才执行。生成的东西默认只填进编辑器，不会背着你跑。还带 MCP 服务，带鉴权，外部工具可以接进来查你的连接。
 
-### 📈 资源监控与巡检
+### 数据库
 
-- 本机与 SSH 服务器的 CPU / 内存 / 磁盘 / 网络 / GPU / 进程 / 连接端口监控
-- 历史回溯、多机总览、阈值告警、统一任务中心
-- 项目工作空间：连接按项目与环境（生产 / 测试 / 开发）组织，一键巡检出报告
+MySQL、PostgreSQL、SQLite、Redis、DuckDB、SQLServer、MongoDB、ClickHouse、Elasticsearch、Cassandra、Doris、StarRocks、TDengine，一共 13 种。
 
-### 🤖 AI 助手
+表数据分页浏览和编辑、多查询标签、事务手动提交回滚、表设计器（9 种方言，改表前先看 SQL）、ER 图、结构和数据同步、备份恢复、CSV / JSON / SQL / XLSX 导入导出。Redis 有大 key 分析，扫一遍按内存排序，哪个 key 吃内存一目了然。慢 SQL 排名、活跃连接、阻塞链、执行计划也都有。
 
-- OpenAI 兼容接口、多模型配置、流式对话、图片多模态
-- 完整工具调用：查表、执行 SQL、终端命令、文件操作、图表、SSH 隧道、Docker 等，危险操作走审批
-- 结合表结构、执行计划与监控指标做诊断；MCP 服务（带鉴权）供外部工具接入
+生产库可以标成生产环境：红色标记，默认只读，想写要临时授权，到期自动收回。改数据之前会预览要动哪张表、影响多少行。
 
-### ✨ 其他
+### SSH、文件和 Docker
 
-Telnet、串口、全局搜索、本机服务扫描一键导入、快捷键自定义、深浅主题、简体中文 / English 界面、托盘与关闭窗口策略、锁屏、自动备份、CLI。
+多页签终端，自带一个默认的本地终端，打开就能用。SFTP / FTP / FTPS 双栏文件管理，传输有队列和进度，支持断点续传。端口转发三种都支持。Docker 能管容器、镜像、网络、卷，远程 Docker 走 SSH 隧道，更新容器前先对比，失败了能恢复。
 
-## 下载安装
+### 资源监控
 
-到 [Releases](https://github.com/xiaoyi0523/LmDesk/releases) 下载对应平台安装包：
+本机和 SSH 服务器的 CPU、内存、磁盘、网络、进程、端口，曲线和列表都是 Canvas 画的，刷新不卡。历史能回溯，多台机器放一起看。磁盘分析也挂在这里。
 
-| 平台 | 安装包 | 说明 |
-|---|---|---|
-| macOS（Apple 芯片） | `*_aarch64.dmg` | M 系列芯片 |
-| macOS（Intel） | `*_x64.dmg` | Intel 芯片 |
-| Windows | `*_x64-setup.exe` / `*_x64_en-US.msi` | 任选其一 |
-| Linux | `*_amd64.AppImage` / `*_amd64.deb` | AppImage 免安装 |
+其他零碎的：Telnet、串口、全局搜索、本机服务扫描一键导入（只扫 127.0.0.1）、快捷键自定义、深浅主题、中文和 English 界面、托盘、锁屏、自动备份、CLI。连接密码可以设主密码加密存，Argon2id 加 AES-256-GCM。
 
-> ⚠️ macOS 版暂未签名公证，首次打开请右键应用图标 →「打开」。Windows 若弹出 SmartScreen 提示，选「仍要运行」。
+## 下载
 
-## 快速开始
+到 [Releases](https://github.com/xiaoyi0523/LmDesk/releases) 下对应平台的包：
 
-1. 安装后打开应用，左侧连接列表已有一条默认「本地终端」，点开即可使用
-2. 点左下角新建连接，选数据库 / SSH / Docker 等类型，填入地址与凭据
-3. 本机已跑着 MySQL、Redis、Docker 等服务时，用「本机服务扫描」一键导入（只扫 127.0.0.1，不扫局域网）
-4. 建议在设置里设一个主密码，连接密码会加密存储；生产环境连接记得标为生产环境，自动开启只读保护
+| 平台 | 安装包 |
+|---|---|
+| macOS（Apple 芯片） | `*_aarch64.dmg` |
+| macOS（Intel） | `*_x64.dmg` |
+| Windows | `*_x64-setup.exe` 或 `*_x64_en-US.msi` |
+| Linux | `*_amd64.AppImage` 或 `*_amd64.deb` |
 
-## 架构
+macOS 版还没签名公证，第一次打开右键点应用图标选「打开」。Windows 弹 SmartScreen 就选「仍要运行」。装好之后应用内能自己检查更新。
 
-```mermaid
-flowchart TB
-    UI["Vue 3 前端<br/>Canvas 数据网格 · 监控曲线 · 中英双语"]
-    Shell["Tauri 2 壳<br/>命令层 · 托盘 · 权限"]
-    subgraph Core["Rust 核心 crate"]
-        Store["lm-core<br/>连接与加密存储"]
-        DB["lm-db + lm-driver-*<br/>13 种数据源驱动"]
-        SSH["lm-ssh / lm-transfer<br/>终端 · SFTP · 隧道"]
-        Docker["lm-docker"]
-        AI["lm-ai<br/>工具调用 · MCP"]
-        Mon["lm-monitor<br/>资源监控"]
-    end
-    UI <--> Shell <--> Core
-    DB --> Target1["数据库"]
-    SSH --> Target2["服务器"]
-    Docker --> Target3["容器"]
-```
+第一次用：左侧已经有一条本地终端，点开就能敲命令。新建连接在左下角。本机跑着 MySQL、Redis 之类的，用本机服务扫描直接导入，不用手填。
 
-- 前后端单文件行数上限（前端 800 / 后端 1000），新功能先拆模块再写
-- 桌面端只显示真数据，模拟数据仅用于浏览器预览
+## 自己编译
 
-## 参与开发
-
-### 环境要求
-
-- Rust（stable）、Node.js 20+
-- Linux 额外需要 WebKitGTK 开发库：
+需要 Rust（stable）和 Node.js 20+。Linux 还要 WebKitGTK 开发库：
 
 ```bash
 sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev
 ```
 
-### 构建运行
+DuckDB 用的是官方预编译动态库，体积大，没进仓库。先从 [DuckDB 官方 Release](https://github.com/duckdb/duckdb/releases) 下对应平台的 `duckdb-shared-libs-*` 包（当前 v2.0.1，要和 `Cargo.lock` 里的版本对上），把库文件和头文件放进对应目录：
 
-DuckDB 使用官方预编译动态库（体积较大，不进 Git 仓库），构建前先按 [DuckDB 动态库](#duckdb-动态库) 下载放置。
+| 平台 | 放置目录 |
+|---|---|
+| Linux x64 | `vendor/duckdb/linux-x64/` |
+| Linux arm64 | `vendor/duckdb/linux-arm64/` |
+| macOS arm64 | `vendor/duckdb/macos-arm64/` |
+| macOS x64 | `vendor/duckdb/macos-x64/` |
+| Windows x64 | `vendor/duckdb/windows-x64/` |
+
+`.cargo/config.toml` 默认指 Linux x64，其他平台改里面的 `DUCKDB_LIB_DIR` / `DUCKDB_INCLUDE_DIR`，或者用同名环境变量覆盖。
+
+然后：
 
 ```bash
 cd frontend && npm install && npm run build && cd ..
@@ -150,58 +117,42 @@ cargo build -p lmdesk-app
 ./target/debug/lmdesk-app
 ```
 
-开发模式：`cargo tauri dev`（需安装 tauri-cli），前端 dev server 端口 18767。
-
-测试：
+开发模式用 `cargo tauri dev`（要装 tauri-cli），前端端口 18767。测试：
 
 ```bash
 cargo test --workspace
 cd frontend && npm test
 ```
 
-### DuckDB 动态库
+## 代码结构
 
-从 [DuckDB 官方 Release](https://github.com/duckdb/duckdb/releases) 下载对应平台的 `duckdb-shared-libs-*` 包（版本须与 `Cargo.lock` 中 duckdb crate 编码版本一致，当前 v2.0.1），解压后把动态库与头文件放进下表目录：
-
-| 平台 | 下载包 | 放置目录 |
-|---|---|---|
-| Linux x64 | duckdb-shared-libs-linux-amd64.tar.gz | `vendor/duckdb/linux-x64/` |
-| Linux arm64 | duckdb-shared-libs-linux-arm64.tar.gz | `vendor/duckdb/linux-arm64/` |
-| macOS arm64 | duckdb-shared-libs-osx-arm64.tar.gz | `vendor/duckdb/macos-arm64/` |
-| macOS x64 | duckdb-shared-libs-osx-amd64.tar.gz | `vendor/duckdb/macos-x64/` |
-| Windows x64 | duckdb-shared-libs-windows-amd64.tar.gz | `vendor/duckdb/windows-x64/` |
-
-`.cargo/config.toml` 默认指向 `vendor/duckdb/linux-x64`。其他平台把其中 `DUCKDB_LIB_DIR` / `DUCKDB_INCLUDE_DIR` 改为对应目录，或用同名环境变量覆盖；打包时 `src-tauri/tauri.conf.json` 的 `bundle.resources` 默认带 Linux 版动态库，macOS 已有 `src-tauri/tauri.macos.conf.json` 覆盖，其他平台按同样方式调整。
-
-### 项目结构
+前端 Vue 3，壳是 Tauri 2，后端 Rust 分 crate：
 
 ```
 frontend/          Vue 3 前端
-src-tauri/         Tauri 2 壳与命令层
+src-tauri/         Tauri 壳与命令层
 crates/
-  lm-core          连接与加密存储
+  lm-core          连接与加密存储、定时任务逻辑
   lm-db            数据库抽象
-  lm-driver-*      各数据库驱动（MySQL / PG / Redis / Mongo …）
+  lm-driver-*      各数据库驱动
   lm-ssh           SSH / 终端
   lm-docker        Docker
   lm-transfer      文件传输
   lm-remote        Telnet / 串口等
-  lm-ai            AI 助手
-  lm-monitor       资源监控
+  lm-ai            AI 助手与工具调用
+  lm-monitor       资源监控、磁盘分析、智能动态
   lm-cli           命令行入口
 docs/images/       README 截图
 ```
 
-开发规范见 `前端UI规范.md` / `后端开发规范.md`。
+有个硬规矩：前端单文件不超过 800 行，后端不超过 1000 行，超了就拆。桌面端只显示真数据，模拟数据只在浏览器预览里用。
 
-### 发版
+发版是推 `v*` tag，GitHub Actions 打三端包并发布 Release，更新日志从 `CHANGELOG.md` 对应版本段落提取。自动更新走 GitHub Releases 的 `latest.json`，验签后安装，细节在 [docs/自动更新与崩溃日志.md](docs/自动更新与崩溃日志.md)。
 
-更新 `CHANGELOG.md` 对应版本段落，推送 `v*` tag，GitHub Actions 自动打包 macOS / Windows / Linux 三端并发布 Release，更新日志从 CHANGELOG 提取。应用内自动更新走 GitHub Releases 的 `latest.json`（签名验签后安装），崩溃日志只存本地、设置页可导出；CI 签名 Secret 配置与说明见 [docs/自动更新与崩溃日志.md](docs/自动更新与崩溃日志.md)。
+## 参与
 
-### 贡献
-
-欢迎 Issue 与 Pull Request。提交前请跑通 `cargo test --workspace` 与前端 `npm test`；界面文案保持中文、与现有风格一致；新功能先拆模块，单文件不超行数上限。
+Issue 和 PR 都欢迎。提交前跑一遍 `cargo test --workspace` 和前端 `npm test`。界面文案用中文，风格跟现有页面保持一致，新功能先拆模块，别堆大文件。
 
 ## 许可证
 
-[MIT](LICENSE)。第三方组件遵循各自许可证；DuckDB 动态库为 DuckDB 官方发行物（MIT）。
+[MIT](LICENSE)。第三方组件遵循各自许可证，DuckDB 动态库是 DuckDB 官方发行物（MIT）。
