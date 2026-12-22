@@ -230,6 +230,42 @@ jobs:
           tauriScript: npx --yes @tauri-apps/cli@2
           args: ${{ matrix.tauri_args }} --bundles ${{ matrix.bundles }} --verbose
 
+      # Tauri 的 macOS updater 产物固定叫 LmDesk.app.tar.gz，两个架构同名，
+      # 上传到同一个 Release 时后者会覆盖前者，latest.json 两架构指向同一文件、
+      # 其中一个架构必然验签失败。按 dmg 的命名惯例改成带版本+架构的名字，
+      # .sig 一并改名（签名是对文件内容的，改名不影响验签）。
+      - name: macOS updater 产物按架构改名
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            aarch64-apple-darwin) arch=aarch64 ;;
+            x86_64-apple-darwin) arch=x64 ;;
+            *) echo "::error::未知 macOS target: $TARGET"; exit 1 ;;
+          esac
+          version=$(python3 -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          bundle="target/$TARGET/release/bundle"
+          # macOS 自带 bash 3.2 没有 mapfile，用 find+wc 的可移植写法
+          count=$(find "$bundle" -name '*.app.tar.gz' -type f | wc -l | tr -d ' ')
+          if [ "$count" -ne 1 ]; then
+            echo "::error::期望恰好 1 个 .app.tar.gz，实际 $count 个"
+            find "$bundle" -name '*.app.tar.gz' -type f
+            exit 1
+          fi
+          src=$(find "$bundle" -name '*.app.tar.gz' -type f | head -n 1)
+          dst="$(dirname "$src")/LmDesk_${version}_${arch}.app.tar.gz"
+          if [ "$src" != "$dst" ]; then
+            mv "$src" "$dst"
+            mv "$src.sig" "$dst.sig"
+          fi
+          ls -la "$(dirname "$dst")"
+
+      # 路径一律 LmDesk 前缀：Linux 打包时 linuxdeploy 工具本身
+      # （linuxdeploy-*.AppImage / linuxdeploy-plugin-appimage.AppImage）
+      # 也落在 bundle 目录里，**/*.AppImage 会把工具误当产物上传。
       - name: 上传安装包到 Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -237,14 +273,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           path: |
-            target/${{ matrix.target }}/release/bundle/**/*.dmg
-            target/${{ matrix.target }}/release/bundle/**/*.app
-            target/${{ matrix.target }}/release/bundle/**/*.msi
-            target/${{ matrix.target }}/release/bundle/**/*.exe
-            target/${{ matrix.target }}/release/bundle/**/*.AppImage
-            target/${{ matrix.target }}/release/bundle/**/*.deb
-            target/${{ matrix.target }}/release/bundle/**/*.app.tar.gz
-            target/${{ matrix.target }}/release/bundle/**/*.sig
+            target/${{ matrix.target }}/release/bundle/**/LmDesk*.dmg
+            target/${{ matrix.target }}/release/bundle/**/LmDesk*.app
+            target/${{ matrix.target }}/release/bundle/**/LmDesk*.msi
+            target/${{ matrix.target }}/release/bundle/**/LmDesk*.exe
+            target/${{ matrix.target }}/release/bundle/**/LmDesk*.AppImage
+            target/${{ matrix.target }}/release/bundle/**/LmDesk*.deb
+            target/${{ matrix.target }}/release/bundle/**/LmDesk*.app.tar.gz
+            target/${{ matrix.target }}/release/bundle/**/LmDesk*.sig
 
   release:
     name: 发布 Release
@@ -327,12 +363,13 @@ jobs:
           body_path: ${{ steps.notes.outputs.from_changelog == 'true' && '/tmp/release-notes.md' || '' }}
           generate_release_notes: ${{ steps.notes.outputs.from_changelog != 'true' }}
           fail_on_unmatched_files: true
+          # 同样只收 LmDesk 前缀，排除 linuxdeploy 工具文件混入 Release
           files: |
-            dist/**/*.dmg
-            dist/**/*.msi
-            dist/**/*.exe
-            dist/**/*.AppImage
-            dist/**/*.deb
-            dist/**/*.app.tar.gz
-            dist/**/*.sig
+            dist/**/LmDesk*.dmg
+            dist/**/LmDesk*.msi
+            dist/**/LmDesk*.exe
+            dist/**/LmDesk*.AppImage
+            dist/**/LmDesk*.deb
+            dist/**/LmDesk*.app.tar.gz
+            dist/**/LmDesk*.sig
             dist/latest.json
