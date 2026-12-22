@@ -224,14 +224,9 @@ jobs:
           print('bundle.icon OK:', icons)
           PY
 
-      - name: 打包（Tauri 2）
-        uses: tauri-apps/tauri-action@v0
+      - name: 平台签名环境（有证书才注入，空值不触发签名）
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # updater 签名：私钥只经 Secrets 注入，绝不写进仓库/日志
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # 平台签名（审计四-12）：配齐 Secrets 才签名公证，未配为未签名开发版
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -240,6 +235,19 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID WINDOWS_CERTIFICATE WINDOWS_CERTIFICATE_PASSWORD; do
+            if [ -n "${!v}" ]; then echo "$v=${!v}" >> "$GITHUB_ENV"; fi
+          done
+
+      - name: 打包（Tauri 2）
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # updater 签名：私钥只经 Secrets 注入，绝不写进仓库/日志
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # 平台签名（审计四-12）：配齐 Secrets 才签名公证，未配为未签名开发版
           # 覆盖 .cargo/config.toml 里的本机 linux-x64 默认路径
           DUCKDB_LIB_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
           DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
