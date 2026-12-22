@@ -12,6 +12,9 @@
 // 5. DuckDB 动态库 resources 四平台必须显式 --config 注入且产物校验
 //    步骤保留：平台配置 tauri.<os>.conf.json 在 CI 未可靠生效
 //    （#12 Linux deb 缺 libduckdb.so、0.1.1 Mac 缺 dylib 崩溃）。
+// 6. 编译 lmdesk-app 的 workflow（ci/test）cargo 前必须建 frontend/dist
+//    占位：tauri generate_context! 编译期嵌入 frontendDist，checkout 后
+//    dist 不存在（.gitignore）会直接 panic（2026-12-23 CI 失败）。
 // 用法: node tools/check-packaging-guards.mjs
 import fs from 'node:fs'
 import path from 'node:path'
@@ -106,9 +109,19 @@ if (!release.includes('校验 DuckDB 库已打进产物')) {
   fail('release.yml 缺少 DuckDB 产物校验步骤（四平台）')
 }
 
+// ---- 6. cargo 编译应用前 frontend/dist 占位 ----
+for (const name of ['ci.yml', 'test.yml']) {
+  const text = fs.readFileSync(path.join(wfDir, name), 'utf8')
+  const distIdx = text.indexOf('frontend/dist/index.html')
+  const cargoIdx = text.search(/cargo (?:check|test)[^\n]*(?:lmdesk-app|--workspace)/)
+  if (cargoIdx >= 0 && (distIdx < 0 || distIdx > cargoIdx)) {
+    fail(`${name} cargo 编译 lmdesk-app 前缺少 frontend/dist/index.html 占位步骤（generate_context! 会 panic）`)
+  }
+}
+
 if (errors.length) {
   console.error('打包防复发守卫失败：')
   for (const e of errors) console.error(' - ' + e)
   process.exit(1)
 }
-console.log('打包防复发守卫通过：引用文件入库、空证书不签名、版本守卫跨平台、双平台 cargo check、DuckDB resources 显式注入与产物校验齐全')
+console.log('打包防复发守卫通过：引用文件入库、空证书不签名、版本守卫跨平台、双平台 cargo check、DuckDB resources 显式注入与产物校验、frontend/dist 占位齐全')
