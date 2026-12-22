@@ -23,6 +23,7 @@ pub struct HistoryPoint {
     pub net_rx_bytes_per_sec: f64,
     pub net_tx_bytes_per_sec: f64,
     pub load1: f64,
+    #[serde(default)] pub gpu_percent: Option<f64>,
     /// 当时最忙进程（Top 8，支撑点击时刻回溯）
     #[serde(default)]
     pub top_processes: Vec<TopProcess>,
@@ -49,6 +50,7 @@ impl HistoryPoint {
             net_rx_bytes_per_sec: sample.net_rx_bytes_per_sec,
             net_tx_bytes_per_sec: sample.net_tx_bytes_per_sec,
             load1: sample.load_average[0],
+            gpu_percent: sample.gpu_percent,
             top_processes: sample
                 .processes
                 .iter()
@@ -189,6 +191,14 @@ pub struct HistoryStats {
     pub db_path: String,
 }
 
+fn ensure_gpu_column(conn: &Connection) {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('monitor_samples') WHERE name='gpu_percent'",
+        [], |r| r.get(0)).unwrap_or(0);
+    if exists == 0 {
+        let _ = conn.execute("ALTER TABLE monitor_samples ADD COLUMN gpu_percent REAL", []);
+    }
+}
 pub struct HistoryStore {
     conn: Connection,
     path: PathBuf,
@@ -221,6 +231,7 @@ impl HistoryStore {
                  ON monitor_samples (source, ts_ms);",
         )
         .map_err(|e| format!("初始化历史库失败：{e}"))?;
+        ensure_gpu_column(&conn);
         Ok(Self { conn, path: path.to_path_buf() })
     }
 
@@ -245,6 +256,7 @@ impl HistoryStore {
                      ON monitor_samples (source, ts_ms);",
             )
             .map_err(|e| e.to_string())?;
+        ensure_gpu_column(&store.conn);
         Ok(store)
     }
 
@@ -254,8 +266,8 @@ impl HistoryStore {
             .execute(
                 "INSERT OR REPLACE INTO monitor_samples
                  (source, ts_ms, cpu_percent, memory_percent, memory_used_bytes,
-                  disk_read_bps, disk_write_bps, net_rx_bps, net_tx_bps, load1, top_json)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                  disk_read_bps, disk_write_bps, net_rx_bps, net_tx_bps, load1, top_json, gpu_percent)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                 params![
                     point.source,
                     point.ts_ms,
@@ -268,6 +280,7 @@ impl HistoryStore {
                     point.net_tx_bytes_per_sec,
                     point.load1,
                     top_json,
+                    point.gpu_percent,
                 ],
             )
             .map_err(|e| format!("写入历史采样失败：{e}"))?;
@@ -297,7 +310,7 @@ impl HistoryStore {
                 .conn
                 .prepare(
                     "SELECT ts_ms, cpu_percent, memory_percent, memory_used_bytes,
-                            disk_read_bps, disk_write_bps, net_rx_bps, net_tx_bps, load1, top_json
+                            disk_read_bps, disk_write_bps, net_rx_bps, net_tx_bps, load1, top_json, gpu_percent
                      FROM monitor_samples WHERE source=?1 AND ts_ms BETWEEN ?2 AND ?3
                      ORDER BY ts_ms ASC",
                 )
@@ -316,7 +329,7 @@ impl HistoryStore {
                         net_tx_bytes_per_sec: r.get(7)?,
                         load1: r.get(8)?,
                         top_processes: serde_json::from_str(&r.get::<_, String>(9)?)
-                            .unwrap_or_default(),
+                            .unwrap_or_default(), gpu_percent: r.get(10)?,
                     })
                 })
                 .map_err(|e| e.to_string())?;
@@ -332,9 +345,9 @@ impl HistoryStore {
                 .conn
                 .prepare(
                     "SELECT (ts_ms / ?4) * ?4 AS bucket_ts,
-                            AVG(cpu_percent), AVG(memory_percent), AVG(memory_used_bytes),
+                            MAX(cpu_percent), MAX(memory_percent), AVG(memory_used_bytes),
                             AVG(disk_read_bps), AVG(disk_write_bps),
-                            AVG(net_rx_bps), AVG(net_tx_bps), AVG(load1)
+                            AVG(net_rx_bps), AVG(net_tx_bps), AVG(load1), MAX(gpu_percent)
                      FROM monitor_samples WHERE source=?1 AND ts_ms BETWEEN ?2 AND ?3
                      GROUP BY bucket_ts ORDER BY bucket_ts ASC",
                 )
@@ -352,7 +365,7 @@ impl HistoryStore {
                         net_rx_bytes_per_sec: r.get(6)?,
                         net_tx_bytes_per_sec: r.get(7)?,
                         load1: r.get(8)?,
-                        top_processes: Vec::new(),
+                        top_processes: Vec::new(), gpu_percent: r.get(9)?,
                     })
                 })
                 .map_err(|e| e.to_string())?;
@@ -370,7 +383,7 @@ impl HistoryStore {
             .conn
             .prepare(
                 "SELECT ts_ms, cpu_percent, memory_percent, memory_used_bytes,
-                        disk_read_bps, disk_write_bps, net_rx_bps, net_tx_bps, load1, top_json
+                        disk_read_bps, disk_write_bps, net_rx_bps, net_tx_bps, load1, top_json, gpu_percent
                  FROM monitor_samples WHERE source=?1
                  ORDER BY ABS(ts_ms - ?2) ASC LIMIT 1",
             )
@@ -389,7 +402,7 @@ impl HistoryStore {
                     net_tx_bytes_per_sec: r.get(7)?,
                     load1: r.get(8)?,
                     top_processes: serde_json::from_str(&r.get::<_, String>(9)?)
-                        .unwrap_or_default(),
+                        .unwrap_or_default(), gpu_percent: r.get(10)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -406,14 +419,8 @@ impl HistoryStore {
         to_ms: i64,
         thresholds: &EventThresholds,
     ) -> Result<Vec<HistoryEvent>, String> {
-        // 事件检测需要原始帧密度，上限放宽到 200k 帧（7 天 5 秒一帧约 12 万）
-        let points = self.query(source, from_ms, to_ms, 10_000)?;
-        // query 会降采样；事件检测改走原始读取避免漏检
-        let raw = if points.len() >= 10_000 {
-            self.query_raw(source, from_ms, to_ms, 200_000)?
-        } else {
-            points
-        };
+        // 事件检测始终走原始采样（19），降采样会漏峰值
+        let raw = self.query_raw(source, from_ms, to_ms, 500_000)?;
         Ok(detect_events(&raw, thresholds))
     }
 
@@ -459,15 +466,25 @@ impl HistoryStore {
     /// 时删最旧的（防膨胀上限）。返回删除行数。
     pub fn prune(
         &mut self,
-        retention_days: u32,
+        retention_days: i64,
         max_rows_per_source: usize,
         now_ms_value: i64,
     ) -> Result<usize, String> {
-        let cutoff = now_ms_value - retention_days as i64 * 24 * 3600 * 1000;
-        let mut deleted = self
-            .conn
-            .execute("DELETE FROM monitor_samples WHERE ts_ms < ?1", params![cutoff])
-            .map_err(|e| e.to_string())?;
+        if retention_days < 0 {
+            return Err("历史保留天数不能为负数".into());
+        }
+        // retention=0 永久保留（14）：跳过按天清理，只做行数上限
+        let mut deleted = 0usize;
+        if retention_days > 0 {
+            let cutoff = now_ms_value - retention_days * 24 * 3600 * 1000;
+            let n: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM monitor_samples WHERE ts_ms < ?1",
+                params![cutoff], |r| r.get(0)).unwrap_or(0);
+            eprintln!("[monitor] prune 将删 {n} 条（cutoff {cutoff}）");
+            deleted = self.conn
+                .execute("DELETE FROM monitor_samples WHERE ts_ms < ?1", params![cutoff])
+                .map_err(|e| e.to_string())?;
+        }
         if max_rows_per_source > 0 {
             let sources = self.stats()?.sources;
             for source in sources {
@@ -483,6 +500,18 @@ impl HistoryStore {
             }
         }
         Ok(deleted)
+    }
+
+    /// 手动清理预计删除量（14）：retention=0 永久保留返回 0；负数报错。
+    pub fn prune_preview(&self, retention_days: i64, now_ms_value: i64)
+        -> Result<usize, String> {
+        if retention_days < 0 { return Err("历史保留天数不能为负数".into()); }
+        if retention_days == 0 { return Ok(0); }
+        let cutoff = now_ms_value - retention_days * 24 * 3600 * 1000;
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM monitor_samples WHERE ts_ms < ?1",
+            params![cutoff], |r| r.get(0)).map_err(|e| e.to_string())?;
+        Ok(n as usize)
     }
 
     pub fn stats(&self) -> Result<HistoryStats, String> {
@@ -558,11 +587,14 @@ mod tests {
         assert_eq!(near.ts_ms, 10_000);
         assert!(store.nearest("nope", 0).unwrap().is_none());
 
-        // 保留 0 天 + now=250s：删 ts<250000 的一半
+        // 保留 0 天=永久保留（14）：一条不删
         let deleted = store.prune(0, 0, 250_000).unwrap();
+        assert_eq!(deleted, 0);
+        assert!(store.prune(-1, 0, 250_000).is_err());
+        let deleted = store.prune(1, 0, 250_000 + 86_400_000).unwrap();
         assert_eq!(deleted, 50);
         // 每源上限 10 行
-        let deleted = store.prune(365, 10, 500_000).unwrap();
+        let deleted = store.prune(365, 10, 500_000 + 86_400_000).unwrap();
         assert_eq!(deleted, 40);
         assert_eq!(store.stats().unwrap().rows, 10);
     }

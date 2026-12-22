@@ -20,7 +20,7 @@ echo LM_UPTIME; cat /proc/uptime 2>/dev/null; \
 echo LM_NET; cat /proc/net/dev 2>/dev/null; \
 echo LM_TEMP; for z in /sys/class/thermal/thermal_zone*; do [ -r \"$z/temp\" ] && echo \"$(basename $z) $(cat $z/type 2>/dev/null) $(cat $z/temp 2>/dev/null)\"; done; \
 echo LM_CONN; (ss -tunap 2>/dev/null || netstat -tunap 2>/dev/null) | head -n 201; \
-echo LM_GPU; command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null; \
+echo LM_GPU; command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null; command -v rocm-smi >/dev/null 2>&1 && echo LM_GPU_ROCM && rocm-smi --showuse --showmeminfo vram --showtemp --showpower --showproductname --json 2>/dev/null; echo LM_GPU_SYSFS; for d in /sys/class/drm/card*/device; do [ -r \"$d/gpu_busy_percent\" ] && echo \"$(cat $d/vendor 2>/dev/null) $(cat $d/gpu_busy_percent 2>/dev/null) $(cat $d/mem_info_vram_used 2>/dev/null) $(cat $d/mem_info_vram_total 2>/dev/null)\"; done; \
 echo LM_PROC; ps -eo pid,ppid,user,pcpu,pmem,rss,stat,comm --sort=-pcpu 2>/dev/null | head -n 51";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -158,7 +158,7 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
         match line {
             "LM_HOST" | "LM_LOAD" | "LM_MEM" | "LM_CPU" | "LM_CORES" | "LM_DISK"
             | "LM_DISKS" | "LM_DISKIO" | "LM_UPTIME" | "LM_NET" | "LM_TEMP" | "LM_CONN"
-            | "LM_GPU" | "LM_PROC" => {
+            | "LM_GPU" | "LM_GPU_ROCM" | "LM_GPU_SYSFS" | "LM_PROC" => {
                 section = line;
                 continue;
             }
@@ -322,7 +322,13 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
                 }
             }
             "LM_CONN" => conn_lines.push(line),
-            "LM_GPU" => gpu_lines.push(line),
+            "LM_GPU" | "LM_GPU_ROCM" | "LM_GPU_SYSFS" => {
+                if gpu_lines.is_empty() && section != "LM_GPU" {
+                    gpu_lines.push("LM_GPU");
+                }
+                if section != "LM_GPU" { gpu_lines.push(section); }
+                gpu_lines.push(line);
+            }
             "LM_PROC" => {
                 let t: Vec<&str> = line.split_whitespace().collect();
                 // 新格式: pid ppid user pcpu pmem rss stat comm...
@@ -376,13 +382,13 @@ pub fn parse_metrics(output: &str) -> Result<ServerMetrics> {
         m.connections = conns;
     }
     if !gpu_lines.is_empty() {
-        m.gpus = lm_monitor::parse_nvidia_smi(&gpu_lines.join("\n"));
-    }
-    m.gpu_support = if m.gpus.is_empty() {
-        lm_monitor::Support::no("远程未检测到 NVIDIA GPU（无 nvidia-smi 或无卡）；AMD/集成显卡远程占用未实现")
+        let report = parse_gpu_sections(&format!("LM_GPU\n{}", gpu_lines.join("\n")));
+        m.gpus = report.gpus;
+        m.gpu_support = report.support;
     } else {
-        lm_monitor::Support::yes()
-    };
+        m.gpu_support = lm_monitor::Support::no(
+            "远程未检测到 GPU 指标（nvidia-smi/rocm-smi/intel_gpu_top/amdgpu sysfs 均无数据）");
+    }
     if !seen_any {
         return Err(SshError::Channel("监控输出无法解析（无有效分段）".into()));
     }
@@ -552,25 +558,10 @@ impl SshConnection {
         })
     }
 
-    /// 远程 GPU（nvidia-smi；无卡明确标注）。
+    /// 远程 GPU（NVIDIA/AMD ROCm+sysfs/Intel 全厂商；无工具明确标注探测结果）。
     pub async fn collect_gpu(&self) -> Result<lm_monitor::GpuReport> {
-        let out = self
-            .exec_command(
-                "command -v nvidia-smi >/dev/null 2>&1 && \
-                 nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw \
-                 --format=csv,noheader,nounits 2>/dev/null || echo LM_NO_GPU",
-            )
-            .await?;
-        let gpus = lm_monitor::parse_nvidia_smi(&out.stdout);
-        if gpus.is_empty() {
-            return Ok(lm_monitor::GpuReport {
-                support: lm_monitor::Support::no(
-                    "远程未检测到 NVIDIA GPU（无 nvidia-smi 或无卡）；AMD/集成显卡远程占用未实现",
-                ),
-                gpus: Vec::new(),
-            });
-        }
-        Ok(lm_monitor::GpuReport { support: lm_monitor::Support::yes(), gpus })
+        let out = self.exec_command(GPU_COMMAND).await?;
+        Ok(parse_gpu_sections(&out.stdout))
     }
 
     /// 远程 SMART（smartctl --scan + 逐盘 JSON；多需 root，失败明确标注）。
@@ -582,6 +573,7 @@ impl SshConnection {
             .await?;
         if scan.stdout.contains("LM_NO_SMARTCTL") {
             return Ok(lm_monitor::SmartReport {
+                sampled_at_ms: lm_monitor::now_ms(),
                 support: lm_monitor::Support::no(
                     "远程未找到 smartctl（请在服务器安装 smartmontools）",
                 ),
@@ -591,6 +583,7 @@ impl SshConnection {
         let devices = lm_monitor::parse_smartctl_scan(&scan.stdout);
         if devices.is_empty() {
             return Ok(lm_monitor::SmartReport {
+                sampled_at_ms: lm_monitor::now_ms(),
                 support: lm_monitor::Support::no(
                     "远程 smartctl 未扫到磁盘（虚拟机/容器/权限不足时常见，多需 root）",
                 ),
@@ -615,13 +608,14 @@ impl SshConnection {
         }
         if infos.is_empty() {
             return Ok(lm_monitor::SmartReport {
+                sampled_at_ms: lm_monitor::now_ms(),
                 support: lm_monitor::Support::no(
                     "远程 smartctl 读取失败（多为权限不足，需 root）",
                 ),
                 devices: Vec::new(),
             });
         }
-        Ok(lm_monitor::SmartReport { support: lm_monitor::Support::yes(), devices: infos })
+        Ok(lm_monitor::SmartReport { sampled_at_ms: lm_monitor::now_ms(), support: lm_monitor::Support::yes(), devices: infos })
     }
 }
 
@@ -635,4 +629,122 @@ pub fn default_key_paths() -> Vec<PathBuf> {
             .collect(),
         None => Vec::new(),
     }
+}
+
+/// 远程 GPU 全厂商采集命令：NVIDIA nvidia-smi / AMD rocm-smi(JSON) /
+/// AMD amdgpu sysfs / Intel intel_gpu_top(JSON 一帧) + 工具探测行。
+pub const GPU_COMMAND: &str = "echo LM_GPU_NVIDIA; command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null; \
+echo LM_GPU_ROCM; command -v rocm-smi >/dev/null 2>&1 && rocm-smi --showuse --showmeminfo vram --showtemp --showpower --showproductname --json 2>/dev/null; \
+echo LM_GPU_SYSFS; for d in /sys/class/drm/card*/device; do [ -r \"$d/gpu_busy_percent\" ] && echo \"$(cat $d/vendor 2>/dev/null) $(cat $d/gpu_busy_percent 2>/dev/null) $(cat $d/mem_info_vram_used 2>/dev/null) $(cat $d/mem_info_vram_total 2>/dev/null)\"; done; \
+echo LM_GPU_INTEL; command -v intel_gpu_top >/dev/null 2>&1 && timeout 2 intel_gpu_top -J -s 500 2>/dev/null | head -c 8192; echo; \
+echo LM_GPU_TOOLS; for t in nvidia-smi rocm-smi intel_gpu_top; do command -v $t >/dev/null 2>&1 && echo \"$t=yes\" || echo \"$t=no\"; done";
+
+/// 解析 GPU_COMMAND 分段输出（纯函数，可测）。
+pub fn parse_gpu_sections(output: &str) -> lm_monitor::GpuReport {
+    let mut section = "";
+    let (mut nvidia, mut rocm, mut sysfs, mut intel, mut tools) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for line in output.lines() {
+        match line.trim() {
+            "LM_GPU_NVIDIA" => section = "nvidia",
+            "LM_GPU_ROCM" => section = "rocm",
+            "LM_GPU_SYSFS" => section = "sysfs",
+            "LM_GPU_INTEL" => section = "intel",
+            "LM_GPU_TOOLS" => section = "tools",
+            "LM_GPU" => section = "nvidia",
+            _ => match section {
+                "nvidia" => nvidia.push(line.to_string()),
+                "rocm" => rocm.push(line.to_string()),
+                "sysfs" => sysfs.push(line.to_string()),
+                "intel" => intel.push(line.to_string()),
+                "tools" => tools.push(line.to_string()),
+                _ => {}
+            },
+        }
+    }
+    let mut gpus = lm_monitor::parse_nvidia_smi(&nvidia.join("\n"));
+    gpus.extend(parse_rocm_smi_json(&rocm.join("\n")));
+    if gpus.iter().all(|g| g.vendor != "AMD") {
+        gpus.extend(parse_amdgpu_sysfs(&sysfs.join("\n")));
+    }
+    gpus.extend(parse_intel_gpu_top(&intel.join("\n")));
+    if gpus.is_empty() {
+        let probe = if tools.is_empty() {
+            "nvidia-smi/rocm-smi/intel_gpu_top 均未探测到".to_string()
+        } else { tools.join(", ") };
+        return lm_monitor::GpuReport {
+            sampled_at_ms: lm_monitor::now_ms(),
+            support: lm_monitor::Support::no(&format!(
+                "远程未检测到 GPU 指标（工具探测: {probe}；无驱动工具或无权限时不填假数据）")),
+            gpus,
+        };
+    }
+    lm_monitor::GpuReport { sampled_at_ms: lm_monitor::now_ms(), support: lm_monitor::Support::yes(), gpus }
+}
+
+/// rocm-smi --json：{"card0": {"Card series": "...", "GPU use (%)": "12",
+/// "VRAM Total Memory (B)": "...", "VRAM Total Used Memory (B)": "...",
+/// "Temperature (Sensor edge) (C)": "55", "Average Graphics Package Power (W)": "90"}}
+pub fn parse_rocm_smi_json(text: &str) -> Vec<lm_monitor::GpuInfo> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim()) else { return Vec::new() };
+    let Some(obj) = v.as_object() else { return Vec::new() };
+    let num = |card: &serde_json::Value, keys: &[&str]| -> Option<f64> {
+        keys.iter().find_map(|k| card.get(k)).and_then(|x| {
+            x.as_f64().or_else(|| x.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+    };
+    obj.iter().filter(|(k, _)| k.starts_with("card")).map(|(k, card)| {
+        lm_monitor::GpuInfo {
+            name: card.get("Card series").or_else(|| card.get("Card model"))
+                .and_then(|x| x.as_str()).unwrap_or(k).to_string(),
+            vendor: "AMD".into(),
+            usage_percent: num(card, &["GPU use (%)", "GPU use"]),
+            memory_used_bytes: num(card, &["VRAM Total Used Memory (B)"]).map(|n| n as u64),
+            memory_total_bytes: num(card, &["VRAM Total Memory (B)"]).map(|n| n as u64),
+            temperature_celsius: num(card, &["Temperature (Sensor edge) (C)", "Temperature (Sensor junction) (C)"]),
+            power_watts: num(card, &["Average Graphics Package Power (W)", "Current Socket Graphics Package Power (W)"]),
+            source: "rocm-smi".into(),
+        }
+    }).collect()
+}
+
+/// amdgpu sysfs 行：vendor_hex busy% vram_used vram_total（vendor 0x1002=AMD，0x8086=Intel）
+pub fn parse_amdgpu_sysfs(text: &str) -> Vec<lm_monitor::GpuInfo> {
+    text.lines().filter_map(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 2 { return None; }
+        let (vendor, name) = match f[0] {
+            "0x1002" => ("AMD", "AMD GPU (amdgpu)"),
+            "0x8086" => ("Intel", "Intel GPU (i915/xe)"),
+            _ => return None,
+        };
+        Some(lm_monitor::GpuInfo {
+            name: name.into(), vendor: vendor.into(),
+            usage_percent: f.get(1).and_then(|s| s.parse().ok()),
+            memory_used_bytes: f.get(2).and_then(|s| s.parse().ok()),
+            memory_total_bytes: f.get(3).and_then(|s| s.parse().ok()),
+            temperature_celsius: None, power_watts: None,
+            source: "amdgpu-sysfs".into(),
+        })
+    }).collect()
+}
+
+/// intel_gpu_top -J：[{"engines":{"Render/3D/0":{"busy":12.3}}, "power":{"GPU":4.5}}]
+pub fn parse_intel_gpu_top(text: &str) -> Vec<lm_monitor::GpuInfo> {
+    let start = text.find('[').unwrap_or(text.len());
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text[start..]) else { return Vec::new() };
+    let Some(frame) = v.as_array().and_then(|a| a.last()) else { return Vec::new() };
+    let busy = frame.get("engines").and_then(|e| e.as_object()).map(|engines| {
+        engines.values().filter_map(|e| e.get("busy").and_then(|b| b.as_f64()))
+            .fold(0.0f64, f64::max)
+    });
+    if busy.is_none() { return Vec::new(); }
+    vec![lm_monitor::GpuInfo {
+        name: "Intel GPU".into(), vendor: "Intel".into(),
+        usage_percent: busy,
+        memory_used_bytes: None, memory_total_bytes: None,
+        temperature_celsius: None,
+        power_watts: frame.pointer("/power/GPU").and_then(|p| p.as_f64()),
+        source: "intel_gpu_top".into(),
+    }]
 }

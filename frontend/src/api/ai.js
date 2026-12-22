@@ -236,23 +236,44 @@ return $t('当前未配置真实模型，这是本地模拟的流式回复，用
      后续同工具审批自动回传 approved=true 不再弹窗（只存内存、
      不落盘，重启应用即失效，危险操作不做持久放行）。
    文件撤销命令 ai_file_revert { paths } 后端尚未实现，候选适配保留。 */
-const REVERT_COMMANDS = ['ai_file_revert', 'ai_agent_file_revert']
-
-const alwaysAllowedTools = new Set()
-export const isToolAlwaysAllowed = (tool) => !!tool && alwaysAllowedTools.has(String(tool))
-export const clearAlwaysAllowedTools = () => alwaysAllowedTools.clear()
-
-async function invokeFirst(commands, args) {
-  let lastError = null
-  for (const cmd of commands) {
-    try { return await invoke(cmd, args) } catch (e) { lastError = e }
-  }
-  throw lastError || new Error(commands[0])
+// always allow 细粒度规则（2）：后端加密落库，按工具+资产+路径/命令
+// 前缀+过期匹配，危险操作不静默；前端只负责创建/列出/撤销。
+export async function listAlwaysRules() {
+  if (!aiReal()) return []
+  const state = await invoke('guard_state_get', { key: 'ai_always_allow' }).catch(() => null)
+  return Array.isArray(state?.value) ? state.value : []
 }
-// 撤销 Agent 文件更改：浏览器模拟直接成功；桌面版调后端命令，失败如实抛错
-export async function revertAgentFiles(paths) {
-  if (!aiReal()) return { mock: true, paths }
-  return invokeFirst(REVERT_COMMANDS, { paths })
+export async function addAlwaysRule(rule) {
+  if (!aiReal()) throw new Error($t('浏览器预览不能保存总是允许规则'))
+  return invoke('ai_always_rule_add', { rule })
+}
+export async function removeAlwaysRule(id) {
+  if (!aiReal()) throw new Error($t('浏览器预览不能撤销总是允许规则'))
+  return invoke('ai_always_rule_remove', { id })
+}
+export const clearAlwaysAllowedTools = () => removeAlwaysRule('*').catch(() => {})
+export const isToolAlwaysAllowed = () => false // 裁决在后端，前端不再按工具名放行
+
+// 文件变更撤销（1）：真账本撤销/重做，冲突后端报错不覆盖。
+export async function revertAgentFiles(paths, force = false) {
+  if (!aiReal()) throw new Error($t('浏览器预览没有真实文件账本，不能撤销'))
+  const results = []
+  for (const p of paths || []) {
+    results.push(await invoke('ai_file_revert', { idOrPath: String(p), force }))
+  }
+  return results
+}
+export async function redoAgentFiles(paths) {
+  if (!aiReal()) throw new Error($t('浏览器预览没有真实文件账本，不能重做'))
+  const results = []
+  for (const p of paths || []) {
+    results.push(await invoke('ai_file_redo', { idOrPath: String(p) }))
+  }
+  return results
+}
+export async function listFileLedger() {
+  if (!aiReal()) return []
+  return invoke('ai_file_ledger_list')
 }
 
 // mock 剧本：排查类需求走全卡片（思考/命令/搜索/审批/编辑/文件变更/隧道/图表），
@@ -332,7 +353,7 @@ function mockAgentScript(messages) {
 // promise resolve { text, reasoning, usage, mock, cancelled }
 // onAgentEvent 收工具/图表/文件变更/审批等事件（thinking/text 仍走
 // onReasoning/onDelta，避免重复）。messages 的 user 项可带 images:[dataURL]
-export function createChatStream({ modelId, scene = 'general', presetId = null, messages = [], context = null, onDelta, onUsage, onReasoning, onAgentEvent } = {}) {
+export function createChatStream({ modelId, scene = 'general', presetId = null, messages = [], context = null, mentionedAssetIds = null, enabledTools = null, maxSteps = null, approvalTimeoutSecs = null, onDelta, onUsage, onReasoning, onAgentEvent } = {}) {
 // SAFE05 发送给 AI 出口：消息与上下文按 ai 策略脱敏后再发出（本地历史存原文）
 messages = (messages || []).map(m => m?.content
   ? { ...m, content: maskForCurrentExit(m.content, 'ai') } : m)
@@ -356,8 +377,17 @@ const respondApproval = async (approval, decision) => {
   } else {
     result = await invoke('ai_tool_approve', { approvalId, approved: decision !== 'deny' })
   }
-  // 回传成功后才记住「总是允许」的工具（失败不记，下次仍弹窗）
-  if (decision === 'always_allow' && approval?.tool) alwaysAllowedTools.add(String(approval.tool))
+  // always_allow：按本次审批的工具+资产+路径/命令前缀建细粒度规则（2）
+  if (decision === 'always_allow' && approval?.tool && !useMock) {
+    const args = approval.args || {}
+    await addAlwaysRule({
+      tool: String(approval.tool),
+      asset_id: approval.asset_id || args.asset_id || null,
+      path_prefix: args.path || args.file_path || null,
+      command_prefix: args.command || args.sql || null,
+      expires_at: Math.floor(Date.now() / 1000) + 30 * 86400,
+    }).catch(() => {})
+  }
   return result
 }
 const promise = (async () => {
@@ -435,7 +465,11 @@ cancelImpl = () => {
   if (!settled) { settled = true; finish(null) }
 }
 try {
-  const streamArgs = { requestId, modelId, scene, presetId: presetId || null, messages, context: context || null }
+  const streamArgs = { requestId, modelId, scene, presetId: presetId || null, messages,
+      context: context || null,
+      mentionedAssetIds: mentionedAssetIds?.length ? mentionedAssetIds.map(String) : null,
+      enabledTools: enabledTools?.length ? enabledTools : null,
+      maxSteps: maxSteps || null, approvalTimeoutSecs: approvalTimeoutSecs || null }
   try {
     // Agent 工具循环流（后端 ai_agent_stream）；命令未注册时回退普通对话流
     await invoke('ai_agent_stream', streamArgs)

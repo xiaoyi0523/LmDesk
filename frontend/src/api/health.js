@@ -14,6 +14,7 @@ export const healthState = reactive({
   checkingAll: false,
   intervalMinutes: 0, // 0 = 关定时巡检
   loaded: false,
+  patrol: null, // 后端巡检状态 {state:'paused'|'running'|'done', reason?, interval_minutes?, next_at?}（审计四-17）
 })
 
 const delay = (ms) => new Promise(r => setTimeout(r, ms))
@@ -90,6 +91,7 @@ export async function initHealth(getAssets) {
   if (inTauriEnv() && !patrolEventBound) {
     patrolEventBound = true
     onEvent('health-patrol-done', (records) => applyRecords(records)).catch(() => {})
+    onEvent('health-patrol-status', (st) => { healthState.patrol = st }).catch(() => {})
   }
   schedulePatrol()
 }

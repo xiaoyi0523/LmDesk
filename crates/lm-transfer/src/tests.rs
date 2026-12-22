@@ -285,9 +285,21 @@ async fn ftp_upload_download_with_progress_mock_server() {
                 "PASS" => write_half.write_all(b"230 ok\r\n").await.unwrap(),
                 "TYPE" => write_half.write_all(b"200 ok\r\n").await.unwrap(),
                 "SIZE" => {
-                    let msg = format!("213 {}\r\n", download2.len());
-                    write_half.write_all(msg.as_bytes()).await.unwrap();
+                    let uploaded_len = uploaded2.lock().unwrap().len();
+                    if line.contains("up.bin") && uploaded_len > 0 {
+                        let msg = format!("213 {uploaded_len}\r\n");
+                        write_half.write_all(msg.as_bytes()).await.unwrap();
+                    } else if line.contains(".part") {
+                        write_half.write_all(b"550 no part\r\n").await.unwrap();
+                    } else {
+                        let msg = format!("213 {}\r\n", download2.len());
+                        write_half.write_all(msg.as_bytes()).await.unwrap();
+                    }
                 }
+                "RNFR" => write_half.write_all(b"350 ready\r\n").await.unwrap(),
+                "RNTO" => write_half.write_all(b"250 renamed\r\n").await.unwrap(),
+                "DELE" => write_half.write_all(b"250 removed\r\n").await.unwrap(),
+                "REST" => write_half.write_all(b"350 restart ok\r\n").await.unwrap(),
                 "PASV" => {
                     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let p = l.local_addr().unwrap().port();
@@ -371,16 +383,16 @@ async fn ftp_upload_download_with_progress_mock_server() {
 #[test]
 fn parse_list_lines() {
     let e = parse_list_line("drwxr-xr-x 2 user group 4096 Dec 20 11:15 my dir").unwrap();
-    assert_eq!(e, FtpListEntry { name: "my dir".into(), is_dir: true, size: None });
+    assert_eq!((e.name.as_str(), e.is_dir, e.size), ("my dir", true, None));
     let e = parse_list_line("-rw-r--r-- 1 user group 123 Jan  1  2026 a.txt").unwrap();
-    assert_eq!(e, FtpListEntry { name: "a.txt".into(), is_dir: false, size: Some(123) });
+    assert_eq!((e.name.as_str(), e.is_dir, e.size), ("a.txt", false, Some(123)));
     // 符号链接按文件删，名字取 -> 左侧
     let e = parse_list_line("lrwxrwxrwx 1 user group 4 Dec 20 11:15 link -> /etc").unwrap();
-    assert_eq!(e, FtpListEntry { name: "link".into(), is_dir: false, size: Some(4) });
+    assert_eq!((e.name.as_str(), e.is_dir, e.size), ("link", false, Some(4)));
     let e = parse_list_line("12-20-26  11:15AM       <DIR>          sub dir").unwrap();
-    assert_eq!(e, FtpListEntry { name: "sub dir".into(), is_dir: true, size: None });
+    assert_eq!((e.name.as_str(), e.is_dir, e.size), ("sub dir", true, None));
     let e = parse_list_line("12-20-26  11:15AM              1234 file.txt").unwrap();
-    assert_eq!(e, FtpListEntry { name: "file.txt".into(), is_dir: false, size: Some(1234) });
+    assert_eq!((e.name.as_str(), e.is_dir, e.size), ("file.txt", false, Some(1234)));
     assert!(parse_list_line("total 8").is_none());
     assert!(parse_list_line("").is_none());
     assert_eq!(join_remote("/a/b/", "c.txt"), "/a/b/c.txt");
@@ -597,6 +609,8 @@ async fn ftp_dir_transfer_and_cancel_mock_server() {
         let mut lines = BufReader::new(read_half).lines();
         write_half.write_all(b"220 mock ftp\r\n").await.unwrap();
         let mut data_listener: Option<TcpListener> = None;
+        let mut rnfr: Option<String> = None;
+        let mut rest_offset: usize = 0;
         while let Ok(Some(line)) = lines.next_line().await {
             commands2.lock().unwrap().push(line.clone());
             let mut parts = line.splitn(2, ' ');
@@ -609,11 +623,37 @@ async fn ftp_dir_transfer_and_cancel_mock_server() {
                 "MKD" => write_half.write_all(b"257 created\r\n").await.unwrap(),
                 "DELE" => write_half.write_all(b"250 removed\r\n").await.unwrap(),
                 "SIZE" => {
-                    let n = stored2.lock().unwrap().get(&arg).map(|v| v.len()).unwrap_or(0);
-                    write_half
-                        .write_all(format!("213 {n}\r\n").as_bytes())
-                        .await
-                        .unwrap();
+                    let size = stored2.lock().unwrap().get(&arg).map(|v| v.len());
+                    match size {
+                        Some(n) => write_half
+                            .write_all(format!("213 {n}\r\n").as_bytes()).await.unwrap(),
+                        None => write_half.write_all(b"550 not found\r\n").await.unwrap(),
+                    }
+                }
+                "RNFR" => {
+                    rnfr = Some(arg.clone());
+                    write_half.write_all(b"350 ready\r\n").await.unwrap()
+                }
+                "RNTO" => {
+                    if let Some(from) = rnfr.take() {
+                        let body = stored2.lock().unwrap().remove(&from);
+                        if let Some(body) = body {
+                            stored2.lock().unwrap().insert(arg.clone(), body);
+                        }
+                    }
+                    write_half.write_all(b"250 renamed\r\n").await.unwrap()
+                }
+                "REST" => {
+                    rest_offset = arg.parse().unwrap_or(0);
+                    write_half.write_all(b"350 restart ok\r\n").await.unwrap()
+                }
+                "APPE" => {
+                    write_half.write_all(b"150 ok\r\n").await.unwrap();
+                    let (mut data, _) = data_listener.take().unwrap().accept().await.unwrap();
+                    let mut buf = Vec::new();
+                    data.read_to_end(&mut buf).await.unwrap();
+                    stored2.lock().unwrap().entry(arg.clone()).or_default().extend(buf);
+                    write_half.write_all(b"226 done\r\n").await.unwrap();
                 }
                 "PASV" => {
                     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -639,7 +679,9 @@ async fn ftp_dir_transfer_and_cancel_mock_server() {
                     write_half.write_all(b"150 ok\r\n").await.unwrap();
                     let (mut data, _) = data_listener.take().unwrap().accept().await.unwrap();
                     let body = stored2.lock().unwrap().get(&arg).cloned().unwrap_or_default();
-                    data.write_all(&body).await.unwrap();
+                    let start = rest_offset.min(body.len());
+                    rest_offset = 0;
+                    data.write_all(&body[start..]).await.unwrap();
                     data.shutdown().await.unwrap();
                     write_half.write_all(b"226 done\r\n").await.unwrap();
                 }
@@ -692,13 +734,13 @@ async fn ftp_dir_transfer_and_cancel_mock_server() {
         assert_eq!((stats.files, stats.bytes), (2, 11));
         assert_eq!(std::fs::read(down.join("a.txt")).unwrap(), b"hello");
         assert_eq!(std::fs::read(down.join("sub/b.txt")).unwrap(), b"world!");
-        // 上传取消：第一块后置位，应删远端半成品
+        // 上传取消并明确删半成品：第一块后置位，应删远端 .part
         let cancel = TransferCancel::new();
         let c2 = cancel.clone();
         let err = client
             .upload_cancellable(&big, "/big.bin", Some(cancel), |t, _| {
                 if t > 0 {
-                    c2.cancel();
+                    c2.cancel_deleting_part();
                 }
             })
             .await
@@ -714,8 +756,56 @@ async fn ftp_dir_transfer_and_cancel_mock_server() {
         .expect("mock FTP 服务器未退出")
         .unwrap();
     let cmds = commands.lock().unwrap().clone();
-    for expect in ["MKD /up", "MKD /up/sub", "STOR /up/a.txt", "STOR /up/sub/b.txt", "DELE /big.bin"] {
+    for expect in ["MKD /up", "MKD /up/sub", "STOR /up/a.txt.part", "STOR /up/sub/b.txt.part", "RNTO /up/a.txt", "DELE /big.bin.part"] {
         assert!(cmds.iter().any(|c| c == expect), "缺少 {expect}，实际 {cmds:?}");
     }
     assert_eq!(stored.lock().unwrap().get("/up/a.txt").unwrap(), b"hello");
+}
+
+#[test]
+fn transfer_queue_persistence_running_becomes_interrupted() {
+    let dir = std::env::temp_dir().join(format!("lm-transfer-queue-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("transfers.json");
+    let mut q = TransferQueue::new();
+    q.upsert(TransferTask {
+        id: "t1".into(),
+        direction: TransferDirection::Download,
+        local_path: dir.join("a.bin"),
+        remote_path: "/a.bin".into(),
+        status: TransferStatus::Running,
+        total_bytes: Some(1000),
+        transferred_bytes: 400,
+        error: None,
+        protocol: "sftp".into(),
+        asset_id: "a1".into(),
+        asset_name: "srv".into(),
+        part_path: dir.join("a.bin.part").to_string_lossy().into_owned(),
+        rate_bps: 1024,
+        created_unix: 1,
+        updated_unix: 2,
+    });
+    q.save(&path).unwrap();
+    let loaded = TransferQueue::load(&path);
+    let tasks = loaded.list();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].status, TransferStatus::Interrupted);
+    assert_eq!(tasks[0].transferred_bytes, 400);
+    assert_eq!(tasks[0].rate_bps, 1024);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mlsd_parse_and_parse_failed_keeps_raw() {
+    let e = parse_mlsd_line(
+        "type=file;size=123;modify=20261220111500;unix.mode=0644;unix.owner=deploy; my file.txt",
+    ).unwrap();
+    assert_eq!(e.name, "my file.txt");
+    assert_eq!(e.size, Some(123));
+    assert_eq!(e.permissions, Some(0o644));
+    assert_eq!(e.owner.as_deref(), Some("deploy"));
+    assert!(e.mtime_unix.is_some());
+    let rows = parse_dir_lines(&["??? weird line".to_string()], false);
+    assert!(rows[0].parse_failed);
+    assert_eq!(rows[0].raw.as_deref(), Some("??? weird line"));
 }

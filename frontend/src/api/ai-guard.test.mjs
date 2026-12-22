@@ -94,7 +94,7 @@ test('friendlyError：英文报错映射中文并保留详情，中文原样', (
   assert.equal(rawErrorText(null), '')
 })
 
-test('总是允许：mock 审批回传后记住同工具，清除后失效', async () => {
+test('总是允许：细粒度规则在后端，前端不按工具名放行', async () => {
   ai.clearAlwaysAllowedTools()
   assert.equal(ai.isToolAlwaysAllowed('edit_file'), false)
   let approval = null
@@ -107,8 +107,9 @@ test('总是允许：mock 审批回传后记住同工具，清除后失效', asy
   assert.ok(approval, 'mock 应发出审批事件')
   assert.equal(approval.tool, 'edit_file')
   await handle.respondApproval(approval, 'always_allow')
-  assert.equal(ai.isToolAlwaysAllowed('edit_file'), true)
-  assert.equal(ai.isToolAlwaysAllowed('shell'), false)
+  // 裁决在后端规则（工具+资产+路径前缀+过期），前端无工具名记忆
+  assert.equal(ai.isToolAlwaysAllowed('edit_file'), false)
+  assert.deepEqual(await ai.listAlwaysRules(), [])
   const r = await handle.promise
   assert.equal(r.mock, true)
   ai.clearAlwaysAllowedTools()

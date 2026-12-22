@@ -111,10 +111,19 @@ impl LocalCollector {
 
         let mut disk_read_rate = 0.0;
         let mut disk_write_rate = 0.0;
+        // 磁盘去重（20）：同设备多挂载/APFS 同容器多卷只计一次总量，
+        // 速率按设备名去重避免重复计
+        let mut seen_disk: std::collections::HashSet<String> = std::collections::HashSet::new();
         let disks: Vec<DiskInfo> = self
             .disks
             .list()
             .iter()
+            .filter(|d| {
+                let key = format!("{}|{}|{}", d.name().to_string_lossy(),
+                    d.total_space(), d.file_system().to_string_lossy());
+                // APFS 多卷 total 相同且设备名前缀相同视为同容器
+                seen_disk.insert(key)
+            })
             .map(|d| {
                 let usage = d.usage();
                 // usage().read_bytes 是自上次 refresh 的增量
@@ -232,6 +241,9 @@ impl LocalCollector {
             temperature_support,
             process_count,
             processes,
+            gpu_percent: crate::platform::collect_gpu().gpus.first()
+                .and_then(|g| g.usage_percent),
+            gpu_sampled_at_ms: now_ms(),
         }
     }
 
@@ -303,6 +315,22 @@ impl LocalCollector {
 
     /// 结束进程：force=false 先 SIGTERM（平台支持时），true 直接 kill。
     /// 拦截 pid 0/1（Windows 另拦 4=System）与自身进程，防误杀。
+    pub fn kill_process_verified(&mut self, pid: u32, force: bool,
+        expected_start_secs: Option<u64>) -> Result<(), String> {
+        if let Some(expected) = expected_start_secs {
+            self.sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true,
+                ProcessRefreshKind::nothing());
+            match self.sys.process(Pid::from_u32(pid)) {
+                Some(p) if p.start_time() != expected => {
+                    return Err(format!("进程 {pid} 启动时间已变化（PID 可能被复用），拒绝结束"));
+                }
+                None => return Err(format!("进程 {pid} 不存在")),
+                _ => {}
+            }
+        }
+        self.kill_process(pid, force)
+    }
     pub fn kill_process(&mut self, pid: u32, force: bool) -> Result<(), String> {
         if pid == 0 || pid == 1 || (cfg!(windows) && pid == 4) {
             return Err(format!("拒绝结束系统关键进程（pid={pid}）"));

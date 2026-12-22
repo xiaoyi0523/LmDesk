@@ -34,7 +34,7 @@ pub use parse::{
     parse_nvidia_smi, parse_smartctl_json, parse_smartctl_scan, parse_ss, split_addr_port,
 };
 pub use platform::{
-    capabilities, collect_connections, collect_file_holders, collect_gpu, collect_smart,
+    capabilities, collect_connections, collect_file_holders, collect_gpu, collect_smart, collect_smart_refresh,
     platform_name, run_timeout, set_process_priority, NVIDIA_SMI_ARGS,
 };
 

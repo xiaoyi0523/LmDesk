@@ -76,3 +76,49 @@ export async function scheduleDelete(id) {
   const db = localLoad(); db.schedules = db.schedules.filter(s => s.id !== id)
   localSave(db); return true
 }
+
+export async function auditCount(filter = {}) {
+  if (inTauriEnv()) return invoke('audit_count', { filter })
+  return (await auditList(filter)).length
+}
+export async function auditVerify() {
+  if (inTauriEnv()) return invoke('audit_verify')
+  return { ok: true, tampered_id: null, mock: true }
+}
+export async function auditExport(format = 'json', filter = {}) {
+  if (inTauriEnv()) return invoke('audit_export', { format, filter })
+  const rows = await auditList(filter)
+  return { format, count: rows.length, content: JSON.stringify(rows, null, 2), mock: true }
+}
+export async function auditPrune(beforeTs) {
+  if (!inTauriEnv()) throw new Error($t('浏览器预览不能清理审计记录'))
+  return invoke('audit_prune', { cutoff: beforeTs, confirm: true })
+}
+export async function taskGet(id) {
+  if (inTauriEnv()) return invoke('task_get', { id })
+  return lsGet(TASKS_KEY, []).find(t => t.id === id) || null
+}
+export async function taskAction(id, action) {
+  if (!inTauriEnv()) throw new Error($t('浏览器预览不能对任务执行暂停/取消/重试'))
+  return invoke('task_action', { id, action })
+}
+export async function scheduleRunNow(id) {
+  if (!inTauriEnv()) throw new Error($t('浏览器预览不能立即执行定时任务'))
+  return invoke('schedule_run_now', { id })
+}
+export async function webhookTest(payload = null) {
+  if (!inTauriEnv()) throw new Error($t('浏览器预览不能发送 Webhook'))
+  return invoke('webhook_test', { payload })
+}
+export async function redactPreview(text, rules = null) {
+  if (inTauriEnv()) return invoke('redact_preview', { text, rules })
+  return { redacted: text, hits: {}, exits: [], mock: true }
+}
+export async function snapshotRestorePlan(id, current) {
+  if (!inTauriEnv()) throw new Error($t('浏览器预览不能生成恢复计划'))
+  return invoke('snapshot_restore_plan', { id, current })
+}
+export async function snapshotRestoreExecute(id, assetId, current, force = false) {
+  if (!inTauriEnv()) throw new Error($t('浏览器预览不能执行快照恢复'))
+  return invoke('snapshot_restore_execute', { id, assetId, current, force })
+}

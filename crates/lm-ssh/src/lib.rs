@@ -22,10 +22,11 @@ pub(crate) use tokio::net::{TcpListener, TcpStream};
 
 /// 认证方式后端：SSH Agent / keyboard-interactive(MFA) / 凭据。
 pub mod auth;
-pub use auth::{agent_identities, answer_ki_prompts, KiPrompt, SshAuthMode, SshCredential};
+pub use auth::{agent_identities, agent_identities_detailed, agent_test_sign, answer_ki_prompts, AgentIdentity, KiPrompt, SshAuthMode, SshCredential};
 
 // 按功能拆分的子模块（单文件 ≤1000 行规范）；公开 API 经此处原样再导出，路径不变。
 mod common;
+mod hostkey;
 mod params;
 mod handler;
 mod tunnel;
@@ -36,6 +37,7 @@ mod terminal;
 mod metrics;
 
 pub use common::*;
+pub use hostkey::*;
 pub use params::*;
 pub(crate) use handler::*;
 pub use tunnel::*;

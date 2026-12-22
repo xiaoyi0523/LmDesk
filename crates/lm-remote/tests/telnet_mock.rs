@@ -14,6 +14,7 @@ fn params(port: u16) -> TelnetParams {
         host: "127.0.0.1".into(),
         port,
         connect_timeout_secs: 3,
+        ..Default::default()
     }
 }
 

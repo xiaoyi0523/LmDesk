@@ -17,7 +17,8 @@ export function flattenMeta(nodes) {
 }
 /** B03: 按方言引用标识符。MySQL/MariaDB/Doris 等默认反引号；PG/SQLite 双引号。 */
 export function quoteIdent(s, dialect) {
-  const d = String(dialect || '').toLowerCase()
+  const d = String(dialect || '').toLowerCase().replace(/[\s_-]/g, '')
+  if (d === 'sqlserver' || d === 'mssql') return '[' + String(s).replace(/]/g, ']]') + ']'
   const mysqlLike = /mysql|mariadb|doris|starrocks|tidb|clickhouse|tdengine/.test(d)
   if (mysqlLike) return '`' + String(s).replace(/`/g, '``') + '`'
   return '"' + String(s).replace(/"/g, '""') + '"'

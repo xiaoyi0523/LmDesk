@@ -18,12 +18,53 @@ pub enum FtpTlsMode {
     #[default]
     None,
     Explicit,
+    /// 隐式 FTPS：连接即 TLS（常用 990），与显式共用证书校验。
+    Implicit,
+}
+
+/// FTP 数据连接模式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FtpMode {
+    /// 自动：优先 EPSV/PASV 被动（suppaftp 默认），失败不静默切主动（错误透传）。
+    #[default]
+    Auto,
+    Passive,
+    /// 主动 EPRT/PORT：客户端监听，服务器回连。
+    Active,
+}
+
+impl FtpMode {
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" | "自动" => Ok(Self::Auto),
+            "passive" | "pasv" | "被动" | "true" => Ok(Self::Passive),
+            "active" | "port" | "主动" | "false" => Ok(Self::Active),
+            other => Err(TransferError::InvalidParams(format!("FTP 模式无效: {other}（应为 auto/passive/active）"))),
+        }
+    }
+}
+
+/// FTP 代理（控制连接经代理建立；被动数据连接同样经代理，主动模式与代理互斥报错）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FtpProxy {
+    /// "socks5" | "http"（HTTP CONNECT）
+    pub kind: String,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 impl FtpTlsMode {
     /// 从连接 `extra` 的宽松写法解析：`true`/`"explicit"`/`"ftps"`/`"tls"`
     /// 为显式 TLS，`false`/`"none"`/`"plain"`/缺省为明文，其余返回 Err
     /// （不把拼写错误静默降级成明文）。
+    pub fn parse(raw: &str) -> Result<Self> {
+        Self::from_extra_value(Some(&serde_json::Value::String(raw.to_string())))
+    }
     pub fn from_extra_value(v: Option<&serde_json::Value>) -> Result<Self> {
         match v {
             None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => {
@@ -33,8 +74,9 @@ impl FtpTlsMode {
             Some(serde_json::Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
                 "" | "none" | "plain" | "false" | "off" => Ok(Self::None),
                 "explicit" | "ftps" | "tls" | "auth_tls" | "true" | "on" => Ok(Self::Explicit),
+                "implicit" | "implicit_ftps" | "ftps_implicit" => Ok(Self::Implicit),
                 other => Err(TransferError::InvalidParams(format!(
-                    "FTP tls 模式无效: {other}（应为 explicit/none）"
+                    "FTP tls 模式无效: {other}（应为 explicit/implicit/none）"
                 ))),
             },
             Some(other) => Err(TransferError::InvalidParams(format!(
@@ -66,7 +108,27 @@ pub struct FtpParams {
     /// 跳过证书校验（仅自签且无法提供 CA 时显式开启；默认严格校验）。
     #[serde(default)]
     pub tls_insecure_skip_verify: bool,
+    /// 连接超时秒（TCP+欢迎语+登录各阶段）。
+    #[serde(default = "default_connect_timeout")]
+    pub connect_timeout_secs: u64,
+    /// 读/空闲超时秒（列目录、传输中无数据）。
+    #[serde(default = "default_io_timeout")]
+    pub read_timeout_secs: u64,
+    #[serde(default = "default_io_timeout")]
+    pub write_timeout_secs: u64,
+    #[serde(default)]
+    pub mode: FtpMode,
+    #[serde(default)]
+    pub proxy: Option<FtpProxy>,
+    /// 文件名编码："auto"（FEAT UTF8 协商，失败按 UTF-8/GBK 探测）|
+    /// "utf-8" | "gbk" | "gb18030" | "big5" 等 encoding_rs 标签。
+    #[serde(default = "default_encoding")]
+    pub encoding: String,
 }
+
+pub(crate) fn default_connect_timeout() -> u64 { 15 }
+pub(crate) fn default_io_timeout() -> u64 { 30 }
+pub(crate) fn default_encoding() -> String { "auto".into() }
 
 impl Default for FtpParams {
     fn default() -> Self {
@@ -79,6 +141,12 @@ impl Default for FtpParams {
             tls_server_name: None,
             tls_ca_cert_path: None,
             tls_insecure_skip_verify: false,
+            connect_timeout_secs: default_connect_timeout(),
+            read_timeout_secs: default_io_timeout(),
+            write_timeout_secs: default_io_timeout(),
+            mode: FtpMode::Auto,
+            proxy: None,
+            encoding: default_encoding(),
         }
     }
 }
@@ -103,8 +171,29 @@ impl FtpParams {
             && (self.tls_insecure_skip_verify || self.tls_ca_cert_path.is_some())
         {
             return Err(TransferError::InvalidParams(
-                "明文 FTP 不能同时设置 TLS 校验选项（tls_mode 应为 explicit）".into(),
+                "明文 FTP 不能同时设置 TLS 校验选项（tls_mode 应为 explicit/implicit）".into(),
             ));
+        }
+        if self.connect_timeout_secs == 0 || self.read_timeout_secs == 0 || self.write_timeout_secs == 0 {
+            return Err(TransferError::InvalidParams("FTP 超时不能为 0 秒".into()));
+        }
+        if let Some(proxy) = &self.proxy {
+            if !matches!(proxy.kind.as_str(), "socks5" | "http") {
+                return Err(TransferError::InvalidParams(format!(
+                    "FTP 代理类型无效: {}（应为 socks5/http）", proxy.kind)));
+            }
+            if proxy.host.trim().is_empty() || proxy.port == 0 {
+                return Err(TransferError::InvalidParams("FTP 代理 host/port 无效".into()));
+            }
+            if self.mode == FtpMode::Active {
+                return Err(TransferError::InvalidParams(
+                    "FTP 主动模式与代理不能同时使用（主动模式需服务器回连本机）".into()));
+            }
+        }
+        if !self.encoding.eq_ignore_ascii_case("auto")
+            && encoding_rs::Encoding::for_label(self.encoding.as_bytes()).is_none() {
+            return Err(TransferError::InvalidParams(format!(
+                "FTP 编码无效: {}（可用 auto/utf-8/gbk/gb18030/big5）", self.encoding)));
         }
         if self.tls_insecure_skip_verify && self.tls_ca_cert_path.is_some() {
             return Err(TransferError::InvalidParams(
@@ -229,6 +318,10 @@ impl rustls::client::danger::ServerCertVerifier for InsecureFtpsVerifier {
 }
 
 pub(crate) fn build_ftps_connector(params: &FtpParams) -> Result<suppaftp::tokio::AsyncRustlsConnector> {
+    Ok(suppaftp::tokio::AsyncRustlsConnector::from(build_rustls_connector(params)?))
+}
+
+pub(crate) fn build_rustls_connector(params: &FtpParams) -> Result<tokio_rustls::TlsConnector> {
     // 显式 ring provider（与 suppaftp tokio-rustls-ring 一致，避免 aws-lc 构建依赖）
     #[allow(deprecated)]
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
@@ -255,7 +348,5 @@ pub(crate) fn build_ftps_connector(params: &FtpParams) -> Result<suppaftp::tokio
         }
         builder.with_root_certificates(roots).with_no_client_auth()
     };
-    Ok(suppaftp::tokio::AsyncRustlsConnector::from(
-        tokio_rustls::TlsConnector::from(std::sync::Arc::new(config)),
-    ))
+    Ok(tokio_rustls::TlsConnector::from(std::sync::Arc::new(config)))
 }

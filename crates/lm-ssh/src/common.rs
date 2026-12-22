@@ -12,6 +12,12 @@ pub enum SshError {
     Auth(String),
     #[error("主机密钥校验失败: 期望 {expected}, 实际 {actual}")]
     HostKeyMismatch { expected: String, actual: String },
+    /// 未知主机密钥（认证前阻断，未发送凭据）：命令层转结构化弹窗。
+    #[error("HOST_KEY_UNKNOWN:{0}")]
+    HostKeyUnknown(String),
+    /// 主机密钥已变更（认证前阻断）：JSON 含新旧指纹。
+    #[error("HOST_KEY_CHANGED:{0}")]
+    HostKeyChanged(String),
     #[error("SSH 通道错误: {0}")]
     Channel(String),
     #[error("SFTP 错误: {0}")]
@@ -38,20 +44,80 @@ pub(crate) const TRANSFER_CHUNK_SIZE: usize = 64 * 1024;
 /// 传输取消信号：克隆共享同一标志。命令层注册表持有克隆，
 /// `transfer_cancel` 置位后，传输循环在下一块（64 KiB）边界中止，
 /// 调用方清理半成品并返回 [`SshError::Cancelled`]。
+/// 传输控制句柄（暂停/继续/取消/限速共用同一共享状态，克隆即同一任务）。
+/// 暂停只停分块循环（等待），不关连接、不删 `.part`；取消才中止，
+/// `delete_part` 决定半成品去留（取消时由用户明确选择，默认保留可续传）。
 #[derive(Debug, Clone, Default)]
 pub struct TransferCancel {
     pub(crate) flag: Arc<AtomicBool>,
+    pub(crate) paused: Arc<AtomicBool>,
+    pub(crate) delete_part: Arc<AtomicBool>,
+    /// 单任务限速（字节/秒，0=不限）；运行中可改，下一块即生效。
+    pub(crate) rate_bps: Arc<AtomicU64>,
+    /// 全局限速共享桶（命令层注入同一 Arc 时所有任务共用）。
+    pub(crate) global_rate_bps: Arc<AtomicU64>,
 }
 
 impl TransferCancel {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new() -> Self { Self::default() }
+    pub fn cancel(&self) { self.flag.store(true, Ordering::SeqCst); }
+    pub fn cancel_deleting_part(&self) {
+        self.delete_part.store(true, Ordering::SeqCst);
+        self.cancel();
     }
-    pub fn cancel(&self) {
-        self.flag.store(true, Ordering::SeqCst);
+    pub fn is_cancelled(&self) -> bool { self.flag.load(Ordering::SeqCst) }
+    pub fn pause(&self) { self.paused.store(true, Ordering::SeqCst); }
+    pub fn resume(&self) { self.paused.store(false, Ordering::SeqCst); }
+    pub fn is_paused(&self) -> bool { self.paused.load(Ordering::SeqCst) }
+    pub fn should_delete_part(&self) -> bool { self.delete_part.load(Ordering::SeqCst) }
+    pub fn set_rate_bps(&self, bps: u64) { self.rate_bps.store(bps, Ordering::SeqCst); }
+    pub fn rate_bps(&self) -> u64 { self.rate_bps.load(Ordering::SeqCst) }
+    pub fn set_global_rate_bps(&self, bps: u64) { self.global_rate_bps.store(bps, Ordering::SeqCst); }
+    pub fn effective_rate_bps(&self) -> u64 {
+        match (self.rate_bps(), self.global_rate_bps.load(Ordering::SeqCst)) {
+            (0, g) => g, (r, 0) => r, (r, g) => r.min(g),
+        }
     }
-    pub fn is_cancelled(&self) -> bool {
-        self.flag.load(Ordering::SeqCst)
+    /// 暂停等待：暂停期间每 50ms 醒一次查取消；取消返回 Err。
+    pub async fn wait_paused(&self) -> std::io::Result<()> {
+        while self.is_paused() {
+            if self.is_cancelled() { return Err(cancelled_io()); }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if self.is_cancelled() { return Err(cancelled_io()); }
+        Ok(())
+    }
+}
+
+/// 令牌桶限速器：按已传字节与起始时刻算应睡时长（支持运行中改速：
+/// 改速时以当前已传字节为新基线，避免改速瞬间补睡/突发放行）。
+#[derive(Debug)]
+pub struct RateLimiter {
+    started: tokio::time::Instant,
+    base_bytes: u64,
+    last_rate: u64,
+}
+impl RateLimiter {
+    pub fn new() -> Self { Self { started: tokio::time::Instant::now(), base_bytes: 0, last_rate: 0 } }
+    pub async fn throttle(&mut self, transferred: u64, cancel: &TransferCancel) -> std::io::Result<()> {
+        let rate_bps = cancel.effective_rate_bps();
+        if rate_bps == 0 { self.last_rate = 0; return Ok(()); }
+        if rate_bps != self.last_rate {
+            self.last_rate = rate_bps;
+            self.started = tokio::time::Instant::now();
+            self.base_bytes = transferred;
+            return Ok(());
+        }
+        let sent = transferred.saturating_sub(self.base_bytes) as f64;
+        let expected = Duration::from_secs_f64(sent / rate_bps as f64);
+        // 分段睡，低限速下取消/暂停也能在 100ms 内响应
+        loop {
+            cancel.wait_paused().await?;
+            let elapsed = self.started.elapsed();
+            if expected <= elapsed { break; }
+            tokio::time::sleep((expected - elapsed).min(Duration::from_millis(100))).await;
+        }
+        Ok(())
     }
 }
 
@@ -103,28 +169,41 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    if cancel.is_some_and(|c| c.is_cancelled()) {
-        return Err(cancelled_io());
-    }
-    if emit_initial {
-        cb(0, total);
-    }
+    copy_cancellable_from(reader, writer, total, 0, cancel, emit_initial, cb).await
+}
+
+/// 同 copy_cancellable，但已确认偏移 `start_offset` 计入进度
+/// （断点续传：reader/writer 已 seek 到偏移处，进度从偏移起算）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn copy_cancellable_from<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    total: u64,
+    start_offset: u64,
+    cancel: Option<&TransferCancel>,
+    emit_initial: bool,
+    cb: &mut impl FnMut(u64, u64),
+) -> std::io::Result<u64>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    if let Some(c) = cancel { c.wait_paused().await?; }
+    if emit_initial { cb(start_offset, total); }
     let mut buf = vec![0u8; TRANSFER_CHUNK_SIZE];
-    let mut transferred: u64 = 0;
+    let mut transferred: u64 = start_offset;
+    let mut limiter = RateLimiter::new();
     loop {
-        if cancel.is_some_and(|c| c.is_cancelled()) {
-            return Err(cancelled_io());
-        }
+        if let Some(c) = cancel { c.wait_paused().await?; }
         let n = reader.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        if cancel.is_some_and(|c| c.is_cancelled()) {
-            return Err(cancelled_io());
-        }
+        if n == 0 { break; }
+        if let Some(c) = cancel { c.wait_paused().await?; }
         writer.write_all(&buf[..n]).await?;
         transferred += n as u64;
         cb(transferred, total);
+        if let Some(c) = cancel {
+            limiter.throttle(transferred, c).await?;
+        }
     }
     writer.flush().await?;
     Ok(transferred)

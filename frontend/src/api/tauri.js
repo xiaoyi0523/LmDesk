@@ -349,7 +349,7 @@ export const composeRead = (path) => invoke('compose_read', { path })
 export const composeWrite = (path, content, opts = {}) => localWriteFile(path, content, opts)
 export const composeAction = (path, action, opts = {}) => {
   const destructive = /down|remove|rm|stop|kill/.test(action)
-  const run = () => invoke('compose_action', { path, action })
+  const run = () => invoke('compose_action', { path, action, options: opts.options || null, asset: opts.asset || null })
   if (!destructive) return guardedWrite({ asset: {}, entrypoint: 'docker',
     action: `Compose ${action}`, title: $t('Compose {0}', [action]), detail: path }, run)
   return guardedWrite(riskMeta({}, 'docker', `Compose ${action}`,
@@ -688,7 +688,7 @@ export const dbDesignApply = (asset, statements, opts = {}) => guardedWrite(
     { recoverySupport: 'unsupported',
       snapshot: { kind: 'unsupported', recoverable: false,
         note: $t('表结构变更不可自动恢复，请先备份结构') } }),
-  () => invoke('db_design_apply', { asset, statements }),
+  () => invoke('db_design_apply', { asset, statements, rollbackStatements: opts.rollbackStatements || null }),
   { skipPreview: !!opts.skipPreview })
 export const dbDesignTypes = (kind) => invoke('db_design_types', { kind })
 

@@ -414,22 +414,35 @@ export async function fetchSnapshot(source) {
       throw e
     }
   }
-  // Docker 主机：后端总览口径（CPU/内存/磁盘/网络），详情项标注口径
+  // Docker 主机（13）：容器 stats 真聚合，容器作进程行展示
   if (!source.raw) throw new Error('missing asset')
-  const overview = await invoke('monitor_overview', { assets: [assetArg(source)] })
+  const [overview, containers] = await Promise.all([
+    invoke('monitor_overview', { assets: [assetArg(source)] }),
+    invoke('monitor_docker_containers', { asset: assetArg(source) }).catch((e) => {
+      throw new Error(String(e?.message || e))
+    }),
+  ])
   const entry = arr(overview?.entries).find(e => e.kind === 'docker') || arr(overview?.entries)[0]
   if (!entry) throw new Error('Docker 主机无监控数据')
   if (entry.online === false) throw new Error(entry.error || 'Docker 主机离线')
-  return normalizeSnapshot({
+  const snap = normalizeSnapshot({
     ts: entry.updated_at_ms || Date.now(), uptime_secs: entry.uptime_secs,
     load: entry.load1 != null ? [entry.load1] : [],
     cpu: { usage: entry.cpu_percent }, mem: { usage: entry.memory_percent },
     disks: [{ mount: '/', usage: entry.disk_percent }],
     net: { rx_bps: entry.net_rx_bytes_per_sec, tx_bps: entry.net_tx_bytes_per_sec },
     gpu: { supported: false, note: 'Docker 主机未透传 GPU 指标', devices: [] },
-    unsupported: { temp: 'Docker 主机口径下不采集温度传感器',
-      detail: 'Docker 主机仅总览口径，进程/端口请进容器查看' },
+    unsupported: { temp: 'Docker 主机口径下不采集温度传感器' },
   }, source)
+  snap.processes = arr(containers).map((c) => ({
+    pid: 0, name: c.name || c.id, cpu: c.cpu_percent, mem: c.memory_percent,
+    mem_bytes: c.memory_bytes, user: c.state || '', command: c.image || '',
+    net_rx_bps: c.net_rx_bps, net_tx_bps: c.net_tx_bps,
+    disk_read_bps: c.blk_read_bps, disk_write_bps: c.blk_write_bps,
+    error: c.error || null,
+  }))
+  snap.containers = arr(containers)
+  return snap
 }
 
 export async function fetchHistory(source, hours) {
@@ -443,13 +456,13 @@ export async function fetchHistory(source, hours) {
   return normalizeHistory({ points, events })
 }
 
-export async function killProcess(source, pid) {
+export async function killProcess(source, pid, { force = false, expectedStartSecs = null } = {}) {
   if (!inTauriEnv()) return mockKill(source, pid)
   if (source.kind === 'local') {
     if (!(await confirmTerminalCommand({ name: $t('本机') }, `kill ${Number(pid)}`))) {
       throw new Error($t('已取消，未执行'))
     }
-    return invoke('monitor_process_kill', { pid, force: false })
+    return invoke('monitor_process_kill', { pid, force, expectedStartSecs })
   }
   if (source.kind === 'ssh' && source.raw) {
     const r = await sshExec(source.raw, `kill ${Number(pid)}`)
@@ -475,22 +488,67 @@ export async function fetchFileHolders(source, path) {
 }
 
 // 采样器：面板/详情打开时启动（事件推送 + 历史落盘），全关时停
-export async function startSampler(intervalMs = 1000) {
+export async function startSampler(intervalMs = 1000, subscriber = 'panel') {
   if (!inTauriEnv()) return null
   let tray = false
+  let retention = 7
   try {
     const st = await invoke('monitor_sampler_status')
-    if (st?.running) return st
     tray = !!st?.config?.tray_enabled
+    if (st?.config?.retention_days != null) retention = st.config.retention_days
   } catch { /* 状态读不到就直接启动 */ }
-  return invoke('monitor_sampler_start', { config: {
+  return invoke('monitor_sampler_start', { subscriber, config: {
     interval_ms: intervalMs, include_processes: true, process_limit: 100,
-    history_enabled: true, history_interval_ms: 5000, retention_days: 7,
+    history_enabled: true, history_interval_ms: 5000, retention_days: retention,
     tray_enabled: tray } })
 }
-export async function stopSampler() {
+export async function stopSampler(subscriber = 'panel') {
   if (!inTauriEnv()) return null
-  try { return await invoke('monitor_sampler_stop') } catch { return null }
+  try { return await invoke('monitor_sampler_stop', { subscriber }) } catch { return null }
+}
+export async function samplerStatus() {
+  if (!inTauriEnv()) return null
+  return invoke('monitor_sampler_status')
+}
+export async function historyConfig(retentionDays = null) {
+  if (!inTauriEnv()) return { retention_days: 7, mock: true }
+  return invoke('monitor_history_config', { enabled: null, retentionDays })
+}
+export async function historyStats() {
+  if (!inTauriEnv()) return null
+  return invoke('monitor_history_stats')
+}
+export async function historyPrunePreview(retentionDays) {
+  if (!inTauriEnv()) return 0
+  return invoke('monitor_history_prune_preview', { retentionDays })
+}
+export async function historyPrune(retentionDays) {
+  if (!inTauriEnv()) throw new Error('浏览器预览不能清理历史')
+  return invoke('monitor_history_prune', { retentionDays })
+}
+export async function smartRefresh() {
+  if (!inTauriEnv()) return null
+  return invoke('monitor_smart_refresh')
+}
+export async function capabilities() {
+  if (!inTauriEnv()) return null
+  return invoke('monitor_capabilities')
+}
+export async function processesPage({ search = '', sortBy = 'cpu', limit = 100 } = {}) {
+  if (!inTauriEnv()) return { total: 0, truncated: false, processes: [] }
+  return invoke('monitor_processes_page', { search, sortBy, limit })
+}
+export async function processTree() {
+  if (!inTauriEnv()) return []
+  return invoke('monitor_process_tree')
+}
+export async function setProcessPriority(pid, nice) {
+  if (!inTauriEnv()) throw new Error('浏览器预览不能调整进程优先级')
+  return invoke('monitor_process_priority', { pid, nice })
+}
+export async function traySetEnabled(enabled, intervalMs = 5000) {
+  if (!inTauriEnv()) return null
+  return invoke('monitor_tray_set_enabled', { enabled, intervalMs })
 }
 
 // ---- 格式化与 heat 分级（组件共用） ----

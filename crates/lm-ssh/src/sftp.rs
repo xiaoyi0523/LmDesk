@@ -1,6 +1,7 @@
 //! SshConnection 的 SFTP 方法。
 
 use super::*;
+use tokio::io::{AsyncSeekExt, SeekFrom};
 
 impl SshConnection {
     async fn sftp(&self) -> Result<russh_sftp::client::SftpSession> {
@@ -34,6 +35,12 @@ impl SshConnection {
                     is_dir: md.is_dir(),
                     is_symlink: e.file_type().is_symlink(),
                     size: md.size,
+                    mtime_unix: md.mtime.map(u64::from),
+                    permissions: md.permissions.map(|p| p & 0o7777),
+                    uid: md.uid,
+                    gid: md.gid,
+                    owner: md.user.clone(),
+                    group: md.group.clone(),
                 }
             })
             .collect())
@@ -83,31 +90,77 @@ impl SshConnection {
         let metadata = file.metadata().await?;
         if !metadata.is_file() {
             return Err(SshError::InvalidParams(format!(
-                "本地路径不是文件: {}",
-                local.display()
-            )));
+                "本地路径不是文件: {}", local.display())));
         }
         let total = metadata.len();
+        let mtime = metadata.modified().ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs()).unwrap_or(0);
+        // 真断点续传：写远端 `<remote>.part`，完成校验大小后改名。
+        // 续传元数据 `<remote>.part.lmmeta` 记录源大小+mtime，源变化时拒绝拼接。
+        let part = format!("{remote}.part");
+        let meta_path = format!("{part}.lmmeta");
+        let existing = sftp.metadata(part.clone()).await.ok()
+            .and_then(|md| md.size).unwrap_or(0);
+        if existing > 0 {
+            if let Ok(text) = sftp.read(meta_path.clone()).await {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&text) {
+                    let (sz, mt) = (v["size"].as_u64().unwrap_or(0), v["mtime"].as_u64().unwrap_or(0));
+                    if sz != total || (mt != 0 && mtime != 0 && mt != mtime) {
+                        return Err(SshError::InvalidParams(format!(
+                            "源文件已变化（续传记录大小 {sz}/mtime {mt}，当前 {total}/{mtime}），拒绝拼接；请删除远端 {part} 后重新上传或另存")));
+                    }
+                }
+            }
+            if existing > total {
+                return Err(SshError::InvalidParams(format!(
+                    "远端半成品 {part} 大小 {existing} 超过源文件 {total}，拒绝续传；请删除半成品后重试")));
+            }
+        } else {
+            let meta = serde_json::json!({"size": total, "mtime": mtime, "source": local.to_string_lossy()});
+            let _ = sftp.write(meta_path.clone(), meta.to_string().as_bytes()).await;
+        }
+        let offset = existing;
+        file.seek(SeekFrom::Start(offset)).await?;
         let mut remote_file = sftp
-            .create(remote)
+            .open_with_flags(part.clone(),
+                russh_sftp::protocol::OpenFlags::CREATE | russh_sftp::protocol::OpenFlags::WRITE)
             .await
             .map_err(|e| SshError::Sftp(e.to_string()))?;
-        let copied =
-            copy_cancellable(&mut file, &mut remote_file, total, cancel, emit_initial, cb).await;
-        // 无论拷贝成败都关闭远端句柄（等未确认的写落盘/报错）。
-        let shutdown = remote_file
-            .shutdown()
-            .await
+        remote_file.seek(SeekFrom::Start(offset)).await
+            .map_err(|e| SshError::Sftp(format!("远端 .part seek 到 {offset} 失败: {e}")))?;
+        let copied = copy_cancellable_from(
+            &mut file, &mut remote_file, total, offset, cancel, emit_initial, cb).await;
+        let shutdown = remote_file.shutdown().await
             .map_err(|e| SshError::Sftp(e.to_string()));
         match copied {
             Ok(n) => {
                 shutdown?;
+                // 校验 .part 实际大小后改名为目标（先试直接改名，目标存在则删后改名）
+                let part_size = sftp.metadata(part.clone()).await.ok()
+                    .and_then(|md| md.size).unwrap_or(0);
+                if part_size != total {
+                    return Err(SshError::Sftp(format!(
+                        "上传校验失败：{part} 大小 {part_size} != 源文件 {total}，半成品已保留可续传")));
+                }
+                if sftp.rename(part.clone(), remote.to_string()).await.is_err() {
+                    let _ = sftp.remove_file(remote.to_string()).await;
+                    sftp.rename(part.clone(), remote.to_string()).await
+                        .map_err(|e| SshError::Sftp(format!("上传完成改名失败: {e}")))?;
+                }
+                let _ = sftp.remove_file(meta_path).await;
                 Ok(n)
             }
             Err(e) => {
-                // 取消/失败：清理远端半成品（覆盖上传时原文件已被截断，
-                // 留半成品只会误导，删除并以原错误返回）。
-                let _ = sftp.remove_file(remote).await;
+                // 暂停/取消/失败：默认保留 .part 可续传；用户明确选删才删，
+                // 删除失败如实报错（不吞）。
+                if cancel.is_some_and(|c| c.should_delete_part()) {
+                    if let Err(del) = sftp.remove_file(part.clone()).await {
+                        return Err(SshError::Sftp(format!(
+                            "传输已中止，但删除半成品 {part} 失败: {del}（可手动重试删除）")));
+                    }
+                    let _ = sftp.remove_file(meta_path).await;
+                }
                 Err(map_copy_err(e))
             }
         }
@@ -154,32 +207,73 @@ impl SshConnection {
         emit_initial: bool,
         cb: &mut impl FnMut(u64, u64),
     ) -> Result<u64> {
-        let mut remote_file = sftp
-            .open(remote)
-            .await
+        let mut remote_file = sftp.open(remote).await
             .map_err(|e| SshError::Sftp(e.to_string()))?;
-        let total = remote_file
-            .metadata()
-            .await
-            .ok()
-            .and_then(|md| md.size)
-            .unwrap_or(0);
+        let md = remote_file.metadata().await.ok();
+        let total = md.as_ref().and_then(|m| m.size).unwrap_or(0);
+        let remote_mtime = md.as_ref().and_then(|m| m.mtime).map(u64::from).unwrap_or(0);
         if let Some(parent) = local.parent() {
             if !parent.as_os_str().is_empty() {
                 tokio::fs::create_dir_all(parent).await?;
             }
         }
-        let mut file = tokio::fs::File::create(local).await?;
-        let copied =
-            copy_cancellable(&mut remote_file, &mut file, total, cancel, emit_initial, cb).await;
+        // 真断点续传：本地 `<local>.part` + sidecar 元数据，校验后改名。
+        let part = PathBuf::from(format!("{}.part", local.display()));
+        let meta_path = PathBuf::from(format!("{}.lmmeta", part.display()));
+        let existing = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+        if existing > 0 && total > 0 {
+            if let Ok(text) = tokio::fs::read_to_string(&meta_path).await {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                    let (sz, mt) = (v["size"].as_u64().unwrap_or(0), v["mtime"].as_u64().unwrap_or(0));
+                    if (sz != 0 && sz != total) || (mt != 0 && remote_mtime != 0 && mt != remote_mtime) {
+                        return Err(SshError::InvalidParams(format!(
+                            "远端源文件已变化（续传记录大小 {sz}/mtime {mt}，当前 {total}/{remote_mtime}），拒绝拼接；请删除本地 {} 后重新下载或另存",
+                            part.display())));
+                    }
+                }
+            }
+            if existing > total {
+                return Err(SshError::InvalidParams(format!(
+                    "本地半成品 {} 大小 {existing} 超过远端文件 {total}，拒绝续传；请删除半成品后重试",
+                    part.display())));
+            }
+        } else if total > 0 {
+            let meta = serde_json::json!({"size": total, "mtime": remote_mtime, "source": remote});
+            let _ = tokio::fs::write(&meta_path, meta.to_string()).await;
+        }
+        let offset = if total > 0 { existing } else { 0 };
+        if offset > 0 {
+            remote_file.seek(SeekFrom::Start(offset)).await
+                .map_err(|e| SshError::Sftp(format!("远端 seek 到 {offset} 失败: {e}")))?;
+        }
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true).write(true).open(&part).await?;
+        file.seek(SeekFrom::Start(offset)).await?;
+        if offset == 0 { file.set_len(0).await?; }
+        let copied = copy_cancellable_from(
+            &mut remote_file, &mut file, total, offset, cancel, emit_initial, cb).await;
         match copied {
             Ok(n) => {
                 file.flush().await?;
+                drop(file);
+                if total > 0 && n != total {
+                    return Err(SshError::Sftp(format!(
+                        "下载校验失败：已传 {n} != 远端大小 {total}，半成品已保留可续传")));
+                }
+                // 原子改名（同目录 rename 覆盖目标）
+                tokio::fs::rename(&part, local).await?;
+                let _ = tokio::fs::remove_file(&meta_path).await;
                 Ok(n)
             }
             Err(e) => {
                 drop(file);
-                let _ = tokio::fs::remove_file(local).await;
+                if cancel.is_some_and(|c| c.should_delete_part()) {
+                    if let Err(del) = tokio::fs::remove_file(&part).await {
+                        return Err(SshError::Io(std::io::Error::new(del.kind(),
+                            format!("传输已中止，但删除半成品 {} 失败: {del}（可手动重试删除）", part.display()))));
+                    }
+                    let _ = tokio::fs::remove_file(&meta_path).await;
+                }
                 Err(map_copy_err(e))
             }
         }
@@ -478,5 +572,91 @@ impl SshConnection {
         sftp.rename(old_path, new_path)
             .await
             .map_err(|e| SshError::Sftp(e.to_string()))
+    }
+}
+
+impl SshConnection {
+    /// SFTP stat 单路径（属性面板：mtime/权限/属主/大小）。
+    pub async fn sftp_stat(&self, remote: &str) -> Result<SftpEntry> {
+        validate_remote_path(remote, "remote")?;
+        let sftp = self.sftp().await?;
+        let md = sftp.symlink_metadata(remote.to_string()).await
+            .map_err(|e| SshError::Sftp(e.to_string()))?;
+        Ok(SftpEntry {
+            name: remote.rsplit(['/', '\\']).next().unwrap_or(remote).to_string(),
+            is_dir: md.is_dir(), is_symlink: md.is_symlink(), size: md.size,
+            mtime_unix: md.mtime.map(u64::from),
+            permissions: md.permissions.map(|p| p & 0o7777),
+            uid: md.uid, gid: md.gid, owner: md.user.clone(), group: md.group.clone(),
+        })
+    }
+    /// SFTP setstat 改权限并回读校验（不走 shell，受限账号可用）。
+    pub async fn sftp_chmod(&self, remote: &str, mode: u32) -> Result<u32> {
+        validate_remote_path(remote, "remote")?;
+        let sftp = self.sftp().await?;
+        let mut attrs = russh_sftp::protocol::FileAttributes::default();
+        attrs.permissions = Some(mode & 0o7777);
+        sftp.set_metadata(remote.to_string(), attrs).await
+            .map_err(|e| SshError::Sftp(e.to_string()))?;
+        let md = sftp.metadata(remote.to_string()).await
+            .map_err(|e| SshError::Sftp(e.to_string()))?;
+        Ok(md.permissions.map(|p| p & 0o7777).unwrap_or(0))
+    }
+    /// SFTP setstat 改属主/属组（uid/gid，服务端权限允许时），回读校验。
+    pub async fn sftp_chown(&self, remote: &str, uid: Option<u32>, gid: Option<u32>) -> Result<(Option<u32>, Option<u32>)> {
+        validate_remote_path(remote, "remote")?;
+        let sftp = self.sftp().await?;
+        let mut attrs = russh_sftp::protocol::FileAttributes::default();
+        attrs.uid = uid;
+        attrs.gid = gid;
+        sftp.set_metadata(remote.to_string(), attrs).await
+            .map_err(|e| SshError::Sftp(e.to_string()))?;
+        let md = sftp.metadata(remote.to_string()).await
+            .map_err(|e| SshError::Sftp(e.to_string()))?;
+        Ok((md.uid, md.gid))
+    }
+    /// 远端复制（SFTP 中继流式读写，不走 shell、不落本地文件）：
+    /// 受限 shell / Windows OpenSSH 只要 SFTP 可用即可复制。
+    pub async fn sftp_copy_remote(&self, from: &str, to: &str,
+        cancel: Option<TransferCancel>, mut cb: impl FnMut(u64, u64)) -> Result<u64> {
+        validate_remote_path(from, "from")?;
+        validate_remote_path(to, "to")?;
+        let sftp = self.sftp().await?;
+        let mut src = sftp.open(from).await.map_err(|e| SshError::Sftp(e.to_string()))?;
+        let total = src.metadata().await.ok().and_then(|m| m.size).unwrap_or(0);
+        let part = format!("{to}.part");
+        let existing = sftp.metadata(part.clone()).await.ok()
+            .and_then(|md| md.size).unwrap_or(0);
+        let offset = if total > 0 && existing <= total { existing } else { 0 };
+        if offset > 0 { src.seek(SeekFrom::Start(offset)).await?; }
+        let mut dst = sftp.open_with_flags(part.clone(),
+            russh_sftp::protocol::OpenFlags::CREATE | russh_sftp::protocol::OpenFlags::WRITE)
+            .await.map_err(|e| SshError::Sftp(e.to_string()))?;
+        dst.seek(SeekFrom::Start(offset)).await?;
+        let copied = copy_cancellable_from(&mut src, &mut dst, total, offset,
+            cancel.as_ref(), true, &mut cb).await;
+        let _ = dst.shutdown().await;
+        match copied {
+            Ok(n) => {
+                if sftp.rename(part.clone(), to.to_string()).await.is_err() {
+                    let _ = sftp.remove_file(to.to_string()).await;
+                    sftp.rename(part, to.to_string()).await
+                        .map_err(|e| SshError::Sftp(e.to_string()))?;
+                }
+                Ok(n)
+            }
+            Err(e) => Err(map_copy_err(e)),
+        }
+    }
+}
+
+/// 按远端 OS 拼接路径：Windows OpenSSH 用反斜杠与盘符规则，POSIX 用 `/`。
+pub fn join_remote_path_os(base: &str, name: &str, windows: bool) -> String {
+    if windows {
+        let base = base.replace('/', "\\");
+        if base.is_empty() || base == "." { return name.replace('/', "\\"); }
+        format!("{}\\{}", base.trim_end_matches('\\'), name.replace('/', "\\"))
+    } else {
+        join_remote_path(base, name)
     }
 }

@@ -17,6 +17,7 @@ pub(crate) use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 mod common;
 mod ftp_params;
 mod ftp_client;
+mod ftp_raw;
 mod ftp_list;
 mod local_fs;
 mod archive;

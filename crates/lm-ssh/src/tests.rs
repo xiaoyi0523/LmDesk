@@ -266,6 +266,7 @@ fn tunnel_stats_counting() {
         remote_bind: None,
         task: None,
         remote_cleanup: None,
+        health: TunnelHealth::new(),
     };
     stats.add_down(44);
     assert_eq!(handle.stats().bytes_down, 500);
@@ -458,6 +459,7 @@ let handle = TunnelHandle {
     remote_bind: Some(("127.0.0.1".into(), 19090)),
     task: Some(task),
     remote_cleanup: None,
+    health: TunnelHealth::new(),
 };
 assert_eq!(handle.local_addr().unwrap().port(), 18080);
 assert_eq!(handle.remote_bind(), Some(("127.0.0.1".to_string(), 19090)));
@@ -472,6 +474,7 @@ let handle = TunnelHandle {
         tokio::time::sleep(Duration::from_secs(60)).await;
     })),
     remote_cleanup: None,
+    health: TunnelHealth::new(),
 };
 drop(handle);
 }
@@ -863,4 +866,46 @@ assert_eq!(shell_quote("/a b'c"), "'/a b'\\''c'");
 let m2 = parse_metrics("LM_LOAD\n0.1 0.1 0.1 1/2 3\n").unwrap();
 assert!(!m2.gpu_support.supported);
 assert!(m2.gpu_support.reason.is_some());
+}
+
+#[test]
+fn host_key_store_tofu_changed_and_known_hosts_roundtrip() {
+    // SHA256 已知向量
+    assert_eq!(
+        base64_encode_nopad(&sha256(b"abc")),
+        "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0"
+    );
+    let info = HostKeyInfo {
+        host: "example.com".into(), port: 2222,
+        algorithm: "ssh-ed25519".into(),
+        fingerprint: "SHA256:abc".into(),
+        key_openssh: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5".into()),
+    };
+    let mut store = HostKeyStore::default();
+    assert!(matches!(store.decide(&info), HostKeyDecision::Unknown { .. }));
+    store.trust(&info, "tofu", "");
+    assert!(matches!(store.decide(&info), HostKeyDecision::Trusted { .. }));
+    let changed = HostKeyInfo { fingerprint: "SHA256:xyz".into(), ..info.clone() };
+    match store.decide(&changed) {
+        HostKeyDecision::Changed { existing, .. } => {
+            assert_eq!(existing.fingerprint, "SHA256:abc")
+        }
+        other => panic!("期望 Changed，实际 {other:?}"),
+    }
+    let (text, skipped) = store.export_known_hosts();
+    assert_eq!(skipped, 0);
+    assert!(text.starts_with("[example.com]:2222 ssh-ed25519 "));
+    let mut store2 = HostKeyStore::default();
+    let (imported, skipped) = store2.import_known_hosts(&format!(
+        "{text}|1|hashed ssh-ed25519 AAAA\n# comment\nbad line\n"
+    ));
+    assert_eq!(imported, 1);
+    assert!(skipped >= 2);
+    assert!(store2.revoke("example.com", 2222));
+}
+
+#[test]
+fn tunnel_backoff_grows_and_caps() {
+    assert!(tunnel_backoff_ms(0) <= tunnel_backoff_ms(3));
+    assert!(tunnel_backoff_ms(20) <= 65_000);
 }

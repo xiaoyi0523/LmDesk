@@ -58,6 +58,57 @@ pub fn diag_queries(engine: DiagEngine, section: &str) -> Vec<DiagQuery> {
         .collect()
 }
 
+/// query_text/sample_sql 脱敏（26/38）：字面量凭据不进前端/审计/AI。
+pub fn redact_diag_text(text: &str) -> String {
+    lm_core::guard::redact_str(text)
+}
+pub fn parse_version(v: &str) -> (u32, u32, u32) {
+    let mut it = v.split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty()).map(|s| s.parse::<u32>().unwrap_or(0));
+    (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+}
+/// 按服务端版本分发 SQL（26）：MySQL 8 阻塞链 data_lock_waits、
+/// 8.0.22+ SHOW REPLICA STATUS、旧版/MariaDB 回退 INNODB_LOCK_WAITS +
+/// SHOW SLAVE STATUS + SHOW GLOBAL VARIABLES；PG 13 前 pg_stat_statements
+/// 列名为 total_time/mean_time。version 为空按现代版并在 note 标注。
+pub fn diag_queries_versioned(engine: DiagEngine, section: &str, version: &str)
+    -> Vec<DiagQuery> {
+    let mut qs = diag_queries(engine, section);
+    let (maj, min, patch) = parse_version(version);
+    let known = maj > 0;
+    for query in &mut qs {
+        match (engine, query.name.as_str()) {
+            (DiagEngine::Mysql, "阻塞链") if known && maj >= 8 => {
+                query.sql = "SELECT w.REQUESTING_THREAD_ID AS waiting_session, \
+                    w.BLOCKING_THREAD_ID AS blocking_session, \
+                    w.REQUESTING_ENGINE_LOCK_ID AS waiting_lock, \
+                    w.BLOCKING_ENGINE_LOCK_ID AS blocking_lock \
+                    FROM performance_schema.data_lock_waits w".into();
+                query.note = "MySQL 8 performance_schema.data_lock_waits 行锁等待边".into();
+            }
+            (DiagEngine::Mysql, "复制状态") if known
+                && (maj < 8 || (maj == 8 && min == 0 && patch < 22)) => {
+                query.sql = "SHOW SLAVE STATUS".into();
+                query.note = "旧版 MySQL/MariaDB：Seconds_Behind_Master 为延迟；空结果表示不是从库".into();
+            }
+            (DiagEngine::Mysql, "参数与来源") if known && maj < 8 => {
+                query.sql = "SHOW GLOBAL VARIABLES".into();
+                query.note = "旧版无 variables_info：仅参数值，来源/生效时间未知（不编造）".into();
+                query.required_privilege = "无特殊权限".into();
+            }
+            (DiagEngine::Postgres, "慢SQL摘要") if known && maj < 13 => {
+                query.sql = "SELECT queryid::text AS digest, query AS sample_sql, \
+                    calls AS exec_count, round(total_time::numeric,2) AS total_ms, \
+                    round(mean_time::numeric,2) AS avg_ms, rows AS rows_sent \
+                    FROM pg_stat_statements ORDER BY total_time DESC LIMIT 100".into();
+                query.note = "PG 12 及更早 pg_stat_statements 列名为 total_time/mean_time".into();
+            }
+            _ => {}
+        }
+    }
+    qs
+}
+
 fn mysql_queries() -> Vec<(&'static str, Vec<DiagQuery>)> {
     vec![
         ("slow", vec![q("慢SQL摘要",
@@ -710,10 +761,11 @@ fn known() -> FindingStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HealthReport {
-    /// 仅按已知项扣分；未知项不扣分但拉低可信度并阻止「健康」结论
-    pub score: f64,
-    /// healthy | attention | critical | unknown
+    /// 仅按已知项扣分；未诊断（无 findings）为 None，不展示假满分（25）
+    pub score: Option<f64>,
+    /// healthy | attention | critical | unknown | not_diagnosed
     pub grade: String,
+    pub diagnosed: bool,
     pub findings: Vec<HealthFinding>,
     pub unknown_count: usize,
     /// 评分依据（可展开）：每条扣分来源 + 未知项说明
@@ -721,6 +773,11 @@ pub struct HealthReport {
 }
 
 pub fn health_report(findings: Vec<HealthFinding>) -> HealthReport {
+    if findings.is_empty() {
+        return HealthReport { score: None, grade: "not_diagnosed".into(),
+            diagnosed: false, findings, unknown_count: 0,
+            score_basis: vec!["尚未运行诊断或无采集数据，不评分".into()] };
+    }
     let unknown_count = findings.iter().filter(|f| f.status == FindingStatus::Unknown).count();
     let mut score = 100.0f64;
     let mut basis = Vec::new();
@@ -747,7 +804,8 @@ pub fn health_report(findings: Vec<HealthFinding>) -> HealthReport {
         "attention"
     }
     .to_string();
-    HealthReport { score, grade, findings, unknown_count, score_basis: basis }
+    HealthReport { score: Some(score), grade, diagnosed: true, findings,
+        unknown_count, score_basis: basis }
 }
 
 #[cfg(test)]
@@ -896,14 +954,17 @@ mod tests {
         };
         let r = health_report(vec![f("info", 0.0, FindingStatus::Unknown)]);
         assert_eq!(r.grade, "unknown");
-        assert_eq!(r.score, 100.0);
+        assert_eq!(r.score, Some(100.0));
         assert_eq!(r.unknown_count, 1);
         assert!(!r.score_basis.is_empty());
         let r = health_report(vec![f("warn", 20.0, FindingStatus::Known)]);
         assert_eq!(r.grade, "attention");
-        assert_eq!(r.score, 80.0);
+        assert_eq!(r.score, Some(80.0));
         let r = health_report(vec![f("critical", 5.0, FindingStatus::Known)]);
         assert_eq!(r.grade, "critical");
-        assert_eq!(health_report(vec![]).grade, "healthy");
+        let empty = health_report(vec![]);
+        assert_eq!(empty.grade, "not_diagnosed");
+        assert_eq!(empty.score, None);
+        assert!(!empty.diagnosed);
     }
 }

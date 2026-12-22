@@ -533,3 +533,105 @@ pub fn decompress_local(archive: &Path, dest_dir: &Path) -> Result<PathBuf> {
         }
     }
 }
+
+/// 本地多选压缩：多个文件/目录打成一个归档（zip/tar 系），流式由系统
+/// tar/zip 完成，支持取消（杀子进程）与重名处理（同名条目报错不覆盖）。
+/// dest 已存在时报错。返回 dest。
+pub fn compress_local_multi(
+    paths: &[PathBuf],
+    dest: &Path,
+    format: ArchiveFormat,
+    level: Option<u32>,
+    cancel: Option<&TransferCancel>,
+) -> Result<PathBuf> {
+    format.validate_level(level)?;
+    if paths.is_empty() {
+        return Err(TransferError::InvalidParams("多选压缩至少选择一个文件".into()));
+    }
+    if format.is_single_file() {
+        return Err(TransferError::InvalidParams(format!(
+            "{} 只能压缩单个文件，多选请用 zip/tar.gz", format.extension())));
+    }
+    if dest.exists() {
+        return Err(TransferError::InvalidParams(format!("压缩包已存在: {}", dest.display())));
+    }
+    let mut names = std::collections::HashSet::new();
+    for path in paths {
+        let name = path.file_name()
+            .ok_or_else(|| TransferError::InvalidParams(format!("路径无效: {}", path.display())))?
+            .to_string_lossy().into_owned();
+        if !names.insert(name.clone()) {
+            return Err(TransferError::InvalidParams(format!(
+                "多选压缩存在同名条目「{name}」，请分别压缩或改名后重试")));
+        }
+        if !path.exists() {
+            return Err(TransferError::InvalidParams(format!("路径不存在: {}", path.display())));
+        }
+    }
+    if cancel.is_some_and(|c| c.is_cancelled()) {
+        return Err(TransferError::Cancelled);
+    }
+    let mut cmd = match format {
+        ArchiveFormat::Zip => {
+            // python3 zipfile 跨平台统一（Windows 无 zip 命令也可），条目名=文件名
+            let script = "import os,sys,zipfile\n\
+dest,lvl=sys.argv[1],int(sys.argv[2])\n\
+z=zipfile.ZipFile(dest,'w',zipfile.ZIP_DEFLATED,compresslevel=lvl)\n\
+for src in sys.argv[3:]:\n\
+    base=os.path.basename(src.rstrip('/'))\n\
+    if os.path.isdir(src):\n\
+        for r,ds,fs in os.walk(src):\n\
+            for f in fs:\n\
+                p=os.path.join(r,f)\n\
+                z.write(p,os.path.join(base,os.path.relpath(p,src)))\n\
+    else:\n\
+        z.write(src,base)\n\
+z.close()";
+            let mut c = std::process::Command::new("python3");
+            c.arg("-c").arg(script).arg(dest).arg(level.unwrap_or(6).to_string());
+            for p in paths { c.arg(p); }
+            c
+        }
+        _ => {
+            let flag = match format {
+                ArchiveFormat::TarGz => "-czf",
+                ArchiveFormat::TarBz2 => "-cjf",
+                ArchiveFormat::TarXz => "-cJf",
+                _ => "-cf",
+            };
+            let mut c = std::process::Command::new("tar");
+            c.arg(flag).arg(dest);
+            for p in paths {
+                let parent = p.parent().filter(|x| !x.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                c.arg("-C").arg(parent).arg(name);
+            }
+            c
+        }
+    };
+    let mut child = cmd.spawn().map_err(|e| {
+        TransferError::InvalidParams(format!("无法执行压缩工具: {e}"))
+    })?;
+    loop {
+        match child.try_wait()? {
+            Some(status) => {
+                if status.success() {
+                    return Ok(dest.to_path_buf());
+                }
+                let _ = std::fs::remove_file(dest);
+                return Err(TransferError::InvalidParams(format!(
+                    "多选压缩失败（退出码 {:?}）", status.code())));
+            }
+            None => {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(dest);
+                    return Err(TransferError::Cancelled);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+}

@@ -8,19 +8,91 @@ use super::*;
 pub struct SshConnection {
     pub(crate) handle: tokio::sync::RwLock<Handle<Handler>>,
     pub(crate) fingerprint: Arc<Mutex<Option<String>>>,
+    pub(crate) host_key_info: Arc<Mutex<Option<(String, Option<String>)>>>,
+    /// 跳板机链连接（保活：任一跳断开整链失效）。
+    pub(crate) _jumps: Vec<Arc<SshConnection>>,
     pub(crate) remote_registry: RemoteTunnelRegistry,
     pub(crate) agent_forwarding: bool,
     pub params_host: String,
 }
 
 impl SshConnection {
+    /// 认证前探测主机密钥：以 RejectAll 完成密钥交换后立即断开，
+    /// 不发送密码/私钥签名。跳板机链逐跳探测（每跳都须先过信任判定，
+    /// 命令层据此弹窗；任一跳未知/变更时错误定位到该跳）。
+    pub async fn probe_host_key(params: &SshParams) -> Result<HostKeyInfo> {
+        params.validate()?;
+        // 先逐跳探测跳板机本身（直连部分），再经链探测目标
+        let mut chain: Vec<Arc<SshConnection>> = Vec::new();
+        for (i, jump) in params.jump_hosts.iter().enumerate() {
+            let info = Self::probe_one(jump, chain.last()).await.map_err(|e| {
+                SshError::Connect(format!("第 {} 跳跳板机 {}:{} 主机密钥探测失败: {e}", i + 1, jump.host, jump.port))
+            })?;
+            // 探测通过后按该跳自身策略正式连接，作为下一跳通道
+            let _ = info;
+            let conn = Self::connect_one(jump, chain.last()).await.map_err(|e| {
+                SshError::Connect(format!("第 {} 跳跳板机 {}:{} 连接失败: {e}", i + 1, jump.host, jump.port))
+            })?;
+            chain.push(Arc::new(conn));
+        }
+        Self::probe_one(params, chain.last()).await
+    }
+
+    async fn probe_one(params: &SshParams, via: Option<&Arc<SshConnection>>) -> Result<HostKeyInfo> {
+        let mut probe = params.clone();
+        probe.host_key_policy = HostKeyPolicy::RejectAll;
+        probe.jump_hosts = Vec::new();
+        let slot: Arc<Mutex<Option<HostKeyInfo>>> = Arc::new(Mutex::new(None));
+        match Self::connect_inner_probe(&probe, via, Some(slot.clone())).await {
+            Ok(_) => Err(SshError::Connect("主机密钥探测异常：RejectAll 仍连接成功".into())),
+            Err(e) => {
+                let info = slot.lock().ok().and_then(|g| g.clone());
+                match info {
+                    Some(info) => Ok(info),
+                    None => Err(e),
+                }
+            }
+        }
+    }
+
     pub async fn connect(params: &SshParams) -> Result<Self> {
         params.validate()?;
+        if params.jump_hosts.is_empty() {
+            return Self::connect_inner_probe(params, None, None).await;
+        }
+        let mut chain: Vec<Arc<SshConnection>> = Vec::new();
+        for (i, jump) in params.jump_hosts.iter().enumerate() {
+            let conn = Self::connect_inner_probe(jump, chain.last(), None).await.map_err(|e| match e {
+                // 主机密钥结构化错误原样透传（info 里含该跳 host/port，前端定位到跳）
+                SshError::HostKeyUnknown(_) | SshError::HostKeyChanged(_) => e,
+                other => SshError::Connect(format!(
+                    "第 {} 跳跳板机 {}:{} 连接失败: {other}", i + 1, jump.host, jump.port)),
+            })?;
+            chain.push(Arc::new(conn));
+        }
+        let mut target = params.clone();
+        target.jump_hosts = Vec::new();
+        let mut conn = Self::connect_inner_probe(&target, chain.last(), None).await?;
+        conn._jumps = chain;
+        Ok(conn)
+    }
+
+    async fn connect_one(params: &SshParams, via: Option<&Arc<SshConnection>>) -> Result<Self> {
+        Self::connect_inner_probe(params, via, None).await
+    }
+
+    async fn connect_inner_probe(
+        params: &SshParams,
+        via: Option<&Arc<SshConnection>>,
+        probe_slot: Option<Arc<Mutex<Option<HostKeyInfo>>>>,
+    ) -> Result<Self> {
         let fingerprint = Arc::new(Mutex::new(None));
+        let host_key_info = Arc::new(Mutex::new(None));
         let remote_registry: RemoteTunnelRegistry = Arc::new(Mutex::new(HashMap::new()));
         let handler = Handler {
             policy: params.host_key_policy.clone(),
             fingerprint: fingerprint.clone(),
+            host_key_info: host_key_info.clone(),
             remote_registry: remote_registry.clone(),
             agent_forwarding: params.agent_forwarding,
             agent_socket: params.agent_socket.clone(),
@@ -36,25 +108,65 @@ impl SshConnection {
             ..Default::default()
         });
         let timeout = Duration::from_secs(params.connect_timeout_secs);
-        let mut handle = tokio::time::timeout(
-            timeout,
-            client::connect(config, (params.host.as_str(), params.port), handler),
-        )
+        let connect_fut = async {
+            match via {
+                Some(via) => {
+                    let channel = via.handle.read().await
+                        .channel_open_direct_tcpip(
+                            params.host.clone(), params.port as u32,
+                            "127.0.0.1".to_string(), 0,
+                        )
+                        .await
+                        .map_err(|e| russh::Error::from(std::io::Error::new(
+                            std::io::ErrorKind::ConnectionRefused,
+                            format!("跳板机 direct-tcpip 通道被拒: {e}"))))?;
+                    client::connect_stream(config, channel.into_stream(), handler).await
+                }
+                None => client::connect(config, (params.host.as_str(), params.port), handler).await,
+            }
+        };
+        let mut handle = tokio::time::timeout(timeout, connect_fut)
         .await
         .map_err(|_| SshError::Timeout)?
         .map_err(|e| {
-            // 严格模式下指纹不符时 russh 返回密钥校验类错误；把实际指纹带出来。
-            if let HostKeyPolicy::Strict { expected_fingerprint } = &params.host_key_policy {
-                let actual = fingerprint
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.clone())
-                    .unwrap_or_default();
-                if !actual.is_empty() {
-                    return SshError::HostKeyMismatch {
-                        expected: expected_fingerprint.clone(),
-                        actual,
-                    };
+            if let Some(slot) = &probe_slot {
+                let fp = fingerprint.lock().ok().and_then(|g| g.clone());
+                if let Some(fp) = fp {
+                    let (algorithm, key_openssh) = host_key_info.lock().ok()
+                        .and_then(|g| g.clone()).unwrap_or_default();
+                    if let Ok(mut g) = slot.lock() {
+                        *g = Some(HostKeyInfo {
+                            host: params.host.clone(), port: params.port,
+                            algorithm, fingerprint: fp, key_openssh,
+                        });
+                    }
+                }
+            }
+            // 主机密钥门禁：指纹已捕获且策略非放行时，返回结构化错误
+            // （认证尚未发生，密码/私钥签名未发送），命令层据此弹窗确认。
+            let actual = fingerprint.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+            if !actual.is_empty() {
+                let (algorithm, key_openssh) = host_key_info.lock().ok()
+                    .and_then(|g| g.clone()).unwrap_or_default();
+                let info = HostKeyInfo {
+                    host: params.host.clone(), port: params.port,
+                    algorithm, fingerprint: actual.clone(), key_openssh,
+                };
+                match &params.host_key_policy {
+                    HostKeyPolicy::RejectAll => {
+                        return SshError::HostKeyUnknown(
+                            serde_json::to_string(&info).unwrap_or_default());
+                    }
+                    HostKeyPolicy::Strict { expected_fingerprint }
+                        if actual.trim_start_matches("SHA256:")
+                            != expected_fingerprint.trim().trim_start_matches("SHA256:") =>
+                    {
+                        let payload = serde_json::json!({
+                            "info": info, "expected_fingerprint": expected_fingerprint,
+                        });
+                        return SshError::HostKeyChanged(payload.to_string());
+                    }
+                    _ => {}
                 }
             }
             SshError::Connect(e.to_string())
@@ -238,6 +350,8 @@ impl SshConnection {
         Ok(Self {
             handle: tokio::sync::RwLock::new(handle),
             fingerprint,
+            host_key_info,
+            _jumps: Vec::new(),
             remote_registry,
             agent_forwarding: params.agent_forwarding,
             params_host: params.host.clone(),
@@ -253,6 +367,13 @@ impl SshConnection {
     pub fn host_key_fingerprint(&self) -> Option<String> {
         self.fingerprint.lock().ok().and_then(|g| g.clone())
     }
+    /// 本次连接的主机密钥完整信息（算法/指纹/OpenSSH 形式）。
+    pub fn host_key_info(&self, host: &str, port: u16) -> Option<HostKeyInfo> {
+        let fingerprint = self.host_key_fingerprint()?;
+        let (algorithm, key_openssh) = self.host_key_info.lock().ok()
+            .and_then(|g| g.clone()).unwrap_or_default();
+        Some(HostKeyInfo { host: host.to_string(), port, algorithm, fingerprint, key_openssh })
+    }
 
     pub async fn exec_command(&self, command: &str) -> Result<ExecOutput> {
         if command.trim().is_empty() {
@@ -266,7 +387,8 @@ impl SshConnection {
             .await
             .map_err(|e| SshError::Channel(e.to_string()))?;
         if self.agent_forwarding {
-            let _ = channel.agent_forward(false).await;
+            channel.agent_forward(true).await.map_err(|e| SshError::Channel(
+                format!("Agent 转发请求被服务器拒绝（检查 sshd AllowAgentForwarding）: {e}")))?;
         }
         channel
             .exec(true, command)
@@ -314,7 +436,8 @@ impl SshConnection {
             .await
             .map_err(|e| SshError::Channel(e.to_string()))?;
         if self.agent_forwarding {
-            let _ = channel.agent_forward(false).await;
+            channel.agent_forward(true).await.map_err(|e| SshError::Channel(
+                format!("Agent 转发请求被服务器拒绝（检查 sshd AllowAgentForwarding）: {e}")))?;
         }
         channel
             .request_shell(true)

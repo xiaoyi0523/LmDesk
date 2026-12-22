@@ -14,6 +14,7 @@ history = ["dep:rusqlite"]
 
 [dependencies]
 serde = { workspace = true }
+lm-core = { path = "../lm-core" }
 serde_json = { workspace = true }
 sysinfo = { version = "0.38", optional = true }
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }

@@ -16,8 +16,13 @@ pub enum TransferDirection {
 pub enum TransferStatus {
     Pending,
     Running,
+    Paused,
+    Verifying,
     Done,
     Failed,
+    Cancelled,
+    /// 应用异常退出后恢复的运行中任务（可续传）。
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +35,22 @@ pub struct TransferTask {
     pub total_bytes: Option<u64>,
     pub transferred_bytes: u64,
     pub error: Option<String>,
+    /// 协议：sftp/ftp/scp/local（统一任务模型，FTP 页与全局面板同一份）。
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub asset_id: String,
+    #[serde(default)]
+    pub asset_name: String,
+    /// `.part` 半成品路径（本地或远端），续传/清理用。
+    #[serde(default)]
+    pub part_path: String,
+    #[serde(default)]
+    pub rate_bps: u64,
+    #[serde(default)]
+    pub created_unix: u64,
+    #[serde(default)]
+    pub updated_unix: u64,
 }
 
 impl TransferTask {
@@ -90,6 +111,13 @@ impl TransferQueue {
             total_bytes,
             transferred_bytes: 0,
             error: None,
+            protocol: String::new(),
+            asset_id: String::new(),
+            asset_name: String::new(),
+            part_path: String::new(),
+            rate_bps: 0,
+            created_unix: lm_ssh::now_unix(),
+            updated_unix: lm_ssh::now_unix(),
         });
         Ok(id)
     }
@@ -112,6 +140,7 @@ impl TransferQueue {
         self.tasks.iter().find(|t| t.id == id)
     }
 
+    pub fn tasks_mut(&mut self) -> &mut Vec<TransferTask> { &mut self.tasks }
     pub fn list(&self) -> &[TransferTask] {
         &self.tasks
     }
@@ -184,20 +213,78 @@ impl TransferQueue {
         Ok(())
     }
 
-    /// Failed -> Pending（重试），清零进度与错误。
+    /// Failed -> Pending（重试续传，保留已确认偏移不清零）。
     pub fn retry(&mut self, id: &str) -> Result<()> {
-        let t = self.task_mut(id)?;
-        if t.status != TransferStatus::Failed {
-            return Err(TransferError::Queue("只有 failed 任务可重试".into()));
-        }
-        t.status = TransferStatus::Pending;
-        t.transferred_bytes = 0;
-        t.error = None;
-        Ok(())
+        self.resume(id)
     }
 
     pub fn clear_finished(&mut self) {
-        self.tasks
-            .retain(|t| matches!(t.status, TransferStatus::Pending | TransferStatus::Running));
+        self.tasks.retain(|t| matches!(t.status,
+            TransferStatus::Pending | TransferStatus::Running | TransferStatus::Paused
+            | TransferStatus::Interrupted | TransferStatus::Verifying));
+    }
+
+    /// Running -> Paused（保留已确认偏移与 .part，可续传）。
+    pub fn pause(&mut self, id: &str) -> Result<()> {
+        let t = self.task_mut(id)?;
+        if t.status != TransferStatus::Running {
+            return Err(TransferError::Queue("只有 running 任务可暂停".into()));
+        }
+        t.status = TransferStatus::Paused;
+        t.updated_unix = lm_ssh::now_unix();
+        Ok(())
+    }
+    /// Paused/Interrupted/Failed -> Pending（续传不清零偏移）。
+    pub fn resume(&mut self, id: &str) -> Result<()> {
+        let t = self.task_mut(id)?;
+        if !matches!(t.status, TransferStatus::Paused | TransferStatus::Interrupted | TransferStatus::Failed) {
+            return Err(TransferError::Queue("只有 paused/interrupted/failed 任务可继续".into()));
+        }
+        t.status = TransferStatus::Pending;
+        t.error = None;
+        t.updated_unix = lm_ssh::now_unix();
+        Ok(())
+    }
+    pub fn cancel(&mut self, id: &str) -> Result<()> {
+        let t = self.task_mut(id)?;
+        if matches!(t.status, TransferStatus::Done | TransferStatus::Cancelled) {
+            return Err(TransferError::Queue("已结束的任务不能取消".into()));
+        }
+        t.status = TransferStatus::Cancelled;
+        t.updated_unix = lm_ssh::now_unix();
+        Ok(())
+    }
+    pub fn upsert(&mut self, task: TransferTask) {
+        if let Some(old) = self.tasks.iter_mut().find(|t| t.id == task.id) {
+            *old = task;
+        } else {
+            self.tasks.push(task);
+        }
+    }
+    /// 持久化到 JSON 文件（原子改名）。运行中任务落盘为 running，
+    /// 加载时转为 interrupted（可续传），不冒充仍在运行。
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(&self.tasks).unwrap_or_default())?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+    pub fn load(path: &Path) -> Self {
+        let mut queue = Self::new();
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Ok(mut tasks) = serde_json::from_str::<Vec<TransferTask>>(&text) {
+                for t in &mut tasks {
+                    if matches!(t.status, TransferStatus::Running | TransferStatus::Verifying) {
+                        t.status = TransferStatus::Interrupted;
+                        t.error = Some("应用退出时传输中断，可从已确认偏移续传".into());
+                    }
+                }
+                queue.tasks = tasks;
+            }
+        }
+        queue
     }
 }

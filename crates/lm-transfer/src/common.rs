@@ -25,7 +25,9 @@ where
     copy_cancellable(reader, writer, total, None, true, cb).await
 }
 
-/// 同 lm-ssh 的块边界取消语义：置位后下一块前中止，返回 Interrupted。
+/// 块边界取消/暂停/限速语义（与 lm-ssh 一致）：暂停等待不关连接，
+/// 限速令牌桶，读阻塞时 500ms 轮询使取消在 2 秒内响应；
+/// `idle_timeout` 为无数据超时（FTP 读超时），None 不限。
 pub(crate) async fn copy_cancellable<R, W>(
     reader: &mut R,
     writer: &mut W,
@@ -38,28 +40,72 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    if cancel.is_some_and(|c| c.is_cancelled()) {
-        return Err(cancelled_io());
+    copy_cancellable_from(reader, writer, total, 0, cancel, emit_initial, None, cb).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn copy_cancellable_from<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    total: u64,
+    start_offset: u64,
+    cancel: Option<&TransferCancel>,
+    emit_initial: bool,
+    idle_timeout: Option<std::time::Duration>,
+    cb: &mut impl FnMut(u64, u64),
+) -> std::io::Result<u64>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    if let Some(c) = cancel {
+        c.wait_paused().await?;
     }
     if emit_initial {
-        cb(0, total);
+        cb(start_offset, total);
     }
     let mut buf = vec![0u8; TRANSFER_CHUNK_SIZE];
-    let mut transferred: u64 = 0;
+    let mut transferred: u64 = start_offset;
+    let mut limiter = lm_ssh::RateLimiter::new();
+    let mut idle = std::time::Duration::ZERO;
     loop {
-        if cancel.is_some_and(|c| c.is_cancelled()) {
-            return Err(cancelled_io());
+        if let Some(c) = cancel {
+            c.wait_paused().await?;
         }
-        let n = reader.read(&mut buf).await?;
+        let read_fut = reader.read(&mut buf);
+        let n = match tokio::time::timeout(std::time::Duration::from_millis(500), read_fut).await {
+            Ok(r) => {
+                idle = std::time::Duration::ZERO;
+                r?
+            }
+            Err(_) => {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
+                    return Err(cancelled_io());
+                }
+                idle += std::time::Duration::from_millis(500);
+                if let Some(limit) = idle_timeout {
+                    if idle >= limit {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            format!("传输读超时（{} 秒无数据）", limit.as_secs()),
+                        ));
+                    }
+                }
+                continue;
+            }
+        };
         if n == 0 {
             break;
         }
-        if cancel.is_some_and(|c| c.is_cancelled()) {
-            return Err(cancelled_io());
+        if let Some(c) = cancel {
+            c.wait_paused().await?;
         }
         writer.write_all(&buf[..n]).await?;
         transferred += n as u64;
         cb(transferred, total);
+        if let Some(c) = cancel {
+            limiter.throttle(transferred, c).await?;
+        }
     }
     writer.flush().await?;
     Ok(transferred)

@@ -3,13 +3,14 @@
 // 真环境存连接库 setting 表；localStorage 镜像供解锁前/浏览器模式即时生效。
 import { reactive } from 'vue'
 import { inTauriEnv, settingGet, settingSet } from './tauri.js'
+import { normalizeSettingValue } from './setting-values.js'
 
 export const SETTING_DEFAULTS = {
   'appearance/界面/整体缩放': '100%',
   'appearance/界面/UI 字体': 'system-ui',
-  'appearance/界面/连接列表密度': '舒适',
+  'appearance/界面/连接列表密度': 'comfortable',
   'appearance/界面/显示连接延迟': true,
-  'appearance/界面/标签样式': '圆角',
+  'appearance/界面/标签样式': 'round',
   'appearance/界面/界面动画': false,
   'appearance-terminal/终端显示/终端字体': 'monospace',
   'appearance-terminal/终端显示/终端字号': '13px',
@@ -19,21 +20,21 @@ export const SETTING_DEFAULTS = {
   'appearance-terminal/终端显示/条纹背景': true,
   'appearance-terminal/终端显示/WebGL 渲染': true,
   'appearance-terminal/终端显示/最大缓存行数': 1000,
-  'appearance-terminal/文件列表显示/文件列表布局': '左右布局',
-  'appearance-terminal/文件列表显示/远程文件显示列': '名称,大小',
-  'appearance-terminal/文件列表显示/本地文件显示列': '名称,修改时间,类型,大小',
+  'appearance-terminal/文件列表显示/文件列表布局': 'right',
+  'appearance-terminal/文件列表显示/远程文件显示列': 'name,size',
+  'appearance-terminal/文件列表显示/本地文件显示列': 'name,modified,type,size',
   'appearance-terminal/文件列表显示/显示隐藏文件': true,
   'general/基本/中键关闭标签': true,
   'general/基本/界面动画': false,
   'general/基本/服务器指标': false,
   'general/基本/关闭按钮位置': true,
-  'general/基本/提示消息位置': '下',
-  'general/基本/语言': '简体中文',
-  'general/基本/更新通道': '稳定通道',
+  'general/基本/提示消息位置': 'bottom',
+  'general/基本/语言': 'zh-CN',
+  'general/基本/更新通道': 'stable',
   'general/基本/字体连字': true,
   'general/基本/滚轮缩放': false,
   'general/锁屏设置/启动时锁屏': false,
-  'general/锁屏设置/自动锁屏': '关闭',
+  'general/锁屏设置/自动锁屏': 'off',
   'general/标签/关闭前确认': true,
   'general/标签/标签闪烁提醒': true,
   'general/标签/多行标签': false,
@@ -43,8 +44,8 @@ export const SETTING_DEFAULTS = {
   'general/编辑器/编辑器字号': '14px',
   'general/编辑器/换行符': '(兼容) \\r\\n',
   'general/编辑器/自动换行': false,
-  'general/编辑器/Tab 键': 'Tab 字符',
-  'ssh/SSH/默认认证方式': '密码',
+  'general/编辑器/Tab 键': 'tab',
+  'ssh/SSH/默认认证方式': 'password',
   'ssh/SSH/默认私钥路径': '~/.ssh/id_ed25519',
   'ssh/SSH/连接时自动重连': true,
   'ssh/SSH/连接超时（秒）': '15',
@@ -54,7 +55,7 @@ export const SETTING_DEFAULTS = {
   'ssh/终端/回滚行数': '10000',
   'ssh/终端/选中即复制': false,
   'ssh/终端/右键粘贴': true,
-  'ssh/终端/粘贴多行时': '询问',
+  'ssh/终端/粘贴多行时': 'ask',
   'ssh/终端/响铃提醒': false,
   'database/查询/单次查询行数上限': '1000',
   'database/查询/执行前确认危险语句': true,
@@ -65,7 +66,7 @@ export const SETTING_DEFAULTS = {
   'database/连接/打开连接时自动选择上次库': true,
   'database/连接/连接池大小': '5',
   'database/连接/SSL 默认开启': false,
-  'database/连接/默认事务隔离级别': '可重复读',
+  'database/连接/默认事务隔离级别': 'repeatable-read',
   'cli/CLI 工具/启用 CLI': true,
   'cli/CLI 工具/命令别名': 'lmdesk',
   'cli/CLI 工具/允许 CLI 认领连接': false,
@@ -76,6 +77,13 @@ export const SETTING_DEFAULTS = {
   'storage/储存仓库/自动备份连接': true,
   'storage/储存仓库/备份保留份数': '7',
   'storage/储存仓库/备份目录': '~/Downloads',
+  'storage/储存仓库/备份时间': '03:00',
+  'general/基本/自动检查更新': true,
+  'general/基本/更新检查间隔（小时）': '24',
+  'general/基本/托盘显示指标': false,
+  'general/基本/开机自启': false,
+  'general/基本/静默启动到托盘': false,
+  'general/基本/窗口置顶': false,
 }
 export const appSettings = reactive({ ...SETTING_DEFAULTS })
 const listeners = new Set()
@@ -103,6 +111,14 @@ function mirror() {
   } catch {}
 }
 export function setAppSetting(key, value, { persist = true } = {}) {
+  // 枚举设置只存稳定 id：译文/旧值在此归一，无法识别回退默认
+  const normalized = normalizeSettingValue(key, value)
+  value = normalized === undefined ? SETTING_DEFAULTS[key] : normalized
+  // 界面动画单一事实源：两处入口互相同步（审计四-21）
+  if (key === 'appearance/界面/界面动画' || key === 'general/基本/界面动画') {
+    appSettings['appearance/界面/界面动画'] = value
+    appSettings['general/基本/界面动画'] = value
+  }
   appSettings[key] = value
   mirror()
   if (persist && inTauriEnv()) settingSet('setting:' + key, JSON.stringify(value)).catch(() => {})
@@ -114,7 +130,10 @@ export async function loadAppSettings() {
   try {
     const blob = JSON.parse(localStorage.getItem('lmdesk-settings') || '{}')
     for (const k of Object.keys(SETTING_DEFAULTS))
-      if (('setting:' + k) in blob) appSettings[k] = blob['setting:' + k]
+      if (('setting:' + k) in blob) {
+        const normalized = normalizeSettingValue(k, blob['setting:' + k])
+        appSettings[k] = normalized === undefined ? SETTING_DEFAULTS[k] : normalized
+      }
     // 旧默认 12px → 参考实现终端 13px（仅当仍是历史默认值时迁移）
     const sizeKey = 'appearance-terminal/终端显示/终端字号'
     if (appSettings[sizeKey] === '12px' && !blob['setting:appearance-terminal/终端显示/_sizeMigrated13']) {
@@ -130,7 +149,10 @@ export async function loadAppSettings() {
       const vals = await Promise.all(Object.keys(SETTING_DEFAULTS).map(k => settingGet('setting:' + k)))
       Object.keys(SETTING_DEFAULTS).forEach((k, i) => {
         if (vals[i] === null || vals[i] === undefined) return
-        try { appSettings[k] = JSON.parse(vals[i]) } catch { appSettings[k] = vals[i] }
+        let parsed
+        try { parsed = JSON.parse(vals[i]) } catch { parsed = vals[i] }
+        const normalized = normalizeSettingValue(k, parsed)
+        appSettings[k] = normalized === undefined ? SETTING_DEFAULTS[k] : normalized
       })
       mirror(); emit(null)
     } catch { /* 未解锁保留镜像/默认，解锁后 App 再次调用 */ }
@@ -160,20 +182,24 @@ export function applyCssSettings() {
   const root = document.documentElement
   const zoom = parseFloat(getAppSetting('appearance/界面/整体缩放')) || 100
   root.style.setProperty('--app-zoom', String(zoom / 100))
-  root.style.fontSize = (16 * zoom / 100) + 'px'
+  root.style.fontSize = '16px'
+  // 整体缩放真实作用于全界面（审计四-20）：WebView zoom 让 px 写死组件
+  // 一并等比缩放；终端/Canvas 监听 settings-changed 重算尺寸。
+  const appEl = document.querySelector('.app')
+  if (appEl) appEl.style.zoom = String(zoom / 100)
   root.style.setProperty('--ui-font', fontStack(getAppSetting('appearance/界面/UI 字体')))
   root.style.setProperty('--editor-font', fontStack(getAppSetting('general/编辑器/编辑器字体')))
   root.style.setProperty('--editor-font-size', getAppSetting('general/编辑器/编辑器字号'))
   root.style.setProperty('--result-font-size', getAppSetting('database/查询/结果集字体大小'))
   root.style.setProperty('--terminal-font', fontStack(getAppSetting('appearance-terminal/终端显示/终端字体')))
   root.style.setProperty('--terminal-font-size', getAppSetting('appearance-terminal/终端显示/终端字号') || '13px')
-  root.dataset.density = { '紧凑': 'compact', '舒适': 'comfortable', '宽松': 'loose' }[getAppSetting('appearance/界面/连接列表密度')] || 'comfortable'
-  root.dataset.tabStyle = { '圆角': 'round', '直角': 'square', '下划线': 'underline' }[getAppSetting('appearance/界面/标签样式')] || 'round'
-  const anim = settingBool('appearance/界面/界面动画') || settingBool('general/基本/界面动画')
+  root.dataset.density = getAppSetting('appearance/界面/连接列表密度') || 'comfortable'
+  root.dataset.tabStyle = getAppSetting('appearance/界面/标签样式') || 'round'
+  const anim = settingBool('appearance/界面/界面动画')
   root.classList.toggle('no-anim', !anim)
   root.classList.toggle('ligatures-off', !settingBool('general/基本/字体连字'))
   root.classList.toggle('null-italic', settingBool('database/查询/NULL 显示为斜体'))
-  root.dataset.toastPos = { '上': 'top', '下': 'bottom', '左下': 'bottom-left', '右下': 'bottom-right' }[getAppSetting('general/基本/提示消息位置')] || 'bottom'
+  root.dataset.toastPos = getAppSetting('general/基本/提示消息位置') || 'bottom'
   root.dataset.lang = getAppSetting('general/基本/语言')
-  root.lang = { '简体中文': 'zh-CN', '繁體中文': 'zh-TW', 'English': 'en', '日本語': 'ja' }[getAppSetting('general/基本/语言')] || 'zh-CN'
+  root.lang = getAppSetting('general/基本/语言') === 'en-US' ? 'en' : 'zh-CN'
 }

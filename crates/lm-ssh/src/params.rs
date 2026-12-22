@@ -60,6 +60,10 @@ pub struct SshParams {
     /// 凭据材料（auth_mode=Credential 时命令层解析注入，也可直接给）。
     #[serde(default)]
     pub credential: Option<SshCredential>,
+    /// 跳板机链（ProxyJump）：有序，每跳独立凭据与主机密钥策略，
+    /// 逐跳 direct-tcpip 到下一跳，最终连到本机目标。空=直连。
+    #[serde(default)]
+    pub jump_hosts: Vec<SshParams>,
 }
 
 pub(crate) fn default_keepalive() -> u64 {
@@ -84,6 +88,7 @@ impl SshParams {
             mfa_code: None,
             agent_forwarding: false,
             credential: None,
+            jump_hosts: Vec::new(),
         }
     }
 
@@ -163,6 +168,26 @@ impl SshParams {
         }
         if self.connect_timeout_secs == 0 {
             return Err(SshError::InvalidParams("connect_timeout_secs 不能为 0".into()));
+        }
+        // 跳板机链校验：长度上限、循环引用（同 host:port:user 重复）、逐跳校验
+        if self.jump_hosts.len() > 8 {
+            return Err(SshError::InvalidParams("跳板机链过长（最多 8 跳）".into()));
+        }
+        {
+            let mut seen = std::collections::HashSet::new();
+            seen.insert((self.host.clone(), self.port, self.username.clone()));
+            for (i, jump) in self.jump_hosts.iter().enumerate() {
+                if !jump.jump_hosts.is_empty() {
+                    return Err(SshError::InvalidParams(format!(
+                        "第 {} 跳跳板机不能再嵌套跳板机链（请把链展平到顶层）", i + 1)));
+                }
+                jump.validate().map_err(|e| SshError::InvalidParams(
+                    format!("第 {} 跳跳板机 {}:{} 参数无效: {e}", i + 1, jump.host, jump.port)))?;
+                if !seen.insert((jump.host.clone(), jump.port, jump.username.clone())) {
+                    return Err(SshError::InvalidParams(format!(
+                        "跳板机链存在循环引用: {}:{}（{}）", jump.host, jump.port, jump.username)));
+                }
+            }
         }
         if let HostKeyPolicy::Strict { expected_fingerprint } = &self.host_key_policy {
             if expected_fingerprint.trim().is_empty() {

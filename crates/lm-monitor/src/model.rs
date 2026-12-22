@@ -166,6 +166,8 @@ pub struct LocalSample {
     pub temperatures: Vec<TemperatureInfo>,
     pub temperature_support: Support,
     pub process_count: usize,
+    #[serde(default)] pub gpu_percent: Option<f64>,
+    #[serde(default)] pub gpu_sampled_at_ms: i64,
     #[serde(default)]
     pub processes: Vec<ProcessInfo>,
 }
@@ -214,6 +216,7 @@ pub struct GpuInfo {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct GpuReport {
+    #[serde(default)] pub sampled_at_ms: i64,
     pub support: Support,
     pub gpus: Vec<GpuInfo>,
 }
@@ -240,6 +243,7 @@ pub struct SmartInfo {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SmartReport {
+    #[serde(default)] pub sampled_at_ms: i64,
     pub support: Support,
     pub devices: Vec<SmartInfo>,
 }

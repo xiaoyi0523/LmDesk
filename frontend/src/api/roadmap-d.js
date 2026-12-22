@@ -3,22 +3,14 @@
 // 浏览器预览走本文件等价纯逻辑兜底并由组件标注，不冒充真采集。
 import { invoke, inTauriEnv } from './tauri.js'
 import { confirmTerminalCommand } from '../components/safety/safety-runtime.js'
+import { maskText } from '../components/safety/safety.js'
+import { guardGet, guardSet } from './guard-state.js'
 
 export const inTauri = () => inTauriEnv()
 
 // ---------- 通用脱敏（与后端同口径） ----------
-export function redactText(text) {
-  return String(text ?? '').split(/(\s+|[,;])/).map((token) => {
-    const lower = token.toLowerCase()
-    const sensitive = ['password', 'passwd', 'token', 'secret', 'api_key', 'apikey', 'authorization']
-      .some((k) => lower.includes(k))
-    if (sensitive && (token.includes('=') || token.includes(':'))) {
-      const sep = Math.max(token.indexOf('='), token.indexOf(':'))
-      return token.slice(0, sep + 1) + '***'
-    }
-    return token.replace(/\b\d{1,3}(\.\d{1,3}){3}\b/g, '*.*.*.*')
-  }).join('')
-}
+export const redactText = (text) => maskText(text)
+  .replace(/\b\d{1,3}(\.\d{1,3}){3}\b/g, '*.*.*.*')
 
 // ---------- DIAG ----------
 export async function diagCollect(asset, section) {
@@ -67,6 +59,10 @@ export function alignMetrics(points, fromMs, toMs, bucketMs) {
 }
 /** 健康报告（DIAG06）：未知项阻止「健康」结论 */
 export function healthReport(findings) {
+  if (!findings?.length) {
+    return { score: null, grade: 'not_diagnosed', diagnosed: false, unknown_count: 0,
+      score_basis: ['尚未运行诊断或无采集数据，不评分'], findings: [] }
+  }
   const unknown = findings.filter((f) => f.status === 'unknown')
   let score = 100
   const basis = []
@@ -79,7 +75,7 @@ export function healthReport(findings) {
   const grade = critical || score < 60 ? 'critical'
     : unknown.length && score >= 90 ? 'unknown'
       : score >= 90 ? 'healthy' : 'attention'
-  return { score, grade, unknown_count: unknown.length, score_basis: basis, findings }
+  return { score, grade, diagnosed: true, unknown_count: unknown.length, score_basis: basis, findings }
 }
 
 // ---------- ALERT ----------
@@ -198,21 +194,28 @@ export function certLevel(daysLeft, warnDays = 30, criticalDays = 7) {
 }
 
 // ---------- SPACE ----------
-const SPACE_KEY = 'lmdesk-roadmap-space-v1'
-export function loadSpaceStore() {
-  try { return JSON.parse(localStorage.getItem(SPACE_KEY) || 'null') || emptySpaceStore() }
-  catch { return emptySpaceStore() }
-}
 export function emptySpaceStore() {
-  return { projects: [], refs: [], relations: [], sessions: {}, favorites: [] }
+  return { schema_version: 1, projects: [], refs: [], relations: [], sessions: {}, favorites: [] }
 }
-export function saveSpaceStore(store) {
-  try { localStorage.setItem(SPACE_KEY, JSON.stringify(store)) } catch { /* 存储满时静默，组件内状态仍在 */ }
+export function validateSpaceStore(store) {
+  if (!store || typeof store !== 'object') throw new Error('项目空间数据损坏')
+  for (const k of ['projects', 'refs', 'relations', 'favorites']) {
+    if (!Array.isArray(store[k])) throw new Error(`项目空间字段 ${k} 损坏`)
+  }
+  if (!store.sessions || typeof store.sessions !== 'object') throw new Error('项目空间 sessions 损坏')
+  return { ...emptySpaceStore(), ...store, schema_version: 1 }
+}
+export async function loadSpaceStore() {
+  const saved = await guardGet('space_state', null)
+  return saved ? validateSpaceStore(saved) : emptySpaceStore()
+}
+export async function saveSpaceStore(store) {
+  await guardSet('space_state', validateSpaceStore(store))
 }
 export async function spaceApply(store, op, payload, assets) {
   if (inTauriEnv()) {
     const r = await invoke('roadmap_space_apply', { store, op, payload, assets: assets || [] })
-    saveSpaceStore(r.store)
+    await saveSpaceStore(r.store)
     return r
   }
   const next = JSON.parse(JSON.stringify(store))
@@ -241,6 +244,8 @@ export async function spaceApply(store, op, payload, assets) {
       terminal_layout: session.terminal_layout,
       tabs: session.tabs.map((tab) => ({ tab, reconnect_available: !tab.asset_id || ids.has(tab.asset_id), auto_run: false })),
     } : null
+  } else if (op === 'delete_relation') {
+    next.relations = next.relations.filter((r) => JSON.stringify(r) !== JSON.stringify(payload))
   } else if (op === 'add_relation') {
     if (!next.relations.some((r) => JSON.stringify(r) === JSON.stringify(payload))) next.relations.push(payload)
   } else if (op === 'jump') {
@@ -259,7 +264,7 @@ export async function spaceApply(store, op, payload, assets) {
   } else if (op === 'search') {
     result = searchSpace(next, payload.items || [], payload.query || '', payload.project_id || null)
   } else throw new Error(`未知项目空间操作：${op}`)
-  saveSpaceStore(next)
+  await saveSpaceStore(next)
   return { store: next, result }
 }
 export function resolveRefs(store, projectId, assets) {
@@ -497,4 +502,9 @@ export async function aiDoc(kb, title) {
     markdown += '## 材料来源清单\n\n' + selected.map((m) => `- ${redactText(m.title)}（${redactText(m.source)}）`).join('\n')
   }
   return { markdown, sources: (kb.materials || []).map((m) => `${m.title}（${m.source}）`) }
+}
+
+export async function alertAction(incident, action) {
+  if (!inTauriEnv()) throw new Error('浏览器预览不能执行告警动作')
+  return invoke('roadmap_alert_action', { incident, action })
 }

@@ -1,13 +1,20 @@
 // 前端崩溃收集：window error / unhandledrejection / Vue errorHandler。
 // 桌面版经 crash_log_report_frontend 落本地盘（后端再脱敏一次）；
 // 浏览器预览只存 localStorage 环形缓冲模拟，绝不联网上报。
-// 同一错误 5 秒内去重、单次会话上限 20 条，防错误风暴刷盘。
+// 同一错误 5 秒内去重；单次会话上限可配置（localStorage
+// lmdesk-crash-max，默认 200），后端按大小轮转，不再 20 条截断丢关键错误。
 import { invoke, inTauriEnv } from './invoke.js'
 
-const MAX_PER_SESSION = 20
+export function crashMaxPerSession(storage) {
+  try {
+    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
+    const n = Number(store?.getItem('lmdesk-crash-max'))
+    return Number.isFinite(n) && n > 0 ? Math.min(n, 5000) : 200
+  } catch { return 200 }
+}
 const DEDUPE_MS = 5000
 const PREVIEW_KEY = 'lmdesk-crash-preview'
-const PREVIEW_MAX = 20
+const PREVIEW_MAX = 200
 
 let installed = false
 let sentCount = 0
@@ -34,7 +41,7 @@ export function formatError(kind, err) {
 }
 
 function shouldSend(fingerprint, now = Date.now()) {
-  if (sentCount >= MAX_PER_SESSION) return false
+  if (sentCount >= crashMaxPerSession()) return false
   const last = recent.get(fingerprint)
   if (last && now - last < DEDUPE_MS) return false
   recent.set(fingerprint, now)

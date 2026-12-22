@@ -138,6 +138,25 @@ impl ScpClient {
                 local.display()
             )));
         };
+        // 单文件：优先同一 SSH 连接的 SFTP 通道真续传（.part+偏移）；
+        // 远端禁用 SFTP 时走 exec 通道按偏移追加（见 upload_exec_resume）。
+        if meta.is_file() {
+            let remote_is_dir = self.conn
+                .exec_command(&format!("test -d {}", shell_quote(remote)))
+                .await.map(|o| o.exit_code == Some(0)).unwrap_or(false);
+            let actual = if remote_is_dir {
+                join_remote(remote.trim_end_matches('/'), &name)
+            } else {
+                remote.trim_end_matches('/').to_string()
+            };
+            if self.conn.sftp_stat(".").await.is_ok() {
+                let n = self.conn.sftp_upload_cancellable(
+                    local, &actual, cancel.clone(), &mut cb).await?;
+                return Ok(ScpTransferResult { bytes: n, files: 1 });
+            }
+            let n = self.upload_exec_resume(local, &actual, cancel.as_ref(), &mut cb).await?;
+            return Ok(ScpTransferResult { bytes: n, files: 1 });
+        }
         // 判断 remote 是否已存在目录，决定实际落点（清理半成品用）。
         let remote_is_dir = self
             .conn
@@ -188,13 +207,17 @@ impl ScpClient {
             }),
             Err(e) => {
                 let _ = reader.channel.close().await;
-                // 清半成品：实际落点整删（文件 rm -f，目录 rm -rf）。
-                // actual 为 remote 本身且传前已存在时也会删——覆盖传输
-                // 中途失败后半成品无保留价值，与 SFTP 语义一致。
-                let _ = self
-                    .conn
-                    .exec_command(&format!("rm -rf -- {}", shell_quote(&actual)))
-                    .await;
+                // 暂停/取消默认保留半成品可续传；用户明确选删才删，
+                // 删除失败如实报错不吞。
+                if cancel.is_some_and(|c| c.should_delete_part()) {
+                    let out = self.conn
+                        .exec_command(&format!("rm -rf -- {}", shell_quote(&actual)))
+                        .await;
+                    if out.map(|o| o.exit_code != Some(0)).unwrap_or(true) {
+                        return Err(TransferError::Scp(format!(
+                            "传输已中止，但删除远端半成品 {actual} 失败（可手动重试删除）")));
+                    }
+                }
                 Err(e)
             }
         }
@@ -260,10 +283,9 @@ impl ScpClient {
             .await?;
         reader.read_ack().await?;
         let mut buf = vec![0u8; TRANSFER_CHUNK_SIZE];
+        let mut limiter = lm_ssh::RateLimiter::new();
         loop {
-            if cancel.is_some_and(|c| c.is_cancelled()) {
-                return Err(TransferError::Cancelled);
-            }
+            if let Some(c) = cancel { c.wait_paused().await.map_err(map_copy_err)?; }
             let n = file.read(&mut buf).await?;
             if n == 0 {
                 break;
@@ -271,6 +293,9 @@ impl ScpClient {
             reader.channel.write(&buf[..n]).await?;
             state.done += n as u64;
             cb(state.done, state.total);
+            if let Some(c) = cancel {
+                limiter.throttle(state.done, c).await.map_err(map_copy_err)?;
+            }
         }
         reader.channel.write(&[0]).await?;
         reader.read_ack().await?;
@@ -301,6 +326,15 @@ impl ScpClient {
         mut cb: impl FnMut(u64, u64) + Send,
     ) -> Result<ScpTransferResult> {
         validate_remote(remote)?;
+        if !recursive {
+            if self.conn.sftp_stat(remote).await.is_ok() {
+                let n = self.conn.sftp_download_cancellable(
+                    remote, local, cancel.clone(), &mut cb).await?;
+                return Ok(ScpTransferResult { bytes: n, files: 1 });
+            }
+            let n = self.download_exec_resume(remote, local, cancel.as_ref(), &mut cb).await?;
+            return Ok(ScpTransferResult { bytes: n, files: 1 });
+        }
         let channel = self
             .conn
             .open_exec_channel(&format!(
@@ -353,10 +387,16 @@ impl ScpClient {
             }),
             Err(e) => {
                 let _ = reader.channel.close().await;
-                if recursive {
-                    let _ = tokio::fs::remove_dir_all(&cleanup_target).await;
-                } else {
-                    let _ = tokio::fs::remove_file(&cleanup_target).await;
+                if cancel.is_some_and(|c| c.should_delete_part()) {
+                    let r = if recursive {
+                        tokio::fs::remove_dir_all(&cleanup_target).await
+                    } else {
+                        tokio::fs::remove_file(&cleanup_target).await
+                    };
+                    if let Err(del) = r {
+                        return Err(TransferError::Io(std::io::Error::new(del.kind(),
+                            format!("传输已中止，但删除半成品 {} 失败: {del}", cleanup_target.display()))));
+                    }
                 }
                 Err(e)
             }
@@ -547,10 +587,13 @@ impl ScpClient {
         }
         let mut file = tokio::fs::File::create(local).await?;
         let mut remaining = size;
+        let mut limiter = lm_ssh::RateLimiter::new();
         while remaining > 0 {
-            if cancel.is_some_and(|c| c.is_cancelled()) {
-                drop(file);
-                return Err(TransferError::Cancelled);
+            if let Some(c) = cancel {
+                if let Err(e) = c.wait_paused().await {
+                    drop(file);
+                    return Err(map_copy_err(e));
+                }
             }
             let chunk = reader
                 .read_up_to(remaining.min(TRANSFER_CHUNK_SIZE as u64) as usize)
@@ -562,6 +605,9 @@ impl ScpClient {
             file.write_all(&chunk).await?;
             state.done += chunk.len() as u64;
             cb(state.done, state.total);
+            if let Some(c) = cancel {
+                limiter.throttle(state.done, c).await.map_err(map_copy_err)?;
+            }
         }
         file.flush().await?;
         reader.read_ack().await?; // 内容后的终止字节
@@ -569,6 +615,139 @@ impl ScpClient {
         state.files += 1;
         cb(state.done, state.total);
         Ok(())
+    }
+    /// SFTP 不可用时 exec 通道偏移续传上传：stat .part 长度，
+    /// `cat >> .part` 只发剩余字节，校验后 mv 改名。
+    pub(crate) async fn upload_exec_resume(
+        &self,
+        local: &Path,
+        remote: &str,
+        cancel: Option<&TransferCancel>,
+        cb: &mut (dyn FnMut(u64, u64) + Send),
+    ) -> Result<u64> {
+        use tokio::io::AsyncSeekExt;
+        let mut file = tokio::fs::File::open(local).await?;
+        let total = file.metadata().await?.len();
+        let part = format!("{remote}.part");
+        let out = self.conn.exec_command(&format!(
+            "stat -c %s -- {} 2>/dev/null || stat -f %z -- {} 2>/dev/null || echo 0",
+            shell_quote(&part), shell_quote(&part))).await?;
+        let offset: u64 = out.stdout.trim().parse().unwrap_or(0);
+        if offset > total {
+            return Err(TransferError::InvalidParams(format!(
+                "远端半成品 {part} 大小 {offset} 超过源文件 {total}，拒绝续传")));
+        }
+        file.seek(std::io::SeekFrom::Start(offset)).await?;
+        let channel = self.conn.open_exec_channel(&format!(
+            "cat >> {}", shell_quote(&part))).await?;
+        let mut writer = channel;
+        // ExecChannel write 走 &self；用 copy 循环手写
+        let mut buf = vec![0u8; TRANSFER_CHUNK_SIZE];
+        let mut done = offset;
+        cb(done, total);
+        let mut limiter = lm_ssh::RateLimiter::new();
+        let result = async {
+            loop {
+                if let Some(c) = cancel { c.wait_paused().await.map_err(map_copy_err)?; }
+                let n = file.read(&mut buf).await?;
+                if n == 0 { break; }
+                writer.write(&buf[..n]).await?;
+                done += n as u64;
+                cb(done, total);
+                if let Some(c) = cancel {
+                    limiter.throttle(done, c).await.map_err(map_copy_err)?;
+                }
+            }
+            writer.eof().await?;
+            Ok::<(), TransferError>(())
+        }.await;
+        let _ = writer.close().await;
+        result?;
+        let out = self.conn.exec_command(&format!(
+            "stat -c %s -- {} 2>/dev/null || stat -f %z -- {}",
+            shell_quote(&part), shell_quote(&part))).await?;
+        let part_size: u64 = out.stdout.trim().parse().unwrap_or(0);
+        if part_size != total {
+            return Err(TransferError::Scp(format!(
+                "上传校验失败：{part} 大小 {part_size} != 源文件 {total}，半成品已保留可续传")));
+        }
+        let out = self.conn.exec_command(&format!(
+            "mv -f -- {} {}", shell_quote(&part), shell_quote(remote))).await?;
+        if out.exit_code != Some(0) {
+            return Err(TransferError::Scp(format!("上传完成改名失败: {}", out.stderr.trim())));
+        }
+        Ok(done)
+    }
+
+    /// SFTP 不可用时 exec 通道偏移续传下载：`tail -c +<offset+1>` 只取剩余。
+    pub(crate) async fn download_exec_resume(
+        &self,
+        remote: &str,
+        local: &Path,
+        cancel: Option<&TransferCancel>,
+        cb: &mut (dyn FnMut(u64, u64) + Send),
+    ) -> Result<u64> {
+        use tokio::io::AsyncSeekExt;
+        let out = self.conn.exec_command(&format!(
+            "stat -c %s -- {} 2>/dev/null || stat -f %z -- {}",
+            shell_quote(remote), shell_quote(remote))).await?;
+        let total: u64 = out.stdout.trim().parse().map_err(|_| {
+            TransferError::Scp(format!("无法获取远端文件大小: {}", out.stderr.trim()))
+        })?;
+        if let Some(parent) = local.parent() {
+            if !parent.as_os_str().is_empty() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+        }
+        let part = PathBuf::from(format!("{}.part", local.display()));
+        let offset = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+        if offset > total {
+            return Err(TransferError::InvalidParams(format!(
+                "本地半成品 {} 大小 {offset} 超过远端文件 {total}，拒绝续传", part.display())));
+        }
+        let mut file = tokio::fs::OpenOptions::new().create(true).write(true).open(&part).await?;
+        file.seek(std::io::SeekFrom::Start(offset)).await?;
+        if offset == 0 { file.set_len(0).await?; }
+        let mut channel = self.conn.open_exec_channel(&format!(
+            "tail -c +{} -- {}", offset + 1, shell_quote(remote))).await?;
+        let mut done = offset;
+        cb(done, total);
+        let mut limiter = lm_ssh::RateLimiter::new();
+        let result = async {
+            while let Some(chunk) = channel.read().await? {
+                if let Some(c) = cancel { c.wait_paused().await.map_err(map_copy_err)?; }
+                file.write_all(&chunk).await?;
+                done += chunk.len() as u64;
+                cb(done, total);
+                if let Some(c) = cancel {
+                    limiter.throttle(done, c).await.map_err(map_copy_err)?;
+                }
+            }
+            Ok::<(), TransferError>(())
+        }.await;
+        let _ = channel.close().await;
+        match result {
+            Ok(()) => {
+                file.flush().await?;
+                drop(file);
+                if done != total {
+                    return Err(TransferError::Scp(format!(
+                        "下载校验失败：已传 {done} != 远端大小 {total}，半成品已保留可续传")));
+                }
+                tokio::fs::rename(&part, local).await?;
+                Ok(done)
+            }
+            Err(e) => {
+                drop(file);
+                if cancel.is_some_and(|c| c.should_delete_part()) {
+                    tokio::fs::remove_file(&part).await.map_err(|del| {
+                        TransferError::Io(std::io::Error::new(del.kind(),
+                            format!("传输已中止，但删除半成品 {} 失败: {del}", part.display())))
+                    })?;
+                }
+                Err(e)
+            }
+        }
     }
 }
 

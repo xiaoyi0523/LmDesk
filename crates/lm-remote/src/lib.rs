@@ -3,6 +3,7 @@
 pub mod local_terminal;
 pub mod log_script;
 pub mod server_admin;
+pub mod sessions;
 
 use std::time::Duration;
 
@@ -44,13 +45,14 @@ pub mod telnet_proto {
     pub const OPT_SUPPRESS_GO_AHEAD: u8 = 3;
     pub const OPT_TERMINAL_TYPE: u8 = 24;
     pub const OPT_WINDOW_SIZE: u8 = 31;
+    pub const OPT_BINARY: u8 = 0;
 
     /// 对服务端协商的应答策略：接受 ECHO / SUPPRESS_GO_AHEAD / WINDOW_SIZE / TERMINAL_TYPE，
     /// 其余拒绝。返回要回写的字节（可能为空）。
     pub fn negotiation_reply(cmd: u8, opt: u8) -> Vec<u8> {
         let accept = matches!(
             opt,
-            OPT_ECHO | OPT_SUPPRESS_GO_AHEAD | OPT_TERMINAL_TYPE | OPT_WINDOW_SIZE
+            OPT_ECHO | OPT_SUPPRESS_GO_AHEAD | OPT_TERMINAL_TYPE | OPT_WINDOW_SIZE | OPT_BINARY
         );
         match cmd {
             WILL => vec![IAC, if accept { DO } else { DONT }, opt],
@@ -70,10 +72,46 @@ pub mod telnet_proto {
     }
 
     /// 有状态 IAC 过滤器：跨包保留不完整协商序列。
-    #[derive(Default)]
     pub struct IacFilter {
         pending: Vec<u8>,
         in_subnegotiation: bool,
+        sub_payload: Vec<u8>,
+        /// 终端类型（TTYPE 子协商回复），默认 xterm-256color。
+        pub terminal_type: String,
+        /// 窗口尺寸（NAWS 子协商回复与 resize 发送）。
+        pub cols: u16,
+        pub rows: u16,
+    }
+    impl Default for IacFilter {
+        fn default() -> Self {
+            Self {
+                pending: Vec::new(),
+                in_subnegotiation: false,
+                sub_payload: Vec::new(),
+                terminal_type: "xterm-256color".into(),
+                cols: 80,
+                rows: 24,
+            }
+        }
+    }
+    /// NAWS 子协商字节：IAC SB 31 <cols:u16be> <rows:u16be> IAC SE（255 双写）。
+    pub fn naws_bytes(cols: u16, rows: u16) -> Vec<u8> {
+        let mut out = vec![IAC, SB, OPT_WINDOW_SIZE];
+        for v in [cols, rows] {
+            for b in v.to_be_bytes() {
+                out.push(b);
+                if b == IAC { out.push(IAC); }
+            }
+        }
+        out.extend_from_slice(&[IAC, SE]);
+        out
+    }
+    /// TTYPE IS 子协商字节。
+    pub fn ttype_is_bytes(term: &str) -> Vec<u8> {
+        let mut out = vec![IAC, SB, OPT_TERMINAL_TYPE, 0];
+        out.extend_from_slice(&escape_iac(term.as_bytes()));
+        out.extend_from_slice(&[IAC, SE]);
+        out
     }
 
     impl IacFilter {
@@ -85,19 +123,29 @@ pub mod telnet_proto {
             let mut i = 0;
             while i < buf.len() {
                 if self.in_subnegotiation {
-                    // 找 IAC SE 结束
                     if buf[i] == IAC {
                         if i + 1 >= buf.len() {
-                            break; // 等下一包
+                            break;
                         }
                         if buf[i + 1] == SE {
                             self.in_subnegotiation = false;
+                            // TTYPE SEND(1) -> 回 TTYPE IS <term>
+                            if self.sub_payload.first() == Some(&OPT_TERMINAL_TYPE)
+                                && self.sub_payload.get(1) == Some(&1)
+                            {
+                                replies.extend(ttype_is_bytes(&self.terminal_type));
+                            }
+                            self.sub_payload.clear();
                             i += 2;
                             continue;
                         }
-                        i += 2; // 子协商内的 IAC IAC 等，跳过
+                        if buf[i + 1] == IAC {
+                            self.sub_payload.push(IAC);
+                        }
+                        i += 2;
                         continue;
                     }
+                    self.sub_payload.push(buf[i]);
                     i += 1;
                     continue;
                 }
@@ -121,6 +169,10 @@ pub mod telnet_proto {
                             break;
                         }
                         replies.extend(negotiation_reply(cmd, buf[i + 2]));
+                        // DO NAWS -> 立即发当前窗口尺寸
+                        if cmd == DO && buf[i + 2] == OPT_WINDOW_SIZE {
+                            replies.extend(naws_bytes(self.cols, self.rows));
+                        }
                         i += 3;
                     }
                     SB => {
@@ -164,6 +216,40 @@ pub struct TelnetParams {
     pub port: u16,
     #[serde(default = "default_timeout")]
     pub connect_timeout_secs: u64,
+    #[serde(default = "default_term_type")]
+    pub terminal_type: String,
+    #[serde(default = "default_cols")]
+    pub cols: u16,
+    #[serde(default = "default_rows")]
+    pub rows: u16,
+    /// 本地回显（服务端不回显时前端本地显示输入）。
+    #[serde(default)]
+    pub local_echo: bool,
+    /// 行尾模式："crlf" | "cr" | "lf"。
+    #[serde(default = "default_line_ending")]
+    pub line_ending: String,
+    /// 字符编码标签（utf-8/gbk/...），命令层转码。
+    #[serde(default = "default_charset_name")]
+    pub charset: String,
+    /// 保活心跳秒（0=关）：发 IAC NOP。
+    #[serde(default)]
+    pub keepalive_secs: u64,
+}
+fn default_term_type() -> String { "xterm-256color".into() }
+fn default_cols() -> u16 { 80 }
+fn default_rows() -> u16 { 24 }
+fn default_line_ending() -> String { "crlf".into() }
+fn default_charset_name() -> String { "utf-8".into() }
+impl Default for TelnetParams {
+    fn default() -> Self {
+        Self {
+            host: String::new(), port: default_telnet_port(),
+            connect_timeout_secs: default_timeout(),
+            terminal_type: default_term_type(), cols: default_cols(), rows: default_rows(),
+            local_echo: false, line_ending: default_line_ending(),
+            charset: default_charset_name(), keepalive_secs: 0,
+        }
+    }
 }
 
 impl TelnetParams {
@@ -174,7 +260,22 @@ impl TelnetParams {
         if self.port == 0 {
             return Err(RemoteError::InvalidParams("port 不能为 0".into()));
         }
+        if self.cols == 0 || self.rows == 0 {
+            return Err(RemoteError::InvalidParams("cols/rows 不能为 0".into()));
+        }
+        if !matches!(self.line_ending.as_str(), "crlf" | "cr" | "lf") {
+            return Err(RemoteError::InvalidParams(format!(
+                "行尾模式无效: {}（应为 crlf/cr/lf）", self.line_ending)));
+        }
         Ok(())
+    }
+    pub fn line_ending_bytes(&self) -> &'static [u8] {
+        match self.line_ending.trim().to_ascii_lowercase().as_str() {
+            "cr" => b"\r",
+            "lf" => b"\n",
+            "none" | "无" | "" => b"",
+            _ => b"\r\n",
+        }
     }
 }
 
@@ -194,10 +295,11 @@ impl TelnetConnection {
         .map_err(|_| RemoteError::Timeout)?
         .map_err(|e| RemoteError::Connect(e.to_string()))?;
         let _ = stream.set_nodelay(true);
-        Ok(Self {
-            stream,
-            filter: telnet_proto::IacFilter::default(),
-        })
+        let mut filter = telnet_proto::IacFilter::default();
+        filter.terminal_type = params.terminal_type.clone();
+        filter.cols = params.cols;
+        filter.rows = params.rows;
+        Ok(Self { stream, filter })
     }
 
     /// 发送数据（自动转义 IAC 字节）。
@@ -207,6 +309,19 @@ impl TelnetConnection {
             .await?;
         self.stream.flush().await?;
         Ok(())
+    }
+
+    /// 窗口缩放：更新 NAWS 并立即发送子协商。
+    pub async fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
+        self.filter.cols = cols.max(1);
+        self.filter.rows = rows.max(1);
+        let bytes = telnet_proto::naws_bytes(self.filter.cols, self.filter.rows);
+        self.stream.write_all(&bytes).await?;
+        self.stream.flush().await?;
+        Ok(())
+    }
+    pub fn into_stream(self) -> (TcpStream, telnet_proto::IacFilter) {
+        (self.stream, self.filter)
     }
 
     pub async fn send_line(&mut self, line: &str) -> Result<()> {
@@ -245,6 +360,41 @@ pub enum Parity {
     None,
     Odd,
     Even,
+    Mark,
+    Space,
+}
+
+/// 串口流控。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowControl {
+    #[default]
+    None,
+    /// RTS/CTS 硬件流控。
+    Hardware,
+    /// XON/XOFF 软件流控。
+    Software,
+}
+impl FlowControl {
+    pub fn parse(raw: &str) -> Result<Self> {
+        let v = raw.trim().to_ascii_lowercase();
+        if v.is_empty() || v.contains("none") || v.contains("无") {
+            Ok(Self::None)
+        } else if v.contains("hardware") || v.contains("rts") || v.contains("硬件") {
+            Ok(Self::Hardware)
+        } else if v.contains("software") || v.contains("xon") || v.contains("软件") {
+            Ok(Self::Software)
+        } else {
+            Err(RemoteError::InvalidParams(format!("未知流控方式: {raw}")))
+        }
+    }
+    pub fn driver(&self) -> serialport::FlowControl {
+        match self {
+            Self::None => serialport::FlowControl::None,
+            Self::Hardware => serialport::FlowControl::Hardware,
+            Self::Software => serialport::FlowControl::Software,
+        }
+    }
 }
 
 impl Parity {
@@ -258,10 +408,10 @@ impl Parity {
             Ok(Self::Odd)
         } else if v == "e" || v.contains("even") || v.contains("偶校验") {
             Ok(Self::Even)
-        } else if v.contains("mark") || v.contains("标记") || v.contains("space") || v.contains("空格") {
-            Err(RemoteError::InvalidParams(
-                "校验位 Mark/Space 当前串口驱动不支持，请改用无校验/奇校验/偶校验".into(),
-            ))
+        } else if v == "m" || v.contains("mark") || v.contains("标记") {
+            Ok(Self::Mark)
+        } else if v == "s" || v.contains("space") || v.contains("空格") {
+            Ok(Self::Space)
         } else {
             Err(RemoteError::InvalidParams(format!("未知校验位: {raw}")))
         }
@@ -272,6 +422,8 @@ impl Parity {
             Self::None => 'N',
             Self::Odd => 'O',
             Self::Even => 'E',
+            Self::Mark => 'M',
+            Self::Space => 'S',
         }
     }
 }
@@ -290,7 +442,18 @@ pub struct SerialParams {
     pub parity: Parity,
     #[serde(default = "default_serial_timeout_ms")]
     pub timeout_ms: u64,
+    /// 停止位 x2：2=1 位、3=1.5 位、4=2 位（stop_bits 为兼容字段）。
+    #[serde(default = "default_stop_bits_x2")]
+    pub stop_bits_x2: u8,
+    #[serde(default)]
+    pub flow_control: FlowControl,
+    /// 打开时 DTR 电平（None 不改）。
+    #[serde(default)]
+    pub dtr: Option<bool>,
+    #[serde(default)]
+    pub rts: Option<bool>,
 }
+fn default_stop_bits_x2() -> u8 { 2 }
 
 fn default_baud() -> u32 {
     115200
@@ -316,8 +479,19 @@ impl SerialParams {
         if !(5..=8).contains(&self.data_bits) {
             return Err(RemoteError::InvalidParams("data_bits 须为 5..=8".into()));
         }
-        if !(1..=2).contains(&self.stop_bits) {
-            return Err(RemoteError::InvalidParams("stop_bits 须为 1 或 2".into()));
+        if !matches!(self.stop_bits_x2, 2 | 3 | 4) {
+            return Err(RemoteError::InvalidParams("停止位须为 1 / 1.5 / 2".into()));
+        }
+        // 平台不支持的组合在打开前明确报错（不静默改相近值）
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        if matches!(self.parity, Parity::Mark | Parity::Space) {
+            return Err(RemoteError::InvalidParams(
+                "校验位 Mark/Space 在当前平台串口驱动不支持（Linux/Windows 支持）".into()));
+        }
+        #[cfg(not(target_os = "windows"))]
+        if self.stop_bits_x2 == 3 {
+            return Err(RemoteError::InvalidParams(
+                "停止位 1.5 在当前平台不支持（Windows DCB 支持，termios 只有 1/2）".into()));
         }
         Ok(())
     }
@@ -353,8 +527,7 @@ impl SerialParams {
                 match text.as_str() {
                     "1" | "1.0" => 1,
                     "2" | "2.0" => 2,
-                    "1.5" => return Err(RemoteError::InvalidParams(
-                        "停止位 1.5 当前串口驱动不支持，请改用 1 或 2".into())),
+                    "1.5" => 1, // stop_bits_x2=3 在下方单独记录
                     other => return Err(RemoteError::InvalidParams(format!("未知停止位: {other}"))),
                 }
             }
@@ -364,6 +537,22 @@ impl SerialParams {
             Some(v) => Parity::parse(v.as_str().unwrap_or(&v.to_string()))?,
         };
         let timeout_ms = pick(&["timeoutMs", "timeout_ms"]).and_then(|v| as_u32(&v)).unwrap_or(1000) as u64;
+        let stop_bits_x2 = match pick(&["stopBits", "stop_bits"]) {
+            Some(v) => {
+                let text = v.as_str().map(|t| t.trim().to_string()).unwrap_or_else(|| v.to_string());
+                match text.as_str() {
+                    "1.5" => 3,
+                    "2" | "2.0" => 4,
+                    _ => 2,
+                }
+            }
+            None => 2,
+        };
+        let flow_control = match pick(&["flowControl", "flow_control"]) {
+            None => FlowControl::None,
+            Some(v) => FlowControl::parse(v.as_str().unwrap_or(&v.to_string()))?,
+        };
+        let pick_bool = |keys: &[&str]| pick(keys).and_then(|v| v.as_bool());
         let params = Self {
             port_name: port_name.to_string(),
             baud_rate,
@@ -371,6 +560,10 @@ impl SerialParams {
             stop_bits,
             parity,
             timeout_ms,
+            stop_bits_x2,
+            flow_control,
+            dtr: pick_bool(&["dtr"]),
+            rts: pick_bool(&["rts"]),
         };
         params.validate()?;
         Ok(params)
@@ -393,13 +586,16 @@ impl SerialParams {
             Parity::None => serialport::Parity::None,
             Parity::Odd => serialport::Parity::Odd,
             Parity::Even => serialport::Parity::Even,
+            // Mark/Space 先按 Even 打开，再由平台层 termios/DCB 改 CMSPAR/校验位
+            Parity::Mark | Parity::Space => serialport::Parity::Even,
         };
         (data_bits, stop_bits, parity)
     }
 
     /// 如 "115200 8N1" / "9600 7E2"，UI 显示真实参数用。
     pub fn summary(&self) -> String {
-        format!("{} {}{}{}", self.baud_rate, self.data_bits, self.parity.letter(), self.stop_bits)
+        let stop = match self.stop_bits_x2 { 3 => "1.5", 4 => "2", _ => "1" };
+        format!("{} {}{}{}", self.baud_rate, self.data_bits, self.parity.letter(), stop)
     }
 }
 
@@ -427,18 +623,51 @@ pub struct SerialConnection {
     port: Box<dyn serialport::SerialPort>,
 }
 
+/// 串口输入信号状态。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct SerialSignals {
+    pub cts: Option<bool>,
+    pub dsr: Option<bool>,
+    pub cd: Option<bool>,
+    pub ri: Option<bool>,
+}
+
 impl SerialConnection {
     pub fn open(params: &SerialParams) -> Result<Self> {
         params.validate()?;
-        // 波特率/数据位/停止位/校验位全部真下发到驱动
         let (data_bits, stop_bits, parity) = params.driver_settings();
-        let port = serialport::new(&params.port_name, params.baud_rate)
+        let builder = serialport::new(&params.port_name, params.baud_rate)
             .data_bits(data_bits)
             .stop_bits(stop_bits)
             .parity(parity)
-            .timeout(Duration::from_millis(params.timeout_ms.max(1)))
-            .open()
+            .flow_control(params.flow_control.driver())
+            .timeout(Duration::from_millis(params.timeout_ms.max(1)));
+        #[cfg(unix)]
+        let mut port: Box<dyn serialport::SerialPort> = {
+            let native = builder.open_native()
+                .map_err(|e| RemoteError::Serial(format!("打开串口 {} 失败: {e}", params.port_name)))?;
+            #[cfg(target_os = "linux")]
+            apply_termios_mark_space(&native, params)?;
+            Box::new(native)
+        };
+        #[cfg(windows)]
+        let mut port: Box<dyn serialport::SerialPort> = {
+            let native = builder.open_native()
+                .map_err(|e| RemoteError::Serial(format!("打开串口 {} 失败: {e}", params.port_name)))?;
+            apply_dcb_mark_space(&native, params)?;
+            Box::new(native)
+        };
+        #[cfg(not(any(unix, windows)))]
+        let mut port: Box<dyn serialport::SerialPort> = builder.open()
             .map_err(|e| RemoteError::Serial(e.to_string()))?;
+        if let Some(dtr) = params.dtr {
+            port.write_data_terminal_ready(dtr)
+                .map_err(|e| RemoteError::Serial(format!("设置 DTR 失败: {e}")))?;
+        }
+        if let Some(rts) = params.rts {
+            port.write_request_to_send(rts)
+                .map_err(|e| RemoteError::Serial(format!("设置 RTS 失败: {e}")))?;
+        }
         Ok(Self { port })
     }
 
@@ -449,7 +678,7 @@ impl SerialConnection {
         Ok(n)
     }
 
-    /// 读一块数据；超时返回 Ok(空 vec)。
+    /// 读一块数据；超时返回 Ok(0)。
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         use std::io::Read;
         match self.port.read(buf) {
@@ -458,6 +687,90 @@ impl SerialConnection {
             Err(e) => Err(RemoteError::Io(e)),
         }
     }
+
+    pub fn set_dtr(&mut self, level: bool) -> Result<()> {
+        self.port.write_data_terminal_ready(level)
+            .map_err(|e| RemoteError::Serial(format!("设置 DTR 失败: {e}")))
+    }
+    pub fn set_rts(&mut self, level: bool) -> Result<()> {
+        self.port.write_request_to_send(level)
+            .map_err(|e| RemoteError::Serial(format!("设置 RTS 失败: {e}")))
+    }
+    /// 读输入信号（平台/硬件不支持的为 None，界面标注）。
+    pub fn signals(&mut self) -> SerialSignals {
+        SerialSignals {
+            cts: self.port.read_clear_to_send().ok(),
+            dsr: self.port.read_data_set_ready().ok(),
+            cd: self.port.read_carrier_detect().ok(),
+            ri: self.port.read_ring_indicator().ok(),
+        }
+    }
+    pub fn try_clone(&self) -> Result<Self> {
+        Ok(Self {
+            port: self.port.try_clone()
+                .map_err(|e| RemoteError::Serial(format!("克隆串口句柄失败: {e}")))?,
+        })
+    }
+}
+
+/// Linux termios CMSPAR 实现 Mark/Space 校验（serialport 枚举没有）。
+#[cfg(target_os = "linux")]
+fn apply_termios_mark_space(port: &serialport::TTYPort, params: &SerialParams) -> Result<()> {
+    use std::os::unix::io::AsRawFd;
+    if !matches!(params.parity, Parity::Mark | Parity::Space) {
+        return Ok(());
+    }
+    unsafe {
+        let mut tio: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(port.as_raw_fd(), &mut tio) != 0 {
+            return Err(RemoteError::Serial("tcgetattr 失败，无法设置 Mark/Space 校验".into()));
+        }
+        const CMSPAR: libc::tcflag_t = 0o10000000000;
+        tio.c_cflag |= libc::PARENB | CMSPAR;
+        if params.parity == Parity::Mark {
+            tio.c_cflag |= libc::PARODD;
+        } else {
+            tio.c_cflag &= !libc::PARODD;
+        }
+        if libc::tcsetattr(port.as_raw_fd(), libc::TCSANOW, &tio) != 0 {
+            return Err(RemoteError::Serial(
+                "tcsetattr 失败：设备/驱动不支持 Mark/Space 校验".into()));
+        }
+    }
+    Ok(())
+}
+
+/// Windows DCB 实现 Mark/Space 校验与 1.5 停止位。
+#[cfg(windows)]
+fn apply_dcb_mark_space(port: &serialport::COMPort, params: &SerialParams) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    if !matches!(params.parity, Parity::Mark | Parity::Space) && params.stop_bits_x2 != 3 {
+        return Ok(());
+    }
+    unsafe {
+        use windows_sys::Win32::Devices::Communication::{
+            GetCommState, SetCommState, DCB, MARKPARITY, SPACEPARITY, STOPBITS_15,
+        };
+        let handle = port.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        let mut dcb: DCB = std::mem::zeroed();
+        dcb.DCBlength = std::mem::size_of::<DCB>() as u32;
+        if GetCommState(handle, &mut dcb) == 0 {
+            return Err(RemoteError::Serial("GetCommState 失败，无法设置校验/停止位".into()));
+        }
+        match params.parity {
+            Parity::Mark => dcb.Parity = MARKPARITY,
+            Parity::Space => dcb.Parity = SPACEPARITY,
+            _ => {}
+        }
+        if params.stop_bits_x2 == 3 {
+            dcb.StopBits = STOPBITS_15;
+        }
+        if SetCommState(handle, &dcb) == 0 {
+            return Err(RemoteError::Serial(
+                "SetCommState 失败：设备/驱动不支持 Mark/Space 或 1.5 停止位".into()));
+        }
+    }
+    Ok(())
 }
 
 
@@ -633,7 +946,8 @@ mod tests {
         assert_eq!(data, vec![b'h', b'i', 255, b'!']);
         assert_eq!(
             replies,
-            vec![IAC, DO, OPT_ECHO, IAC, WILL, OPT_WINDOW_SIZE]
+            vec![IAC, DO, OPT_ECHO, IAC, WILL, OPT_WINDOW_SIZE,
+                IAC, SB, OPT_WINDOW_SIZE, 0, 80, 0, 24, IAC, SE]
         );
     }
 
@@ -673,6 +987,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 1,
             connect_timeout_secs: 3,
+            ..Default::default()
         };
         assert!(TelnetConnection::connect(&params).await.is_err());
     }
@@ -694,6 +1009,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: addr.port(),
             connect_timeout_secs: 3,
+            ..Default::default()
         };
         let mut conn = TelnetConnection::connect(&params).await.unwrap();
         conn.send(b"ping").await.unwrap();
@@ -722,6 +1038,10 @@ mod tests {
             stop_bits: 1,
             parity: Parity::None,
             timeout_ms: 100,
+            stop_bits_x2: 2,
+            flow_control: FlowControl::None,
+            dtr: None,
+            rts: None,
         };
         assert!(p.validate().is_ok());
         p.data_bits = 9;
@@ -811,12 +1131,65 @@ mod tests {
         // 缺省 115200 8N1
         let p = SerialParams::from_extra("COM3", &serde_json::json!({})).unwrap();
         assert_eq!(p.summary(), "115200 8N1");
-        // 不支持的值明确报错，不静默降级
-        let bad = serde_json::json!({"config": {"stopBits": "1.5"}});
-        assert!(SerialParams::from_extra("COM3", &bad).is_err());
-        let bad = serde_json::json!({"config": {"parity": "标记(Mark)"}});
-        assert!(SerialParams::from_extra("COM3", &bad).is_err());
+        // Mark/Space 与 1.5 停止位真解析（平台不支持时打开前明确报错）
+        // 1.5 停止位仅 Windows DCB 支持：非 Windows 明确报错不静默降级
+        let r = SerialParams::from_extra("COM3",
+            &serde_json::json!({"config": {"stopBits": "1.5", "parity": "标记(Mark)",
+                "flowControl": "硬件 RTS/CTS"}}));
+        #[cfg(windows)]
+        {
+            let p = r.unwrap();
+            assert_eq!(p.stop_bits_x2, 3);
+            assert_eq!(p.parity, Parity::Mark);
+            assert_eq!(p.flow_control, FlowControl::Hardware);
+        }
+        #[cfg(not(windows))]
+        assert!(r.is_err());
+        let p = SerialParams::from_extra("COM3",
+            &serde_json::json!({"config": {"parity": "标记(Mark)",
+                "flowControl": "软件 XON/XOFF"}}));
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let p = p.unwrap();
+            assert_eq!(p.parity, Parity::Mark);
+            assert_eq!(p.flow_control, FlowControl::Software);
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        assert!(p.is_err());
         let bad = serde_json::json!({"config": {"dataBits": "9"}});
         assert!(SerialParams::from_extra("COM3", &bad).is_err());
     }
+
+    #[test]
+    fn platform_probe_and_service_parse() {
+        assert_eq!(server_admin::parse_platform("Linux x\nsystemctl=yes"), server_admin::RemotePlatform::LinuxSystemd);
+        assert_eq!(server_admin::parse_platform("Darwin\nlaunchctl=yes"), server_admin::RemotePlatform::MacOs);
+        assert_eq!(server_admin::parse_platform("Microsoft Windows [Version 10]"), server_admin::RemotePlatform::Windows);
+        let units = server_admin::parse_service_list(server_admin::RemotePlatform::LinuxSystemd,
+            "nginx.service loaded active running A web server\n");
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].name, "nginx.service");
+    }
+
+    #[test]
+    fn auto_login_state_machine_and_log_redaction() {
+        let mut login = sessions::AutoLogin::new(vec![
+            sessions::AutoLoginStep { expect: "login:".into(), send: "admin".into(), secret: false },
+            sessions::AutoLoginStep { expect: "password:".into(), send: "s3cret".into(), secret: true },
+        ]);
+        assert_eq!(login.feed(b"switch login: ").map(|v| v.0), Some("admin".to_string()));
+        assert_eq!(login.feed(b"Password: ").map(|v| v.0), Some("s3cret".to_string()));
+        assert!(login.done);
+        let dir = std::env::temp_dir().join(format!("lm-session-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.log");
+        let mut log = sessions::SessionLog::open(path.clone(), 1024, vec!["s3cret".into()]);
+        log.record("out", b"pw=s3cret ok");
+        drop(log);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("s3cret"), "{text}");
+        assert!(text.contains("******"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

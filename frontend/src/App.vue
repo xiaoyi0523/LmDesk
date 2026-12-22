@@ -12,10 +12,11 @@
       <SafetyBadge v-if="activeTab && envOf(activeTab.asset)" :asset="activeTab.asset"
         :grant="activeGrant" @request-grant="onRequestGrant" />
       <span class="top-spacer"></span>
-      <template v-if="sshTab && settingBool('general/基本/服务器指标')">
+      <!-- 服务器指标开关只控制指标面板入口（审计四-22），广播/历史独立显示 -->
+      <template v-if="sshTab">
         <button class="ext-btn" :title="$t('终端输入广播')" @click.stop="sshAction('broadcast')"><v-icon size="16">mdi-broadcast</v-icon></button>
         <button class="ext-btn" :title="$t('历史命令')" @click.stop="sshAction('history')"><v-icon size="16">mdi-cloud-clock-outline</v-icon></button>
-        <button class="ext-btn" :title="$t('显示服务器面板')" @click.stop="sshAction('server')"><v-icon size="16">mdi-server</v-icon></button>
+        <button v-if="settingBool('general/基本/服务器指标')" class="ext-btn" :title="$t('显示服务器面板')" @click.stop="sshAction('server')"><v-icon size="16">mdi-server</v-icon></button>
       </template>
       <div class="top-actions" :class="{'close-left':showWinControls && settingBool('general/基本/关闭按钮位置')}">
         <button class="ext-btn hub-btn" :class="{on:hubOpen}" :title="$t('任务中心 / 操作审计 / 诊断')" @click.stop="toggleHub"><v-icon size="16">mdi-format-list-checks</v-icon></button>
@@ -165,7 +166,12 @@
               <span class="tab-close" :title="$t('关闭')" @click.stop="closeTab(t)"><v-icon size="13">mdi-close</v-icon></span>
             </button>
           </div>
-          <div class="content-body">
+          <div v-if="activeTab && claimOf(activeTab.assetId)" class="claim-banner" role="status">
+            <v-icon size="15">mdi-lock-outline</v-icon>
+            <span>{{ $t('此连接已被 CLI 认领（进程 {0}），界面为只读镜像', [claimOf(activeTab.assetId).pid || '-']) }}</span>
+            <button class="lm-btn" @click="releaseClaimUi(activeTab.assetId)">{{ $t('释放认领') }}</button>
+          </div>
+          <div class="content-body" :class="{'claim-readonly': activeTab && claimOf(activeTab.assetId)}">
             <!-- A01: 按标签 assetId 强制隔离实例；KeepAlive 包在 template v-if 内，避免打断 v-else-if -->
             <template v-if="activeTab && activeView">
               <KeepAlive :max="12">
@@ -276,7 +282,7 @@
     </LmDialog>
     <SyncDialog v-if="syncAsset" :source-asset="syncAsset" :assets="allFlatAssets" @close="syncAsset=null" />
     <LmDialog v-model="hubOpen" :title="$t('任务与诊断')" :width="980">
-      <RoadmapHub :asset="activeTab?.asset || null" :assets="allFlatAssets" :initial-tab="hubTab" />
+      <RoadmapHub :asset="activeTab?.asset || null" :assets="allFlatAssets" :tabs="tabs" :initial-tab="hubTab" @open-asset="(a)=>{hubOpen=false;openAsset(a,true)}" @toast="showToast" />
     </LmDialog>
     <LocalServiceScan v-if="scanOpen" :existing="groups.flatMap(g=>g.assets)" @close="scanOpen=false" @imported="onScanImported" />
     <Transition name="lm-pop"><div v-if="tagEditAsset" class="lm-mask">
@@ -302,6 +308,15 @@
           <button v-for="t in tagSuggestions" :key="t.name" class="asset-tag big" style="cursor:pointer"
                   :style="{background:t.color+'26',color:t.color,borderColor:t.color+'66'}"
                   @click="tagDraft.push({name:t.name,color:t.color})">{{ t.name }}</button>
+        </div>
+        <div v-if="allTags.length" class="tag-global">
+          <span class="muted" style="font-size:12px">{{ $t('全部标签（全局改名/删除）：') }}</span>
+          <span v-for="t in allTags" :key="t.name" class="asset-tag big"
+                :style="{background:t.color+'26',color:t.color,borderColor:t.color+'66'}">
+            {{ t.name }} · {{ t.count }}
+            <button class="tag-x" :title="$t('全局改名')" @click="renameTagGlobal(t)"><v-icon size="12">mdi-pencil-outline</v-icon></button>
+            <button class="tag-x" :title="$t('全局删除')" @click="deleteTagGlobal(t)"><v-icon size="12">mdi-delete-outline</v-icon></button>
+          </span>
         </div>
         <p v-if="tagErr" class="lm-err" role="alert">{{ tagErr }}</p>
         <div class="lm-actions">
@@ -413,6 +428,8 @@ import { useAppActions } from './app-actions.js'
 import { useAppLifecycle } from './app-lifecycle.js'
 import { withBuiltinLocalTerminal } from './builtin-assets.js'
 import { settingBool } from './api/app-settings.js'
+import { claimOf, releaseClaim } from './api/cli-claim.js'
+import { friendlyError } from './utils/errors.js'
 import { t as $t } from './locales/index.js'
 import { healthRecord } from './api/health.js'
 
@@ -426,6 +443,27 @@ const collapsed = reactive({})
 const realGroups = ref(null)
 const mockGroups = ref(JSON.parse(JSON.stringify(assetGroups)).map(g=>({...g,assets:g.assets.map(a=>({favorite:false,tags:[],...a,group:g.name}))})))
 const emptyGroups = ref(JSON.parse(localStorage.getItem('lmdesk-empty-groups')||'[]'))
+/* 空分组入连接库（审计四-32）：启动后从后端读并合并 localStorage 存量迁移 */
+async function syncEmptyGroups(){
+  if(!inTauriEnv()) return
+  try{
+    const { invoke } = await import('./api/tauri.js')
+    const remote = await invoke('empty_groups_get')
+    const merged = [...new Set([...(Array.isArray(remote)?remote:[]), ...emptyGroups.value])]
+    emptyGroups.value = merged
+    await invoke('empty_groups_set', { groups: merged })
+    localStorage.removeItem('lmdesk-empty-groups')
+  }catch{ /* 连接库未解锁时保留本地存量，解锁后下次启动再迁移 */ }
+}
+async function persistEmptyGroups(){
+  localStorage.setItem('lmdesk-empty-groups', JSON.stringify(emptyGroups.value))
+  if(!inTauriEnv()) return
+  try{
+    const { invoke } = await import('./api/tauri.js')
+    await invoke('empty_groups_set', { groups: emptyGroups.value })
+    localStorage.removeItem('lmdesk-empty-groups')
+  }catch{}
+}
 const groups = computed(()=>{
   // 桌面端恒注入内置本地终端（真 PTY、不可删；未解锁/连接库为空时也在）
   const base = inTauriEnv() ? withBuiltinLocalTerminal(realGroups.value || []) : mockGroups.value
@@ -433,6 +471,7 @@ const groups = computed(()=>{
   return extra.length ? [...base,...extra] : base
 })
 const tabs = ref([]); const activeTab = ref(null)
+async function releaseClaimUi(id){ try{ await releaseClaim(id); showToast($t('已释放 CLI 认领')) }catch(e){ showToast($t('释放失败：')+friendlyError(e)) } }
 const menu = ref(null); const submenu = ref(null)
 const dialogComp = shallowRef(null); const searchComp = shallowRef(null); const historyComp = shallowRef(null)
 
@@ -457,7 +496,7 @@ const { anyCollapsed, onlyFavorite, activeTag, envFilter, cycleSort, density,
   checkAllAssets, checkOneAsset, envFilters, allTags, allFlatAssets, filteredGroups, tunnelOpen,
   queryHistoryOpen, syncAsset, scanOpen, onScanImported, toggleFavorite, tagEditAsset, tagDraft,
   newTagName, newTagColor, tagErr, tagSaving, tagSuggestions, openTagEditor, addTagDraft,
-  saveTags, onHistoryFill } =
+  saveTags, onHistoryFill, renameTagGlobal, deleteTagGlobal } =
   useAppFilters({ groups, category, dbKindTypes, consoleTypes, keyword, collapsed, showEmptyGroups,
     emptyGroups, typeKind, showToast, loadRealAssets, openAsset: (...a) => openAsset(...a) })
 const { treeEl, treeTotalH, visibleRows, treeOffsetY, onTreeScroll, rowTitle, prefetchView,
@@ -479,7 +518,7 @@ function openMonitor(source, tab = 'overview'){
     host: source.host || '', monitorSource: source }, { monitorTab: tab || 'overview' })
 }
 const { bindingsVersion, shortcuts, menuHotkey, closeMenus, clipboard, openAssetMenu, copyAsset,
-  pasteClipboard, locateCurrent, checkUpdate, pinned, togglePin, openTopMenu, feedbackOpen,
+  pasteClipboard, locateCurrent, checkUpdate, pinned, togglePin, restorePin, openTopMenu, feedbackOpen,
   feedbackEmail, feedbackText, submitFeedback, cleanInvalidData, newWindow, openThemeMenu,
   openQuickAddMenu, openRecentViews,
   transferActive, winControl, noIconSub, submenuIcon, openSubmenu, openCreateMenu } =
@@ -497,7 +536,7 @@ const { dirDialogOpen, dirName, dirNameInput, createDirectory, quickPickOpen, qu
     quickCmds, openAssetForm, typeKind, healthFilter, envFilters, envFilter, allTags, activeTag,
     onlyFavorite, toggleDensity, cycleSort, unlockOpen, dialogComp, searchComp, historyComp,
     rail, railClick, closeTab, bindingsVersion, dbNav, newWindow, winControl, checkUpdate,
-    feedbackOpen, cleanInvalidData })
+    feedbackOpen, cleanInvalidData, togglePin })
 // 路线图枢纽（任务/审计/诊断/告警/空间/巡检/AI）与生产临时授权
 const hubOpen = ref(false); const hubTab = ref('tasks')
 // MCP 审批弹窗 + 自动恢复失败告警
@@ -525,7 +564,7 @@ const { route, aiPanelComp, routeComponent } =
   useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets,
     closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice,
     closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset,
-    loadAppearanceSettings, openMonitor, railActive })
+    loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups })
 </script>
 <style scoped>
 .app{height:100%;display:flex;flex-direction:column}
@@ -706,4 +745,8 @@ html[data-theme="dark"] .lm-mask{background:rgba(0,0,0,.18)}
 :root[data-tab-style="square"] .tab{border-radius:0!important}
 :root[data-tab-style="round"] .tab{border-radius:6px 6px 0 0}
 :root[data-tab-style="underline"] .tab.on{border-bottom:2px solid var(--primary)}
+.tag-global{display:flex;gap:6px;flex-wrap:wrap;align-items:center;border-top:1px solid var(--border-soft);padding-top:10px}
+.claim-banner{display:flex;align-items:center;gap:8px;padding:6px 12px;background:color-mix(in srgb,var(--primary) 12%,transparent);border-bottom:1px solid var(--border);font-size:12.5px}
+.claim-banner .lm-btn{margin-left:auto}
+.content-body.claim-readonly{pointer-events:none;user-select:text}
 </style>

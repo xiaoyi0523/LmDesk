@@ -15,6 +15,20 @@ pub struct SftpEntry {
     pub is_dir: bool,
     pub is_symlink: bool,
     pub size: Option<u64>,
+    /// 修改时间（Unix 秒，服务端未返回为 None，界面显示 uid/gid 兜底而非「—」）。
+    #[serde(default)]
+    pub mtime_unix: Option<u64>,
+    /// 权限位（低 12 位，如 0o755）。
+    #[serde(default)]
+    pub permissions: Option<u32>,
+    #[serde(default)]
+    pub uid: Option<u32>,
+    #[serde(default)]
+    pub gid: Option<u32>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// 本地端口转发的远端目标。
@@ -114,18 +128,76 @@ pub(crate) struct RemoteCleanup {
 /// 远程隧道注销注册表并向服务器发 cancel-tcpip-forward
 /// （stop 是同步方法，cancel 在当前 tokio runtime 上 spawn 异步发送，
 /// 无 runtime 时只注销本地注册表）。
+/// 隧道运行状态（监督任务探活维护，不再以句柄存在等同运行中）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelState { Starting, Running, Degraded, Reconnecting, Failed, Stopped }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TunnelStatus {
+    pub state: TunnelState,
+    pub stats: TunnelStats,
+    pub active_connections: u64,
+    pub reconnects: u64,
+    pub last_error: Option<String>,
+    pub last_probe_unix: u64,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct TunnelHealth {
+    pub(crate) state: Mutex<TunnelState>,
+    pub(crate) active: AtomicU64,
+    pub(crate) reconnects: AtomicU64,
+    pub(crate) last_error: Mutex<Option<String>>,
+    pub(crate) last_probe_unix: AtomicU64,
+    pub(crate) stopped: AtomicBool,
+}
+impl Default for TunnelState { fn default() -> Self { TunnelState::Starting } }
+impl TunnelHealth {
+    pub(crate) fn new() -> Arc<Self> { Arc::new(Self::default()) }
+    pub(crate) fn set(&self, state: TunnelState, error: Option<String>) {
+        if let Ok(mut g) = self.state.lock() { *g = state; }
+        if error.is_some() {
+            if let Ok(mut g) = self.last_error.lock() { *g = error; }
+        }
+        self.last_probe_unix.store(crate::hostkey::now_unix(), Ordering::Relaxed);
+    }
+    pub(crate) fn snapshot(&self, stats: TunnelStats) -> TunnelStatus {
+        TunnelStatus {
+            state: self.state.lock().map(|g| *g).unwrap_or(TunnelState::Failed),
+            stats,
+            active_connections: self.active.load(Ordering::Relaxed),
+            reconnects: self.reconnects.load(Ordering::Relaxed),
+            last_error: self.last_error.lock().ok().and_then(|g| g.clone()),
+            last_probe_unix: self.last_probe_unix.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// 指数退避+抖动（毫秒）：base 500ms，上限 30s，抖动由 attempt 派生（可测）。
+pub fn tunnel_backoff_ms(attempt: u32) -> u64 {
+    let exp = 500u64.saturating_mul(1u64 << attempt.min(6));
+    let jitter = (attempt as u64).wrapping_mul(2654435761) % 250;
+    exp.min(30_000) + jitter
+}
+
 pub struct TunnelHandle {
     pub(crate) stats: Arc<TunnelStatsInner>,
     pub(crate) local_addr: Option<SocketAddr>,
     pub(crate) remote_bind: Option<(String, u16)>,
     pub(crate) task: Option<tokio::task::JoinHandle<()>>,
     pub(crate) remote_cleanup: Option<RemoteCleanup>,
+    pub(crate) health: Arc<TunnelHealth>,
 }
 
 impl TunnelHandle {
     pub fn stats(&self) -> TunnelStats {
         self.stats.snapshot()
     }
+    pub fn status(&self) -> TunnelStatus {
+        self.health.snapshot(self.stats.snapshot())
+    }
+    pub fn is_stopped(&self) -> bool { self.health.stopped.load(Ordering::SeqCst) }
     /// 本地/动态隧道的实际监听地址；远程隧道为 None。
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.local_addr
@@ -139,6 +211,8 @@ impl TunnelHandle {
         self.shutdown();
     }
     pub(crate) fn shutdown(&mut self) {
+        self.health.stopped.store(true, Ordering::SeqCst);
+        self.health.set(TunnelState::Stopped, None);
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -189,8 +263,8 @@ pub(crate) enum ForwardMode {
 /// 支持半关闭：一侧 EOF 后只关对应方向，另一方向继续到 EOF/Close。
 
 /// 本机 Agent socket 与 SSH agent 通道双向转发（半关闭同 relay_tunnel）。
-#[cfg(unix)]
-pub(crate) async fn relay_agent(mut stream: tokio::net::UnixStream, mut channel: Channel<client::Msg>) {
+pub(crate) async fn relay_agent_pipe<S>(mut stream: S, mut channel: Channel<client::Msg>)
+where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin {
     let mut buf = vec![0u8; 32 * 1024];
     let mut local_eof = false;
     let mut channel_eof = false;

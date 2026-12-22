@@ -22,6 +22,7 @@ impl SshConnection {
                 port: remote_port,
             }),
             TunnelStatsInner::new(),
+            TunnelHealth::new(),
         ))
     }
 
@@ -46,6 +47,7 @@ impl SshConnection {
             listener,
             ForwardMode::Fixed(ForwardTarget::Unix { path: socket_path.to_string() }),
             TunnelStatsInner::new(),
+            TunnelHealth::new(),
         ))
     }
 
@@ -63,6 +65,7 @@ impl SshConnection {
         }
         let listener = TcpListener::bind(bind_addr).await?;
         let stats = TunnelStatsInner::new();
+        let health = TunnelHealth::new();
         let (addr, task) = self.spawn_forward(
             listener,
             ForwardMode::Fixed(ForwardTarget::Tcp {
@@ -70,13 +73,16 @@ impl SshConnection {
                 port: target_port,
             }),
             stats.clone(),
+            health.clone(),
         );
+        health.set(TunnelState::Running, None);
         Ok(TunnelHandle {
             stats,
             local_addr: Some(addr),
             remote_bind: None,
             task: Some(task),
             remote_cleanup: None,
+            health,
         })
     }
 
@@ -90,13 +96,16 @@ impl SshConnection {
     ) -> Result<TunnelHandle> {
         let listener = TcpListener::bind(bind_addr).await?;
         let stats = TunnelStatsInner::new();
-        let (addr, task) = self.spawn_forward(listener, ForwardMode::Dynamic, stats.clone());
+        let health = TunnelHealth::new();
+        let (addr, task) = self.spawn_forward(listener, ForwardMode::Dynamic, stats.clone(), health.clone());
+        health.set(TunnelState::Running, None);
         Ok(TunnelHandle {
             stats,
             local_addr: Some(addr),
             remote_bind: None,
             task: Some(task),
             remote_cleanup: None,
+            health,
         })
     }
 
@@ -198,11 +207,14 @@ impl SshConnection {
                 return Err(e);
             }
         }
+        let health = TunnelHealth::new();
+        health.set(TunnelState::Running, None);
         Ok(TunnelHandle {
             stats,
             local_addr: None,
             remote_bind: Some((bind_host.to_string(), effective_port)),
             task: None,
+            health,
             remote_cleanup: Some(RemoteCleanup {
                 conn: self.clone(),
                 registry: self.remote_registry.clone(),
@@ -217,17 +229,46 @@ impl SshConnection {
         listener: TcpListener,
         mode: ForwardMode,
         stats: Arc<TunnelStatsInner>,
+        health: Arc<TunnelHealth>,
     ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
         let addr = listener.local_addr().expect("已绑定的 listener 必有本地地址");
+        // 探活任务：SSH 会话关闭即降级（命令层监督据此重连整条隧道）
+        {
+            let conn = self.clone();
+            let health = health.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    if health.stopped.load(Ordering::SeqCst) { break; }
+                    if conn.is_alive() {
+                        if matches!(health.snapshot(TunnelStats::default()).state,
+                            TunnelState::Degraded | TunnelState::Starting) {
+                            health.set(TunnelState::Running, None);
+                        } else {
+                            health.last_probe_unix.store(crate::hostkey::now_unix(), Ordering::Relaxed);
+                        }
+                    } else {
+                        health.set(TunnelState::Degraded,
+                            Some("SSH 会话已断开，等待监督重连".into()));
+                    }
+                }
+            });
+        }
         let task = tokio::spawn(async move {
             loop {
                 let (mut stream, peer) = match listener.accept().await {
                     Ok(v) => v,
-                    Err(_) => break,
+                    Err(e) => {
+                        if !health.stopped.load(Ordering::SeqCst) {
+                            health.set(TunnelState::Failed, Some(format!("本地监听 accept 失败: {e}")));
+                        }
+                        break;
+                    }
                 };
                 let conn = self.clone();
                 let mode = mode.clone();
                 let stats = stats.clone();
+                let health = health.clone();
                 tokio::spawn(async move {
                     let channel = match &mode {
                         ForwardMode::Fixed(ForwardTarget::Tcp { host, port }) => conn
@@ -286,9 +327,16 @@ impl SshConnection {
                             }
                         }
                     };
-                    let Some(channel) = channel else { return };
+                    let Some(channel) = channel else {
+                        health.set(TunnelState::Degraded,
+                            Some("转发通道打开失败（目标不可达或 SSH 已断）".into()));
+                        return;
+                    };
+                    health.set(TunnelState::Running, None);
                     stats.inc_connections();
+                    health.active.fetch_add(1, Ordering::Relaxed);
                     relay_tunnel(stream, channel, stats).await;
+                    health.active.fetch_sub(1, Ordering::Relaxed);
                 });
             }
         });

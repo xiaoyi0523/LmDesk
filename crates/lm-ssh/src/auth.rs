@@ -228,6 +228,47 @@ pub async fn agent_identities(socket: Option<&str>) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Agent 身份详情（算法/指纹/注释/来源），供 Agent 管理界面展示。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AgentIdentity {
+    pub algorithm: String,
+    pub fingerprint: String,
+    pub comment: String,
+    pub source: String,
+}
+
+pub async fn agent_identities_detailed(socket: Option<&str>) -> Result<Vec<AgentIdentity>> {
+    let mut agent = connect_agent(socket).await?;
+    let identities = agent.request_identities().await
+        .map_err(|e| SshError::Auth(format!("向 SSH Agent 请求身份失败: {e}")))?;
+    let source = socket.map(|s| s.to_string())
+        .or_else(|| std::env::var("SSH_AUTH_SOCK").ok())
+        .unwrap_or_else(|| "系统 Agent（命名管道/Pageant）".into());
+    Ok(identities.iter().map(|key| AgentIdentity {
+        algorithm: key.algorithm().to_string(),
+        fingerprint: key.fingerprint(russh::keys::HashAlg::Sha256).to_string(),
+        comment: key.comment().to_string(),
+        source: source.clone(),
+    }).collect())
+}
+
+/// 测试签名：让 Agent 对固定挑战签名，验证身份可用（不连服务器）。
+pub async fn agent_test_sign(socket: Option<&str>, fingerprint: Option<&str>) -> Result<String> {
+    let mut agent = connect_agent(socket).await?;
+    let identities = agent.request_identities().await
+        .map_err(|e| SshError::Auth(format!("向 SSH Agent 请求身份失败: {e}")))?;
+    let key = identities.iter().find(|k| fingerprint
+        .map(|f| k.fingerprint(russh::keys::HashAlg::Sha256).to_string() == f)
+        .unwrap_or(true))
+        .ok_or_else(|| SshError::Auth("SSH Agent 中没有可测试的身份（先 ssh-add）".into()))?
+        .clone();
+    let challenge = b"lmdesk-agent-test-sign";
+    agent.sign_request_signature(&key, None, challenge).await
+        .map_err(|e| SshError::Auth(format!("Agent 测试签名失败: {e}")))?;
+    Ok(format!("{} {} 签名成功", key.algorithm(),
+        key.fingerprint(russh::keys::HashAlg::Sha256)))
+}
+
 /// 用 Agent 逐个身份尝试公钥认证。成功返回 Ok(true)；
 /// 全部被拒返回 Ok(false) 并在 Err 串里带原因（由调用方决定是否继续其他方式）。
 pub(crate) async fn auth_via_agent(

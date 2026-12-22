@@ -5,6 +5,8 @@ use super::*;
 pub(crate) struct Handler {
     pub(crate) policy: HostKeyPolicy,
     pub(crate) fingerprint: Arc<Mutex<Option<String>>>,
+    /// (算法, "algo base64")，主机密钥信任库记录/导出用。
+    pub(crate) host_key_info: Arc<Mutex<Option<(String, Option<String>)>>>,
     /// 远程转发注册表，与 SshConnection 共享同一份。
     pub(crate) remote_registry: RemoteTunnelRegistry,
     /// Agent 转发开关 + 本机 Agent socket（None 用 SSH_AUTH_SOCK）。
@@ -22,6 +24,12 @@ impl client::Handler for Handler {
         let fp = server_public_key.fingerprint(HashAlg::Sha256).to_string();
         if let Ok(mut slot) = self.fingerprint.lock() {
             *slot = Some(fp.clone());
+        }
+        if let Ok(mut slot) = self.host_key_info.lock() {
+            *slot = Some((
+                server_public_key.algorithm().to_string(),
+                server_public_key.to_openssh().ok(),
+            ));
         }
         Ok(match &self.policy {
             HostKeyPolicy::AcceptAndRecord => true,
@@ -89,14 +97,21 @@ impl client::Handler for Handler {
                     return;
                 };
                 match tokio::net::UnixStream::connect(&socket).await {
-                    Ok(stream) => relay_agent(stream, channel).await,
+                    Ok(stream) => relay_agent_pipe(stream, channel).await,
                     Err(_) => { let _ = channel.close().await; }
                 }
             }
             #[cfg(not(unix))]
             {
-                let _ = socket;
-                let _ = channel.close().await;
+                // Windows：桥接到 OpenSSH Agent 命名管道（或配置的管道路径）
+                let pipe = socket.unwrap_or_else(|| r"\\.\pipe\openssh-ssh-agent".to_string());
+                match tokio::net::windows::named_pipe::ClientOptions::new().open(&pipe) {
+                    Ok(stream) => relay_agent_pipe(stream, channel).await,
+                    Err(e) => {
+                        eprintln!("[LmDesk] Agent 转发失败：无法打开 Agent 管道 {pipe}: {e}");
+                        let _ = channel.close().await;
+                    }
+                }
             }
         });
         Ok(())

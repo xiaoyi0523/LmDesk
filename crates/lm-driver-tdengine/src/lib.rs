@@ -104,13 +104,7 @@ pub fn rest_sql_url(p: &ConnectionParams, database: Option<&str>) -> Result<Stri
         .find(|(name, _)| name.eq_ignore_ascii_case("database"))
         .map(|(_, value)| value.trim().to_string())
         .filter(|v| !v.is_empty());
-    if let Some(encoding) = p.config_encoding() {
-        if encoding != "UTF-8" {
-            return Err(DbError::Unsupported(format!(
-                "TDengine 只支持 UTF-8 编码，不支持 {encoding}"
-            )));
-        }
-    }
+    if let Some(encoding) = p.config_encoding() { lm_db::validate_encoding(&encoding)?; }
     let database = param_db.as_deref().or(database);
     match database.map(str::trim).filter(|s| !s.is_empty()) {
         Some(db) => Ok(format!("{base}/rest/sql/{}", percent_encode(db))),
@@ -532,6 +526,344 @@ impl DbDriver for TdengineDriver {
             results.push(run_sql(&client, p, default_database(p), stmt).await?);
         }
         Ok(results)
+    }
+
+    async fn list_databases(&self, p: &ConnectionParams) -> Result<Vec<TreeNode>> {
+        let client = client(p)?;
+        let result = run_sql(
+            &client,
+            p,
+            None,
+            "SELECT name FROM information_schema.ins_databases ORDER BY name",
+        )
+        .await?;
+        Ok(first_column(&result)
+            .into_iter()
+            .filter(|db| !SYSTEM_DATABASES.contains(&db.as_str()))
+            .map(|db| TreeNode::new(db, "database").lazy())
+            .collect())
+    }
+
+    async fn list_tables(
+        &self,
+        p: &ConnectionParams,
+        database: Option<&str>,
+        _schema: Option<&str>,
+    ) -> Result<Vec<TreeNode>> {
+        let db = database
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| default_database(p))
+            .ok_or_else(|| DbError::Query("未指定数据库".to_string()))?;
+        validate_ident(db)?;
+        let client = client(p)?;
+        // 超级表与子表/普通表分开列：stable_name 非空为子表，kind 标注
+        let result = run_sql(
+            &client,
+            p,
+            None,
+            &format!(
+                "SELECT table_name, stable_name FROM information_schema.ins_tables \
+                 WHERE db_name = '{}' ORDER BY table_name",
+                db.replace('\'', "''")
+            ),
+        )
+        .await?;
+        let stables = run_sql(
+            &client,
+            p,
+            None,
+            &format!(
+                "SELECT stable_name FROM information_schema.ins_stables \
+                 WHERE db_name = '{}' ORDER BY stable_name",
+                db.replace('\'', "''")
+            ),
+        )
+        .await?;
+        let mut nodes: Vec<TreeNode> = first_column(&stables)
+            .into_iter()
+            .map(|name| TreeNode::new(name, "stable").lazy())
+            .collect();
+        for row in &result.rows {
+            let name = row.first().and_then(Json::as_str).unwrap_or_default();
+            let stable = row.get(1).and_then(Json::as_str).unwrap_or_default();
+            let mut node = TreeNode::new(name, "table").lazy();
+            if !stable.is_empty() {
+                node.comment = Some(format!("子表（超级表 {stable}）"));
+            }
+            nodes.push(node);
+        }
+        Ok(nodes)
+    }
+
+    async fn list_columns(
+        &self,
+        p: &ConnectionParams,
+        database: Option<&str>,
+        _schema: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<TreeNode>> {
+        let db = database
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| default_database(p))
+            .ok_or_else(|| DbError::Query("未指定数据库".to_string()))?;
+        validate_ident(db)?;
+        validate_ident(table)?;
+        let client = client(p)?;
+        let result = run_sql(
+            &client,
+            p,
+            None,
+            &format!(
+                "SELECT col_name, col_type, col_source FROM information_schema.ins_columns \
+                 WHERE db_name = '{}' AND table_name = '{}'",
+                db.replace('\'', "''"),
+                table.replace('\'', "''")
+            ),
+        )
+        .await?;
+        Ok(result
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let name = row.first()?.as_str()?;
+                let ty = row.get(1).and_then(Json::as_str).unwrap_or_default();
+                let source = row.get(2).and_then(Json::as_str).unwrap_or_default();
+                let mut node = TreeNode::new(name, "column");
+                node.comment = Some(if source.eq_ignore_ascii_case("tag") {
+                    format!("{ty}（标签）")
+                } else {
+                    ty.to_string()
+                });
+                Some(node)
+            })
+            .collect())
+    }
+
+    async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
+        let client = client(p)?;
+        // 探活并确认当前库可用
+        run_sql(&client, p, default_database(p), TEST_SQL).await?;
+        let server_id = format!(
+            "tdengine-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        Ok(Box::new(TdengineSession {
+            client,
+            params: p.clone(),
+            server_id,
+            database: default_database(p).map(str::to_string),
+            buffer: None,
+            connected: true,
+        }))
+    }
+
+    async fn cancel_server_query(&self, p: &ConnectionParams, server_id: &str) -> Result<bool> {
+        // server_id 为 ins_queries 的 query_id（数字）时直接 KILL；
+        // 为会话登记 id 时按登记的正在执行 SQL 在 ins_queries 匹配
+        let client = client(p)?;
+        if let Ok(id) = server_id.trim().parse::<i64>() {
+            run_sql(&client, p, None, &format!("KILL QUERY {id}")).await?;
+            return Ok(true);
+        }
+        let sql = RUNNING_SQL
+            .lock()
+            .unwrap()
+            .get(server_id.trim())
+            .cloned()
+            .ok_or_else(|| {
+                DbError::Query(format!("会话 {server_id} 无正在执行的语句，无法中止"))
+            })?;
+        let queries = run_sql(
+            &client,
+            p,
+            None,
+            "SELECT query_id, sql FROM performance_schema.ins_queries",
+        )
+        .await?;
+        let needle: String = sql.chars().take(60).collect();
+        for row in &queries.rows {
+            let text = row.get(1).and_then(Json::as_str).unwrap_or_default();
+            if text.contains(&needle) {
+                let id = row
+                    .first()
+                    .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
+                    .ok_or_else(|| DbError::Query("ins_queries 未返回 query_id".into()))?;
+                run_sql(&client, p, None, &format!("KILL QUERY {id}")).await?;
+                return Ok(true);
+            }
+        }
+        Err(DbError::Query(
+            "ins_queries 中未找到该会话的语句（可能已结束）".into(),
+        ))
+    }
+
+    async fn execute_limited(
+        &self,
+        p: &ConnectionParams,
+        sql: &str,
+        limit: usize,
+    ) -> Result<Vec<QueryResult>> {
+        lm_db::ensure_readonly_sql(p, sql)?;
+        let statements = split_sql_statements(sql);
+        if statements.is_empty() {
+            return Err(DbError::Query("SQL 为空".to_string()));
+        }
+        let client = client(p)?;
+        let mut results = Vec::with_capacity(statements.len());
+        for stmt in &statements {
+            // 服务端限行：无 LIMIT 的 SELECT 追加 LIMIT limit+1 探行
+            let upper = stmt.to_ascii_uppercase();
+            let limited_sql;
+            let effective = if upper.trim_start().starts_with("SELECT")
+                && !upper.contains(" LIMIT ")
+            {
+                limited_sql = format!("{stmt} LIMIT {}", limit + 1);
+                &limited_sql
+            } else {
+                stmt
+            };
+            let mut result = run_sql(&client, p, default_database(p), effective).await?;
+            if result.rows.len() > limit {
+                result.rows.truncate(limit);
+                result.truncated = true;
+                result.row_limit = Some(limit);
+            }
+            results.push(result);
+        }
+        Ok(results)
+    }
+}
+
+/// 正在执行语句登记（会话 id -> SQL），供 cancel 匹配 ins_queries。
+static RUNNING_SQL: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// 固定会话：钉住当前库；TDengine 无事务，BEGIN 后写语句进缓冲，
+/// COMMIT 逐条真执行并逐条报告，ROLLBACK 丢弃缓冲（补偿批语义，
+/// 已执行部分不假装可回滚）。
+struct TdengineSession {
+    client: reqwest::Client,
+    params: ConnectionParams,
+    server_id: String,
+    database: Option<String>,
+    buffer: Option<Vec<String>>,
+    connected: bool,
+}
+
+#[async_trait]
+impl lm_db::DbSession for TdengineSession {
+    fn server_id(&self) -> Option<String> {
+        Some(self.server_id.clone())
+    }
+    fn kind(&self) -> &'static str {
+        "tdengine"
+    }
+    fn state(&self) -> lm_db::SessionState {
+        lm_db::SessionState {
+            kind: "tdengine".to_string(),
+            server_id: Some(self.server_id.clone()),
+            database: self.database.clone(),
+            schema: None,
+            in_transaction: self.buffer.is_some(),
+            connected: self.connected,
+            last_tx_outcome: None,
+        }
+    }
+    async fn execute(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
+        lm_db::ensure_readonly_sql(&self.params, sql)?;
+        let statements = split_sql_statements(sql);
+        if statements.is_empty() {
+            return Err(DbError::Query("SQL 为空".to_string()));
+        }
+        let mut results = Vec::with_capacity(statements.len());
+        for stmt in &statements {
+            let upper = stmt.trim_start().to_ascii_uppercase();
+            if upper.starts_with("BEGIN") {
+                if self.buffer.is_some() {
+                    return Err(DbError::Query("已在补偿批中，不能重复 BEGIN".into()));
+                }
+                self.buffer = Some(Vec::new());
+                results.push(QueryResult::affected(0));
+                continue;
+            }
+            if upper.starts_with("ROLLBACK") {
+                let discarded = self.buffer.take().map(|b| b.len()).unwrap_or(0);
+                let mut result = QueryResult::affected(discarded as u64);
+                result.columns = vec![format!("已丢弃缓冲语句 {discarded} 条")];
+                results.push(result);
+                continue;
+            }
+            if upper.starts_with("COMMIT") {
+                let buffered = self.buffer.take().unwrap_or_default();
+                let mut affected = 0u64;
+                for (i, buffered_stmt) in buffered.iter().enumerate() {
+                    RUNNING_SQL
+                        .lock()
+                        .unwrap()
+                        .insert(self.server_id.clone(), buffered_stmt.clone());
+                    let outcome = run_sql(
+                        &self.client,
+                        &self.params,
+                        self.database.as_deref(),
+                        buffered_stmt,
+                    )
+                    .await;
+                    RUNNING_SQL.lock().unwrap().remove(&self.server_id);
+                    match outcome {
+                        Ok(result) => affected += result.affected,
+                        Err(e) => {
+                            return Err(DbError::Query(format!(
+                                "补偿批第 {} 条执行失败（前 {} 条已生效、不可回滚）: {e}",
+                                i + 1,
+                                i
+                            )));
+                        }
+                    }
+                }
+                results.push(QueryResult::affected(affected));
+                continue;
+            }
+            if upper.starts_with("USE ") {
+                if let Some(db) = stmt[3..].trim().trim_matches('`').split_whitespace().next() {
+                    self.database = Some(db.trim_matches('`').to_string());
+                }
+                results.push(QueryResult::affected(0));
+                continue;
+            }
+            let is_write = !lm_db::is_read_query(stmt);
+            if is_write && self.buffer.is_some() {
+                self.buffer.as_mut().unwrap().push(stmt.clone());
+                results.push(QueryResult::affected(0));
+                continue;
+            }
+            RUNNING_SQL
+                .lock()
+                .unwrap()
+                .insert(self.server_id.clone(), stmt.clone());
+            let outcome =
+                run_sql(&self.client, &self.params, self.database.as_deref(), stmt).await;
+            RUNNING_SQL.lock().unwrap().remove(&self.server_id);
+            results.push(outcome?);
+        }
+        Ok(results)
+    }
+    async fn ping(&mut self) -> Result<()> {
+        run_sql(&self.client, &self.params, self.database.as_deref(), TEST_SQL).await?;
+        self.connected = true;
+        Ok(())
+    }
+    async fn close(&mut self) -> Result<()> {
+        self.buffer = None;
+        RUNNING_SQL.lock().unwrap().remove(&self.server_id);
+        self.connected = false;
+        Ok(())
     }
 }
 

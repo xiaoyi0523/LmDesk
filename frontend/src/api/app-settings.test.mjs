@@ -12,7 +12,7 @@ const {
 test('默认值：键形如 页/分区/名称，关键默认齐全', () => {
   for (const k of Object.keys(SETTING_DEFAULTS))
     assert.match(k, /^[^/]+\/[^/]+\/.+$/, k)
-  assert.equal(SETTING_DEFAULTS['general/基本/语言'], '简体中文')
+  assert.equal(SETTING_DEFAULTS['general/基本/语言'], 'zh-CN') // 稳定 id（审计四-2）
   assert.equal(SETTING_DEFAULTS['database/查询/单次查询行数上限'], '1000')
   assert.equal(getAppSetting('appearance/界面/整体缩放'), '100%')
   assert.equal(getAppSetting('不存在/的/键'), undefined)
@@ -34,15 +34,16 @@ test('setAppSetting：更新状态、写镜像、通知监听者与事件', () =
   const seen = []
   const off = onSettingsChange((key) => seen.push(key))
   events.length = 0
+  // 旧中文标签写入时归一为稳定 id（审计四-2/18）
   setAppSetting('general/基本/提示消息位置', '左下', { persist: false })
-  assert.equal(appSettings['general/基本/提示消息位置'], '左下')
+  assert.equal(appSettings['general/基本/提示消息位置'], 'bottom-left')
   const blob = JSON.parse(store.get('lmdesk-settings'))
-  assert.equal(blob['setting:general/基本/提示消息位置'], '左下')
+  assert.equal(blob['setting:general/基本/提示消息位置'], 'bottom-left')
   assert.deepEqual(seen, ['general/基本/提示消息位置'])
   assert.equal(events.at(-1).type, 'lmdesk:settings-changed')
   assert.equal(events.at(-1).detail.key, 'general/基本/提示消息位置')
   off()
-  setAppSetting('general/基本/提示消息位置', '下', { persist: false })
+  setAppSetting('general/基本/提示消息位置', 'bottom', { persist: false })
   assert.equal(seen.length, 1)
 })
 
@@ -63,10 +64,10 @@ test('loadAppSettings：镜像覆盖默认，未知键不灌入', async () => {
     'setting:未知/分区/键': 'x',
   }))
   await loadAppSettings()
-  assert.equal(getAppSetting('general/基本/语言'), 'English')
+  assert.equal(getAppSetting('general/基本/语言'), 'en-US') // 旧值 English 归一为 id
   assert.ok(!('未知/分区/键' in appSettings))
   assert.equal(settingsLoaded(), true)
-  setAppSetting('general/基本/语言', '简体中文', { persist: false })
+  setAppSetting('general/基本/语言', 'zh-CN', { persist: false })
 })
 
 test('fontStack：已知字体展开，未知原样，空回退 system-ui', () => {
