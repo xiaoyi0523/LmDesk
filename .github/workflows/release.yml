@@ -60,7 +60,7 @@ jobs:
           # macos-15 为 arm64 标准标签（上一代 macOS 14 镜像已于 2026-11-02 退役，
           # 再用会报 configuration is not supported、job 拿不到 runner）
           - label: macOS arm64
-            os: macos-26
+            os: macos-15-intel
             target: aarch64-apple-darwin
             duckdb_asset: duckdb-shared-libs-osx-universal.tar.gz
             duckdb_dir: vendor/duckdb/macos-arm64
