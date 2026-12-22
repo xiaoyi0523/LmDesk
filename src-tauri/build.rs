@@ -4,6 +4,9 @@ fn main() {
     {
         println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../../vendor/duckdb/linux-x64");
         println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
+        // deb/AppImage 安装后：可执行文件在 usr/bin，资源 libduckdb.so 在 usr/lib/LmDesk；
+        // linuxdeploy 也靠这条 RUNPATH 在 AppDir 里找到 libduckdb.so 部署依赖
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../lib/LmDesk");
     }
     // macOS bundle 后 libduckdb.dylib 作为资源在 Contents/Resources，
     // 可执行文件在 Contents/MacOS；开发时在 target/<profile>，库在 ../../vendor
