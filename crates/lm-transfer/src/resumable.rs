@@ -214,7 +214,10 @@ pub fn manifest_path(target: &Path) -> PathBuf {
 impl ResumeManifest {
     pub fn save(&self, target: &Path) -> Result<()> {
         let path = manifest_path(target);
-        let tmp = path.with_extension("json.tmp");
+        // 临时名带进程号+计数：并发同目标/多进程时不互相踩踏
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("json.tmp-{}-{seq}", std::process::id()));
         std::fs::write(&tmp, serde_json::to_string_pretty(self).unwrap_or_default())?;
         std::fs::rename(&tmp, &path)?;
         Ok(())
@@ -280,6 +283,24 @@ pub enum CopyOutcome {
     Cancelled,
 }
 
+/// 同目标拷贝互斥：并发写同一 .lm-part/清单会互相踩踏（实测 4 并发 3 个
+/// ENOENT）。按目标路径串行化，不同目标仍并行。
+fn target_lock(target: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<std::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let map = LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let key = target.to_path_buf();
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(lock) = guard.get(&key).and_then(|w| w.upgrade()) {
+        return lock;
+    }
+    guard.retain(|_, w| w.strong_count() > 0);
+    let lock = std::sync::Arc::new(std::sync::Mutex::new(()));
+    guard.insert(key, std::sync::Arc::downgrade(&lock));
+    lock
+}
+
 pub fn copy_resumable(
     source_path: &Path,
     target: &Path,
@@ -288,6 +309,8 @@ pub fn copy_resumable(
     cancel: &dyn Fn() -> bool,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<CopyOutcome> {
+    let lock = target_lock(target);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let identity = SourceIdentity::of_local_file(source_path)?;
     let resumed_from = match resume_decision(target, &identity) {
         ResumeDecision::Fresh => 0,
@@ -339,11 +362,15 @@ pub fn copy_resumable(
             break;
         }
         dst.write_all(&buf[..n])?;
-        dst.flush()?;
         offset += n as u64;
-        manifest.confirmed_offset = offset;
-        manifest.updated_at = chrono_now();
-        manifest.save(target)?;
+        // 清单每 4MiB 落一次（原每 256KiB 写+rename，GB 级文件上千次）；
+        // 崩溃最多重拷未确认的 4MiB，续传截断逻辑保证不拼接坏数据。
+        if offset - manifest.confirmed_offset >= 4 * 1024 * 1024 {
+            dst.flush()?;
+            manifest.confirmed_offset = offset;
+            manifest.updated_at = chrono_now();
+            manifest.save(target)?;
+        }
         on_progress(offset, identity.size);
         if let Some(l) = limiter.as_deref_mut() {
             l.throttle(n as u64);
@@ -453,13 +480,15 @@ impl RetryPolicy {
 /// 带宽限制（令牌桶简化版）：按目标字节/秒节流，0 = 不限。
 pub struct BandwidthLimiter {
     bytes_per_sec: u64,
-    window_start: Instant,
+    /// 记账起点：首次 throttle 时才开始计时，避免创建后等待
+    /// （如先算源文件哈希）攒出免费突发额度。
+    window_start: Option<Instant>,
     window_bytes: u64,
 }
 
 impl BandwidthLimiter {
     pub fn new(bytes_per_sec: u64) -> Self {
-        Self { bytes_per_sec, window_start: Instant::now(), window_bytes: 0 }
+        Self { bytes_per_sec, window_start: None, window_bytes: 0 }
     }
 
     /// 记账 n 字节并按需睡眠；返回实际睡眠时长（测试可断言逻辑而非真睡太久）。
@@ -467,19 +496,19 @@ impl BandwidthLimiter {
         if self.bytes_per_sec == 0 {
             return Duration::ZERO;
         }
+        let start = *self.window_start.get_or_insert_with(Instant::now);
         self.window_bytes += n;
-        let elapsed = self.window_start.elapsed();
+        let elapsed = start.elapsed();
         let allowed = self.bytes_per_sec as f64 * elapsed.as_secs_f64();
         if (self.window_bytes as f64) <= allowed {
             return Duration::ZERO;
         }
         let excess = self.window_bytes as f64 - allowed;
         let wait = Duration::from_secs_f64(excess / self.bytes_per_sec as f64);
-        // 单次睡眠封顶 1 秒，避免 UI 长时间无响应；醒后窗口重置
+        // 单次睡眠封顶 1 秒，避免暂停/取消长时间无响应；但不重置记账，
+        // 剩余欠账下次继续等（原实现重置窗口，低限速时实际速率可超数倍）。
         let slept = wait.min(Duration::from_secs(1));
         std::thread::sleep(slept);
-        self.window_start = Instant::now();
-        self.window_bytes = 0;
         slept
     }
 }

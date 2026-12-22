@@ -109,14 +109,18 @@ conn_err(e)
 let timeout = p.connect_timeout(5);
 let mut options = SqliteConnectOptions::new()
 .foreign_keys(true)
-.busy_timeout(timeout)
+// busy 下限 10s：并发写排队时 5s 易报 database is locked（实测 16 连接并发插入 53/480 失败）
+.busy_timeout(timeout.max(Duration::from_secs(10)))
 .pragma("cache_size", "-8000")
 .pragma("temp_store", "MEMORY");
 // 参数表：PRAGMA 白名单真下发
-for (name, value) in p.validated_params(
+let user_params = p.validated_params(
 "SQLite",
 &["journal_mode", "synchronous", "cache_size", "temp_store", "mmap_size", "page_size", "auto_vacuum", "foreign_keys", "busy_timeout", "wal_autocheckpoint", "analysis_limit"],
-)? {
+)?;
+let user_set_journal = user_params.iter().any(|(n, _)| n == "journal_mode");
+let user_set_sync = user_params.iter().any(|(n, _)| n == "synchronous");
+for (name, value) in user_params {
 options = options.pragma(name, value);
 }
 options = if path == ":memory:" {
@@ -149,10 +153,19 @@ let mut pool_options = SqlitePoolOptions::new()
 .max_connections(if path == ":memory:" { 1 } else { 4 })
 .idle_timeout(Duration::from_secs(300))
 .acquire_timeout(timeout);
-if !attached.is_empty() {
+{
+let want_wal = path != ":memory:" && !user_set_journal;
 pool_options = pool_options.after_connect(move |conn, _meta| {
 let attached = attached.clone();
 Box::pin(async move {
+if want_wal {
+// 默认 WAL：读写不互相阻塞、并发写排队更稳。只读文件/网络盘上会失败，
+// 忽略错误保持原 journal 模式，不阻断打开（用户参数表显式设置时不覆盖）。
+let _ = sqlx::query("PRAGMA journal_mode=WAL").execute(&mut *conn).await;
+if !user_set_sync {
+let _ = sqlx::query("PRAGMA synchronous=NORMAL").execute(&mut *conn).await;
+}
+}
 for (name, att_path) in &attached {
 sqlx::query(&format!("ATTACH DATABASE ? AS `{}`", name.replace('`', "``")))
 .bind(att_path)
