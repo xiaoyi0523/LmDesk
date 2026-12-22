@@ -44,12 +44,16 @@ RedisValue::ServerError(e) => Value::String(format!("{e:?}")),
 }
 
 /// 简单命令分词：空白分隔，支持单/双引号包裹（含空格的值）与反斜杠转义。
+/// JSON 参数（RedisJSON 的 `{...}`/`[...]`）整体作为一个参数：括号内
+/// 引号原样保留、空白不切分，否则 `JSON.SET k $ {"a":1}` 会被剥掉
+/// 引号变成非法 JSON。
 pub fn parse_command(input: &str) -> Result<Vec<String>> {
 let mut args = Vec::new();
 let mut current = String::new();
 let mut quote: Option<char> = None;
 let mut escaped = false;
 let mut has_token = false;
+let mut depth = 0i32;
 for ch in input.chars() {
 if escaped {
 current.push(ch);
@@ -67,21 +71,26 @@ current.push(ch);
 }
 }
 None => match ch {
-'\'' | '"' => {
+'\'' | '"' if depth == 0 => {
 quote = Some(ch);
 has_token = true;
 }
-'\\' => {
+'\\' if depth == 0 => {
 escaped = true;
 has_token = true;
 }
-c if c.is_whitespace() => {
+c if c.is_whitespace() && depth == 0 => {
 if has_token ||!current.is_empty() {
 args.push(std::mem::take(&mut current));
 has_token = false;
 }
 }
 c => {
+if c == '{' || c == '[' {
+depth += 1;
+} else if (c == '}' || c == ']') && depth > 0 {
+depth -= 1;
+}
 current.push(c);
 has_token = true;
 }

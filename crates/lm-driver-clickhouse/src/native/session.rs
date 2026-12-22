@@ -206,6 +206,12 @@ impl NativeSession {
             if self.negotiated >= REV_DISTRIBUTED_DEPTH {
                 write_varuint(&mut out, 0); // distributed_depth
             }
+            if self.negotiated >= REV_VERSION_PATCH {
+                write_varuint(&mut out, 0); // client_version_patch
+            }
+            if self.negotiated >= REV_OPENTELEMETRY {
+                out.push(0); // opentelemetry: 无 trace context
+            }
         }
         // Settings：name [flags] value ... 空名结束
         for (name, value) in &self.settings {
@@ -305,11 +311,10 @@ impl NativeSession {
         };
         let packet = self.build_query_packet(&query_id, &effective_sql);
         self.send(&packet).await?;
-        if insert_rows.is_none() {
-            // 非 INSERT（或 INSERT...SELECT）：紧跟空 Data 块结束外部数据
-            let empty = self.build_data_packet(&Block::default())?;
-            self.send(&empty).await?;
-        }
+        // 查询包后一律紧跟空 Data 块结束外部数据；INSERT 时服务端
+        // 收到后才回 sample block，漏发会与服务端互相等待到超时。
+        let empty = self.build_data_packet(&Block::default())?;
+        self.send(&empty).await?;
 
         let mut columns: Vec<String> = Vec::new();
         let mut rows: Vec<Vec<Json>> = Vec::new();

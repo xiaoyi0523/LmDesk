@@ -37,6 +37,7 @@ const REV_VERSION_PATCH: u64 = 54401;
 const REV_SETTINGS_AS_STRINGS: u64 = 54429;
 const REV_INTERSERVER_SECRET: u64 = 54441;
 const REV_DISTRIBUTED_DEPTH: u64 = 54448;
+const REV_OPENTELEMETRY: u64 = 54442;
 const REV_CLIENT_WRITE_INFO: u64 = 54420;
 
 // 客户端包类型
@@ -171,7 +172,7 @@ mod tests {
         let (head, rows) =
             parse_insert_values("INSERT INTO t (id, name) VALUES (1, 'a'), (2, 'b''c'), (3, NULL)")
                 .unwrap();
-        assert_eq!(head, "INSERT INTO t (id, name)");
+        assert_eq!(head, "INSERT INTO t (id, name) VALUES");
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0], vec![json!(1), json!("a")]);
         assert_eq!(rows[1][1], json!("b'c"));

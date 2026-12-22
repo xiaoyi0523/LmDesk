@@ -152,6 +152,11 @@ vec!["GET", "k"]
 );
 assert!(parse_command("SET k 'oops").is_err());
 assert!(parse_command(" ").is_err());
+// RedisJSON：JSON 参数整体保留引号与内部空格
+assert_eq!(
+parse_command(r#"JSON.SET doc $ {"name": "alice", "tags": ["a", "b"]}"#).unwrap(),
+vec!["JSON.SET", "doc", "$", r#"{"name": "alice", "tags": ["a", "b"]}"#]
+);
 }
 
 #[test]

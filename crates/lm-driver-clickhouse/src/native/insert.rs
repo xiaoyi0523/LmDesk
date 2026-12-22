@@ -1,7 +1,8 @@
 use super::*;
 
 /// 解析 `INSERT INTO t [(cols)] VALUES (...),(...)`：
-/// 返回 (去掉 VALUES 的语句头, 行)。非此形态返回 None。
+/// 返回 (含 VALUES 的语句头, 行)——原生协议下服务端见 VALUES 后
+/// 等客户端回送数据块，语句头不能去掉 VALUES。非此形态返回 None。
 pub fn parse_insert_values(sql: &str) -> Option<(String, Vec<Vec<Json>>)> {
     let upper = sql.to_ascii_uppercase();
     if !upper.trim_start().starts_with("INSERT") {
@@ -46,7 +47,7 @@ pub fn parse_insert_values(sql: &str) -> Option<(String, Vec<Vec<Json>>)> {
         i += 1;
     }
     let values_at = values_at?;
-    let head = sql[..values_at].trim().to_string();
+    let head = sql[..values_at + 6].trim().to_string();
     let rest = sql[values_at + 6..].trim().trim_end_matches(';').trim();
     let mut rows = Vec::new();
     for tuple in split_tuples(rest)? {

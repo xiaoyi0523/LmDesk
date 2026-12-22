@@ -65,6 +65,8 @@ async fn read_query_packet(reader: &mut Reader) -> String {
     let _revision = reader.read_varuint().await.unwrap();
     let _quota = reader.read_string().await.unwrap();
     let _distributed_depth = reader.read_varuint().await.unwrap();
+    let _client_version_patch = reader.read_varuint().await.unwrap();
+    let _opentelemetry = reader.read_u8().await.unwrap();
     // Settings: name flags value ... 空名结束
     loop {
         let name = reader.read_string().await.unwrap();
@@ -144,6 +146,8 @@ async fn start_mock() -> (u16, Arc<Mutex<Recorded>>) {
                             let sql = read_query_packet(&mut reader).await;
                             recorded.lock().unwrap().queries.push(sql.clone());
                             if sql.to_ascii_uppercase().starts_with("INSERT") {
+                                // 查询包后先收空 Data 块（结束外部数据），再回 sample block
+                                let _empty = read_data_packet(&mut reader).await;
                                 // sample block
                                 send_data_block(
                                     &mut writer,

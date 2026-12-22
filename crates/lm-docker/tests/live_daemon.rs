@@ -15,12 +15,20 @@
 use lm_docker::{CreateContainerParams, DockerClient, DockerEndpoint, DockerParams};
 
 fn live_params() -> Option<(DockerParams, String)> {
-    let socket = std::env::var("LM_DOCKER_LIVE_SOCKET").ok()?;
+    // 优先 TCP（远端 daemon 经 SSH 隧道转发时用 LM_DOCKER_LIVE_TCP=127.0.0.1:2375），
+    // 否则 Unix socket。
+    let endpoint = if let Ok(addr) = std::env::var("LM_DOCKER_LIVE_TCP") {
+        DockerEndpoint::Tcp { addr }
+    } else {
+        DockerEndpoint::UnixSocket {
+            path: std::env::var("LM_DOCKER_LIVE_SOCKET").ok()?,
+        }
+    };
     let image = std::env::var("LM_DOCKER_LIVE_IMAGE")
         .unwrap_or_else(|_| "lmdesk-busybox:test".to_string());
     Some((
         DockerParams {
-            endpoint: DockerEndpoint::UnixSocket { path: socket },
+            endpoint,
             ..Default::default()
         },
         image,
