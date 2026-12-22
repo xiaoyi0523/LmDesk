@@ -763,7 +763,7 @@ fn apply_dcb_mark_space(port: &serialport::COMPort, params: &SerialParams) -> Re
             _ => {}
         }
         if params.stop_bits_x2 == 3 {
-            dcb.StopBits = STOPBITS_15;
+            dcb.StopBits = STOPBITS_15 as u8;
         }
         if SetCommState(handle, &dcb) == 0 {
             return Err(RemoteError::Serial(
