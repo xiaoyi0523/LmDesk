@@ -145,14 +145,6 @@ crates/
 docs/images/       README 截图
 ```
 
-有个硬规矩：前端单文件不超过 800 行，后端不超过 1000 行，超了就拆。桌面端只显示真数据，模拟数据只在浏览器预览里用。
-
-发版是推 `v*` tag，GitHub Actions 打三端包并发布 Release，更新日志从 `CHANGELOG.md` 对应版本段落提取。自动更新走 GitHub Releases 的 `latest.json`，验签后安装，细节在 [docs/自动更新与崩溃日志.md](docs/自动更新与崩溃日志.md)。
-
-## 参与
-
-Issue 和 PR 都欢迎。提交前跑一遍 `cargo test --workspace` 和前端 `npm test`。界面文案用中文，风格跟现有页面保持一致，新功能先拆模块，别堆大文件。
-
 ## 许可证
 
 [MIT](LICENSE)。第三方组件遵循各自许可证，DuckDB 动态库是 DuckDB 官方发行物（MIT）。
