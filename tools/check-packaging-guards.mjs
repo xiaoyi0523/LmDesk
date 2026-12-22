@@ -9,6 +9,9 @@
 //    （Windows 下得到 /D:/... 路径读不到文件）。
 // 4. test workflow 必须含 Windows/macOS 全应用 cargo check，
 //    cfg(windows)/cfg(macos) 代码在打包前就被编译检查。
+// 5. DuckDB 动态库 resources 四平台必须显式 --config 注入且产物校验
+//    步骤保留：平台配置 tauri.<os>.conf.json 在 CI 未可靠生效
+//    （#12 Linux deb 缺 libduckdb.so、0.1.1 Mac 缺 dylib 崩溃）。
 // 用法: node tools/check-packaging-guards.mjs
 import fs from 'node:fs'
 import path from 'node:path'
@@ -89,9 +92,23 @@ if (!/cargo check[^\n]*(--workspace|lmdesk-app)/.test(test)) {
   fail('test.yml 缺少全应用 cargo check -p lmdesk-app（cfg 平台代码打包前须编译检查）')
 }
 
+// ---- 5. DuckDB resources 显式注入 + 产物校验 ----
+for (const lib of ['macos-arm64/libduckdb.dylib', 'macos-x64/libduckdb.dylib',
+  'windows-x64/duckdb.dll', 'linux-x64/libduckdb.so']) {
+  if (!release.includes(`--config`) || !release.includes(`../vendor/duckdb/${lib}`)) {
+    fail(`release.yml 缺少 ${lib} 的显式 --config resources 注入`)
+  }
+}
+if ((release.match(/--config/g) || []).length < 4) {
+  fail('release.yml 四平台 tauri_args 必须各带 --config 注入 DuckDB resources')
+}
+if (!release.includes('校验 DuckDB 库已打进产物')) {
+  fail('release.yml 缺少 DuckDB 产物校验步骤（四平台）')
+}
+
 if (errors.length) {
   console.error('打包防复发守卫失败：')
   for (const e of errors) console.error(' - ' + e)
   process.exit(1)
 }
-console.log('打包防复发守卫通过：引用文件入库、空证书不签名、版本守卫跨平台、双平台 cargo check 齐全')
+console.log('打包防复发守卫通过：引用文件入库、空证书不签名、版本守卫跨平台、双平台 cargo check、DuckDB resources 显式注入与产物校验齐全')
