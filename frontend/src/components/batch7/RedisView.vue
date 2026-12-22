@@ -422,6 +422,7 @@ function ttlText(ttl) {
   if (ttl == null) return $t('未知')
   if (ttl === -2) return $t('不存在')
   if (ttl === -1) return $t('永久')
+  if (ttl === 0) return $t('已过期')
   if (ttl < 60) return ttl + $t(' 秒')
   if (ttl < 3600) return Math.floor(ttl / 60) + $t(' 分 ') + (ttl % 60) + $t(' 秒')
   if (ttl < 86400) return Math.floor(ttl / 3600) + $t(' 时 ') + Math.floor((ttl % 3600) / 60) + $t(' 分')
@@ -713,6 +714,16 @@ onMounted(() => {
   let refreshTick = 0
   timer = setInterval(() => {
     keys.value.forEach(k => { if (k.ttl > 0) k.ttl-- })
+    // TTL 倒数到 0 即已过期：从列表移除，不留 TTL=0 的僵尸键（全功能测试问题 5）
+    const expired = keys.value.filter(k => k.ttl === 0)
+    if (expired.length) {
+      const gone = new Set(expired.map(k => k.key))
+      keys.value = keys.value.filter(k => !gone.has(k.key))
+      checked.value = new Set([...checked.value].filter(x => !gone.has(x)))
+      for (const key of gone) delete values[key]
+      if (current.value && gone.has(current.value.key)) { current.value = null; mode.value = 'list' }
+      notice.value = $t('键 {0} 已过期，已从列表移除', [expired.map(k => k.key).join(', ')])
+    }
     // C01: 每 5 秒真正重读当前键，而不只改提示文案
     if (autoRefresh.value && current.value && real.value) {
       refreshTick++

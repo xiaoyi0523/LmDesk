@@ -190,7 +190,10 @@ onMounted(async () => {
   if (cfg?.url) webhookUrl.value = cfg.url
 })
 async function addRule() {
-  if (!draft.value.name.trim() || !draft.value.target_id.trim()) return
+  // 缺字段必须给校验提示，不能静默无反应（全功能测试问题 1）
+  const toast = (msg) => dispatchEvent(new CustomEvent('lmdesk:toast', { detail: msg }))
+  if (!draft.value.name.trim()) { toast($t('请填写规则名')); return }
+  if (!draft.value.target_id.trim()) { toast($t('请填写目标连接 id')); return }
   rules.value.push({
     id: `rule-${Date.now()}`, ...draft.value,
     recovery_duration_secs: 30, enabled: true,

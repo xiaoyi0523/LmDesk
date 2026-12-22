@@ -315,6 +315,21 @@ pub(super) fn migration_plan(
 ) {
     let mut new_design = design.clone();
     new_design.name = format!("{}__lmdesk_new", design.name.trim());
+    // DuckDB 索引名在 schema 内全局唯一：新表先不建索引（原索引名还被
+    // 旧表占用，直接建必冲突），换名完成后再在新表上按原名重建。
+    let deferred_indexes: Vec<DesignIndex> = if kind == "duckdb" {
+        std::mem::take(&mut new_design.indexes)
+    } else {
+        Vec::new()
+    };
+    let old_table = design_table(kind, original);
+    let new_table = design_table(kind, &new_design);
+    let final_table = design_table(kind, design);
+    if kind == "duckdb" {
+        // 上次迁移失败可能留下 __lmdesk_new 残表，先清掉再建，
+        // 否则残表挡住本次建表与后续删表。
+        statements.push(format!("DROP TABLE IF EXISTS {new_table};"));
+    }
     match build_create_sql(kind, &new_design) {
         Ok(preview) => statements.extend(preview.statements),
         Err(e) => {
@@ -322,35 +337,72 @@ pub(super) fn migration_plan(
             return;
         }
     }
-    let common: Vec<String> = design
+    // 拷贝列：目标用新列名，来源用原列名（改名列不能按新名从旧表取）
+    let common: Vec<(String, String)> = design
         .columns
         .iter()
-        .filter(|c| {
-            original.columns.iter().any(|o| {
-                eq_ci(&o.name, clean(c.original_name.as_deref()).unwrap_or(&c.name))
-            })
+        .filter_map(|c| {
+            let source = clean(c.original_name.as_deref()).unwrap_or(&c.name);
+            original
+                .columns
+                .iter()
+                .find(|o| eq_ci(&o.name, source))
+                .map(|o| (c.name.trim().to_string(), o.name.trim().to_string()))
         })
-        .map(|c| c.name.trim().to_string())
         .collect();
-    let old_table = design_table(kind, original);
-    let new_table = design_table(kind, &new_design);
+    let insert_cols: Vec<String> = common.iter().map(|(new, _)| new.clone()).collect();
+    let select_cols: Vec<String> = common.iter().map(|(_, old)| old.clone()).collect();
     statements.push(format!(
         "INSERT INTO {new_table} ({}) SELECT {} FROM {old_table};",
-        q_list(kind, &common),
-        q_list(kind, &common)
+        q_list(kind, &insert_cols),
+        q_list(kind, &select_cols)
     ));
     statements.push(format!("SELECT COUNT(*) FROM {new_table};"));
     let backup_name = format!("{}__lmdesk_old", original.name.trim());
     let mut backup_design = original.clone();
-    backup_design.name = backup_name;
+    backup_design.name = backup_name.clone();
     let backup_table = design_table(kind, &backup_design);
     if kind == "clickhouse" {
         statements.push(format!(
-            "RENAME TABLE {old_table} TO {backup_table}, {new_table} TO {old_table};"
+            "RENAME TABLE {old_table} TO {backup_table}, {new_table} TO {final_table};"
         ));
+    } else if kind == "duckdb" {
+        // 旧表同名索引先删：既释放索引名给新表重建，也因为 DuckDB
+        // 不允许改名带依赖索引的表（Dependency Error）。
+        for index in &deferred_indexes {
+            if original
+                .indexes
+                .iter()
+                .any(|o| eq_ci(&o.name, &index.name))
+            {
+                statements.push(format!(
+                    "DROP INDEX IF EXISTS {};",
+                    qualified(kind, design.schema.as_deref(), &index.name)
+                ));
+            }
+        }
+        // DuckDB RENAME TO 只接受不带 schema 的新名
+        statements.push(format!(
+            "ALTER TABLE {old_table} RENAME TO {};",
+            q(kind, &backup_name)
+        ));
+        statements.push(format!(
+            "ALTER TABLE {new_table} RENAME TO {};",
+            q(kind, design.name.trim())
+        ));
+        // 延后建索引：换名完成后在新表上按原名建
+        for index in &deferred_indexes {
+            statements.push(create_index_sql(kind, design, index));
+        }
+        if !deferred_indexes.is_empty() {
+            warnings.push(
+                "DuckDB 索引在换名后按原名重建，备份表上同名旧索引会被删除（备份数据保留）"
+                    .to_string(),
+            );
+        }
     } else {
         statements.push(format!("ALTER TABLE {old_table} RENAME {backup_table};"));
-        statements.push(format!("ALTER TABLE {new_table} RENAME {old_table};"));
+        statements.push(format!("ALTER TABLE {new_table} RENAME {final_table};"));
     }
     warnings.push(format!(
         "结构变更走迁移切换：新表校验行数一致后交换，旧表保留为 {}__lmdesk_old，确认无误后手动删除",
@@ -605,9 +657,18 @@ pub(super) fn sqlite_alter(
             warnings.push(warning);
         }
     }
+    // PRAGMA foreign_keys 在事务内是空操作（SQLite 规定），必须在
+    // BEGIN 之前关、COMMIT 之后开；写反顺序删父表会 ON DELETE
+    // CASCADE 连带删子表数据。整批须在同一连接执行（apply 执行器
+    // 对自带事务的脚本不再外包 BEGIN，见 designer/apply.rs）。
     let mut statements: Vec<String> = vec![
-        "BEGIN IMMEDIATE;".to_string(),
         "PRAGMA foreign_keys = OFF;".to_string(),
+        // 上次重建失败可能留下临时残表，先清掉再建
+        format!(
+            "DROP TABLE IF EXISTS {};",
+            qualified("sqlite", original.schema.as_deref(), &temp_name)
+        ),
+        "BEGIN IMMEDIATE;".to_string(),
     ];
     statements.extend(create.statements);
     // 拷贝：已有列按原名取值，新增列用默认值/NULL
@@ -644,8 +705,8 @@ pub(super) fn sqlite_alter(
     for index in &design.indexes {
         statements.push(create_index_sql("sqlite", design, index));
     }
-    statements.push("PRAGMA foreign_keys = ON;".to_string());
     statements.push("COMMIT;".to_string());
+    statements.push("PRAGMA foreign_keys = ON;".to_string());
     let _ = (index_pairs, dropped_indexes, table_renamed);
     Ok(Some(DesignPreview {
         statements,

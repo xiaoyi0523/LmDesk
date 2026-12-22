@@ -104,7 +104,7 @@
                 </div>
                 <div v-else-if="row.kind==='tnode'" class="tnode-row" :style="{height:row.h+'px',paddingLeft:(8+row.depth*20)+'px'}" :class="{on:row.current}"
                      @click="dbNav(row.assetId,row.nav||{})" @dblclick="dbNav(row.assetId,{...(row.nav||{}),dbl:true})"
-                     @contextmenu.prevent.stop="row.menu==='db'?openDbMenu($event,row):null">
+                     @contextmenu.prevent.stop="row.menu==='db'?openDbMenu($event,row):openTnodeMenu($event,row)">
                   <v-icon v-if="row.hasChildren" size="15" @click.stop="dbNav(row.assetId,{...(row.nav||{}),toggle:row.key})">{{ row.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
                   <span v-else class="tnode-sp"></span>
                   <span v-if="row.dot" class="tnode-dot" :style="{background:row.dot}"></span>
@@ -492,7 +492,7 @@ const { kindType, assetsLoading, loadRealAssets, unlockOpen, masterPassword, unl
     loadAppearanceSettings, restoreTabs: (...a) => restoreTabs(...a) })
 const { rail, railActive, railTitle, showAssets, panelMode, category, dbKindTypes, consoleTypes,
   openAiPanel, railClick, railOn, dbTrees, assetTreeExpandable, breadcrumb, sshTab, sshAction, onDbState, dbNav,
-  assetMore, toggleAssetExpand, onAssetRowClick, clearAssetTree, toggleDbExpand, toggleCatExpand, openDbMenu, openCatMenu, listTabClick } =
+  assetMore, toggleAssetExpand, onAssetRowClick, clearAssetTree, toggleDbExpand, toggleCatExpand, openDbMenu, openCatMenu, openTnodeMenu, listTabClick } =
   useAppRail({ activeTab, tabs, groups, menu, submenu,
     openAsset: (...a) => openAsset(...a), openAssetMenu: (...a) => openAssetMenu(...a) })
 const { anyCollapsed, onlyFavorite, activeTag, envFilter, cycleSort, density,

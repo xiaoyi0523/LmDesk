@@ -70,10 +70,21 @@ pub async fn apply_design_statements(
         return report;
     }
     if transactional_ddl(kind) {
-        // 固定会话内整批一个事务，逐条执行精确定位失败语句
+        // 固定会话内整批一个事务，逐条执行精确定位失败语句。
+        // 脚本自带 BEGIN/COMMIT 时（如 SQLite 重建表：PRAGMA
+        // foreign_keys 必须在事务外切换）不再外包 BEGIN——外包会让
+        // PRAGMA 变空操作且内层 BEGIN 直接报错；失败时回滚并恢复
+        // foreign_keys，避免会话连接带着关外键状态回池。
+        let self_managed_tx = statements.iter().any(|s| {
+            s.trim_start()
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("BEGIN"))
+        });
         match driver.open_session(params).await {
             Ok(mut session) => {
-                let _ = session.execute("BEGIN").await;
+                if !self_managed_tx {
+                    let _ = session.execute("BEGIN").await;
+                }
                 let mut failed: Option<(usize, String)> = None;
                 for (i, stmt) in statements.iter().enumerate() {
                     match session.execute(stmt).await {
@@ -109,6 +120,9 @@ pub async fn apply_design_statements(
                 }
                 if let Some((index, _)) = failed {
                     let _ = session.execute("ROLLBACK").await;
+                    if self_managed_tx && canonical_kind(kind) == Some("sqlite") {
+                        let _ = session.execute("PRAGMA foreign_keys = ON").await;
+                    }
                     report.rolled_back = true;
                     report.failed_index = Some(index);
                     report.succeeded = 0;
@@ -117,7 +131,7 @@ pub async fn apply_design_statements(
                             outcome.status = "rolled_back".into();
                         }
                     }
-                } else {
+                } else if !self_managed_tx {
                     let _ = session.execute("COMMIT").await;
                 }
                 let _ = session.close().await;

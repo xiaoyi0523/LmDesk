@@ -1,5 +1,11 @@
 use super::*;
 
+/// 集合不存在（NamespaceNotFound，code 26）：列索引时与 find/table_page
+/// 口径一致，吞成空结果而不是报错（空库/未写入集合看索引页应是空列表）。
+pub(crate) fn is_namespace_not_found(kind: &mongodb::error::ErrorKind) -> bool {
+matches!(kind, mongodb::error::ErrorKind::Command(c) if c.code == 26)
+}
+
 impl MongoDriver {
 /// 按 JSON 过滤条件分页查询集合文档（`filter` 传 `null` / `{}` 表示全部）。
 pub async fn find_documents(
@@ -157,16 +163,19 @@ return Err(DbError::Query(
 }
 let client = connect(p).await?;
 let coll = client.database(database).collection::<Document>(collection);
-let mut cursor = coll
-.list_indexes()
-.await
-.map_err(|e| DbError::Query(format!("列出索引失败: {e}")))?;
+let mut cursor = match coll.list_indexes().await {
+Ok(cursor) => cursor,
+Err(e) if is_namespace_not_found(e.kind.as_ref()) => return Ok(Value::Array(Vec::new())),
+Err(e) => return Err(DbError::Query(format!("列出索引失败: {e}"))),
+};
 let mut indexes = Vec::new();
-while let Some(index) = cursor
-.try_next()
-.await
-.map_err(|e| DbError::Query(format!("读取索引失败: {e}")))?
-{
+loop {
+let index = match cursor.try_next().await {
+Ok(Some(index)) => index,
+Ok(None) => break,
+Err(e) if is_namespace_not_found(e.kind.as_ref()) => return Ok(Value::Array(Vec::new())),
+Err(e) => return Err(DbError::Query(format!("读取索引失败: {e}"))),
+};
 let value = serde_json::to_value(&index)
 .map_err(|e| DbError::Query(format!("索引转 JSON 失败: {e}")))?;
 indexes.push(value);
@@ -361,5 +370,23 @@ database = db;
 results.push(result);
 }
 Ok(results)
+}
+}
+
+#[cfg(test)]
+mod namespace_tests {
+use super::is_namespace_not_found;
+
+#[test]
+fn namespace_not_found_only_code_26() {
+let kind = |code: i32| {
+let cmd: mongodb::error::CommandError = serde_json::from_value(serde_json::json!({
+"code": code, "codeName": "NamespaceNotFound", "errmsg": "ns does not exist"
+})).unwrap();
+mongodb::error::ErrorKind::Command(cmd)
+};
+assert!(is_namespace_not_found(&kind(26)));
+assert!(!is_namespace_not_found(&kind(13)));
+assert!(!is_namespace_not_found(&mongodb::error::ErrorKind::Shutdown));
 }
 }

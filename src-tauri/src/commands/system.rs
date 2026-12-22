@@ -379,6 +379,58 @@ pub(crate) fn cli_apply(
     })
 }
 
+/// 界面释放 CLI 认领（横幅「释放」按钮，frontend cli-claim.js）：
+/// 按连接名（或 id）找连接并强制释放注册表认领，广播 cli-release
+/// 让各窗口同步清只读镜像。找不到连接/未被认领回 Ok(false) 不报错，
+/// 前端据此照常清本地状态，不会因 reject 卡住横幅。
+#[tauri::command]
+pub(crate) fn cli_claim_release(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<bool, String> {
+    let target = name.trim();
+    if target.is_empty() {
+        return Ok(false);
+    }
+    let assets = with_store_state(state.inner(), |s| s.list(None).map_err(friendly))?;
+    let asset = assets
+        .iter()
+        .find(|a| a.id == target)
+        .or_else(|| assets.iter().find(|a| a.name == target));
+    let Some(asset) = asset else {
+        return Ok(false);
+    };
+    let released = settings_backend::claim_release(&asset.id, 0);
+    if released {
+        let _ = app.emit(
+            "cli-release",
+            serde_json::json!({ "id": asset.id, "name": asset.name }),
+        );
+    }
+    Ok(released)
+}
+
+/// 用系统默认浏览器打开外部链接（关于页/更新崩溃面板）。
+/// 只放行 http/https，拒绝 file://、自定义协议等，避免被当作
+/// 任意程序/文件打开入口；参数经 Command::arg 传递不走 shell。
+#[tauri::command]
+pub(crate) fn open_external_url(url: String) -> Result<(), String> {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("只支持打开 http/https 链接".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = { let mut c = std::process::Command::new("open"); c.arg(url); c };
+    #[cfg(target_os = "windows")]
+    let mut cmd = { let mut c = std::process::Command::new("explorer"); c.arg(url); c };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = { let mut c = std::process::Command::new("xdg-open"); c.arg(url); c };
+    cmd.spawn().map_err(friendly)?;
+    Ok(())
+}
+
 /// 处理一条 CLI 请求（list/open/claim/status），返回响应 JSON。
 /// CLI 未启用时拒绝 list/open/claim；status 恒可查（报告运行与启用状态）。
 /// list 只回连接名/类型/主机，绝不带密码等凭证。

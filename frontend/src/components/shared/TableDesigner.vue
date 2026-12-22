@@ -193,7 +193,7 @@ import LmDialog from './LmDialog.vue'
 import CanvasGrid from './CanvasGrid.vue'
 import { dbTableDesign, dbDesignPreview, dbDesignApply, dbDesignTypes, inTauriEnv } from '../../api/tauri.js'
 import { rawOf } from '../../api/real.js'
-import { typeKind } from '../../api/tools.js'
+import { typeKind, mockSchema } from '../../api/tools.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 const dlg = ref(null) // LmDialog ref：内部关闭先退场再 emit close
@@ -433,6 +433,32 @@ function normalize(d) {
   return out
 }
 function mockExisting() {
+  // 浏览器模拟：与 ER 图共用同一份 mockSchema，避免同一张表两处字段不一致
+  // （全功能测试问题 2：orders 设计器曾只有 4 字段且含不存在的 name）
+  if (!['tdengine', 'mongo', 'elasticsearch', 'cassandra'].includes(kind.value)) {
+    const t = mockSchema(props.schema).tables.find(x => x.name === props.table)
+    if (t) {
+      const splitType = (dt) => {
+        const m = String(dt || '').match(/^([^(]+)(?:\(([^)]*)\))?$/)
+        return { data_type: (m?.[1] || dt || '').trim(), length: m?.[2] || '' }
+      }
+      const d = { ...blankDesign(), name: props.table, schema: props.schema || '',
+        comment: $t('示例表（浏览器模拟结构）'),
+        columns: t.columns.map(c => ({ name: c.name, ...splitType(c.data_type),
+          nullable: c.nullable !== false, default: c.default ?? '', comment: c.comment || '',
+          primary_key: !!c.primary_key, auto_increment: !!c.auto_increment })),
+        indexes: (t.indexes || []).filter(ix => ix.name !== 'PRIMARY')
+          .map(ix => ({ name: ix.name, columns: [...ix.columns], unique: !!ix.unique })),
+        foreign_keys: noFk.value ? [] : (t.foreign_keys || []).map(fk => ({ name: fk.name,
+          columns: [...fk.columns], ref_table: fk.ref_table, ref_columns: [...fk.ref_columns],
+          on_delete: fk.on_delete || 'RESTRICT', on_update: fk.on_update || 'CASCADE' })) }
+      if (kind.value === 'mysql') Object.assign(d, { engine: 'InnoDB', charset: 'utf8mb4', collation: 'utf8mb4_general_ci' })
+      if (kind.value === 'clickhouse') Object.assign(d, { engine: 'MergeTree', order_by: 'id' })
+      if (kind.value === 'doris' || kind.value === 'starrocks')
+        Object.assign(d, { model: 'DUPLICATE', distributed_by: ['id'], buckets: 10, replication: 1 })
+      return d
+    }
+  }
   const tsType = { mysql: 'datetime', postgres: 'timestamp', sqlite: 'DATETIME', duckdb: 'TIMESTAMP',
     sql_server: 'datetime2', clickhouse: 'DateTime', doris: 'datetime', starrocks: 'datetime', tdengine: 'TIMESTAMP' }[kind.value]
   const d = { ...blankDesign(), name: props.table, schema: props.schema || '', comment: $t('示例表（浏览器模拟结构）'),

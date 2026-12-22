@@ -577,6 +577,8 @@ dispatchEvent(new CustomEvent('lmdesk:fill-sql', { detail: fill}))
 }
 export function goAiSettings() {
 try { localStorage.setItem('lmdesk-setting-page', 'ai-model')} catch {}
+// 记下来处，设置页给「返回上一页」入口，不让用户跳过去回不来（全功能测试问题 5）
+try { sessionStorage.setItem('lmdesk-setting-return', location.hash && !location.hash.startsWith('#/setting') ? location.hash : '#/agent') } catch {}
 location.hash = '#/setting'
 }
 

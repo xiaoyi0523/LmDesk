@@ -82,5 +82,7 @@ export function useDockerMenus({ ctxMenu, selected, selectedImage, tab, mode, im
       case 'removeNetwork': if (row) removeNetwork(row); break
     }
   }
-  return { openMenu, ctxAction }
+  // 树节点右键与列表右键共用同一份菜单定义（全功能测试问题 3）
+  return { openMenu, ctxAction, menus: { containers: CONTAINER_MENU, images: IMAGE_MENU,
+    volumes: VOLUME_MENU, networks: NETWORK_MENU } }
 }

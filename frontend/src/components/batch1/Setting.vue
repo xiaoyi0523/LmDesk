@@ -3,6 +3,9 @@
     <div class="setting-main">
       <!-- 左分区导航 -->
       <nav class="setting-nav">
+        <button v-if="returnTo" class="nav-item nav-back" @click="goBack">
+          <v-icon size="15">mdi-arrow-left</v-icon>{{ $t('返回上一页') }}
+        </button>
         <template v-for="g in nav" :key="g.title">
           <div class="nav-group">{{ $t(g.title) }}</div>
           <div class="nav-items">
@@ -142,6 +145,13 @@ defineProps({ asset:{type:Object,default:null}, preview:Boolean })
 const settingDefs = createSettingPages()
 const { nav, themes, palettes } = settingDefs
 const active = ref((()=>{ try{ const p=localStorage.getItem('lmdesk-setting-page'); localStorage.removeItem('lmdesk-setting-page'); return p||'general' }catch{ return 'general' } })())
+// 从 AI「添加模型」等入口跳来时带返回地址，左上给返回入口（全功能测试问题 5）
+const returnTo = ref((()=>{ try{ return sessionStorage.getItem('lmdesk-setting-return') || '' }catch{ return '' } })())
+function goBack(){
+  const target = returnTo.value || '#/list'
+  try{ sessionStorage.removeItem('lmdesk-setting-return') }catch{}
+  location.hash = target
+}
 const theme = ref('light')
 const accent = ref('#3671E8')
 const themeLabel = computed(()=> themes.find(t=>t.key===theme.value)?.label || theme.value)
@@ -797,6 +807,7 @@ const SettingSections = defineComponent({
 .nav-item{display:block;width:100%;text-align:left;padding:6px 12px 6px 30px;border-radius:6px;font-size:13px;color:var(--text)}
 .nav-item:hover{background:var(--hover)}
 .nav-item.on{background:var(--active);font-weight:600}
+.nav-back{display:flex;align-items:center;gap:6px;padding-left:12px;margin-bottom:8px;color:var(--primary);font-weight:600}
 .setting-body{flex:1;min-width:0;overflow:auto;background:var(--surface);border-radius:8px;margin:6px 6px 0 0;padding:10px 18px 18px}
 :deep(.sec-title){display:flex;align-items:center;gap:4px;font-size:12px;line-height:30px;color:var(--text)}
 :deep(.sec-title .mdi){font-size:14px}

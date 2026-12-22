@@ -318,7 +318,8 @@ const highlightDisplayIdx = computed(() => displayRows.value
   .map((r, di) => highlighted.value.has(r._idx) ? di : -1).filter(i => i >= 0))
 function setPageSize(n) { pageSize.value = n; pagerGear.value = false; gotoPage(1) }
 addEventListener('click', () => { pagerGear.value = false })
-const sql = ref('')
+// 与通用视图统一：新建查询预填一条可直接运行的示例（全功能测试问题 4）
+const sql = ref('SELECT id, order_no, user_id, amount, status, created_at\nFROM orders\nORDER BY created_at DESC\nLIMIT 100;')
 
 // 快捷键提示随注册表绑定动态显示；executeSelected 只执行选区/光标所在语句，绝不误跑全量
 const sqlEditor = ref(null)

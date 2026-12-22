@@ -700,16 +700,24 @@ async fn execute_collection_method(
             Ok(value_result(json!({ "createdIndex": name.index_name })))
         }
         "getIndexes" | "listIndexes" => {
-            let mut cursor = coll
-                .list_indexes()
-                .await
-                .map_err(|e| query_err("getIndexes", e))?;
+            // 集合不存在（NamespaceNotFound）与驱动 list_indexes 一致回空数组
+            let mut cursor = match coll.list_indexes().await {
+                Ok(cursor) => cursor,
+                Err(e) if crate::ops::is_namespace_not_found(e.kind.as_ref()) => {
+                    return Ok(value_result(Value::Array(Vec::new())));
+                }
+                Err(e) => return Err(query_err("getIndexes", e)),
+            };
             let mut indexes = Vec::new();
-            while let Some(index) = cursor
-                .try_next()
-                .await
-                .map_err(|e| query_err("getIndexes", e))?
-            {
+            loop {
+                let index = match cursor.try_next().await {
+                    Ok(Some(index)) => index,
+                    Ok(None) => break,
+                    Err(e) if crate::ops::is_namespace_not_found(e.kind.as_ref()) => {
+                        return Ok(value_result(Value::Array(Vec::new())));
+                    }
+                    Err(e) => return Err(query_err("getIndexes", e)),
+                };
                 let mut obj = serde_json::Map::new();
                 obj.insert(
                     "key".to_string(),

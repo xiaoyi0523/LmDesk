@@ -222,4 +222,9 @@ export default {
  "（刷新数据可重试）": "(refresh data to retry)",
  "（整批已自动回滚）": " (whole batch auto-rolled back)",
  "同时删除半成品文件（.part）？\n确定=删除，取消=保留以便续传": "Also delete the partial file (.part)?\nOK = delete, Cancel = keep for resume",
+ "请填写规则名": "Enter a rule name",
+ "请填写目标连接 id": "Enter the target connection id",
+ "键 {0} 已过期，已从列表移除": "Key {0} expired and was removed from the list",
+ "返回上一页": "Back",
+ "当前连接不在列表中，刷新后再定位": "Current connection is not in the list; refresh and locate again",
 }

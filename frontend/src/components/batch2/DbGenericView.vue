@@ -373,7 +373,8 @@ function createObjPrompt() {
   execObjPlan('create', '', name.trim())
 }
 // ---- 查询 ----
-const sql = ref(cfg.queryKind==='mongo' ? 'select * from users where age >= 18 limit 100'
+// 预填与方言一致：Mongo 用 mongosh 语法，其余 SQL 示例（全功能测试问题 4）
+const sql = ref(cfg.queryKind==='mongo' ? 'db.users.find({ age: { $gte: 18 } }).sort({ created_at: -1 }).limit(100)'
   : cfg.queryKind==='es' ? 'SELECT * FROM "products-2026.12" LIMIT 100'
 
   : 'SELECT id, name, email, age, created_at\nFROM users\nWHERE age >= 18\nORDER BY created_at DESC\nLIMIT 100;')

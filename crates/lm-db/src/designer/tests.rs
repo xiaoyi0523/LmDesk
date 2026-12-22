@@ -383,7 +383,44 @@ fn alter_sqlite_simple_and_rebuild() {
     assert!(sql.contains("ALTER TABLE \"__lm_new_users\" RENAME TO \"users\";"), "{sql}");
     assert!(sql.contains("CREATE UNIQUE INDEX \"idx_users_name\""), "{sql}");
     assert!(sql.contains("PRAGMA foreign_keys = ON;"), "{sql}");
+    // PRAGMA foreign_keys 事务内是空操作：OFF 必须在 BEGIN 前、
+    // ON 必须在 COMMIT 后，否则删父表 CASCADE 连带删子表数据
+    let pos = |needle: &str| sql.find(needle).unwrap_or_else(|| panic!("缺 {needle}: {sql}"));
+    assert!(pos("PRAGMA foreign_keys = OFF;") < pos("BEGIN IMMEDIATE;"), "{sql}");
+    assert!(pos("COMMIT;") < pos("PRAGMA foreign_keys = ON;"), "{sql}");
     assert!(preview.warnings.iter().any(|w| w.contains("重建表")), "{:?}", preview.warnings);
+}
+
+#[test]
+fn alter_duckdb_migration_defers_indexes() {
+    // 加外键走迁移切换；已有索引 idx_users_name 还在旧表上，
+    // 新表建表阶段不能用原名建索引（DuckDB 索引名 schema 内唯一）
+    let mut base = base_design();
+    base.schema = Some("main".to_string());
+    base.columns[0] = id_col("bigint");
+    let original = original_of(base);
+    let mut design = original.clone();
+    design.columns[1].name = "full_name".to_string();
+    design.indexes[0].columns = vec!["full_name".to_string()];
+    design.foreign_keys.push(DesignForeignKey {
+        name: "fk_users_org2".to_string(),
+        columns: vec!["amount".to_string()],
+        ref_table: "orgs".to_string(),
+        ref_columns: vec!["id".to_string()],
+        ..Default::default()
+    });
+    let preview = build_alter_sql("duckdb", &original, &design).unwrap();
+    let sql = joined(&preview);
+    let pos = |needle: &str| sql.find(needle).unwrap_or_else(|| panic!("缺 {needle}: {sql}"));
+    // 先清残表再建新表；拷贝来源用原列名、目标用新列名
+    assert!(pos("DROP TABLE IF EXISTS") < pos("CREATE TABLE"), "{sql}");
+    assert!(sql.contains("users__lmdesk_new"), "{sql}");
+    assert!(sql.contains("\"full_name\"") && sql.contains("SELECT \"id\", \"name\""), "{sql}");
+    // 索引延后：换名前删旧表同名索引（带索引的表 DuckDB 不许改名），
+    // 换名后在新表按原名建
+    assert!(pos("DROP INDEX IF EXISTS") < pos("RENAME TO \"users__lmdesk_old\""), "{sql}");
+    assert!(pos("RENAME TO \"users\"") < pos("CREATE UNIQUE INDEX \"idx_users_name\""), "{sql}");
+    assert_eq!(sql.matches("idx_users_name").count(), 2, "{sql}");
 }
 
 #[test]

@@ -683,22 +683,26 @@ function batchOrOne(action) {
   if (targets.length > 1 && ['start', 'stop', 'restart', 'pause'].includes(action)) { batchAction(action); return }
   if (selected.value) act(selected.value, action)
 }
-const { openMenu, ctxAction } = useDockerMenus({ ctxMenu, selected, selectedImage, tab, mode, imageList, refreshAll, openContainerDetail, openCommit, openLog, openConsole, renameDlg, act, batchOrOne, askRemove, composeOpen, openCreateContainer, openTag, openPush, repullImage, pullOpen, openExport, openImport, removeImage, addVolume, openVolumeBrowse, pruneVolOpen, removeVolume, addNetwork, inspectNetwork, removeNetwork, rowClick })
+const { openMenu, ctxAction, menus: dockerMenus } = useDockerMenus({ ctxMenu, selected, selectedImage, tab, mode, imageList, refreshAll, openContainerDetail, openCommit, openLog, openConsole, renameDlg, act, batchOrOne, askRemove, composeOpen, openCreateContainer, openTag, openPush, repullImage, pullOpen, openExport, openImport, removeImage, addVolume, openVolumeBrowse, pruneVolOpen, removeVolume, addNetwork, inspectNetwork, removeNetwork, rowClick })
 const { summaryItems, imageSummaryItems, cpuTrend, memTrend, inspectJson, detailLeft, detailRight, detailSections, imageLeft, imageRight, imageSections } = useDockerDetail({ selected, selectedImage, real, statsInfo, fmtBytes, relatedCount })
 const inspectHtml = computed(() => highlightJson(inspectJson.value))
 function emitState() {
   if (!props.asset?.id) return
   const name = eff.value.name
   const rows = []
+  // 树节点右键菜单与列表操作一致（分类节点只有刷新，叶子节点用完整列表菜单）
+  const catMenu = [{ label: $t('操作'), disabled: true }, { sep: true },
+    { label: $t('刷新'), icon: 'mdi-refresh', hotkey: 'F5', action: 'refresh' }]
   rows.push({ key: 'cat-containers', label: 'Containers', icon: 'mdi-cube-outline', color: '#2496ED', depth: 1,
     count: containerList.value.length, countOn: tab.value === 'containers' && mode.value === 'list',
     current: tab.value === 'containers' && mode.value === 'list', hasChildren: true, expanded: containersExpanded.value,
-    nav: { dockerCat: 'containers' } })
+    menuItems: catMenu, nav: { dockerCat: 'containers' } })
   if (containersExpanded.value) for (const c of containerList.value) {
     const cid = c.id || c.name
     rows.push({ key: 'cont-' + cid, label: c.name, icon: 'mdi-cube-outline', color: '#2496ED', depth: 2,
       dot: c.state === 'running' ? '#2E9E5B' : c.state === 'paused' ? '#E8B93C' : '#D64545',
-      current: mode.value === 'detail' && selected.value?.id === c.id, nav: { dockerContainer: cid } })
+      current: mode.value === 'detail' && selected.value?.id === c.id,
+      menuItems: dockerMenus.containers, nav: { dockerContainer: cid } })
   }
   for (const [key, label, icon, count, list] of [
     ['images', 'Images', 'mdi-layers-outline', imageList.value.length, imageList.value],
@@ -708,22 +712,22 @@ function emitState() {
     const expanded = catExpanded[key].value
     rows.push({ key: 'cat-' + key, label, icon, color: '#2496ED', depth: 1, count,
       countOn: tab.value === key && mode.value === 'list', current: tab.value === key && mode.value === 'list',
-      hasChildren: true, expanded, nav: { dockerCat: key } })
+      hasChildren: true, expanded, menuItems: catMenu, nav: { dockerCat: key } })
     if (!expanded) continue
     if (key === 'images') for (const im of list) {
       const iid = im.id || (im.repo + ':' + im.tag)
       rows.push({ key: 'img-' + iid, label: im.repo + ':' + im.tag, icon: 'mdi-layers-outline', color: '#2496ED', depth: 2,
         current: mode.value === 'image' && (selectedImage.value?.id === im.id || selectedImage.value?.repo + ':' + selectedImage.value?.tag === im.repo + ':' + im.tag),
-        nav: { dockerImage: iid } })
+        menuItems: dockerMenus.images, nav: { dockerImage: iid } })
     } else if (key === 'volumes') for (const v of list) {
       rows.push({ key: 'vol-' + v.name, label: v.name, icon: 'mdi-harddisk', color: '#2496ED', depth: 2,
         current: tab.value === 'volumes' && mode.value === 'list' && selRow.value?.name === v.name,
-        nav: { dockerVolume: v.name } })
+        menuItems: dockerMenus.volumes, nav: { dockerVolume: v.name } })
     } else for (const n of list) {
       const nid = n.id || n.name
       rows.push({ key: 'net-' + nid, label: n.name, icon: 'mdi-lan', color: '#2496ED', depth: 2,
         current: tab.value === 'networks' && mode.value === 'list' && (selRow.value?.id === n.id || selRow.value?.name === n.name),
-        nav: { dockerNetwork: nid } })
+        menuItems: dockerMenus.networks, nav: { dockerNetwork: nid } })
     }
   }
   const label = mode.value === 'detail' && selected.value ? selected.value.name
@@ -739,7 +743,26 @@ function emitState() {
 }
 function onDbNav(e) {
   const d = e.detail; if (!d || String(d.assetId) !== String(props.asset?.id)) return
-  if (d.action === 'backToList') backToList()
+  if (typeof d.action === 'string' && d.action.startsWith('tnodeMenu:')) {
+    // 树节点右键：先选中该节点，再走与列表右键完全相同的动作分发
+    let row = null
+    if (d.dockerContainer) {
+      const c = containerList.value.find(x => x.id === d.dockerContainer || x.name === d.dockerContainer)
+      if (c) { selected.value = c; checked.value = new Set([c.id]); row = c }
+    } else if (d.dockerImage) {
+      const im = imageList.value.find(x => x.id === d.dockerImage || (x.repo + ':' + x.tag) === d.dockerImage)
+      if (im) { selectedImage.value = im; row = im }
+    } else if (d.dockerVolume) {
+      const v = volumes.value.find(x => x.name === d.dockerVolume)
+      if (v) { tab.value = 'volumes'; selRow.value = v; row = v }
+    } else if (d.dockerNetwork) {
+      const n = networks.value.find(x => x.id === d.dockerNetwork || x.name === d.dockerNetwork)
+      if (n) { tab.value = 'networks'; selRow.value = n; row = n }
+    }
+    ctxMenu.value = { row }
+    ctxAction(d.action.slice('tnodeMenu:'.length))
+  }
+  else if (d.action === 'backToList') backToList()
   else if (typeof d.toggle === 'string' && d.toggle.startsWith('cat-')) {
     const key = d.toggle.slice(4)
     const exp = catExpanded[key]

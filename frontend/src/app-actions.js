@@ -80,6 +80,11 @@ async function doBatchCreate(){
   finally{ batchBusy.value=false }
 }
 function menuClick(m){
+  if(menu.value?.tnodeRow){
+    const row=menu.value.tnodeRow; menu.value=null
+    if(m.action && !m.disabled) dbNav(row.assetId,{...(row.nav||{}),action:'tnodeMenu:'+m.action})
+    return
+  }
   if(menu.value?.dbRow || menu.value?.catRow){
     const row=menu.value.dbRow||menu.value.catRow; menu.value=null
     if(m.action==='dbCopyName'){ navigator.clipboard?.writeText(row.db).catch(()=>{}); showToast($t('已复制库名 ')+row.db) }
