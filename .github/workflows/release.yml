@@ -164,6 +164,23 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: 版本号同步守卫（tauri.conf/Cargo/frontend 三处一致）
+        run: node tools/check-version.mjs
+
+      - name: 平台签名状态（无证书明确标注未签名开发版，不冒充正式版）
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            if [ -n "$APPLE_CERTIFICATE" ]; then echo "macOS: Developer ID 签名+公证已启用"
+            else echo "::warning::macOS 产物未签名未公证（无 Developer ID 证书，见 docs/签名与公证.md）"; fi
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            if [ -n "$WINDOWS_CERTIFICATE" ]; then echo "Windows: 代码签名已启用"
+            else echo "::warning::Windows 产物未签名（无代码签名证书，见 docs/签名与公证.md）"; fi
+          fi
+
       # 从 icon.png 生成各平台图标；AppImage 要求 bundle.icon 含至少一张正方 PNG
       - name: 生成并校验图标
         shell: bash
@@ -214,6 +231,15 @@ jobs:
           # updater 签名：私钥只经 Secrets 注入，绝不写进仓库/日志
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # 平台签名（审计四-12）：配齐 Secrets 才签名公证，未配为未签名开发版
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
           # 覆盖 .cargo/config.toml 里的本机 linux-x64 默认路径
           DUCKDB_LIB_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
           DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
@@ -282,6 +308,22 @@ jobs:
             target/${{ matrix.target }}/release/bundle/**/LmDesk*.app.tar.gz
             target/${{ matrix.target }}/release/bundle/**/LmDesk*.sig
 
+      # 崩溃符号（审计四-28）：strip 后靠符号文件还原栈，单独保存不进 Release
+      - name: 保存崩溃符号（dSYM/PDB/分离符号）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: LmDesk-symbols-${{ matrix.target }}
+          if-no-files-found: ignore
+          retention-days: 90
+          path: |
+            target/${{ matrix.target }}/release/*.dSYM/**
+            target/${{ matrix.target }}/release/deps/*.dSYM/**
+            target/${{ matrix.target }}/release/*.pdb
+            target/${{ matrix.target }}/release/deps/*.pdb
+            target/${{ matrix.target }}/release/lmdesk-app.debug
+            target/${{ matrix.target }}/release/deps/*.debug
+
   release:
     name: 发布 Release
     needs: build
@@ -343,23 +385,41 @@ jobs:
           path: dist
           # 不合并：保留 LmDesk-<target> 目录，latest.json 脚本靠它区分 macOS 架构
 
-      - name: 生成 updater 清单 latest.json（缺任一平台签名即失败）
+      - name: 版本号守卫（tag 与工程版本一致）
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: node tools/check-version.mjs --tag "$TAG"
+
+      # 更新通道（审计四-5）：预发布 tag（含 -）走 beta 通道清单
+      # latest-beta.json 并标 prerelease；正式 tag 走 latest.json。
+      - name: 生成 updater 清单（缺任一平台签名即失败）
+        id: manifest
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
+          if [[ "$TAG" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "manifest=dist/latest-beta.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "manifest=dist/latest.json" >> "$GITHUB_OUTPUT"
+          fi
           python3 .github/scripts/generate_latest_json.py \
             --dist dist --version "$VERSION" --tag "$TAG" \
-            --notes-file /tmp/release-notes.md --out dist/latest.json
-          cat dist/latest.json
+            --notes-file /tmp/release-notes.md \
+            --out "$(grep '^manifest=' "$GITHUB_OUTPUT" | cut -d= -f2)"
+          cat dist/latest*.json
 
       - name: 创建 Release 并上传安装包
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: LmDesk ${{ steps.version.outputs.tag }}
+          prerelease: ${{ steps.manifest.outputs.prerelease }}
           body_path: ${{ steps.notes.outputs.from_changelog == 'true' && '/tmp/release-notes.md' || '' }}
           generate_release_notes: ${{ steps.notes.outputs.from_changelog != 'true' }}
           fail_on_unmatched_files: true
@@ -372,4 +432,4 @@ jobs:
             dist/**/LmDesk*.deb
             dist/**/LmDesk*.app.tar.gz
             dist/**/LmDesk*.sig
-            dist/latest.json
+            dist/latest*.json

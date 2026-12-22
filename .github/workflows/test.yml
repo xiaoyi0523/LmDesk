@@ -1,0 +1,62 @@
+# LmDesk 三平台测试：远程/容器/传输相关 crate 在 Windows/macOS/Linux
+# 都跑 cargo test（命名管道/Pageant/COM/ConPTY 相关代码至少编译+单测覆盖，
+# 真机硬件验证仍需人工在对应平台执行）。
+name: 三平台测试
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  remote-crates:
+    name: 远程 crate 测试 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+      - name: 安装 Linux 系统依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: 缓存 Rust 构建
+        uses: swatinem/rust-cache@v2
+      - name: cargo test（SSH/传输/远程/Docker/Redis）
+        run: cargo test -p lm-ssh -p lm-transfer -p lm-remote -p lm-docker -p lm-driver-redis
+
+  frontend:
+    name: 前端单测 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 安装前端依赖
+        working-directory: frontend
+        run: npm ci
+      - name: 前端单测
+        working-directory: frontend
+        run: npm test

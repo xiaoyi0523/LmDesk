@@ -1,0 +1,93 @@
+# LmDesk CI：守卫与测试（审计四-3/13/34）
+# i18n 键集/占位符/$t 收录、设置值稳定 id、设置消费、版本号一致；
+# 前端单测与构建；Rust 相关 crate 检查与单测。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guards:
+    name: 守卫（i18n/设置值/设置消费/版本）
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 安装前端依赖
+        working-directory: frontend
+        run: npm ci
+      - name: 版本号同步守卫
+        run: node tools/check-version.mjs
+      - name: i18n 守卫（中英键集/占位符/$t 全收录）
+        working-directory: frontend
+        run: node scripts/check-i18n.mjs
+      - name: 设置值守卫（禁止译文当值）
+        working-directory: frontend
+        run: node scripts/check-setting-values.mjs
+      - name: 设置消费守卫（每键有消费方）
+        working-directory: frontend
+        run: node scripts/check-settings-consumption.mjs
+      - name: 前端单测
+        working-directory: frontend
+        run: npm test
+      - name: 前端构建
+        working-directory: frontend
+        run: npm run build
+
+  rust:
+    name: Rust 检查与单测
+    runs-on: ubuntu-latest
+    env:
+      DUCKDB_VERSION: v2.0.1
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+      - name: 安装 Linux 系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev \
+            libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libudev-dev
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: 缓存 Rust 构建
+        uses: swatinem/rust-cache@v2
+      - name: 下载 DuckDB 动态库
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p vendor/duckdb/linux-x64
+          curl -fL --retry 3 -o /tmp/duckdb.tar.gz \
+            "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/duckdb-shared-libs-linux-amd64.tar.gz"
+          tar -xzf /tmp/duckdb.tar.gz -C vendor/duckdb/linux-x64
+      - name: cargo check（应用与 CLI）
+        env:
+          DUCKDB_LIB_DIR: ${{ github.workspace }}/vendor/duckdb/linux-x64
+          DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/vendor/duckdb/linux-x64
+        run: cargo check -p lmdesk-app -p lm-cli
+      - name: cargo test（核心/CLI/应用）
+        env:
+          DUCKDB_LIB_DIR: ${{ github.workspace }}/vendor/duckdb/linux-x64
+          DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/vendor/duckdb/linux-x64
+        run: cargo test -p lm-core -p lm-cli -p lmdesk-app
