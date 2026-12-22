@@ -2,7 +2,7 @@
 // （原 DbGenericView.vue 内联拆出，逻辑逐字保留）。
 import { ref, reactive, computed } from 'vue'
 import { errText } from '../../utils/errors.js'
-import { dbExecute, dbRealtimeInfo, dbUsers, dbIndexes,
+import { dbExecute, dbRealtimeInfo, dbUsers, dbIndexes, assetUpdate,
   mongoGetValidator, mongoSetValidator } from '../../api/tauri.js'
 import { rawOf, quoteIdent } from '../../api/real.js'
 import { t as $t } from '../../locales/index.js'
@@ -77,5 +77,47 @@ export function useDbInfo({ props, cfg, type, real, db, schema, sel, mode, toast
     return 'CREATE TABLE '+quoteIdent(name)+' (\n  "id" bigint NOT NULL,\n  "name" varchar(64),\n  PRIMARY KEY ("id")\n)'
   }
   async function toggleDdl(){ if(ddlOpen.value){ ddlOpen.value=false; return } ddlText.value=await fetchDdl(sel.value); ddlOpen.value=true }
-  return { infoSets, infoKey, infoTitle, openInfo, validator, validatorErr, validatorLoadErr, validatorSaving, saveValidator, openValidator, designer, designerMsg, transfer, showSync, transferSchema, openDesigner, openDesignerSel, onDesignerDone, openTransfer, onTransferDone, ddlOpen, ddlText, fetchDdl, toggleDdl }
+  // ---- 账号档案（SQLite/DuckDB 应用层）/ ES 索引管理 / REST 模板 ----
+  async function manageAccountProfiles(){
+    const asset=rawOf(props.asset); if(!asset?.id){ toast($t('模拟连接不能保存账号档案')); return }
+    const extra=typeof asset.extra==='string'?JSON.parse(asset.extra||'{}'):(asset.extra||{})
+    const current=extra.config?.accounts||[]
+    const text=prompt($t('账号档案 JSON（[{name,role:readonly|admin,tables:{表:read|write|none}}]，空数组清空）'),JSON.stringify(current,null,2))
+    if(text===null) return
+    let accounts; try{ accounts=JSON.parse(text) }catch(e){ toast($t('JSON 解析失败：')+e.message); return }
+    if(!Array.isArray(accounts)){ toast($t('账号档案必须是数组')); return }
+    extra.config={...(extra.config||{}),accounts}
+    try{ await assetUpdate({...asset,extra}); toast($t('账号档案已保存')); loadInfo('users') }
+    catch(e){ toast($t('保存失败：')+errText(e)) }
+  }
+  async function esIndexAction(){
+    const name=sel.value?.name; if(!name){ toast($t('请先选择索引')); return }
+    const action=prompt($t('ES 索引操作：refresh / forcemerge / close / open / delete'), 'refresh')
+    if(!action) return
+    const map={refresh:`POST /${name}/_refresh`,forcemerge:`POST /${name}/_forcemerge?max_num_segments=1`,
+      close:`POST /${name}/_close`,open:`POST /${name}/_open`,delete:`DELETE /${name}`}
+    const stmt=map[action.trim().toLowerCase()]
+    if(!stmt){ toast($t('未知操作：')+action); return }
+    if(action.trim().toLowerCase()==='delete'&&!confirm($t('确定删除索引 {0}？不可恢复。',[name]))) return
+    try{ await dbExecute(rawOf(props.asset),stmt); toast($t('索引操作完成：')+action); loadInfo(infoKey.value); connectReal() }
+    catch(e){ toast($t('索引操作失败：')+errText(e)) }
+  }
+  const REST_TEMPLATES=[
+    ['集群健康','GET /_cluster/health'],['节点列表','GET /_cat/nodes?v'],['索引列表','GET /_cat/indices?v'],
+    ['查看映射','GET /{index}/_mapping'],['全文搜索','POST /{index}/_search\n{\n  "query": { "match_all": {} },\n  "size": 20\n}'],
+    ['聚合统计','POST /{index}/_search\n{\n  "size": 0,\n  "aggs": { "by_field": { "terms": { "field": "field.keyword" } } }\n}'],
+    ['批量写入','POST /_bulk\n{ "index": { "_index": "{index}" } }\n{ "title": "示例" }'],
+    ['按查询更新','POST /{index}/_update_by_query\n{\n  "script": { "source": "ctx._source.field = params.v", "params": { "v": 1 } },\n  "query": { "match_all": {} }\n}'],
+    ['重建索引','POST /_reindex\n{\n  "source": { "index": "{index}" },\n  "dest": { "index": "{index}_v2" }\n}'],
+    ['任务列表','GET /_tasks?detailed=true'],
+  ]
+  async function copyRestTemplate(){
+    const list=REST_TEMPLATES.map((t,i)=>(i+1)+'. '+t[0]).join('\n')
+    const pick=prompt($t('选择 REST 模板编号，复制到剪贴板后粘贴到查询页执行：')+'\n'+list,'1')
+    const tpl=REST_TEMPLATES[Number(pick)-1]; if(!tpl) return
+    const text=tpl[1].replaceAll('{index}',sel.value?.name||'index_name')
+    try{ await navigator.clipboard.writeText(text); toast($t('已复制模板：')+tpl[0]) }
+    catch{ toast($t('复制失败，模板内容：')+text) }
+  }
+  return { manageAccountProfiles, esIndexAction, copyRestTemplate, infoSets, infoKey, infoTitle, openInfo, validator, validatorErr, validatorLoadErr, validatorSaving, saveValidator, openValidator, designer, designerMsg, transfer, showSync, transferSchema, openDesigner, openDesignerSel, onDesignerDone, openTransfer, onTransferDone, ddlOpen, ddlText, fetchDdl, toggleDdl }
 }

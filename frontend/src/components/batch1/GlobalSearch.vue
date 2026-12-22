@@ -6,21 +6,35 @@
           <input ref="inputEl" v-model="keyword" class="gs-input" @keydown="onKey">
           <v-icon size="14" color="var(--muted)">mdi-menu-down</v-icon>
         </div>
+        <div class="gs-filters">
+          <button v-for="f in filters" :key="f.key" class="gs-filter" :class="{on:filter===f.key}"
+                  @click="filter=f.key">{{ f.label }}<span class="gs-count">{{ filterCount(f.key) }}</span></button>
+          <span class="gs-total">{{ $t('共 {0} 条', [visibleTotal]) }}</span>
+        </div>
         <div v-if="keyword.trim() && searchStatus" class="gs-status">{{ searchStatus }}</div>
-        <div v-if="keyword.trim()" class="gs-list">
-          <div v-for="item in results" :key="item.id" class="gs-item" :class="{sel:selectedId===item.id}"
-               @mouseenter="selectedId=item.id" @click="pick(item)">
-            <v-icon size="24" :color="typeColor[item.type]||'#888'">{{ typeIcon[item.type]||item.icon||'mdi-database' }}</v-icon>
-            <div class="gs-item-main">
-              <div class="gs-item-name" v-html="highlight(item.name)"></div>
-              <div class="gs-item-sub mono">{{ item.host||item.subtitle }}</div>
+        <div class="gs-list" ref="listEl" @scroll.passive="onListScroll">
+          <template v-for="g in groupedVisible" :key="g.key">
+            <div class="gs-group">
+              <span>{{ g.title }}</span>
+              <button v-if="g.key==='recent' && recentEntries.length" class="gs-clear" @click="clearRecent">{{ $t('清除最近使用') }}</button>
             </div>
-            <div class="right-area">
-              <span class="datetime">{{ item.time }}</span>
-              <span class="asset-path">{{ item.path }}</span>
+            <div v-for="item in g.items" :key="item.id" class="gs-item" :class="{sel:selectedId===item.id}"
+                 :data-gs-id="item.id"
+                 @mouseenter="selectedId=item.id" @click="pick(item)">
+              <v-icon size="24" :color="typeColor[item.type]||'#888'">{{ typeIcon[item.type]||item.icon||'mdi-database' }}</v-icon>
+              <div class="gs-item-main">
+                <div class="gs-item-name" v-html="highlight(item.name)"></div>
+                <div class="gs-item-sub mono">{{ item.host||item.subtitle }}</div>
+              </div>
+              <div class="right-area">
+                <span class="datetime">{{ item.time }}</span>
+                <span class="asset-path">{{ item.path }}</span>
+              </div>
             </div>
-          </div>
-          <div v-if="!results.length && !searchingTables" class="gs-empty">{{ $t('没有找到「{0}」相关的连接或表', [keyword]) }}</div>
+          </template>
+          <div v-if="keyword.trim() && !visibleTotal && !searchingTables" class="gs-empty">{{ $t('没有找到「{0}」相关的连接或表', [keyword]) }}</div>
+          <div v-else-if="!keyword.trim() && !recentEntries.length" class="gs-empty">{{ $t('输入关键词搜索连接、表、视图、集合、索引与 Redis 键名') }}</div>
+          <div v-else-if="renderedCount < visibleTotal" class="gs-empty">{{ $t('已显示 {0} / {1} 条，继续滚动加载', [renderedCount, visibleTotal]) }}</div>
         </div>
       </div>
     </div></Transition>
@@ -36,7 +50,9 @@ const emit = defineEmits(['close','select'])
 const open = ref(props.preview)
 const keyword = ref('')
 const filter = ref('all')
-const filters = [{key:'all',label:$t('全部')},{key:'asset',label:$t('连接')},{key:'table',label:$t('表')},{key:'recent',label:$t('最近使用')}]
+const filters = [{key:'all',label:$t('全部')},{key:'asset',label:$t('连接')},{key:'table',label:$t('表/对象')},{key:'recent',label:$t('最近使用')}]
+const listEl = ref(null)
+const renderLimit = ref(60)
 const inputEl = ref(null)
 const picked = ref('')
 
@@ -84,8 +100,8 @@ const realTableItems = ref([])
 const searchingTables = ref(false)
 const tableSearchNote = ref('')
 let tableSeq = 0, tableTimer = null
-const objKindLabel = {database:$t('数据库'),table:$t('表'),view:$t('视图'),collection:$t('集合'),index:$t('索引')}
-const objKindIcon = {database:'mdi-database',table:'mdi-table',view:'mdi-eye-outline',collection:'mdi-folder-outline',index:'mdi-format-list-bulleted'}
+const objKindLabel = {database:$t('数据库'),table:$t('表'),view:$t('视图'),collection:$t('集合'),index:$t('索引'),key:$t('键')}
+const objKindIcon = {database:'mdi-database',table:'mdi-table',view:'mdi-eye-outline',collection:'mdi-folder-outline',index:'mdi-format-list-bulleted',key:'mdi-key-outline'}
 async function loadTables(kw){
   if(!inTauriEnv() || !realItems.value) return
   const seq = ++tableSeq
@@ -109,9 +125,11 @@ async function loadTables(kw){
         asset: owner?.asset || {id:h.asset_id,name:h.asset_name,type,host:'',port:0,user:'',ping:0,group:'未分组',raw:{id:h.asset_id,name:h.asset_name,kind:h.asset_kind}} }
     })
     const errCount = res?.errors?.length||0
+    const skipped = res?.skipped||[]
     tableSearchNote.value = [
       res?.truncated ? $t('结果过多已截断，请输入更精确的关键词') : '',
       errCount ? $t('{0} 个连接搜索失败（不可达或超时）', [errCount]) : '',
+      skipped.length ? $t('跳过 {0} 个不支持搜索的连接：{1}', [skipped.length, skipped.map(x=>x.asset_name).join('、')]) : '',
     ].filter(Boolean).join('；')
   }catch(e){
     if(seq!==tableSeq) return
@@ -123,16 +141,36 @@ const searchStatus = computed(()=> searchingTables.value ? $t('正在搜索各�
   : tableSearchNote.value)
 const tableItems = computed(()=> realItems.value ? realTableItems.value : (inTauriEnv() ? [] : mockTableItems))
 const assetItems = computed(()=> realItems.value || (inTauriEnv() ? [] : mockAssetItems))
-const recentItems = computed(()=>{
-  if(realItems.value)
-    return [...realItems.value].sort((x,y)=>y._ts-x._ts).slice(0,4)
-      .map((a,i)=>({...a,id:'r'+i+'-'+a.id,kind:'recent'}))
-  if(inTauriEnv()) return []
-  return mockAssetItems.slice(0,4).map((a,i)=>({...a,id:'r'+i,kind:'recent',time:[$t('今天 12:40'),$t('今天 11:15'),$t('昨天 23:02'),$t('昨天 20:47')][i]}))
-})
-const all = computed(()=> [...recentItems.value, ...assetItems.value, ...tableItems.value])
+/* 最近使用真实落地（审计四-15）：打开即记录连接/表/入口，持久化可清除 */
+const RECENT_KEY = 'lmdesk-gs-recent'
+const recentEntries = ref(loadRecent())
+function loadRecent(){
+  try{ const v = JSON.parse(localStorage.getItem(RECENT_KEY)||'[]'); return Array.isArray(v)?v:[] }catch{ return [] }
+}
+function recordRecent(item){
+  if(!item?.asset) return
+  const entry = { assetId:item.asset.id, name:item.name, type:item.type,
+    subtitle:item.subtitle||'', host:item.host||'', path:item.path||'',
+    db:item.db||null, schema:item.schema||null, table:item.table||null,
+    objKind:item.objKind||null, asset:item.asset, at:Date.now() }
+  recentEntries.value = [entry, ...recentEntries.value.filter(e=>
+    !(String(e.assetId)===String(entry.assetId) && e.table===entry.table && e.db===entry.db))].slice(0,30)
+  try{ localStorage.setItem(RECENT_KEY, JSON.stringify(recentEntries.value)) }catch{}
+}
+function clearRecent(){
+  recentEntries.value = []
+  try{ localStorage.removeItem(RECENT_KEY) }catch{}
+}
+const recentItems = computed(()=> recentEntries.value.map((e,i)=>({
+  id:'r'+i+'-'+e.assetId+'-'+(e.table||''), kind:'recent', name:e.name, type:e.type,
+  subtitle:e.subtitle, host:e.host, path:e.path, db:e.db, schema:e.schema, table:e.table,
+  objKind:e.objKind, asset:e.asset,
+  time:new Date(e.at).toLocaleString(),
+})))
+const all = computed(()=> [...assetItems.value, ...tableItems.value])
 let searchTimer=null
 watch(keyword,kw=>{
+  renderLimit.value = 60
   if(!inTauriEnv() || !realItems.value) return
   clearTimeout(searchTimer)
   searchTimer=setTimeout(()=>loadReal(kw.trim()||null),250)
@@ -141,20 +179,61 @@ watch(keyword,kw=>{
   if(!q){ tableSeq++; realTableItems.value=[]; searchingTables.value=false; tableSearchNote.value=''; return }
   tableTimer=setTimeout(()=>loadTables(q),300)
 })
+watch(filter, ()=>{ renderLimit.value = 60 })
 
-const results = computed(()=>{
+function matchKw(it, kw){
+  return !kw || it.name.toLowerCase().includes(kw)
+    || (it.subtitle||'').toLowerCase().includes(kw)
+    || (it.path||'').toLowerCase().includes(kw)
+}
+const matchedAssets = computed(()=>{
   const kw = keyword.value.trim().toLowerCase()
-  if(!kw) return []
-  return all.value.filter(it=> it.kind!=='recent' &&
-    (it.name.toLowerCase().includes(kw) || it.subtitle.toLowerCase().includes(kw) || it.path.toLowerCase().includes(kw))
-  ).slice(0,50)
+  return assetItems.value.filter(it=>matchKw(it,kw))
 })
-const grouped = computed(()=>{
-  const titles = {recent:$t('最近使用'),asset:$t('连接'),table:$t('数据表')}
-  return ['recent','asset','table']
-    .map(k=>({title:titles[k], items:results.value.filter(r=>r.kind===k)}))
-    .filter(g=>g.items.length)
+const matchedTables = computed(()=>{
+  const kw = keyword.value.trim().toLowerCase()
+  return tableItems.value.filter(it=>matchKw(it,kw))
 })
+const matchedRecent = computed(()=>{
+  const kw = keyword.value.trim().toLowerCase()
+  return recentItems.value.filter(it=>matchKw(it,kw))
+})
+function filterCount(key){
+  if(key==='asset') return matchedAssets.value.length
+  if(key==='table') return matchedTables.value.length
+  if(key==='recent') return matchedRecent.value.length
+  return matchedAssets.value.length + matchedTables.value.length + matchedRecent.value.length
+}
+const groupedAll = computed(()=>{
+  const kw = keyword.value.trim()
+  const groups = []
+  if(filter.value==='all' || filter.value==='recent')
+    groups.push({key:'recent', title:$t('最近使用'), items:matchedRecent.value})
+  if(kw && (filter.value==='all' || filter.value==='asset'))
+    groups.push({key:'asset', title:$t('连接'), items:matchedAssets.value})
+  if(kw && (filter.value==='all' || filter.value==='table'))
+    groups.push({key:'table', title:$t('数据表与对象'), items:matchedTables.value})
+  return groups.filter(g=>g.items.length)
+})
+const visibleTotal = computed(()=> groupedAll.value.reduce((n,g)=>n+g.items.length,0))
+/* 滚动加载全部（不再 slice 50 截断混排）：渲染窗口随滚动扩大 */
+const groupedVisible = computed(()=>{
+  let left = renderLimit.value
+  const out = []
+  for(const g of groupedAll.value){
+    if(left<=0) break
+    out.push({...g, items:g.items.slice(0,left)})
+    left -= g.items.length
+  }
+  return out
+})
+const renderedCount = computed(()=> groupedVisible.value.reduce((n,g)=>n+g.items.length,0))
+const results = computed(()=> groupedVisible.value.flatMap(g=>g.items))
+function onListScroll(e){
+  const el = e.target
+  if(el.scrollTop + el.clientHeight >= el.scrollHeight - 80 && renderedCount.value < visibleTotal.value)
+    renderLimit.value += 60
+}
 const selectedId = ref(null)
 function highlight(name){
   const kw = keyword.value.trim()
@@ -167,13 +246,22 @@ function highlight(name){
 function onKey(e){
   const list = results.value
   const idx = list.findIndex(i=>i.id===selectedId.value)
-  if (e.key==='ArrowDown'){ e.preventDefault(); selectedId.value = list[Math.min(idx+1,list.length-1)]?.id }
-  else if (e.key==='ArrowUp'){ e.preventDefault(); selectedId.value = list[Math.max(idx-1,0)]?.id }
+  const select = (i)=>{
+    selectedId.value = list[Math.max(0,Math.min(i,list.length-1))]?.id
+    nextTick(()=> listEl.value?.querySelector(`[data-gs-id="${CSS.escape(selectedId.value||'')}"]`)
+      ?.scrollIntoView({block:'nearest'}))
+  }
+  if (e.key==='ArrowDown'){ e.preventDefault(); select(idx+1) }
+  else if (e.key==='ArrowUp'){ e.preventDefault(); select(idx-1) }
+  else if (e.key==='PageDown'){ e.preventDefault(); select(idx+10) }
+  else if (e.key==='PageUp'){ e.preventDefault(); select(idx-10) }
+  else if (e.key==='Home'){ e.preventDefault(); select(0) }
+  else if (e.key==='End'){ e.preventDefault(); select(list.length-1) }
   else if (e.key==='Enter'){ const it = list[idx]||list[0]; if(it) pick(it) }
   else if (e.key==='Escape') close()
 }
 let pendingSelect=null
-function pick(item){ picked.value=item.name; pendingSelect=item; open.value=false }
+function pick(item){ picked.value=item.name; recordRecent(item); pendingSelect=item; open.value=false }
 function onAfterLeave(){ if(pendingSelect){ emit('select',pendingSelect); pendingSelect=null } else emit('close') }
 function close(){ open.value=false }
 onMounted(()=>{ nextTick(()=>inputEl.value?.focus()); loadReal() })
@@ -185,6 +273,14 @@ onMounted(()=>{ nextTick(()=>inputEl.value?.focus()); loadReal() })
   background:var(--surface);color:var(--text);border-radius:6px;box-shadow:var(--shadow);overflow:hidden}
 .gs-input-row{display:flex;align-items:center;gap:8px;height:52px;padding:0 16px}
 .gs-input{flex:1;border:none;outline:none;background:transparent;font-size:16px;color:var(--text)}
+.gs-filters{display:flex;align-items:center;gap:6px;padding:6px 16px;border-top:1px solid var(--border-soft)}
+.gs-filter{border:1px solid var(--border-soft);background:transparent;border-radius:999px;padding:2px 10px;font-size:12px;color:var(--muted);cursor:pointer}
+.gs-filter.on{background:var(--tree-selected);color:var(--text)}
+.gs-count{margin-left:5px;opacity:.75}
+.gs-total{margin-left:auto;font-size:12px;color:var(--muted)}
+.gs-group{display:flex;align-items:center;justify-content:space-between;padding:8px 16px 2px;font-size:12px;color:var(--muted);font-weight:600}
+.gs-clear{border:none;background:transparent;color:var(--muted);font-size:12px;cursor:pointer}
+.gs-clear:hover{color:var(--primary)}
 .gs-status{padding:6px 16px;font-size:12px;color:var(--muted);border-top:1px solid var(--border-soft)}
 .gs-list{max-height:52vh;overflow:auto;border-top:1px solid var(--border-soft)}
 .gs-item{display:flex;align-items:center;gap:14px;padding:10px 16px;transition:background-color .2s var(--ease);border-bottom:1px solid var(--border-soft);cursor:pointer}

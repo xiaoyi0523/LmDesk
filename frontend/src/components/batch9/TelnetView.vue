@@ -48,6 +48,7 @@ import { getAppSetting, settingBool, settingNum, onSettingsChange } from '../../
 import TelnetView from './TelnetView.vue'
 import { t as $t } from '../../locales/index.js'
 import { confirmTerminalCommand, copyMasked } from '../safety/safety-runtime.js'
+import { telnetOpen, telnetWrite, telnetResize, telnetClose, onTelnetData, onTelnetClosed } from '../../api/remote-ext.js'
 const props = defineProps({ asset: Object, preview: Boolean, embedded: Boolean })
 const splitDir = ref('')
 const host = computed(()=>props.asset?.type==='Telnet' ? props.asset.host : '192.168.1.1')
@@ -112,6 +113,8 @@ const menuItems = computed(()=>[
   {label:recording.value?$t('停止记录日志'):$t('开始记录日志'),icon:'mdi-timer-play-outline',act:()=>{
     recording.value=!recording.value; flash(recording.value?$t('开始记录日志'):$t('已停止记录日志'))}},
   {label:$t('保存为日志'),icon:'mdi-file-export-outline',act:saveLog},
+  {label:$t('发送 Ctrl-C'),icon:'mdi-stop-circle-outline',key:'Ctrl+C',act:sendCtrlC},
+  {label:hexSend.value?$t('Hex 发送：开'):$t('Hex 发送：关'),icon:'mdi-hexadecimal',act:()=>{hexSend.value=!hexSend.value;flash(hexSend.value?$t('Hex 发送已开（输入如 03 FF）'):$t('Hex 发送已关'))}},
   {label:$t('断开连接'),icon:'mdi-lan-disconnect',key:'Ctrl+W',danger:true,act:disconnect},
   {label:$t('垂直分屏'),icon:'mdi-arrow-split-horizontal',key:'Ctrl+Shift+=',act:()=>split('vertical')},
   {label:$t('水平分屏'),icon:'mdi-arrow-split-vertical',key:'Ctrl+Shift+-',act:()=>split('horizontal')},
@@ -124,9 +127,9 @@ async function openMenu(e){
   ctxMenu.value={x:Math.min(e.clientX,innerWidth-240),y:Math.min(e.clientY,innerHeight-430)}
 }
 function handlePasteText(t){
-  const policy=getAppSetting('ssh/终端/粘贴多行时')||$t('询问')
+  const policy=getAppSetting('ssh/终端/粘贴多行时')||'ask'
   if(/\n/.test(t.trim()) && policy==='询问'){ pasteAsk.value=t; return }
-  if(/\n/.test(t.trim()) && policy==='逐行发送'){
+  if(/\n/.test(t.trim()) && policy==='line'){
     t.split(/\r?\n/).filter(x=>x.trim()).forEach(x=>{ draft.value=x.trim(); run() }); return }
   draft.value=t.trim(); focusInput()
 }
@@ -149,6 +152,9 @@ function onKey(e){
     else if(e.key==='+'||e.key==='='){ e.preventDefault(); split('vertical') }
     else if(e.key==='_'){ e.preventDefault(); split('horizontal') }
   } else if(e.ctrlKey && e.key.toLowerCase()==='w'){ e.preventDefault(); disconnect() }
+  else if(e.ctrlKey && e.key.toLowerCase()==='c' && real.value && !String(getSelection()||'')){
+    e.preventDefault(); sendCtrlC()
+  }
 }
 function histMove(d){
   if(!cmdHist.value.length) return
@@ -194,7 +200,7 @@ function pasteSel(){
   if(sel){ draft.value=sel; focusInput() } else flash($t('没有选中文本'))
 }
 const lines = ref(isReal(props.asset) ? [
-  { text:$t('Telnet 真连接：每次发送经 telnet_exec 新建连接并读取回显'), cls:'muted' },
+  { text:$t('Telnet 长连接：持续输出，IAC 协商（NAWS/TTYPE/ECHO/SGA/二进制）自动应答'), cls:'muted' },
 ] : [
   { text:'Trying 192.168.1.1...', cls:'muted' },
   { text:'Connected to 192.168.1.1. Escape character is \'^]\'.', cls:'muted' },
@@ -224,31 +230,53 @@ const outputs = {
   'display interface brief':['Interface          PHY   Protocol  InUti OutUti','GE1/0/1            up    up        12%   9%','XGE1/0/49          up    up        48%   44%'],
   'display cpu-usage':['CPU Usage Stat. Cycle: 60 (Second)','CPU utilization for five seconds: 23%: one minute: 21%: five minutes: 19%'],
 }
-async function runReal(cmd){
-  busy.value=true; flash($t('发送中…'))
-  try{
-    const out = await invoke('telnet_exec', { asset: rawOf(props.asset), command: cmd, charset: charset.value })
-    onBellCheck(out); logLines(String(out||'').replace(/\r/g,'').split('\n').filter(Boolean))
-    String(out||'').replace(/\r/g,'').split('\n').forEach(t=>{ if(t) lines.value.push({ text:t }) })
-    trimLines()
-    if(!String(out||'').trim()) lines.value.push({ text:$t('（无回显）'), cls:'muted' })
-    note.value=''
-  }catch(e){
-    lines.value.push({ text:$t('发送失败：')+e, cls:'err' }); flash($t('发送失败'))
-  }finally{ busy.value=false; scroll(); nextTick(focusInput) }
+let sessionId='', unlistenData=null, unlistenClosed=null, partialLine=''
+const hexSend = ref(false)
+function appendOutput(text){
+  onBellCheck(text)
+  const clean = String(text||'').replace(/\r\n/g,'\n').replace(/\r/g,'\n')
+  const parts = (partialLine + clean).split('\n')
+  partialLine = parts.pop() ?? ''
+  for(const t of parts) lines.value.push({ text:t })
+  if(partialLine) lines.value.push({ text:partialLine, cls:'muted' })
+  trimLines(); scroll()
+  logLines(parts.filter(Boolean))
 }
-async function probeReal(){
+async function openSession(){
   lines.value.push({ text:`Trying ${host.value}:${port.value}...`, cls:'muted' }); scroll()
   busy.value=true
   try{
-    const out = await invoke('telnet_exec', { asset: rawOf(props.asset), command: '', charset: charset.value })
-    String(out||'').replace(/\r/g,'').split('\n').forEach(t=>{ if(t) lines.value.push({ text:t }) })
+    if(!unlistenData) unlistenData = await onTelnetData(p=>{
+      if(p.session_id===sessionId || !sessionId) appendOutput(p.text)
+    })
+    if(!unlistenClosed) unlistenClosed = await onTelnetClosed(p=>{
+      if(p.session_id!==sessionId) return
+      connected.value=false; sessionId=''
+      lines.value.push({ text:$t('连接已断开：')+(p.reason||''), cls:'err' }); scroll()
+    })
+    sessionId = await telnetOpen(rawOf(props.asset))
     connected.value=true
-    lines.value.push({ text:$t('已连接（发送命令时新建连接读取回显）'), cls:'ok' })
+    lines.value.push({ text:$t('已连接（长连接会话，自动登录与会话日志按连接配置）'), cls:'ok' })
+    const cols = Math.max(40, Math.floor((term.value?.clientWidth||800)/8))
+    const rows = Math.max(10, Math.floor((term.value?.clientHeight||400)/18))
+    telnetResize(sessionId, cols, rows).catch(()=>{})
   }catch(e){
     connected.value=false; discTime.value=new Date().toLocaleString()
     lines.value.push({ text:$t('连接失败：')+e, cls:'err' })
   }finally{ busy.value=false; scroll(); nextTick(focusInput) }
+}
+async function sendCtrlC(){
+  if(!real.value || !sessionId){ flash($t('未连接')); return }
+  try{ await telnetWrite(sessionId, '\x03') }catch(e){ flash($t('发送失败：')+e) }
+}
+async function runReal(cmd){
+  if(!sessionId){ await openSession(); if(!sessionId) return }
+  try{
+    await telnetWrite(sessionId, cmd + '\r', hexSend.value)
+  }catch(e){
+    lines.value.push({ text:$t('发送失败：')+e, cls:'err' }); flash($t('发送失败'))
+  }
+  scroll(); nextTick(focusInput)
 }
 async function run(){
   const cmd = draft.value.trim(); draft.value = ''; histIdx=-1
@@ -277,12 +305,13 @@ async function run(){
   scroll()
 }
 function disconnect(){
+  if(real.value && sessionId){ telnetClose(sessionId).catch(()=>{}); sessionId='' }
   if(!connected.value) return
   connected.value = false; discTime.value = real.value ? new Date().toLocaleString() : '2026-12-20 12:06:40'
   lines.value.push({ text:'Connection closed by foreign host.', cls:'muted' }); scroll()
 }
 function reconnect(){
-  if(real.value){ connected.value=true; probeReal(); return }
+  if(real.value){ connected.value=true; openSession(); return }
   if(connected.value){ flash($t('已连接')); return }
   connected.value = true
   lines.value.push({ text:`Trying ${host.value}...`, cls:'muted' })
@@ -302,9 +331,9 @@ let offSettings=null
 onMounted(()=>{ emitState(); addEventListener('click',onDocClick)
   offSettings=onSettingsChange((key)=>{ stripedOn.value=settingBool('appearance-terminal/终端显示/条纹背景'); trimLines()
     if(key==='ssh/终端/字符编码' && !(props.asset?.raw?.extra?.config?.encoding)) charset.value=normCharset(getAppSetting('ssh/终端/字符编码')) })
-  if(real.value) probeReal(); nextTick(focusInput) })
-onUnmounted(()=>{ offSettings?.(); removeEventListener('click',onDocClick) })
-watch(()=>props.asset?.id, ()=>{ emitState(); if(real.value){ lines.value=[]; connected.value=true; probeReal() } })
+  if(real.value) openSession(); nextTick(focusInput) })
+onUnmounted(()=>{ offSettings?.(); removeEventListener('click',onDocClick); if(sessionId) telnetClose(sessionId).catch(()=>{}); unlistenData?.(); unlistenClosed?.() })
+watch(()=>props.asset?.id, async ()=>{ emitState(); if(real.value){ if(sessionId) await telnetClose(sessionId).catch(()=>{}); sessionId=''; lines.value=[]; connected.value=true; openSession() } })
 </script>
 <style scoped>
 .tv{display:flex;flex-direction:column;height:100%;min-height:0;position:relative;background:var(--surface)}

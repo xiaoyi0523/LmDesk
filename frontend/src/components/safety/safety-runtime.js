@@ -5,30 +5,27 @@ import {
   defaultPrivacyPolicy, defaultProtectionPolicy, maskTextForExit,
   classifyCommand, basePreview, assetEnvOf, targetLabel, RECOVERY_NOTES,
 } from './safety.js'
-
-const PRIVACY_KEY = 'lmdesk-privacy-policy'
-const SNAPSHOT_KEY = 'lmdesk-change-snapshots'
-const SNAPSHOT_CAP = 100
-const SNAPSHOT_BYTES_CAP = 256 * 1024
-
-function lsGet(key, fallback) {
-  try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback }
-  catch { return fallback }
-}
-function lsSet(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)); return true }
-  catch { return false }
-}
+import { guardGet, guardSet, guardCached } from '../../api/guard-state.js'
+import { invoke, inTauriEnv } from '../../api/invoke.js'
 
 // ---------- SAFE05 脱敏策略（审计面板开关 <-> 四出口消费） ----------
 let privacyCache = null
-export function loadPrivacy() {
-  if (!privacyCache) privacyCache = { ...defaultPrivacyPolicy(), ...lsGet(PRIVACY_KEY, {}) }
+export async function warmPrivacy() {
+  const saved = await guardGet('privacy_policy', null).catch(() => null)
+  privacyCache = { ...defaultPrivacyPolicy(), ...(saved || {}) }
   return privacyCache
 }
-export function savePrivacy(policy) {
+export function loadPrivacy() {
+  if (!privacyCache) {
+    privacyCache = { ...defaultPrivacyPolicy(),
+      ...(guardCached('privacy_policy', {}) || {}) }
+    warmPrivacy().catch(() => {})
+  }
+  return privacyCache
+}
+export async function savePrivacy(policy) {
   privacyCache = { ...defaultPrivacyPolicy(), ...policy }
-  lsSet(PRIVACY_KEY, privacyCache)
+  await guardSet('privacy_policy', privacyCache)
   if (typeof dispatchEvent === 'function') {
     dispatchEvent(new CustomEvent('lmdesk:privacy-changed', { detail: { ...privacyCache } }))
   }
@@ -77,73 +74,151 @@ export function requestChangePreview(req) {
   return Promise.resolve(true)
 }
 
-// ---------- SAFE06 写前快照（本地存储，审计面板查看/恢复） ----------
-export function listSnapshots() {
-  const list = lsGet(SNAPSHOT_KEY, [])
-  return Array.isArray(list) ? list : []
+// ---------- SAFE06 写前快照（加密落连接库，35/39） ----------
+// 超限后端明确拒绝（不留假快照）；旧 localStorage 快照首次列出时迁移。
+let snapshotCache = []
+async function migrateLegacySnapshots() {
+  let raw = null
+  try { raw = localStorage.getItem('lmdesk-change-snapshots') } catch { return }
+  if (!raw) return
+  let list = []
+  try { list = JSON.parse(raw) } catch { return }
+  for (const snap of Array.isArray(list) ? list : []) {
+    await invoke('snapshot_save', {
+      id: snap.id || '', title: snap.action || snap.title || '旧快照',
+      assetId: String(snap.assetId || ''), payload: snap,
+    }).catch(() => null)
+  }
+  try { localStorage.removeItem('lmdesk-change-snapshots') } catch { /* 下次再清 */ }
 }
-export function saveSnapshot(snapshot) {
+export async function listSnapshots() {
+  if (!inTauriEnv()) return snapshotCache
+  await migrateLegacySnapshots()
+  const metas = await invoke('snapshot_list')
+  const out = []
+  for (const meta of metas || []) {
+    const payload = await invoke('snapshot_get', { id: meta.id }).catch(() => null)
+    out.push({ ...(payload || {}), id: meta.id, createdAt: meta.created_at * 1000,
+      status: meta.status, bytes: meta.bytes, hash: meta.hash,
+      recoverable: !!payload })
+  }
+  snapshotCache = out
+  return out
+}
+export function cachedSnapshots() { return snapshotCache }
+export async function saveSnapshot(snapshot) {
   if (!snapshot) return null
   const entry = {
     id: snapshot.id || `snap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     createdAt: Date.now(), status: 'pending', recoverable: snapshot.recoverable !== false,
     ...snapshot,
   }
-  const bytes = new TextEncoder().encode(JSON.stringify(entry)).length
-  if (bytes > SNAPSHOT_BYTES_CAP) {
-    // 超限不落大对象：保留记录并明示不可自动恢复，避免撑爆本地存储
-    entry.recoverable = false
-    entry.note = $t('快照内容超过 {0}KB 上限，未保存原值，无法自动恢复', [SNAPSHOT_BYTES_CAP / 1024])
-    entry.before = null; entry.after = null
-    delete entry.restoreSql; delete entry.beforeLines; delete entry.afterLines
+  if (inTauriEnv()) {
+    const meta = await invoke('snapshot_save', {
+      id: entry.id, title: entry.action || entry.title || '',
+      assetId: String(entry.assetId || ''), payload: entry,
+    })
+    entry.bytes = meta.bytes
+    entry.hash = meta.hash
   }
-  const list = [entry, ...listSnapshots()].slice(0, SNAPSHOT_CAP)
-  if (!lsSet(SNAPSHOT_KEY, list)) {
-    // 存储满：砍半重试一次，仍失败则如实标不可恢复
-    if (!lsSet(SNAPSHOT_KEY, list.slice(0, Math.ceil(list.length / 2)))) {
-      entry.recoverable = false
-      entry.note = $t('本地存储写入失败，快照未保存，无法自动恢复')
-    }
-  }
+  snapshotCache = [entry, ...snapshotCache.filter(x => x.id !== entry.id)]
   if (typeof dispatchEvent === 'function') {
     dispatchEvent(new CustomEvent('lmdesk:snapshots-changed', { detail: entry.id }))
   }
   return entry
 }
-export function updateSnapshot(id, patch) {
-  const list = listSnapshots()
-  const i = list.findIndex(s => s.id === id)
-  if (i < 0) return null
-  list[i] = { ...list[i], ...patch }
-  lsSet(SNAPSHOT_KEY, list)
+export async function updateSnapshot(id, patch) {
+  const i = snapshotCache.findIndex(s => s.id === id)
+  if (i >= 0) snapshotCache[i] = { ...snapshotCache[i], ...patch }
+  if (inTauriEnv() && patch.status) {
+    // 状态经恢复执行/删除维护；此处仅同步展示状态到快照 payload
+    const payload = await invoke('snapshot_get', { id }).catch(() => null)
+    if (payload) {
+      await invoke('snapshot_save', {
+        id, title: payload.action || '', assetId: String(payload.assetId || ''),
+        payload: { ...payload, ...patch },
+      }).catch(() => null)
+    }
+  }
   if (typeof dispatchEvent === 'function') {
     dispatchEvent(new CustomEvent('lmdesk:snapshots-changed', { detail: id }))
   }
-  return list[i]
+  return snapshotCache[i] || null
 }
-export function deleteSnapshot(id) {
-  lsSet(SNAPSHOT_KEY, listSnapshots().filter(s => s.id !== id))
+export async function deleteSnapshot(id) {
+  snapshotCache = snapshotCache.filter(s => s.id !== id)
+  if (inTauriEnv()) await invoke('snapshot_delete', { id })
+}
+export async function snapshotUsage() {
+  if (!inTauriEnv()) return { count: snapshotCache.length, bytes: 0, near_limit: false }
+  return invoke('snapshot_usage')
 }
 
 // ---------- SAFE03 终端危险命令拦截 ----------
 // 交互式终端逐键直发 PTY，命令在回车时才执行：追踪当前行，
 // 回车命中 dangerous/write 时先确认，取消发 Ctrl-C 清行、命令不执行。
 export function createLineTracker() {
+  // 输入状态机：光标位置、Ctrl-A/E/U/K/W、方向键、Home/End/Delete、
+  // bracketed paste（ESC[200~ ... ESC[201~）整段入行不误提交。
   let line = ''
+  let cursor = 0
+  let inPaste = false
+  const insert = (text) => {
+    line = line.slice(0, cursor) + text + line.slice(cursor)
+    cursor += text.length
+  }
   return {
     get line() { return line },
-    reset() { line = '' },
-    /** 返回提交的整行命令（回车时），其余返回 null */
+    get cursor() { return cursor },
+    reset() { line = ''; cursor = 0; inPaste = false },
+    /** OSC 133 A/B：新提示符/命令开始，重置行追踪 */
+    promptStart() { line = ''; cursor = 0 },
     feed(data) {
       const d = String(data || '')
-      if (d === '\r' || d === '\n') { const cmd = line; line = ''; return cmd }
-      if (d === '\x7f' || d === '\b') { line = line.slice(0, -1); return null }
-      if (d === '\x03' || d === '\x15') { line = ''; return null }
-      if (d.length === 1 && d >= ' ') line += d
-      else if (d.length > 1 && !d.startsWith('\x1b')) line += d.replace(/[\r\n]/g, '')
+      if (d.includes('\x1b[200~')) inPaste = true
+      if (d.includes('\x1b[201~')) {
+        const text = d.replace(/\x1b\[20[01]~/g, '').replace(/[\r\n]/g, ' ')
+        insert(text)
+        inPaste = false
+        return null
+      }
+      if (inPaste) { insert(d.replace(/[\r\n]/g, ' ')); return null }
+      if (d === '\r' || d === '\n') { const cmd = line; line = ''; cursor = 0; return cmd }
+      if (d === '\x7f' || d === '\b') {
+        if (cursor > 0) { line = line.slice(0, cursor - 1) + line.slice(cursor); cursor-- }
+        return null
+      }
+      if (d === '\x03' || d === '\x15') { line = ''; cursor = 0; return null } // Ctrl-C/U
+      if (d === '\x01') { cursor = 0; return null } // Ctrl-A
+      if (d === '\x05') { cursor = line.length; return null } // Ctrl-E
+      if (d === '\x0b') { line = line.slice(0, cursor); return null } // Ctrl-K
+      if (d === '\x17') { // Ctrl-W 删前一词
+        const before = line.slice(0, cursor).replace(/\s+$/, '')
+        const cut = before.lastIndexOf(' ')
+        line = before.slice(0, cut + 1) + line.slice(cursor)
+        cursor = cut + 1
+        return null
+      }
+      if (d === '\x1b[D') { cursor = Math.max(0, cursor - 1); return null }
+      if (d === '\x1b[C') { cursor = Math.min(line.length, cursor + 1); return null }
+      if (d === '\x1b[H' || d === '\x1bOH' || d === '\x1b[1~') { cursor = 0; return null }
+      if (d === '\x1b[F' || d === '\x1bOF' || d === '\x1b[4~') { cursor = line.length; return null }
+      if (d === '\x1b[3~') { line = line.slice(0, cursor) + line.slice(cursor + 1); return null }
+      if (d.startsWith('\x1b')) return null // 其余转义序列不入行（上下历史由 shell 回显，靠 OSC133 对齐）
+      if (d.length >= 1 && !/[\x00-\x1f]/.test(d)) insert(d.replace(/[\r\n]/g, ''))
       return null
     },
   }
+}
+/** OSC 133 解析：A 提示符开始 B 命令开始 C 输出开始 D;exit 结束 */
+export function parseOsc133(data) {
+  const marks = []
+  const re = /\x1b\]133;([ABCD])(?:;(\d+))?(?:\x07|\x1b\\)/g
+  let m
+  while ((m = re.exec(String(data || '')))) {
+    marks.push({ kind: m[1], exitCode: m[2] !== undefined ? Number(m[2]) : null })
+  }
+  return marks
 }
 /** 危险/写命令弹统一确认；read 直通。返回 true 才可发送执行。 */
 export async function confirmTerminalCommand(asset, command, entrypoint = 'terminal') {
@@ -156,9 +231,21 @@ export async function confirmTerminalCommand(asset, command, entrypoint = 'termi
     changes: [{ field: $t('命令'), before: null, after: String(command).slice(0, 300) }],
     filter: String(command),
   })
-  return requestChangePreview({
+  const approved = await requestChangePreview({
     action: 'terminal_command', env: assetEnvOf(asset || {}),
     target: targetLabel(asset || {}), preview, recoverySupport: 'unsupported',
     policy: defaultProtectionPolicy(),
   })
+  // 审计：危险/写命令确认结果落审计（失败不阻断已确认操作，但可见）
+  try {
+    if (inTauriEnv()) await invoke('audit_append', { entry: {
+      entrypoint: entrypoint || 'terminal',
+      action: `terminal_command:${level}`,
+      result: approved ? 'completed' : 'cancelled',
+      target: targetLabel(asset || {}),
+      asset_id: asset?.id || '', asset_name: asset?.name || '',
+      detail: JSON.stringify({ level, hits, command: String(command).slice(0, 300) }),
+    } })
+  } catch (e) { console.warn('审计写入失败', e) }
+  return approved
 }

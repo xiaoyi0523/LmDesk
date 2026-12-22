@@ -50,9 +50,9 @@ export function createSettingPages() {
     { title:'界面', cols:[[
       SEL('整体缩放','100%',['80%','90%','100%','110%','125%']),
       SEL('UI 字体','system-ui',['system-ui','PingFang SC','Microsoft YaHei','Noto Sans SC','JetBrainsMono']),
-      SEL('连接列表密度','舒适',['紧凑','舒适','宽松']),
+      SEL('连接列表密度','comfortable',[{value:'compact',label:'紧凑'},{value:'comfortable',label:'舒适'},{value:'loose',label:'宽松'}]),
       S('显示连接延迟',true,$t('在连接名右侧显示 ping 值')),
-      SEL('标签样式','圆角',['圆角','直角','下划线']),
+      SEL('标签样式','round',[{value:'round',label:'圆角'},{value:'square',label:'直角'},{value:'underline',label:'下划线'}]),
       S('界面动画',false),
     ]]},
   ]
@@ -72,9 +72,9 @@ export function createSettingPages() {
          NUM('最大缓存行数',1000,'',{min:100,max:1000000,step:100,wide:true})],
       ]},
       { title:'文件列表显示', cols:[
-        [SEL('文件列表布局','左右布局',['左右布局','上下布局','左右布局（不显示本地文件列表）','上下布局（显示本地文件列表）']),
-         SEL('远程文件显示列','名称,大小',['名称,大小','名称,大小,修改时间','名称,大小,权限','名称,大小,修改时间,权限,用户组'])],
-        [SEL('本地文件显示列','名称,修改时间,类型,大小',['名称,修改时间,类型,大小','全部','名称,大小','名称,大小,修改时间','名称,大小,修改时间,权限,用户组']),
+        [SEL('文件列表布局','right',[{value:'right',label:'左右布局'},{value:'bottom',label:'上下布局'},{value:'right-no-local',label:'左右布局（不显示本地文件列表）'},{value:'bottom-with-local',label:'上下布局（显示本地文件列表）'}]),
+         SEL('远程文件显示列','name,size',[{value:'name,size',label:'名称,大小'},{value:'name,size,modified',label:'名称,大小,修改时间'},{value:'name,size,permissions',label:'名称,大小,权限'},{value:'name,size,modified,permissions,owner',label:'名称,大小,修改时间,权限,用户组'}])],
+        [SEL('本地文件显示列','name,modified,type,size',[{value:'name,modified,type,size',label:'名称,修改时间,类型,大小'},{value:'all',label:'全部'},{value:'name,size',label:'名称,大小'},{value:'name,size,modified',label:'名称,大小,修改时间'},{value:'name,size,modified,permissions,owner',label:'名称,大小,修改时间,权限,用户组'}]),
          S('显示隐藏文件',true)],
       ]},
     ],
@@ -82,9 +82,14 @@ export function createSettingPages() {
       { title:'基本', cols:[
         [S('中键关闭标签',true), S('界面动画',false), S('服务器指标',false,$t('关闭后隐藏右侧实时指标')),
          {name:'关闭窗口行为',tip:'',type:'close-behavior',value:'tray'}, {name:'关闭按钮位置',tip:'',type:'switch-label',value:true,label:$t('靠左')},
-         SEL('提示消息位置','下',['上','下','左下','右下'])],
-        [SEL('语言','简体中文',['简体中文','English']),
-         SEL('更新通道','稳定通道',['稳定通道','测试通道'],$t('检查更新时按通道拉取版本信息')),
+         SEL('提示消息位置','bottom',[{value:'top',label:'上'},{value:'bottom',label:'下'},{value:'bottom-left',label:'左下'},{value:'bottom-right',label:'右下'}])],
+        [SEL('语言','zh-CN',[{value:'zh-CN',label:'简体中文'},{value:'en-US',label:'English'}]),
+         SEL('更新通道','stable',[{value:'stable',label:'稳定通道'},{value:'beta',label:'测试通道'}],$t('检查更新时按通道拉取版本信息')),
+         S('自动检查更新',true,$t('启动时与周期性后台检查，有新版时提示')),
+         INP('更新检查间隔（小时）','24'),
+         S('托盘显示指标',false,$t('在托盘标题/悬停显示 CPU 与内存读数')),
+         S('开机自启',false,$t('登录系统时自动启动 LmDesk')),
+         S('静默启动到托盘',false,$t('开机自启时隐藏到托盘')),
          S('字体连字',true), S('滚轮缩放',false)],
       ]},
       { title:'连接健康检查', cols:[
@@ -92,7 +97,7 @@ export function createSettingPages() {
         [BTN('一键检测全部','立即检测',$t('检测全部连接并刷新连接列表状态点'),{cmd:'healthCheckAll'})],
       ]},
       { title:'锁屏设置', icon:'mdi-lock-outline', cols:[
-        [S('启动时锁屏',false,$t('启动后先输入锁屏密码')), SEL('自动锁屏','关闭',['关闭','5 分钟','15 分钟','30 分钟','1 小时'])],
+        [S('启动时锁屏',false,$t('启动后先输入锁屏密码')), SEL('自动锁屏','off',[{value:'off',label:'关闭'},{value:'5',label:'5 分钟'},{value:'15',label:'15 分钟'},{value:'30',label:'30 分钟'},{value:'60',label:'1 小时'}])],
         [{name:'锁屏密码',tip:$t('设置后启动/自动锁屏时验证'),type:'password',value:''}],
       ]},
       { title:'标签', cols:[
@@ -103,17 +108,17 @@ export function createSettingPages() {
       { title:'编辑器', cols:[
         [SEL('编辑器字体','Monospace',['Monospace','JetBrainsMono','Fira Code','Consolas']), SEL('编辑器字号','14px',['12px','13px','14px','15px','16px']),
          SEL('换行符','(兼容) \\r\\n',['(兼容) \\r\\n','\\n','\\r'])],
-        [S('自动换行',false), SEL('Tab 键','Tab 字符',['Tab 字符','2 个空格','4 个空格'])],
+        [S('自动换行',false), SEL('Tab 键','tab',[{value:'tab',label:'Tab 字符'},{value:'2-spaces',label:'2 个空格'},{value:'4-spaces',label:'4 个空格'}])],
       ]},
     ],
     ssh:[
       { title:'SSH', cols:[
-        [SEL('默认认证方式','密码',['密码','私钥','键盘交互']), INP('默认私钥路径','~/.ssh/id_ed25519'), S('连接时自动重连',true,$t('断开后按间隔自动重连'))],
+        [SEL('默认认证方式','password',[{value:'password',label:'密码'},{value:'key',label:'私钥'},{value:'mfa',label:'键盘交互'}]), INP('默认私钥路径','~/.ssh/id_ed25519'), S('连接时自动重连',true,$t('断开后按间隔自动重连'))],
         [INP('连接超时（秒）','15'), INP('心跳间隔（秒）','30'), S('保存终端会话日志',false)],
       ]},
       { title:'终端', cols:[
         [SEL('字符编码','UTF-8',['UTF-8','GBK','GB18030','ISO-8859-1']), INP('回滚行数','10000'), S('选中即复制',false)],
-        [S('右键粘贴',true), SEL('粘贴多行时','询问',['询问','直接粘贴','逐行发送']), S('响铃提醒',false)],
+        [S('右键粘贴',true), SEL('粘贴多行时','ask',[{value:'ask',label:'询问'},{value:'direct',label:'直接粘贴'},{value:'line',label:'逐行发送'}]), S('响铃提醒',false)],
       ]},
     ],
     database:[
@@ -126,8 +131,8 @@ export function createSettingPages() {
         [BTN('立即清理过期历史','清理',$t('按保留天数清理过期且未收藏的历史'),{cmd:'historyCleanup'})],
       ]},
       { title:'连接', cols:[
-        [S('打开连接时自动选择上次库',true), INP('连接池大小','5'), S('SSL 默认开启',false)],
-        [BTN('驱动管理','查看驱动',$t('应用内置的数据库驱动'),{cmd:'driverList'}), SEL('默认事务隔离级别','可重复读',['读未提交','读已提交','可重复读','串行化'])],
+        [S('打开连接时自动选择上次库',true), INP('连接池大小','5',$t('MySQL/PostgreSQL/Doris/StarRocks 驱动连接池上限（1-50），其余种类作并发上限；改后下次查询重建池')), S('SSL 默认开启',false)],
+        [BTN('驱动管理','查看驱动',$t('应用内置的数据库驱动'),{cmd:'driverList'}), SEL('默认事务隔离级别','repeatable-read',[{value:'read-uncommitted',label:'读未提交'},{value:'read-committed',label:'读已提交'},{value:'repeatable-read',label:'可重复读'},{value:'serializable',label:'串行化'}],$t('适用于 MySQL/PostgreSQL/SQLServer/Doris/StarRocks；其余种类无此概念，不生效'))],
       ]},
     ],
     cli:[
@@ -148,7 +153,7 @@ export function createSettingPages() {
         [INP('本地数据目录',realEnv?$t('加载中…'):'~/Library/Application Support/LmDesk',realEnv?'':$t('浏览器模拟路径'),{disabled:true}),
          BTN('打开目录','打开',$t('在文件管理器中打开数据目录'),{cmd:'openDataDir'}),
          {name:'占用空间',tip:$t('数据目录总大小'),type:'text',value:realEnv?$t('加载中…'):'128.4 MB'}],
-        [S('自动备份连接',true,$t('每天凌晨自动备份到本地')), INP('备份保留份数','7'), INP('备份目录','~/Downloads',$t('支持 ~ 前缀，不存在自动创建')), BTN('立即备份','备份',$t('备份连接库到上方目录'),{cmd:'backupNow'})],
+        [S('自动备份连接',true,$t('每天到设定时刻自动备份，错过将在下次启动补做')), INP('备份时间','03:00',$t('每日定时备份时刻（时:分）')), INP('备份保留份数','7'), INP('备份目录','~/Downloads',$t('支持 ~ 前缀，不存在自动创建')), BTN('立即备份','备份',$t('备份连接库到上方目录'),{cmd:'backupNow'})],
       ]},
       { title:'导入导出', cols:[
         [BTN('导出全部连接','导出',$t('打开连接导出弹窗'),{action:'AssetExportDialog'}), BTN('导入连接','导入','',{action:'AssetImportDialog'})],

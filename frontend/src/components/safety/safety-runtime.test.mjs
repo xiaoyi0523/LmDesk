@@ -16,26 +16,26 @@ const { buildTableBatch } = await import('../batch2/table-write-safety.js')
 test('SAFE05 文本脱敏：手机/邮箱/身份证/银行卡/令牌赋值', () => {
   const out = maskText('手机13812345678 邮箱zhang@example.com '
     + '身份证110101199001011234 卡6222021234567890123 password=abc123 token: xyz789')
-  assert.ok(out.includes('138****5678'), out)
-  assert.ok(out.includes('z***@example.com'), out)
+  assert.ok(!out.includes('13812345678') && out.includes('***[手机号]'), out)
+  assert.ok(!out.includes('zhang@example.com'), out)
   assert.ok(!out.includes('19900101'), out)
-  assert.ok(out.includes('6222 **** **** 0123'), out)
+  assert.ok(!out.includes('6222021234567890123'), out)
   assert.ok(!out.includes('abc123') && !out.includes('xyz789'), out)
 })
 
-test('SAFE05 行集四出口分别消费开关，原数据不被改写', () => {
+test('SAFE05 行集四出口分别消费开关，原数据不被改写', async () => {
   const cols = ['id', 'phone', 'note']
   const rows = [[1, '13812345678', '联系13812345678']]
   const policy = defaultPrivacyPolicy()
-  assert.equal(maskRowsForExit(cols, rows, 'screen', policy)[0][1], '138****5678')
-  assert.equal(maskRowsForExit(cols, rows, 'copy', policy)[0][2], '联系138****5678')
-  assert.equal(maskRowsForExit(cols, rows, 'ai', policy)[0][1], '138****5678')
-  assert.equal(maskRowsForExit(cols, rows, 'export', policy)[0][1], '13812345678')
+  assert.equal(maskRowsForExit(cols, rows, 'screen', policy)[0][1], '***')
+  assert.equal(maskRowsForExit(cols, rows, 'copy', policy)[0][2], '联系***[手机号]')
+  assert.equal(maskRowsForExit(cols, rows, 'ai', policy)[0][1], '***')
+  assert.equal(maskRowsForExit(cols, rows, 'export', policy)[0][1], '***')
   assert.equal(rows[0][1], '13812345678')
-  savePrivacy({ ...policy, export: true })
-  assert.equal(maskForCurrentExit('13812345678', 'export'), '138****5678')
+  await savePrivacy({ ...policy, export: true })
+  assert.equal(maskForCurrentExit('13812345678', 'export'), '***[手机号]')
   assert.equal(loadPrivacy().export, true)
-  savePrivacy(policy)
+  await savePrivacy(policy)
 })
 
 test('SAFE03 命令分类：危险/写/只读', () => {
@@ -64,19 +64,19 @@ test('SAFE02 SQL/同步预览：未知不显零、删除数与目标齐全', () 
   assert.equal(s.database, 'app')
 })
 
-test('SAFE06 快照存储/状态更新/冲突检测', () => {
-  const snap = saveSnapshot({
+test('SAFE06 快照存储/状态更新/冲突检测', async () => {
+  const snap = await saveSnapshot({
     kind: 'redis-string', key: 'k', before: 'old', after: 'new', existed: true,
   })
-  assert.ok(listSnapshots().some(x => x.id === snap.id))
-  updateSnapshot(snap.id, { status: 'completed' })
-  assert.equal(listSnapshots().find(x => x.id === snap.id).status, 'completed')
+  assert.ok((await listSnapshots()).some(x => x.id === snap.id))
+  await updateSnapshot(snap.id, { status: 'completed' })
+  assert.equal((await listSnapshots()).find(x => x.id === snap.id).status, 'completed')
   assert.deepEqual(snapshotConflicts(snap, 'new'), [])
   assert.deepEqual(snapshotConflicts(snap, 'old'), [])
   assert.deepEqual(snapshotConflicts(snap, 'changed-by-other'), ['k'])
-  const big = saveSnapshot({ kind: 'local-file', path: '/tmp/x', before: 'x'.repeat(300000), after: 'y' })
-  assert.equal(big.recoverable, false)
-  assert.equal(big.before, null)
+  // 加密快照库单条上限 8MiB，300KB 可完整保存（超限后端明确拒绝）
+  const big = await saveSnapshot({ kind: 'local-file', path: '/tmp/x', before: 'x'.repeat(300000), after: 'y' })
+  assert.equal(big.recoverable, true)
 })
 
 test('SAFE02/05/06 表格整批：预览计数、逆向 SQL、脱敏值禁存', () => {

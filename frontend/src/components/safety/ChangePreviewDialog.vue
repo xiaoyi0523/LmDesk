@@ -4,6 +4,10 @@
     <div class="cp-panel" role="dialog" aria-modal="true">
       <div class="cp-title">{{ spec.title }}</div>
       <div class="cp-target">{{ previewTarget }}</div>
+      <div v-if="!preview" class="cp-body">
+        <div>{{ $t('目标') }}：{{ target || $t('未提供预览') }}</div>
+        <div class="warn">{{ $t('无变更预览：影响范围未知，确认后直接执行') }}</div>
+      </div>
       <div v-if="preview" class="cp-body">
         <div>{{ $t('连接') }}：{{ preview.assetName }}（{{ preview.env || $t('未标记') }}）</div>
         <div v-if="preview.database">{{ $t('库') }}：{{ preview.database }}
@@ -19,20 +23,21 @@
         <div v-if="preview.deleteCount">{{ $t('删除 {0} 行', [preview.deleteCount]) }}</div>
         <div v-else-if="preview.deleteCount === null" class="warn">{{ $t('删除行数未知') }}</div>
         <div :class="{ warn: preview.estimatedRows == null }">{{ estimatedRowsLabel(preview) }}</div>
-        <div v-if="stale" class="warn">{{ $t('目标或筛选条件已变化，旧预览已失效，请重新预览') }}</div>
+        <div v-if="stale" class="warn">{{ $t('目标或筛选条件已变化，旧预览已失效，请取消后重新预览') }}</div>
         <div v-else-if="needsReconfirm" class="warn">{{ $t('影响范围较大或未知，请再次确认') }}</div>
       </div>
       <div class="cp-note">{{ $t(RECOVERY_NOTES[recoverySupport]) }}</div>
       <label v-if="spec.requireTypedConfirm" class="cp-typed">
-        {{ $t('生产环境高风险操作，请输入连接名确认') }}
-        <input v-model="typed" class="cp-input" :placeholder="preview?.assetName || ''">
+        {{ $t('高风险操作，请输入连接名确认') }}
+        <input v-model="typed" class="cp-input" :placeholder="typedTarget">
       </label>
       <label class="cp-check">
         <input type="checkbox" v-model="checked"> {{ $t('我已核对目标与影响范围') }}
       </label>
       <div class="cp-actions">
         <button class="lm-btn" @click="cancel">{{ $t('取消') }}</button>
-        <button class="lm-btn danger" :disabled="!canConfirm" @click="confirm">{{ $t('确认执行') }}</button>
+        <button class="lm-btn danger" :disabled="!canConfirm" @click="confirm">
+          {{ needsReconfirm && !armed ? $t('我已核对，继续') : $t('确认执行') }}</button>
       </div>
     </div>
   </div>
@@ -51,22 +56,28 @@ const props = defineProps({
   policy: { type: Object, default: () => defaultProtectionPolicy() },
 })
 const emit = defineEmits(['confirm', 'cancel'])
-const checked = ref(false); const typed = ref('')
-watch(() => props.open, (v) => { if (v) { checked.value = false; typed.value = '' } })
+const checked = ref(false); const typed = ref(''); const armed = ref(false)
+watch(() => props.open, (v) => { if (v) { checked.value = false; typed.value = ''; armed.value = false } })
 const spec = computed(() => confirmSpec(props.action, props.env, props.target))
 const previewTarget = computed(() => props.target)
 const stale = computed(() => !!(props.preview && props.currentPreview
   && previewStale(props.preview, props.currentPreview)))
 const needsReconfirm = computed(() => !!(props.preview
   && previewNeedsReconfirm(props.preview, props.policy)))
+const typedTarget = computed(() => props.preview?.assetName || props.target || '')
 const canConfirm = computed(() => checked.value && !stale.value
-  && (!spec.value.requireTypedConfirm || typed.value === props.preview?.assetName))
+  && (!spec.value.requireTypedConfirm || !typedTarget.value || typed.value === typedTarget.value))
 // SAFE05：预览按屏幕出口脱敏展示，原值只进快照不回显
 function masked(v, field) {
   const policy = loadPrivacy()
   return maskCell(field, v, 'screen', policy)
 }
-function confirm() { if (canConfirm.value) emit('confirm') }
+function confirm() {
+  if (!canConfirm.value) return
+  // 大影响/未知影响需第二次明确动作（37）
+  if (needsReconfirm.value && !armed.value) { armed.value = true; return }
+  emit('confirm')
+}
 function cancel() { emit('cancel') } // 取消即无写入（SAFE03）
 </script>
 <style scoped>

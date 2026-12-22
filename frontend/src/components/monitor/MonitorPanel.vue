@@ -42,6 +42,25 @@
         {{ $t('暂无 SSH / Docker 连接，添加连接后可在此监控远程服务器') }}
       </div>
     </div>
+    <div class="mp-tray">
+      <div class="mp-tray-head">
+        <span><v-icon size="14">mdi-tray-full</v-icon> {{ $t('托盘读数') }}</span>
+        <label class="mp-tray-switch"><input type="checkbox" :checked="trayEnabled" @change="toggleTray($event.target.checked)"> {{ trayEnabled ? $t('已开启') : $t('已关闭') }}</label>
+      </div>
+      <div v-if="tray" class="mp-tray-body">
+        <div class="mp-tray-text mono">{{ tray.text }}</div>
+        <div class="mp-sub">{{ tray.tooltip }} · {{ $t('采样于 {0}', [new Date(tray.sampled_at_ms).toLocaleTimeString()]) }}</div>
+      </div>
+      <div v-else class="mp-sub">{{ mock ? $t('浏览器预览无托盘读数') : $t('尚未采样，开启后显示当前读数') }}</div>
+      <div class="mp-tray-row">
+        <span>{{ $t('刷新间隔') }}</span>
+        <select v-model.number="trayInterval" class="lm-input" style="width:auto" @change="applyTrayInterval">
+          <option :value="1000">1s</option><option :value="2000">2s</option>
+          <option :value="5000">5s</option><option :value="10000">10s</option>
+        </select>
+        <button class="lm-btn" :disabled="mock" @click="loadTray">{{ $t('刷新读数') }}</button>
+      </div>
+    </div>
     <div class="mp-foot">
       <div v-if="avgCpu!=null" class="mp-avg">{{ $t('全部机器 CPU 均值') }} <b>{{ fmtPct(avgCpu) }}</b></div>
       <button class="lm-btn mp-open" @click="open(selected)">
@@ -54,13 +73,14 @@
 <script setup>
 // rail 监控面板：本机 + SSH + Docker 数据源列表，各带状态点、
 // CPU/内存小读数与迷你曲线；点击切到该源并打开监控详情标签页。
-import { computed, onMounted, onUnmounted, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import MetricChart from './MetricChart.vue'
 import './monitor.css'
 import { monitorState as state, syncSources, selectSource, selectedSource,
   refreshSource, watchMonitor, bindMonitorEvents, entryOf } from '../../api/monitor-store.js'
 import { fmtPct, fmtRate, fmtTemp, metricColor } from '../../api/monitor.js'
-import { inTauriEnv } from '../../api/tauri.js'
+import { inTauriEnv, invoke } from '../../api/tauri.js'
+import { appSettings, setAppSetting } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ assets: { type: Array, default: () => [] } })
@@ -78,7 +98,27 @@ function open(source) { selectSource(source.id); emit('open', source) }
 function refreshAll() { for (const s of state.sources) refreshSource(s, { force: true }) }
 watch(() => props.assets, (a) => syncSources(a), { immediate: true, deep: false })
 let unwatch = null
-onMounted(() => { bindMonitorEvents(); unwatch = watchMonitor({ overview: true }) })
+const tray = ref(null)
+const trayEnabled = computed(() => !!appSettings['general/基本/托盘显示指标'])
+const trayInterval = ref(Number(localStorage.getItem('lmdesk-tray-interval')) || 2000)
+async function loadTray(){
+  if (mock) return
+  try { tray.value = await invoke('monitor_tray_metrics') } catch { tray.value = null }
+}
+async function toggleTray(enabled){
+  setAppSetting('general/基本/托盘显示指标', enabled)
+  if (!mock) {
+    try { await invoke('monitor_tray_set_enabled', { enabled, intervalMs: trayInterval.value }) } catch {}
+    if (enabled) loadTray()
+  }
+}
+async function applyTrayInterval(){
+  localStorage.setItem('lmdesk-tray-interval', String(trayInterval.value))
+  if (!mock && trayEnabled.value) {
+    try { await invoke('monitor_tray_set_enabled', { enabled: true, intervalMs: trayInterval.value }) } catch {}
+  }
+}
+onMounted(() => { bindMonitorEvents(); unwatch = watchMonitor({ overview: true }); loadTray() })
 onUnmounted(() => unwatch?.())
 </script>
 <style scoped>
@@ -108,6 +148,12 @@ onUnmounted(() => unwatch?.())
 .mp-avg{font-size:11.5px;color:var(--muted);padding:2px 2px 8px}
 .mp-avg b{color:var(--text);font-variant-numeric:tabular-nums}
 .mp-empty{color:var(--muted);font-size:11.5px;line-height:1.7;text-align:center;padding:14px 10px}
+.mp-tray{flex:none;padding:8px 10px;border-top:1px solid var(--border-soft);display:flex;flex-direction:column;gap:6px;font-size:12px}
+.mp-tray-head{display:flex;align-items:center;justify-content:space-between;font-weight:650}
+.mp-tray-switch{display:inline-flex;gap:5px;align-items:center;color:var(--muted);font-weight:400;cursor:pointer}
+.mp-tray-text{font-size:13px;font-weight:600}
+.mp-tray-row{display:flex;align-items:center;gap:8px;color:var(--muted)}
+.mp-tray-row .lm-btn{margin-left:auto}
 .mp-foot{flex:none;padding:8px 10px 10px;border-top:1px solid var(--border-soft)}
 .mp-open{width:100%;height:32px}
 .mp-note{font-size:10.5px;color:var(--muted);text-align:center;margin-top:7px;line-height:1.5}

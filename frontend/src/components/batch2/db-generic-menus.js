@@ -4,8 +4,9 @@ import { ref } from 'vue'
 import { quoteIdent, sqlLiteral } from '../../api/real.js'
 import { renameDir, deleteDir, moveToDir, toggleDirCollapsed, nextLockedCols } from '../../utils/db-features.js'
 import { t as $t } from '../../locales/index.js'
+import { renameTableSql, optimizeTableSql, qualifiedTableName, canonicalKind } from './db-dialect.js'
 
-export function useDbMenus({ cfg, type, sel, checked, dirState, hotkeyLabel, selectCell, columnView, highlighted, lockedCols, pinned, pinRow, openData, openDesigner, openValidator, onNew, openQuery, createDirPrompt, saveDirs, toast, execObjPlan, real, execWrite, qualName, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, mode, rows, openInfo, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, onFillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs }) {
+export function useDbMenus({ cfg, type, sel, db, schema, coords, checked, dirState, hotkeyLabel, selectCell, columnView, highlighted, lockedCols, pinned, pinRow, openData, openDesigner, openValidator, onNew, openQuery, createDirPrompt, saveDirs, toast, execObjPlan, real, execWrite, qualName, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, mode, rows, openInfo, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, onFillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs }) {
   const ctxMenu=ref(null)
   const TABLE_MENU=[
     {label:$t('打开数据'),icon:'mdi-table-eye',hotkey:'Enter',action:'openData'},
@@ -133,18 +134,22 @@ export function useDbMenus({ cfg, type, sel, checked, dirState, hotkeyLabel, sel
         saveDirs(deleteDir(dirState.value, row.name)); break
       case 'rename': { const name=prompt($t('重命名')+cfg.objLabel,row.name); if(!name||name===row.name) break
         if(cfg.queryKind){ sel.value=row; await execObjPlan('rename', row.name, name.trim()) }
-        else if(real){ await execWrite('ALTER TABLE '+qualName()+' RENAME TO '+quoteIdent(name),$t('重命名')); connectReal() }
+        else if(real){ try{ await execWrite(renameTableSql(coords(row), name.trim()),$t('重命名')+' '+qualName(row)); connectReal() }catch(e){ toast(e.message) } }
         else { row.name=name; toast($t('已重命名（模拟数据）')) } break }
       case 'refresh': refresh(); break
-      case 'optimize': toast(real?$t('优化请在查询页执行对应语句'):$t('优化完成（模拟数据）')); break
+      case 'optimize': if(!real){ toast($t('优化完成（模拟数据）')); break }
+        sel.value=row
+        try{ const stmt=optimizeTableSql(coords(row)); toast($t('正在优化 ')+qualName(row)+'…')
+          await execWrite(stmt,$t('优化表')+' '+qualName(row),{skipReload:true}); connectReal()
+        }catch(e){ toast($t('优化失败：')+e.message) } break
       case 'copyDdl': copyText(await fetchDdl(row),cfg.ddlLabel+$t(' 已复制')); break
       case 'transfer': case 'export': sel.value=row; openTransfer('export','table'); break
       case 'import': sel.value=row; openTransfer('import','csv'); break
       case 'sync': showSync.value=true; break
       case 'sqlLog': mode.value='history'; break
-      case 'delete': if(confirm($t('确定删除')+cfg.objLabel+' '+row.name+$t('？此操作不可恢复。'))){
+      case 'delete': if(confirm($t('确定删除')+cfg.objLabel+' '+(real&&!cfg.queryKind?(()=>{try{return qualName(row)}catch{return row.name}})():row.name)+$t('？此操作不可恢复。'))){
         if(cfg.queryKind){ sel.value=row; await execObjPlan('delete', row.name) }
-        else if(real){ await execWrite('DROP TABLE '+qualName(),$t('删除'),{skipDangerConfirm:true}); connectReal() }
+        else if(real){ try{ await execWrite('DROP TABLE '+qualName(row),$t('删除')+' '+qualName(row),{skipDangerConfirm:true}); connectReal() }catch(e){ toast(e.message) } }
         else { rows.value=rows.value.filter(r=>r.name!==row.name); toast($t('已删除（模拟数据）')) } } break
       case 'realtime': openInfo('realtime',$t('实时信息')); break
       case 'accounts': openInfo('users',$t('账号')); break
@@ -155,7 +160,7 @@ export function useDbMenus({ cfg, type, sel, checked, dirState, hotkeyLabel, sel
       case 'delRow': delRow(); break
       case 'refreshData': refreshData(); break
       case 'fillWhere': { const c=selCell.value?.c??0
-        onFillSql('SELECT * FROM '+quoteIdent(sel.value?.name||'')+' WHERE '+quoteIdent(dataCols.value[c])+' = '+sqlLiteral(dataRows.value[selData.value]?.[c]??'')+';'); break }
+        try{ onFillSql('SELECT * FROM '+qualName(sel.value)+' WHERE '+quoteIdent(dataCols.value[c],cfg.designerKind)+' = '+sqlLiteral(dataRows.value[selData.value]?.[c]??'')+';') }catch(e){ toast(e.message) } break }
       case 'fillDown': { const c=selCell.value?.c??0; const v=dataRows.value[selData.value]?.[c]
         const next={...pendingEdits.value}; dataRows.value.forEach((_,i)=>{ if(i!==selData.value) next[i+':'+c]=v===null?'':String(v) }); pendingEdits.value=next; break }
       case 'copyAs': copyText(dataRows.value.map(r=>r.join('\t')).join('\n'),$t('已复制为 TSV')); break

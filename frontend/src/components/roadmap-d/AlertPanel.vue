@@ -26,8 +26,8 @@
             <tr v-for="r in rules" :key="r.id">
               <td>{{ r.name }}</td><td class="rh-mono">{{ r.target_id }}</td><td>{{ r.metric }}</td>
               <td>{{ r.threshold }}</td><td>{{ r.duration_secs }}</td>
-              <td><input v-model="r.enabled" type="checkbox"></td>
-              <td><button class="lm-btn danger" @click="rules = rules.filter((x) => x.id !== r.id)">{{ $t('删除') }}</button></td>
+              <td><input v-model="r.enabled" type="checkbox" @change="persist"></td>
+              <td><button class="lm-btn danger" @click="rules = rules.filter((x) => x.id !== r.id); persist()">{{ $t('删除') }}</button></td>
             </tr>
           </tbody>
         </table>
@@ -127,8 +127,10 @@
 // ALERT01-04：阈值规则、故障分类事件、确认/静默/合并/回溯、
 // 脱敏预览后发送（桌面通知先行，Webhook/飞书/钉钉/企业微信同载荷）、
 // 证书到期、磁盘预测、多主机看板。
-import { ref, computed } from 'vue'
-import { alertEvaluate, alertPreview, desktopNotify, diskForecast, certLevel } from '../../api/roadmap-d.js'
+import { ref, computed, onMounted } from 'vue'
+import { alertEvaluate, alertPreview, alertAction, desktopNotify, diskForecast, certLevel } from '../../api/roadmap-d.js'
+import { guardGet, guardSet } from '../../api/guard-state.js'
+import { webhookTest } from '../../api/safety-tasks.js'
 import { t as $t } from '../../locales/index.js'
 import './roadmap-d.css'
 
@@ -173,28 +175,48 @@ function certClass(c) {
   return { expired: 'bad', critical: 'bad', warn: 'warn', ok: 'ok' }[certLevel(certDays(c))]
 }
 
-function addRule() {
+async function persist() {
+  await guardSet('alert_state', { rules: rules.value, events: events.value,
+    incidents: incidents.value }).catch((e) => { sendNote.value = String(e?.message || e) })
+}
+onMounted(async () => {
+  const saved = await guardGet('alert_state', null).catch(() => null)
+  if (saved) {
+    rules.value = saved.rules || []
+    events.value = saved.events || []
+    incidents.value = saved.incidents || []
+  }
+  const cfg = await guardGet('webhook_config', null).catch(() => null)
+  if (cfg?.url) webhookUrl.value = cfg.url
+})
+async function addRule() {
   if (!draft.value.name.trim() || !draft.value.target_id.trim()) return
   rules.value.push({
     id: `rule-${Date.now()}`, ...draft.value,
     recovery_duration_secs: 30, enabled: true,
   })
+  await persist()
 }
 async function evaluate() {
   const result = await alertEvaluate(rules.value, props.samples, props.observations)
   events.value = result.events
   incidents.value = result.incidents
+  await persist()
   emit('evaluated', result)
 }
-function ack(inc) {
+async function ack(inc) {
+  await alertAction(inc, 'ack').catch((e) => { sendNote.value = String(e?.message || e) })
   inc.state = 'acked'
   inc.history.push(`acked@${Date.now()}`)
+  await persist()
   emit('incident-changed', inc)
 }
-function silence(inc) {
+async function silence(inc) {
+  await alertAction(inc, 'silence').catch((e) => { sendNote.value = String(e?.message || e) })
   inc.state = 'silenced'
   inc.silenced_until_ms = Date.now() + 3600000
   inc.history.push(`silenced_until@${inc.silenced_until_ms}`)
+  await persist()
   emit('incident-changed', inc)
 }
 async function preview(inc) {
@@ -212,11 +234,12 @@ async function send() {
   }
   if (!webhookUrl.value.trim()) { sendNote.value = $t('请填写 Webhook 地址'); return }
   try {
-    const resp = await fetch(webhookUrl.value.trim(), {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(previewPayload.value),
-    })
-    sendNote.value = resp.ok ? $t('已发送') : `${$t('发送失败')}：HTTP ${resp.status}`
+    // 配置加密落库，后端签名/重试/SSRF 校验发送（22），前端不直连
+    const prev = await guardGet('webhook_config', {}).catch(() => ({}))
+    await guardSet('webhook_config', { ...prev, url: webhookUrl.value.trim() })
+    const r = await alertAction(inc, 'notify')
+    sendNote.value = r?.webhook?.ok ? $t('已发送')
+      : `${$t('发送失败')}：${r?.webhook?.error || r?.webhook?.skipped || ''}`
   } catch (e) {
     sendNote.value = `${$t('发送失败')}：${e?.message || e}`
   }

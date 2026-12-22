@@ -3,7 +3,6 @@
   <div v-if="real&&connErr" class="msg warn" style="margin:8px 12px 0">{{ $t('连接失败：{0}', [connErr]) }}<button class="lm-btn ghost" @click="connectReal">{{ $t('重试') }}</button></div>
   <div v-if="designerMsg" class="msg warn" style="margin:8px 12px 0">{{ designerMsg }}<button class="lm-btn ghost" @click="designerMsg=''">{{ $t('关闭') }}</button></div>
   <div v-if="real&&connecting" class="msg" style="margin:8px 12px 0">{{ $t('正在连接并加载元数据…') }}</div>
-
   <!-- 列表（参考实现：工具栏 + 网格，面板树在主框架） -->
   <template v-if="mode==='list'">
     <div class="toolbar">
@@ -17,7 +16,7 @@
         <button :class="{on:viewMode==='list'}" :title="$t('列表视图')" @click="viewMode='list'"><v-icon size="15">mdi-format-list-bulleted</v-icon></button>
         <button :class="{on:viewMode==='grid'}" :title="$t('网格视图')" @click="viewMode='grid'"><v-icon size="15">mdi-view-grid-outline</v-icon></button>
       </div>
-      <input ref="searchInput" v-model="kw" class="lm-input list-search" :placeholder="$t('名称/注释 (')+hotkeyLabel('find')+')'">
+      <input ref="searchInput" v-model="kw" class="lm-input list-search" :placeholder="$t('名称/注释 (')+hotkeyLabel('find')+')'"><button v-if="filteredAll.length>listLimit" class="lm-btn ghost" @click="loadMoreList">{{ $t('加载更多（{0}/{1}）',[filtered.length,filteredAll.length]) }}</button>
       <DdlPopover v-if="!cat" :open="ddlOpen" :text="ddlText" :title="cfg.ddlLabel" @close="ddlOpen=false" @copy="copyText(ddlText,cfg.ddlLabel+$t(' 已复制'))">
         <button class="tbtn plain" :class="{on:ddlOpen}" :title="$t('查看 ')+cfg.ddlLabel+' (Ctrl+Alt+S)'" @click="toggleDdl"><v-icon size="15">mdi-code-tags</v-icon>{{ cfg.ddlLabel }} <span class="hotkey">(Ctrl+Alt+S)</span></button>
       </DdlPopover>
@@ -36,7 +35,6 @@
               @blank-click="clearListSel"
               @row-dblclick="r => openData(r)" @row-contextmenu="(r, i, e) => openCtx(e, r)" /></div>
   </template>
-
   <!-- 查询（参考实现：选择器 + 运行全部/执行计划/AI/格式化/压缩/导出/保存，底部限制查询数量） -->
   <template v-else-if="mode==='query'">
     <div class="toolbar query-bar">
@@ -79,7 +77,6 @@
       <select v-model="limitSel" class="page-size"><option value="无限制">{{ $t('无限制') }}</option><option>100</option><option>1000</option><option>10000</option></select>
     </div>
   </template>
-
   <!-- 数据（关系型：提交/回滚；Mongo/ES：图标工具栏 + BSON/JSON _source 右面板） -->
   <template v-else-if="mode==='data'">
     <div class="toolbar">
@@ -166,7 +163,7 @@
   </template>
 
   <template v-else-if="mode==='info'">
-    <div class="toolbar"><b>{{ infoTitle }}</b><button class="lm-btn ghost" :disabled="infoSets[infoKey]?.loading" @click="loadInfo(infoKey)"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button><span class="muted" v-if="infoSets[infoKey]?.loading">{{ $t('加载中…') }}</span></div>
+    <div class="toolbar"><b>{{ infoTitle }}</b><button class="lm-btn ghost" :disabled="infoSets[infoKey]?.loading" @click="loadInfo(infoKey)"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button><span class="muted" v-if="infoSets[infoKey]?.loading">{{ $t('加载中…') }}</span><button v-if="infoKey==='users'&&['SQLite','DuckDB'].includes(type)" class="lm-btn ghost" @click="manageAccountProfiles">{{ $t('账号档案') }}</button><button v-if="type==='Elasticsearch'" class="lm-btn ghost" @click="esIndexAction">{{ $t('索引操作') }}</button><button v-if="type==='Elasticsearch'" class="lm-btn ghost" @click="copyRestTemplate">{{ $t('REST 模板') }}</button></div>
     <div v-if="!real" class="muted" style="margin:12px">{{ $t('模拟连接无{0}数据，真连接时从后端加载。', [infoTitle]) }}</div>
     <div v-else-if="infoSets[infoKey]?.err" class="msg warn" style="margin:12px">{{ $t('加载失败：{0}', [infoSets[infoKey].err]) }}</div>
     <div v-else style="flex:1;min-height:0;overflow:auto">
@@ -250,6 +247,8 @@ import { useDbConnect } from './db-generic-connect.js'
 import { useDbInfo } from './db-generic-info.js'
 import { useDbMenus } from './db-generic-menus.js'
 import { useDbGrid } from './db-generic-grid.js'
+import { formatSqlText, explainStatement } from './db-dialect.js'
+import { useSavedQueries, parseMongosh } from './db-generic-query.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
 const type = props.asset?.type || 'PostgreSQL'
 const { COLS, CONFIG } = buildDbConfig()
@@ -269,7 +268,7 @@ const searchInput = ref(null), filterInput = ref(null)
 const { mockRow, rowsData } = useDbMock({ type, schema, db })
 const rows = ref(real ? [] : rowsData)
 const routineRows = ref([])
-const savedQueries = ref(JSON.parse(localStorage.getItem('lmdesk-saved-queries-'+(props.asset?.id||type))||'[]'))
+const { savedQueries, savedQueriesState, saveSavedQuery } = useSavedQueries({ props, type, real, toast })
 const columns = computed(()=> (cat.value===$t('查询')?COLS.saved:cfg.cols).map(([key,title])=>({key,title})))
 const listSource = computed(()=>{
   if(cat.value===$t('查询')) return savedQueries.value
@@ -280,12 +279,13 @@ const listSource = computed(()=>{
   if([$t('序列'),$t('存储过程/函数'),$t('函数')].includes(cat.value)) return routineRows.value
   return rows.value
 })
-const filtered = computed(()=>{
-  let list=listSource.value.filter(r=>!kw.value||r.name.includes(kw.value)||(r.comment||'').includes(kw.value))
+const listLimit=ref(500); watch(kw,()=>{listLimit.value=500}); const filteredAll = computed(()=>{
+  let list=listSource.value.filter(r=>!kw.value||r.name.toLowerCase().includes(kw.value.toLowerCase())||(r.comment||'').includes(kw.value))
   const k=sortKey.value
   list=[...list].sort((a,b)=>String(a[k]??'').localeCompare(String(b[k]??''),'zh',{numeric:true})*sortDir.value)
   return [...list.filter(r=>pinned.value.has(r.name)),...list.filter(r=>!pinned.value.has(r.name))]
 })
+const filtered = computed(()=>filteredAll.value.slice(0,listLimit.value)); function loadMoreList(){ listLimit.value+=500 }
 function sortBy(k){ if(sortKey.value===k) sortDir.value*=-1; else { sortKey.value=k; sortDir.value=1 } }
 // ---- 表目录（本地分组，localStorage 按连接+库+模式+分类持久化） ----
 const dirKey = computed(() => 'lmdesk-table-dirs-' + (props.asset?.id || type) + '-' + db.value + '-' + schema.value + '-' + (cat.value || cfg.objLabel))
@@ -407,19 +407,19 @@ const lines = computed(()=>sql.value.split('\n').length)
 const resultCols = ref([]), resultRows = ref([]), runMsg = ref(''), queryError = ref(''), limitSel = ref('无限制')
 const showAiSql = ref(false)
 function openQuery(stmt){ if(stmt) sql.value=stmt; mode.value='query'; runMsg.value='' }
-function formatSql(){ sql.value = sql.value.replace(/\s+/g,' ').replace(/ (FROM|WHERE|ORDER BY|LIMIT|GROUP BY) /g,'\n$1 ') }
-function compressSql(){ sql.value = sql.value.replace(/\s+/g,' ').trim() }
-function saveQuery(){
+function formatSql(){ try { sql.value = formatSqlText(sql.value) } catch(e){ toast($t('格式化失败：') + e.message) } }
+function compressSql(){ try { sql.value = formatSqlText(sql.value).replace(/\n\s*/g,' ') } catch(e){ toast($t('压缩失败：') + e.message) } }
+async function saveQuery(){
   if(!sql.value.trim()){ runMsg.value=$t('请先输入 SQL 再保存'); toast($t('请先输入 SQL 再保存')); return }
   const name = prompt($t('保存查询名称'),$t('新建查询')); if(!name) return
-  const now = new Date().toLocaleString('zh-CN',{hour12:false}).replace(/\//g,'-')
-  savedQueries.value = [{name,stmt:sql.value,updated:now,created:now,comment:''},
-    ...savedQueries.value.filter(q=>q.name!==name)]
-  localStorage.setItem('lmdesk-saved-queries-'+(props.asset?.id||type),JSON.stringify(savedQueries.value))
+  try { await saveSavedQuery(name, sql.value) }
+  catch(e){ toast($t('保存查询失败：') + errText(e)); return }
   runMsg.value=$t('查询已保存'); toast($t('查询已保存'))
 }
-function explain(){ if(cfg.queryKind){ toast($t('当前数据源不支持执行计划')); return }
-  const stmt = sql.value; sql.value = 'EXPLAIN ' + stmt.replace(/^EXPLAIN\s+/i,''); run(); sql.value = stmt }
+function explain(){
+  try { run(explainStatement(cfg.designerKind, sql.value)) }
+  catch(e){ toast($t('执行计划失败：') + e.message) }
+}
 function run(sqlText = sql.value){ if(real) return runReal(sqlText)
   queryError.value=''
   resultCols.value=['id','name','email','age','created_at']
@@ -444,26 +444,6 @@ async function runReal(sqlText = sql.value){
     }
     runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · ')+Math.round(performance.now()-t0)+' ms'
   }catch(e){ resultCols.value=[]; resultRows.value=[]; queryError.value=errText(e); runMsg.value=$t('执行失败') }
-}
-function parseMongosh(text){
-  const m=text.trim().match(/^db\.([A-Za-z0-9_]+)\.(find|aggregate)\s*\(/)
-  if(!m) throw new Error($t('Mongo 查询仅支持 db.<集合>.find({...}).sort({...}).limit(n) 与 db.<集合>.aggregate([...])'))
-  const extract=(start)=>{ let depth=0,inStr=null
-    for(let i=start;i<text.length;i++){ const ch=text[i]
-      if(inStr){ if(ch==='\\') i++; else if(ch===inStr) inStr=null; continue }
-      if(ch==='"'||ch==="'") inStr=ch
-      else if('([{'.includes(ch)) depth++
-      else if(')]}'.includes(ch)){ depth--; if(depth===0) return {arg:text.slice(start+1,i),end:i} } }
-    throw new Error($t('括号不匹配')) }
-  const relaxed=(t)=>{ t=(t||'').trim(); if(!t) return {}
-    try{ return JSON.parse(t) }catch{}
-    return JSON.parse(t.replace(/'([^'\\]*)'/g,(_,s)=>JSON.stringify(s))
-      .replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/g,'$1"$2":').replace(/,\s*([}\]])/g,'$1')) }
-  const first=extract(text.indexOf('(',m.index)), rest=text.slice(first.end+1)
-  const sortM=rest.match(/\.sort\s*\(/), limitM=rest.match(/\.limit\s*\(\s*(\d+)\s*\)/)
-  return { coll:m[1], method:m[2], arg:relaxed(first.arg),
-    sort:sortM?relaxed(extract(text.indexOf('(',m.index)+first.end+1+rest.indexOf('(',sortM.index)).arg):null,
-    limit:limitM?Number(limitM[1]):50 }
 }
 function askAiErr(){ askAiAboutError({ assetName:props.asset?.name||'', dialect:type, sql:sql.value, error:queryError.value }) }
 function onFillSql(sqlText,runIt){ sql.value=sqlText; mode.value='query'; if(runIt) run() }
@@ -497,7 +477,12 @@ async function loadColMetaFor(names){
     const map=Object.fromEntries(rows.map(r=>[r[0],[r[1]||'', String(r[2]||'')]]))
     dataColTypes.value=names.map(n=>map[n]?.[0]||'')
     dataColComments.value=names.map(n=>map[n]?.[1]||'')
-  }catch{ /* 类型/注释取不到时保留已有 */ }
+  }catch(e){
+    // 失败占位+可重试：类型/注释标未知并提示，不静默吞（第 17 条）
+    dataColTypes.value = names.map((n,i)=>dataColTypes.value[i]||'未知')
+    dataColComments.value = names.map((n,i)=>dataColComments.value[i]||'')
+    dataMsg.value = $t('列类型/注释加载失败：') + errText(e) + $t('（刷新数据可重试）')
+  }
 }
 const hasPending=computed(()=>!!draft.value||pendingDelete.value.size>0||Object.keys(pendingEdits.value).length>0)
 const totalRows=computed(()=>real?total.value:dataRows.value.length)
@@ -564,7 +549,7 @@ async function loadPage(p){
 }
 function refreshData(){ if(real) loadPage(page.value); else refresh() }
 const dataGridRef = ref(null)
-const { qualName, execWrite, addRow: addRowCore, delRow, startEdit, saveEdit, rollbackPending, commitPending } = useDbDataWrite({ props, cfg, real, sel, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, loadPage })
+const { qualName, coords, execWrite, addRow: addRowCore, delRow, startEdit, saveEdit, rollbackPending, commitPending } = useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, loadPage })
 function onAddRow(){
   columnView.value = false
   addRowCore()
@@ -574,7 +559,7 @@ const addRow = onAddRow // 右键菜单等入口统一走可滚动的新增
 // ---- 真连接与元数据懒加载（见 db-generic-connect.js） ----
 const { tablesCache, loadTablesFor, loadColumnsFor, connectReal, pickDb, pickSchema, pickCat, loadRoutines } = useDbConnect({ props, cfg, type, real, db, schema, dbs, schemasByDb, schemas, expandedDbs, expandedSchemas, sel, checked, cat, mode, rows, metaTables, mockRow, toast, connecting, connErr, dataCols, dataRows, total, loadPage, routineRows, takePendingSearchNav: () => { const d = pendingSearchNav; pendingSearchNav = null; return d }, openSearchTable: (...a) => openSearchTable(...a) })
 // ---- 实时信息 / 账号 / 索引 / 校验器 / 设计器 / DDL（见 db-generic-info.js） ----
-const { infoSets, infoKey, infoTitle, openInfo, validator, validatorErr, validatorLoadErr, validatorSaving, saveValidator, openValidator, designer, designerMsg, transfer, showSync, transferSchema, openDesigner, openDesignerSel, onDesignerDone, openTransfer, onTransferDone, ddlOpen, ddlText, fetchDdl, toggleDdl } = useDbInfo({ props, cfg, type, real, db, schema, sel, mode, toast, loadColumnsFor, refresh, qualName, connectReal })
+const { manageAccountProfiles, esIndexAction, copyRestTemplate, infoSets, infoKey, infoTitle, openInfo, validator, validatorErr, validatorLoadErr, validatorSaving, saveValidator, openValidator, designer, designerMsg, transfer, showSync, transferSchema, openDesigner, openDesignerSel, onDesignerDone, openTransfer, onTransferDone, ddlOpen, ddlText, fetchDdl, toggleDdl } = useDbInfo({ props, cfg, type, real, db, schema, sel, mode, toast, loadColumnsFor, refresh, qualName, connectReal })
 function openSync(){ showSync.value = true }
 function closeSync(){ showSync.value = false }
 function openWorkbench(){ showWorkbench.value = true }
@@ -601,7 +586,7 @@ function onObjPin(e){
   const set=new Set(pinned.value); d.pinned?set.add(d.name):set.delete(d.name); pinned.value=set
   emitState()
 }
-const { ctxMenu, openCtx, openDataCtx, ctxAction } = useDbMenus({ cfg, type, sel, checked, dirState, hotkeyLabel, selectCell, columnView, highlighted, lockedCols, pinned, pinRow, openData, openDesigner, openValidator, onNew, openQuery, createDirPrompt, saveDirs, toast, execObjPlan, real, execWrite, qualName, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, mode, rows, openInfo, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, onFillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs })
+const { ctxMenu, openCtx, openDataCtx, ctxAction } = useDbMenus({ cfg, type, sel, db, schema, coords, checked, dirState, hotkeyLabel, selectCell, columnView, highlighted, lockedCols, pinned, pinRow, openData, openDesigner, openValidator, onNew, openQuery, createDirPrompt, saveDirs, toast, execObjPlan, real, execWrite, qualName, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, mode, rows, openInfo, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, onFillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs })
 // ---- 面板树 / 面包屑 / 页签同步（参考实现模型，treeRows） ----
 function catCount(label){
   if(label===$t('表')) return rows.value.filter(r=>r._kind!=='view').length
@@ -812,94 +797,4 @@ onUnmounted(()=>{ removeEventListener('lmdesk:db-nav',onDbNav); removeEventListe
 const { listCols, listSelIdx, columnGridRows, columnGridCols, onColumnCellEdit, resultGridCols, dataGridCols, dataEditedCells, dataDeletedRows, dataActiveIdx, draftInputRow, dataGridRows, onDataHeaderAction, onDataCellEdit, onDataRowClick, setGridCols, setGridRows } = useDbGrid({ cfg, columns, groupedRows, checked, dataCols, dataColTypes, dataColComments, displayRows, page, pageSize, pendingEdits, editing, saveEdit, resultCols, colWidth, isPk, dataSort, pendingDelete, selData, draft, openFilter, sortDataBy, selectCell })
 
 </script>
-<style scoped>
-.root{height:100%;min-height:0;display:flex;flex-direction:column;background:var(--surface);color:var(--text);font-size:12px}
-.toolbar{flex:none;display:flex;align-items:center;gap:6px;height:35px;padding:0 10px;background:var(--surface);border-bottom:1px solid var(--border-soft);flex-wrap:wrap}
-.toolbar .sp{flex:1}.vline{width:1px;height:18px;background:rgba(160,160,160,.5);margin:0 10px;flex:none}
-.toolbar .tbtn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 8px;font-size:12px;border-radius:4px}
-.toolbar .tbtn:hover{background:var(--hover)}
-.toolbar .tbtn.green{color:#2E9E5B}.toolbar .tbtn.blue{color:#3671E8}.toolbar .tbtn.teal{color:#1FA8A0}
-.toolbar .tbtn.red{color:#D64545}.toolbar .tbtn.plain{color:var(--text-2)}
-.toolbar .tbtn.plain.on{background:var(--hover);color:var(--text)}
-.hotkey{font-size:9px;opacity:.75}
-.sel-info{font-size:12px;color:var(--text)}
-.list-search{width:175px;height:24px;font-size:12px;background:var(--input-light-bg)}
-.qsel{width:170px;height:28px;font-size:12px;background:var(--input-light-bg)}
-.toolbar.query-bar{height:48px}
-.pagerbar.sql-info{height:30px;font-size:12px}
-.seg{display:inline-flex;height:24px;border:1px solid var(--input-border);border-radius:4px;background:var(--input-bg);overflow:hidden}
-.seg button{padding:0 7px;display:inline-flex;align-items:center;color:var(--muted);background:var(--surface-2)}
-.seg button.on{background:var(--primary);color:#fff}
-.grid-wrap{flex:1;min-height:0;overflow:auto}
-table.grid{width:100%;border-collapse:collapse;font-size:12px}
-table.grid th{text-align:left;height:30px;padding:2px 6px;background:var(--th-bg);color:var(--text-2);font-weight:500;border-bottom:1px solid var(--border-soft);white-space:nowrap;position:sticky;top:0;z-index:1}
-table.grid td{height:30px;padding:0 6px;border-bottom:1px solid var(--border-soft);white-space:nowrap}
-table.grid tbody tr{cursor:pointer;transition:background-color .2s var(--ease),color .2s var(--ease)}
-table.grid tbody tr:nth-child(even):not(.sel){background:var(--tr-striped)}
-table.grid tbody tr.sel{background:var(--selected-list);color:var(--selected-font)}
-table.list-grid th{cursor:pointer}
-table.list-grid th:first-child{width:218px}
-table.list-grid td:first-child,table.list-grid th:first-child{padding-left:10px}
-.card-grid{flex:1;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;padding:12px;align-content:start}
-.table-card{display:flex;flex-direction:column;gap:4px;padding:14px;border:1px solid var(--border-soft);border-radius:6px;cursor:pointer}
-.table-card:hover{background:var(--hover)}.table-card.sel{background:var(--tree-selected)}
-.empty{text-align:center;color:var(--muted);padding:40px 0}
-.split{flex:1;min-height:0;display:flex;flex-direction:column}
-.editor-wrap{flex:1;min-height:120px;display:flex;background:var(--editor);overflow:hidden}
-.editor-wrap{position:relative}
-.sql-complete{position:absolute;z-index:30;min-width:220px;max-height:208px;overflow:auto;background:var(--surface);color:var(--text);border:1px solid var(--border-soft);border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,.18);padding:4px}
-.sc-item{display:flex;justify-content:space-between;gap:16px;padding:4px 8px;border-radius:4px;cursor:pointer;font-family:var(--mono);font-size:12px;white-space:nowrap}
-.sc-item.on{background:var(--selected-list);color:var(--selected-font)}
-.sc-kind{color:var(--muted);font-size:11px}
-.gutter{flex:none;width:44px;padding:8px 8px 8px 0;text-align:right;color:var(--muted);font-family:var(--mono);font-size:var(--editor-font-size);line-height:1.5;border-right:1px solid var(--border-soft);user-select:none;overflow:hidden}
-textarea.code{flex:1;min-width:0;border:0;outline:none;resize:none;padding:8px 12px;background:transparent;color:var(--text);font-family:var(--mono);font-size:var(--editor-font-size);line-height:1.5}
-.validator-code{flex:1;min-height:0}
-.pane-h{flex:none;display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;font-size:12px;border-top:1px solid var(--border-soft);border-bottom:1px solid var(--border-soft);background:var(--surface-2);font-weight:550}
-.msg{padding:8px 12px;border-radius:4px;background:var(--surface-2);border:1px solid var(--border-soft);font-size:12px}
-.msg.warn{color:var(--danger);border-color:rgba(216,67,21,.4);background:rgba(216,67,21,.06)}
-.filter-bar{flex:none;display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border-bottom:1px solid var(--border-soft);font-size:12px}
-.filter-bar input{height:24px;width:220px}
-.data-body{flex:1;min-height:0;display:flex}
-.data-body .grid-wrap{flex:1;min-width:0}
-.doc-pane{flex:none;width:372px;border-left:1px solid var(--border-soft);background:var(--surface-2);display:flex;flex-direction:column;min-height:0}
-.doc-head{flex:none;display:flex;align-items:center;gap:6px;height:35px;padding:0 10px;border-bottom:1px solid var(--border-soft);font-size:12px;font-weight:600}
-.doc-head .sp{flex:1}
-.doc-body{flex:1;margin:0;padding:12px;font-family:var(--mono);font-size:12px;line-height:1.6;overflow:auto;white-space:pre-wrap;word-break:break-all;color:var(--text)}
-.doc-body :deep(.tok-key){color:var(--tok-property)}
-.doc-body :deep(.tok-str){color:var(--tok-string)}
-.doc-body :deep(.tok-num){color:var(--tok-number)}
-.doc-body :deep(.tok-lit){color:var(--tok-keyword)}
-.doc-empty{flex:1;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px}
-table.data-grid{width:auto;min-width:0}
-table.data-grid th{height:40px;vertical-align:top;padding:4px 6px}
-.col-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.col-name{font-size:12px;color:var(--text)}
-.col-tools{display:inline-flex;gap:2px;color:var(--muted)}
-.col-tools .v-icon{cursor:pointer}.col-tools .v-icon:hover{color:var(--text)}
-.col-type{font-size:10px;color:var(--muted);display:flex;gap:6px}
-.pk{color:var(--muted)}
-table.data-grid td{border-right:1px solid var(--border-soft)}
-.gutter-th{width:38px;min-width:38px}
-.gutter-td{text-align:center;color:var(--muted);font-size:11px;background:var(--th-bg)}
-.gutter-td.on{background:var(--tree-selected);color:var(--text);font-size:8px}
-table.data-grid td.cell-sel{background:var(--primary);color:#fff}
-table.data-grid td.cell-edited{background:var(--th-edited,#FFF3CD)}
-table.data-grid tr.row-del td{color:var(--danger);text-decoration:line-through}
-.cell-input{width:100%;height:26px;border:1px solid var(--input-focus);border-radius:2px;padding:0 4px;background:var(--surface);color:var(--text);font-size:12px;outline:none}
-.data-msg{font-size:11px;color:var(--danger);max-width:360px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pager-gear-wrap{position:relative;display:inline-flex}
-.pager-gear-pop{position:absolute;right:0;bottom:26px;z-index:40;display:flex;flex-direction:column;min-width:128px;padding:4px;background:var(--menu-bg);border:.5px solid var(--border-soft);border-radius:6px;box-shadow:var(--shadow-menu)}
-.pager-gear-title{padding:4px 8px;font-size:11px;color:var(--muted)}
-.pager-gear-item{display:flex;align-items:center;gap:6px;height:26px;padding:0 8px;border-radius:4px;font-size:12px;text-align:left;color:var(--text)}
-.pager-gear-item:hover{background:var(--hover)}
-.pagerbar{flex:none;display:flex;align-items:center;gap:6px;height:25px;padding:0 10px;border-top:1px solid var(--border-soft);color:var(--text-2);font-size:10px}
-.pagerbar .sp{flex:1}
-.pager-sep{width:1px;height:14px;background:var(--border);margin:0 4px}
-.auto-refresh{display:inline-flex;align-items:center;gap:3px;cursor:pointer}
-.pager-btn{display:inline-flex;padding:2px;border-radius:3px;color:var(--text-2)}
-.pager-btn:hover:not(:disabled){background:var(--hover)}.pager-btn:disabled{opacity:.35}
-.page-input{width:50px;height:16px;text-align:center;border:1px solid var(--input-border);border-radius:3px;background:var(--input-light-bg);color:var(--text);font-size:10px;outline:none}
-.page-size{height:18px;font-size:10px;border:1px solid var(--input-border);border-radius:3px;background:var(--input-light-bg);color:var(--text)}
-.mi-hotkey{margin-left:auto;font-size:11px;opacity:.65;padding-left:24px}
-.mono{font-family:var(--mono)}
-</style>
+<style scoped src="./db-generic-view.css"></style>

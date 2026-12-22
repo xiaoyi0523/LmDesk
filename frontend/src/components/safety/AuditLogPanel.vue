@@ -13,7 +13,28 @@
         <option v-for="(label, k) in RESULTS" :key="k" :value="k">{{ $t(label) }}</option>
       </select>
       <input v-model="filter.task_id" class="lm-input mid" :placeholder="$t('任务 ID')">
-      <button class="lm-btn" @click="load">{{ $t('查询') }}</button>
+      <input v-model="filter.asset_id" class="lm-input mid" :placeholder="$t('连接 ID')">
+      <input v-model="fromDate" type="date" class="lm-input" :title="$t('开始日期')">
+      <input v-model="toDate" type="date" class="lm-input" :title="$t('结束日期')">
+      <button class="lm-btn" @click="page = 0; load()">{{ $t('查询') }}</button>
+      <button class="lm-btn" @click="exportAudit('json')">{{ $t('导出 JSON') }}</button>
+      <button class="lm-btn" @click="exportAudit('csv')">{{ $t('导出 CSV') }}</button>
+      <button class="lm-btn" @click="verifyChain">{{ $t('校验审计链') }}</button>
+      <button class="lm-btn" @click="pruneAudit">{{ $t('清理 90 天前') }}</button>
+      <span class="rh-sub">{{ $t('共 {0} 条', [total]) }}</span>
+    </div>
+    <div class="rh-row" style="margin-bottom:2px">
+      <span class="rh-sub">{{ $t('自定义脱敏规则') }}：</span>
+      <input v-model="ruleDraft.field" class="lm-input mid" :placeholder="$t('字段名')">
+      <input v-model="ruleDraft.pattern" class="lm-input wide" :placeholder="$t('正则（可选）')">
+      <input v-model="ruleSample" class="lm-input wide" :placeholder="$t('试跑样例')">
+      <button class="lm-btn" @click="previewRule">{{ $t('试跑') }}</button>
+      <button class="lm-btn" @click="addRule">{{ $t('添加规则') }}</button>
+      <span v-if="rulePreview" class="rh-sub">{{ rulePreview }}</span>
+    </div>
+    <div v-for="(r, i) in customRules" :key="i" class="rh-kv">
+      <span class="k">{{ r.field || '' }} {{ r.pattern || '' }}</span>
+      <span class="v"><button class="lm-btn ghost" @click="removeRule(i)">{{ $t('删除') }}</button></span>
     </div>
     <div class="rh-row" style="margin-bottom:2px">
       <span class="rh-sub">{{ $t('隐私脱敏') }}：</span>
@@ -29,6 +50,10 @@
     <div class="lm-snap-head">
       <b>{{ $t('变更前快照') }}</b>
       <span class="rh-sub">{{ $t('写操作前自动保存，可预览后恢复；不可恢复的操作会标明原因') }}</span>
+      <span v-if="usage" class="rh-sub">
+        {{ usage.count }} {{ $t('个') }} · {{ Math.round(usage.bytes / 1024) }}KB
+        <template v-if="usage.near_limit">· {{ $t('接近上限，请清理旧快照') }}</template>
+      </span>
       <button class="lm-btn" @click="refreshSnapshots">{{ $t('刷新') }}</button>
     </div>
     <div class="lm-snap-list">
@@ -78,16 +103,24 @@
         </tbody>
       </table>
     </div>
+    <div class="rh-row" style="margin-top:8px">
+      <button class="lm-btn" :disabled="page === 0" @click="page--; load()">{{ $t('上一页') }}</button>
+      <span class="rh-sub">{{ $t('第 {0} 页', [page + 1]) }}</span>
+      <button class="lm-btn" :disabled="(page + 1) * PAGE_SIZE >= total"
+        @click="page++; load()">{{ $t('下一页') }}</button>
+    </div>
   </div>
 </template>
 <script setup>
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import { t as $t } from '../../locales/index.js'
-import { auditList } from '../../api/safety-tasks.js'
+import { auditList, auditCount, auditVerify, auditExport, auditPrune,
+  auditAppend, redactPreview, snapshotRestorePlan, snapshotRestoreExecute } from '../../api/safety-tasks.js'
+import { guardGet, guardSet } from '../../api/guard-state.js'
 import { basePreview, snapshotConflicts, assetEnvOf, targetLabel } from './safety.js'
 import {
-  loadPrivacy, savePrivacy, maskForCurrentExit, listSnapshots,
-  updateSnapshot, deleteSnapshot, requestChangePreview,
+  loadPrivacy, savePrivacy, warmPrivacy, maskForCurrentExit, listSnapshots,
+  updateSnapshot, deleteSnapshot, snapshotUsage, requestChangePreview,
 } from './safety-runtime.js'
 import '../roadmap-d/roadmap-d.css'
 
@@ -95,25 +128,103 @@ const ENTRYPOINTS = ['sql', 'table', 'sync', 'redis', 'file', 'docker', 'ai', 't
 const RESULTS = { completed: '已完成', partial: '部分成功', failed: '失败', cancelled: '已取消', unknown: '结果未知' }
 const EXITS = [{ key: 'screen', label: '屏幕' }, { key: 'copy', label: '复制' },
   { key: 'export', label: '导出' }, { key: 'ai', label: '发送给 AI' }]
-const filter = reactive({ target: '', project: '', entrypoint: '', result: '', task_id: '', limit: 200 })
+const PAGE_SIZE = 50
+const filter = reactive({ target: '', project: '', entrypoint: '', result: '', task_id: '', asset_id: '' })
+const page = ref(0); const total = ref(0)
+const fromDate = ref(''); const toDate = ref('')
+const usage = ref(null)
+const customRules = ref([])
+const ruleDraft = reactive({ field: '', pattern: '' })
+const ruleSample = ref(''); const rulePreview = ref('')
 // SAFE05：开关持久化并被屏幕/复制/导出/AI 四出口实际消费
 const privacy = reactive({ ...loadPrivacy() })
 defineExpose({ privacy })
-function onPrivacyChange() { savePrivacy({ ...privacy }) }
+async function onPrivacyChange() {
+  const off = EXITS.filter((e) => !privacy[e.key]).map((e) => e.key)
+  if (off.length && !window.confirm($t('关闭脱敏出口（{0}）后原文可能外泄，确定吗？', [off.join(', ')]))) {
+    Object.assign(privacy, loadPrivacy())
+    return
+  }
+  await savePrivacy({ ...privacy })
+  auditAppend({ project: '', asset_id: '', asset_name: '', env: '', target: '',
+    entrypoint: 'safety', action: 'privacy_policy_change', result: 'completed',
+    task_id: '', detail: JSON.stringify(privacy) }).catch(() => {})
+}
 const rows = ref([]); const error = ref(''); const notice = ref('')
-const snapshots = ref(listSnapshots()); const restoring = ref('')
+const snapshots = ref([]); const restoring = ref('')
 const fmtTime = (s) => s ? new Date(s * 1000).toLocaleString() : ''
 const maskedText = (v) => maskForCurrentExit(v ?? '', 'screen')
 const maskedSummary = (v) => maskedText(
   v === null || v === undefined ? 'NULL'
     : typeof v === 'string' ? v.slice(0, 160) : JSON.stringify(v).slice(0, 160))
-function refreshSnapshots() { snapshots.value = listSnapshots() }
-function removeSnapshot(id) { deleteSnapshot(id); refreshSnapshots() }
+async function refreshSnapshots() {
+  snapshots.value = await listSnapshots().catch(() => [])
+  usage.value = await snapshotUsage().catch(() => null)
+}
+async function removeSnapshot(id) {
+  try { await deleteSnapshot(id) } catch (e) { error.value = String(e?.message || e) }
+  refreshSnapshots()
+}
+function buildFilter() {
+  return { ...filter,
+    from: fromDate.value ? Math.floor(new Date(fromDate.value).getTime() / 1000) : null,
+    to: toDate.value ? Math.floor(new Date(toDate.value).getTime() / 1000) + 86399 : null,
+    limit: PAGE_SIZE, offset: page.value * PAGE_SIZE }
+}
 async function load() {
   error.value = ''
-  try { rows.value = await auditList({ ...filter }) || [] }
-  catch (e) { error.value = String(e?.message || e) }
+  try {
+    const f = buildFilter()
+    rows.value = await auditList(f) || []
+    total.value = await auditCount(f)
+  } catch (e) { error.value = String(e?.message || e) }
   refreshSnapshots()
+}
+async function exportAudit(format) {
+  try {
+    const r = await auditExport(format, buildFilter())
+    const blob = new Blob([r.content], { type: format === 'csv' ? 'text/csv' : 'application/json' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob); a.download = `audit.${format}`; a.click()
+    URL.revokeObjectURL(a.href)
+    notice.value = $t('已导出 {0} 条审计（已脱敏）', [r.count])
+  } catch (e) { error.value = String(e?.message || e) }
+}
+async function verifyChain() {
+  try {
+    const r = await auditVerify()
+    notice.value = r.ok ? $t('审计链完整，未发现篡改')
+      : $t('审计链在记录 {0} 处被篡改', [r.tampered_id])
+  } catch (e) { error.value = String(e?.message || e) }
+}
+async function pruneAudit() {
+  if (!window.confirm($t('清理 90 天前的审计记录？此操作不可恢复。'))) return
+  try {
+    const n = await auditPrune(Math.floor(Date.now() / 1000) - 90 * 86400)
+    notice.value = $t('已清理 {0} 条审计记录', [n])
+    load()
+  } catch (e) { error.value = String(e?.message || e) }
+}
+async function previewRule() {
+  try {
+    const rules = [...customRules.value, { ...ruleDraft }]
+    const r = await redactPreview(ruleSample.value, rules)
+    rulePreview.value = `${r.redacted}（${JSON.stringify(r.hits)}）`
+  } catch (e) { rulePreview.value = String(e?.message || e) }
+}
+async function addRule() {
+  if (!ruleDraft.field.trim() && !ruleDraft.pattern.trim()) return
+  try {
+    const next = [...customRules.value, { field: ruleDraft.field.trim(), pattern: ruleDraft.pattern.trim() }]
+    await guardSet('redact_custom_rules', next)
+    customRules.value = next
+    ruleDraft.field = ''; ruleDraft.pattern = ''
+  } catch (e) { error.value = String(e?.message || e) }
+}
+async function removeRule(i) {
+  const next = customRules.value.filter((_, x) => x !== i)
+  await guardSet('redact_custom_rules', next)
+  customRules.value = next
 }
 
 async function resolveAsset(snap) {
@@ -181,6 +292,17 @@ async function restore(snap) {
       for (const sql of snap.restoreSql || []) {
         await tauri.dbExecute(asset, sql, { entrypoint: 'table', ...skip })
       }
+    } else if (snap.changes?.length) {
+      // changeset 快照（39）：后端恢复计划 + 冲突检测 + 真执行
+      const plan = await snapshotRestorePlan(snap.id, snap.current || {})
+      if (plan.conflicts?.length
+        && !window.confirm($t('恢复存在 {0} 处冲突，强制恢复将覆盖当前值，确定吗？',
+          [plan.conflicts.length]))) {
+        notice.value = $t('已取消恢复，未写入'); return
+      }
+      const r = await snapshotRestoreExecute(snap.id, String(snap.assetId || ''),
+        snap.current || {}, !!plan.conflicts?.length)
+      notice.value = $t('恢复完成 {0}/{1} 条', [r.done, r.total])
     } else if (snap.kind === 'table-changeset') {
       const inverse = { rows: (snap.changeset?.rows || []).map(r => ({
         ...r, changes: (r.changes || []).map(c => ({
@@ -198,14 +320,18 @@ async function restore(snap) {
     } else {
       throw new Error($t('该快照类型不支持自动恢复'))
     }
-    updateSnapshot(snap.id, { status: 'restored', restoredAt: Date.now() })
+    await updateSnapshot(snap.id, { status: 'restored', restoredAt: Date.now() })
     notice.value = $t('已恢复到变更前快照')
     refreshSnapshots(); load()
   } catch (e) {
     error.value = $t('恢复失败：') + String(e?.message || e)
   } finally { restoring.value = '' }
 }
-onMounted(() => { load(); addEventListener('lmdesk:snapshots-changed', refreshSnapshots) })
+onMounted(async () => {
+  Object.assign(privacy, await warmPrivacy().catch(() => loadPrivacy()))
+  customRules.value = await guardGet('redact_custom_rules', []).catch(() => []) || []
+  load(); addEventListener('lmdesk:snapshots-changed', refreshSnapshots)
+})
 onUnmounted(() => removeEventListener('lmdesk:snapshots-changed', refreshSnapshots))
 </script>
 <style scoped>

@@ -6,6 +6,7 @@ import { dockerContainerAction, dockerImagePull, dockerImageRemove, dockerNetwor
   dockerNetworkRemove, dockerVolumeCreate, dockerVolumeRemove } from '../../api/tauri.js'
 import { t as $t } from '../../locales/index.js'
 import { guardedWrite } from '../../api/write-guard.js'
+import { dockerLongTask, onDockerTaskProgress } from '../../api/remote-ext.js'
 import { basePreview } from '../safety/safety.js'
 
 export function useDockerActions({ props, real, errMsg, busy, notice, checked, containerList, imageList, networks, volumes, selected, selectedImage, loadAll, fail }) {
@@ -68,11 +69,19 @@ export function useDockerActions({ props, real, errMsg, busy, notice, checked, c
     const name = (pullRegistry.value.trim() ? pullRegistry.value.trim().replace(/\/$/, '') + '/' : '') + pullName.value.trim(); if (!pullName.value.trim()) return
     if (!real.value) { pullOpen.value = false; notice.value = $t('拉取镜像 ') + name + $t('（模拟）'); pullName.value = ''; return }
     errMsg.value = ''; busy.value = true
+    const taskId = 'docker-pull-' + Date.now()
+    const unlisten = await onDockerTaskProgress((p) => {
+      if (p.task_id !== taskId) return
+      const pr = p.progress
+      notice.value = $t('拉取中 {0} {1} 层 {2}/{3}', [
+        pr.percent >= 0 ? Math.round(pr.percent) + '%' : '',
+        pr.status || '', pr.layers_done || 0, pr.layers_total || 0])
+    })
     try {
-      await dockerImagePull(rawOf(props.asset), name)
+      await dockerLongTask(rawOf(props.asset), taskId, 'pull', { image: name })
       pullOpen.value = false; pullName.value = ''
       await loadAll(); notice.value = $t('已拉取镜像 ') + name
-    } catch (e) { fail(e) } finally { busy.value = false }
+    } catch (e) { fail(e) } finally { busy.value = false; unlisten?.() }
   }
   async function repullImage(im) {
     if (!real.value) { notice.value = $t('重新拉取 ') + im.repo + ':' + im.tag + $t('（模拟）'); return }

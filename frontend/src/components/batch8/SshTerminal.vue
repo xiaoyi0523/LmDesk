@@ -59,6 +59,16 @@
         <div class="cmd-foot"><button class="lm-btn primary" @click="proxyInfo=null">{{ $t('知道了') }}</button></div>
       </div>
     </div></Transition>
+    <div v-if="agentInfo" class="cmd-mask" @click.self="agentInfo=null">
+      <div class="cmd-dialog">
+        <div class="cmd-title">{{ $t('SSH Agent 身份') }}</div>
+        <pre class="paste-preview">{{ agentInfo }}</pre>
+        <div class="cmd-foot">
+          <button class="lm-btn" @click="testAgentSign">{{ $t('测试签名') }}</button>
+          <button class="lm-btn primary" @click="agentInfo=null">{{ $t('关闭') }}</button>
+        </div>
+      </div>
+    </div>
     <div v-if="notice" class="term-notice">{{ notice }}</div>
   </div>
 </template>
@@ -66,17 +76,17 @@
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { WebglAddon } from '@xterm/addon-webgl'
-import { CanvasAddon } from '@xterm/addon-canvas'
+import { createRendererManager } from '../../api/term-renderer.js'
 import '@xterm/xterm/css/xterm.css'
 import { isReal, rawOf } from '../../api/real.js'
 import { invoke, sshTerminalWrite, sshTerminalResize, sshTerminalClose, onTerminalData,
   inTauriEnv, tunnelList, tunnelCreate, tunnelStart, tunnelStatus, withMfaPrompt, clearMfaCache } from '../../api/tauri.js'
 import { errText } from '../../utils/errors.js'
+import { sshAgentIdentitiesDetailed, sshAgentTestSign, hostKeyList, hostKeyRevoke, hostKeyExport, hostKeyImport } from '../../api/remote-ext.js'
 import { openWebSearch, customSearchEngine } from '../../api/search-engines.js'
 import { getAppSetting, settingBool, settingNum, onSettingsChange, fontStack } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
-import { createLineTracker, confirmTerminalCommand, copyMasked }
+import { createLineTracker, confirmTerminalCommand, copyMasked, parseOsc133 }
   from '../safety/safety-runtime.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:Boolean })
 const emit = defineEmits(['connected','disconnect','split','close','command','new-terminal','ai-cmd'])
@@ -94,7 +104,7 @@ const assetCharset = props.asset?.raw?.extra?.config?.encoding || props.asset?.r
 const charset = ref(normCharset(assetCharset || getAppSetting('ssh/终端/字符编码')))
 const fontSize = ref(parseFloat(getAppSetting('appearance-terminal/终端显示/终端字号')) || 13)
 const stripedOn = ref(settingBool('appearance-terminal/终端显示/条纹背景'))
-const bellFlash = ref(false), pasteAsk = ref(null)
+const bellFlash = ref(false), pasteAsk = ref(null), agentInfo = ref(null)
 const termHostStyle = computed(()=>({
   '--term-line-h': ((parseFloat(getAppSetting('appearance-terminal/终端显示/终端字号'))||12)
     * (settingNum('appearance-terminal/终端显示/终端行高',1)||1)) + 'px',
@@ -155,8 +165,11 @@ async function execCmd(cmd){
 }
 const lineTracker = createLineTracker()
 let dangerPending = false
+const inputBuffer = [] // 确认弹窗期间按键缓冲，确认/取消后顺序回放，不吞键
+let lastExitCode = null
 async function onRealData(d){
-  if(!connected.value || !sessionId || dangerPending) return
+  if(!connected.value || !sessionId) return
+  if(dangerPending){ inputBuffer.push(d); return }
   // SAFE03：逐键直发 PTY，命令回车才执行；回车时分类当前行，
   // 危险/写命令先确认，取消发 Ctrl-C 清行、命令不执行
   const submitted = lineTracker.feed(d)
@@ -168,13 +181,19 @@ async function onRealData(d){
       dangerPending = false
       if(!ok){
         sshTerminalWrite(sessionId, '\x03').catch(()=>{})
-        flash($t('已取消，未执行')); return
+        flash($t('已取消，未执行'))
+        // 缓冲按键回放（新行输入不丢）
+        const buffered = inputBuffer.splice(0)
+        for(const b of buffered) await onRealData(b)
+        return
       }
       hist.push(cmd); emit('command',cmd)
     }
   }
   line = lineTracker.line
   sshTerminalWrite(sessionId, d).catch(e=>flash($t('发送失败：')+e))
+  const buffered = inputBuffer.splice(0)
+  for(const b of buffered) await onRealData(b)
 }
 async function openReal(){
   if(connecting.value) return
@@ -182,6 +201,10 @@ async function openReal(){
   try{
     if(!unlisten) unlisten = await onTerminalData(p=>{
       if(p.session_id===sessionId){
+        for(const mark of parseOsc133(p.data)){
+          if(mark.kind==='A'||mark.kind==='B') lineTracker.promptStart()
+          if(mark.kind==='D') lastExitCode = mark.exitCode
+        }
         term?.write(p.data); logOutput(p.data)
         // B17: 仅识别读循环尾部结束标记，避免普通输出中的同名文字误清会话
         if(/(?:^|[\r\n])\[会话已结束\](?:[\r\n]|$)/.test(p.data) && p.data.trimEnd().endsWith('[会话已结束]')){
@@ -194,11 +217,28 @@ async function openReal(){
     sessionId = await invoke('ssh_terminal_open', { asset: withMfaPrompt(rawOf(props.asset)), cols: term?.cols||80, rows: term?.rows||24, charset: charset.value })
     pendingData.filter(p=>p.session_id===sessionId).forEach(p=>{ term?.write(p.data); logOutput(p.data) }); pendingData=[]
     connected.value=true; reconnectAttempts=0; emit('connected'); term?.focus()
+    runAutoCommands()
   }catch(e){
     clearMfaCache(rawOf(props.asset))
     sessionId=''; connected.value=false
     term?.writeln($t('\r\n\x1b[31m连接失败：{0}\x1b[0m', [e])); flash($t('连接失败：')+e); scheduleReconnect()
   }finally{ connecting.value=false }
+}
+async function runAutoCommands(){
+  const cfg = rawOf(props.asset)?.extra?.config || {}
+  const raw = cfg.autoCommands ?? cfg.initCommands ?? ''
+  const cmds = (Array.isArray(raw) ? raw : String(raw).split(/\r?\n/))
+    .map(c=>String(c).trim()).filter(Boolean)
+  for(const cmd of cmds){
+    if(!sessionId) break
+    // 自动命令同样过危险确认，取消只跳过该条
+    if(!(await confirmTerminalCommand(rawOf(props.asset), cmd, 'terminal-auto'))){
+      flash($t('自动命令已取消：') + cmd); continue
+    }
+    try{ await sshTerminalWrite(sessionId, cmd + '\r') }
+    catch(e){ flash($t('自动命令发送失败：') + cmd + ' ' + e); break }
+    await new Promise(r=>setTimeout(r, 300))
+  }
 }
 async function closeReal(){
   const id=sessionId; sessionId=''
@@ -245,14 +285,15 @@ async function paste(){
   try{
     const t=await navigator.clipboard.readText(); if(!t) return
     const multiline=/\n/.test(t.trim())
-    const policy=getAppSetting('ssh/终端/粘贴多行时')||$t('询问')
+    const policy=getAppSetting('ssh/终端/粘贴多行时')||'ask'
     if(multiline && policy==='询问'){ pasteAsk.value=t; return }
-    sendPasteText(t, multiline && policy==='逐行发送' ? 'line' : 'direct')
+    sendPasteText(t, multiline && policy==='line' ? 'line' : 'direct')
   }catch{ flash($t('浏览器未授权读取剪贴板')) }
 }
 
 // ---- 全局设置消费（改设置即时生效）----
-let rendererAddon=null, rendererKind='', offSettings=null
+let offSettings=null
+const renderer = createRendererManager(()=>term, (m)=>{ notice.value=m; setTimeout(()=>{ if(notice.value===m) notice.value='' }, 4000) })
 let manualClose=false, reconnectTimer=null, reconnectAttempts=0
 let logBuf='', logFile='', logTimer=null
 function termTheme(){
@@ -273,22 +314,8 @@ function scrollbackLines(){
   return Math.max(100, Math.min(cap||1000, back||10000))
 }
 function applyRenderer(){
-  if(!term) return
-  // WebGL 在 WKWebView/部分 Chromium 下字宽与 canvas 不一致，统一走 Canvas
-  const wantWebgl=false
-  const want='canvas'
-  if(rendererKind===want) return
-  try{ rendererAddon?.dispose() }catch{}
-  rendererAddon=null; rendererKind=''
-  try{
-    rendererAddon = new CanvasAddon()
-    term.loadAddon(rendererAddon); rendererKind=want
-  }catch{ applyRendererFallback() }
-}
-function applyRendererFallback(){
-  // WebGL 不可用时降级 Canvas，再不行 DOM（xterm 内置）
-  try{ rendererAddon=new CanvasAddon(); term.loadAddon(rendererAddon); rendererKind='canvas' }
-  catch{ rendererAddon=null; rendererKind='dom' }
+  // WebGL 开关真实生效（审计四-4）：设置变更经 applyTermSettings 即时切换
+  renderer.apply(settingBool('appearance-terminal/终端显示/WebGL 渲染'))
 }
 function syncStripeLineH(){
   // 条纹行高跟 xterm 实际单元格对齐，避免 CSS 估算与 canvas 错位
@@ -313,7 +340,7 @@ function applyTermSettings(){
   term.options.fontSize=fontSize.value
   if(term.element){ term.element.style.fontFamily=ff; term.element.style.letterSpacing='0' }
   term.options.lineHeight=settingNum('appearance-terminal/终端显示/终端行高',1)||1
-  term.options.letterSpacing=Math.max(0, Math.round(settingNum('appearance-terminal/终端显示/终端间距',0)||0))
+  term.options.letterSpacing=Math.max(0, settingNum('appearance-terminal/终端显示/终端间距',0)||0)
   term.options.scrollback=scrollbackLines()
   term.options.theme=termTheme()
   term.options.drawBoldTextInBrightColors=settingBool('appearance-terminal/终端显示/终端高亮增强')
@@ -321,6 +348,12 @@ function applyTermSettings(){
   try{ fit?.fit() }catch{}
   syncStripeLineH()
   try{ term.refresh(0, term.rows-1) }catch{}
+}
+function onCliSend(e){
+  const d=e.detail||{}
+  const myId=props.asset?.raw?.id ?? props.asset?.id
+  if(String(d.id)!==String(myId) && d.name!==props.asset?.name) return
+  if(d.text) onData(String(d.text).endsWith('\n') ? String(d.text) : String(d.text)+'\n')
 }
 function onBell(){
   if(!settingBool('ssh/终端/响铃提醒')) return
@@ -434,6 +467,8 @@ const MENU=computed(()=>[
   {label:$t('粘贴选中文本'),icon:'mdi-clipboard-text-outline',action:'pasteSel'},
   {label:$t('搜索'),icon:'mdi-magnify',action:'search',sub:true},
   {label:$t('通过服务器代理 Chrome'),icon:'mdi-google-chrome',action:'proxyChrome'},
+  {label:$t('SSH Agent 身份'),icon:'mdi-key-outline',action:'agentIdentities'},
+  {label:$t('主机密钥管理'),icon:'mdi-shield-key-outline',action:'hostKeys'},
   {sep:true},
   {label:$t('复用连接打开新标签'),icon:'mdi-tab-plus',action:'reuseTab'},
   {label:$t('新终端窗口'),icon:'mdi-console',hotkey:'Ctrl+Shift+N',action:'newTerminal'},
@@ -493,6 +528,8 @@ function menuAction(action){
     case 'searchGithub': searchWeb('github'); break
     case 'searchSO': searchWeb('stackoverflow'); break
     case 'proxyChrome': proxyChrome(); break
+    case 'agentIdentities': showAgent(); break
+    case 'hostKeys': showHostKeys(); break
     case 'reuseTab': emit('new-terminal'); break
     case 'newTerminal': emit('new-terminal'); break
     case 'reconnect': reconnect(); break
@@ -508,6 +545,43 @@ function menuAction(action){
     default: if(action.startsWith('enc:')) setCharset(action.slice(4))
   }
 }
+async function showAgent(){
+  try{
+    const list = await sshAgentIdentitiesDetailed()
+    agentInfo.value = list.length
+      ? list.map(i=>`${i.algorithm} ${i.fingerprint} ${i.comment||''} [${i.source||'agent'}]`).join('\n')
+      : $t('Agent 中没有身份（或未运行 ssh-agent / Pageant）')
+  }catch(e){ agentInfo.value = $t('读取 Agent 失败：') + e }
+}
+async function testAgentSign(){
+  try{
+    const fp = await sshAgentTestSign()
+    flash($t('Agent 签名验证通过：') + fp)
+  }catch(e){ flash($t('Agent 签名失败：') + e) }
+}
+async function showHostKeys(){
+  try{
+    const list = await hostKeyList()
+    const text = list.length
+      ? list.map(r=>`${r.host}:${r.port} ${r.algorithm} ${r.fingerprint}`).join('\n')
+      : $t('信任库为空，首次连接时会弹窗确认指纹')
+    const action = prompt(text + '\n\n' + $t('输入 export 导出 known_hosts，import 导入，revoke <host:port> 撤销，留空关闭'))
+    if(!action) return
+    if(action.trim()==='export'){
+      const content = await hostKeyExport()
+      await navigator.clipboard.writeText(content)
+      flash($t('known_hosts 已复制到剪贴板'))
+    } else if(action.trim()==='import'){
+      const content = prompt($t('粘贴 known_hosts 内容'))
+      if(content) flash($t('已导入 {0} 条', [await hostKeyImport(content)]))
+    } else if(action.trim().startsWith('revoke ')){
+      const hp = action.trim().slice(7)
+      const idx = hp.lastIndexOf(':')
+      await hostKeyRevoke(hp.slice(0,idx), Number(hp.slice(idx+1))||22)
+      flash($t('已撤销信任 ') + hp)
+    }
+  }catch(e){ flash($t('主机密钥操作失败：') + e) }
+}
 function onTermKey(e){
   if(!hostRef.value?.contains(document.activeElement)) return
   if(e.ctrlKey&&!e.shiftKey&&e.key.toLowerCase()==='i'){ e.preventDefault(); cmdInputOpen.value=true; nextTick(()=>cmdRef.value?.focus()) }
@@ -520,9 +594,9 @@ async function openMenu(e){
   if(settingBool('ssh/终端/右键粘贴') && !e.shiftKey && connected.value){
     try{
       const t=await navigator.clipboard.readText()
-      if(t){ const policy=getAppSetting('ssh/终端/粘贴多行时')||$t('询问')
+      if(t){ const policy=getAppSetting('ssh/终端/粘贴多行时')||'ask'
         if(/\n/.test(t.trim()) && policy==='询问') pasteAsk.value=t
-        else sendPasteText(t, /\n/.test(t.trim()) && policy==='逐行发送' ? 'line' : 'direct')
+        else sendPasteText(t, /\n/.test(t.trim()) && policy==='line' ? 'line' : 'direct')
         return }
     }catch{ /* 无权限走菜单 */ }
   }
@@ -543,7 +617,7 @@ onMounted(()=>{
     fontSize:fontSize.value,
     fontFamily:ff,
     lineHeight:settingNum('appearance-terminal/终端显示/终端行高',1)||1,
-    letterSpacing:Math.max(0, Math.round(settingNum('appearance-terminal/终端显示/终端间距',0)||0)),
+    letterSpacing:Math.max(0, settingNum('appearance-terminal/终端显示/终端间距',0)||0),
     scrollback:scrollbackLines(),
     drawBoldTextInBrightColors:settingBool('appearance-terminal/终端显示/终端高亮增强'),
     theme:termTheme() })
@@ -578,7 +652,7 @@ onMounted(()=>{
   try{ document.fonts?.ready?.then(refit) }catch{}
   requestAnimationFrame(refit)
   ro=new ResizeObserver(()=>{ try{fit.fit(); syncStripeLineH()}catch{} }); ro.observe(hostRef.value)
-  addEventListener('click',closeMenu); addEventListener('lmdesk:hotkey',onSshHotkey); addEventListener('keydown',onTermKey,true)
+  addEventListener('click',closeMenu); addEventListener('lmdesk:hotkey',onSshHotkey); addEventListener('keydown',onTermKey,true); addEventListener('lmdesk:cli-send',onCliSend)
   // 改设置即时生效：字体/字号/行高/间距/高亮/条纹/WebGL/scrollback/编码默认值
   offSettings=onSettingsChange((key)=>{
     applyTermSettings()
@@ -594,7 +668,7 @@ watch(()=>props.asset?.raw?.id, async (id, oldId)=>{
   charset.value=normCharset(props.asset?.raw?.extra?.config?.encoding || props.asset?.raw?.extra?.encoding || getAppSetting('ssh/终端/字符编码'))
   if(real.value) openReal(); else { connected.value=true; banner(); emit('connected') }
 })
-onUnmounted(()=>{ manualClose=true; clearTimeout(reconnectTimer); flushLog(); offSettings?.(); ro?.disconnect(); if(unlisten) unlisten(); closeReal(); try{rendererAddon?.dispose()}catch{} term?.dispose(); removeEventListener('click',closeMenu); removeEventListener('lmdesk:hotkey',onSshHotkey); removeEventListener('keydown',onTermKey,true); removeEventListener('lmdesk:theme', applyTermSettings) })
+onUnmounted(()=>{ manualClose=true; clearTimeout(reconnectTimer); flushLog(); offSettings?.(); ro?.disconnect(); if(unlisten) unlisten(); closeReal(); renderer.dispose(); term?.dispose(); removeEventListener('click',closeMenu); removeEventListener('lmdesk:hotkey',onSshHotkey); removeEventListener('keydown',onTermKey,true); removeEventListener('lmdesk:theme', applyTermSettings); removeEventListener('lmdesk:cli-send',onCliSend) })
 defineExpose({ execCmd, clearTerm, disconnect, reconnect, connected, focus:()=>term?.focus() })
 </script>
 <style scoped>

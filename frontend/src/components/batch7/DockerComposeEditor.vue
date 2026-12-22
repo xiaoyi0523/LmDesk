@@ -21,10 +21,34 @@
         <button class="lm-btn" :disabled="running" @click="run('restart')"><v-icon size="15">mdi-restart</v-icon>restart</button>
         <button class="lm-btn" :disabled="running" @click="run('stop')"><v-icon size="15">mdi-stop-circle-outline</v-icon>stop</button>
         <button class="lm-btn" :disabled="running" @click="run('pull')"><v-icon size="15">mdi-download-box-outline</v-icon>pull</button>
+        <button class="lm-btn" :disabled="running" @click="run('build')">build</button>
+        <button class="lm-btn" :disabled="running" @click="run('ps')">ps</button>
+        <button class="lm-btn" :disabled="running" @click="run('logs')">logs</button>
+        <button class="lm-btn" :disabled="running" @click="run('config')">{{ $t('校验') }}</button>
       </div>
     </div>
 
-    <div class="compose-target-note">{{ $t('Compose 操作走本机 Docker CLI 当前上下文，与上方所选远程 Docker 连接无关。') }}</div>
+    <div class="compose-target-note">{{ $t('Compose 绑定上方所选 Docker 连接（远程连接自动走 ssh/tcp 上下文，registry 代理同步注入）；未绑定时走本机 CLI 上下文。取消 up 会回滚本次新建资源。') }}</div>
+    <div class="compose-params">
+      <input v-model="params.project_name" class="lm-input mono" :placeholder="$t('项目名（可选）')">
+      <input v-model="params.servicesText" class="lm-input mono" :placeholder="$t('服务（逗号分隔，可选）')">
+      <input v-model="params.profilesText" class="lm-input mono" :placeholder="$t('profiles（逗号分隔）')">
+      <input v-model="params.extraFilesText" class="lm-input mono" :placeholder="$t('额外 compose 文件（逗号分隔）')">
+      <input v-model="params.env_file" class="lm-input mono" :placeholder="$t('env 文件路径（可选）')">
+      <select v-model="params.build_policy" class="lm-input">
+        <option value="">{{ $t('构建：自动') }}</option><option value="always">{{ $t('构建：总是') }}</option><option value="never">{{ $t('构建：从不') }}</option>
+      </select>
+      <select v-model="params.pull_policy" class="lm-input">
+        <option value="">{{ $t('拉取：自动') }}</option><option value="always">{{ $t('拉取：总是') }}</option><option value="missing">{{ $t('拉取：缺失时') }}</option><option value="never">{{ $t('拉取：从不') }}</option>
+      </select>
+      <label><input type="checkbox" v-model="params.remove_volumes"> {{ $t('down 删卷') }}</label>
+      <select v-model="params.remove_images" class="lm-input">
+        <option value="">{{ $t('down 不删镜像') }}</option><option value="local">{{ $t('down 删本地镜像') }}</option><option value="all">{{ $t('down 删全部镜像') }}</option>
+      </select>
+      <label><input type="checkbox" v-model="params.remove_orphans"> {{ $t('移除孤儿') }}</label>
+      <label><input type="checkbox" v-model="params.log_follow"> {{ $t('logs 跟随') }}</label>
+      <input v-model.number="params.log_tail" type="number" class="lm-input mono" :placeholder="$t('logs 行数')">
+    </div>
     <div class="docker-compose-editor-container lm-card">
       <div ref="editorEl" class="code-editor"></div>
     </div>
@@ -52,6 +76,8 @@
 import { friendlyError } from '../../utils/errors.js'
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { inTauriEnv, composeRead, composeWrite, composeAction, composeCancel } from '../../api/tauri.js'
+import { onComposeOutput } from '../../api/remote-ext.js'
+import { rawOf } from '../../api/real.js'
 import { EditorView, lineNumbers, highlightActiveLine, highlightActiveLineGutter, keymap } from '@codemirror/view'
 import { EditorState } from '@codemirror/state'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
@@ -254,6 +280,30 @@ async function save() {
 
 // 执行模拟
 const running = ref(false); const currentCmd = ref(''); const lastResult = ref('')
+const params = ref({
+  project_name: '', servicesText: '', profilesText: '', extraFilesText: '',
+  env_file: '', build_policy: '', pull_policy: '', remove_volumes: false,
+  remove_images: '', remove_orphans: false, log_follow: false, log_tail: 200,
+})
+function composeOptions() {
+  const split = (t) => t.split(',').map(v => v.trim()).filter(Boolean)
+  return {
+    project_name: params.value.project_name.trim() || null,
+    services: split(params.value.servicesText),
+    profiles: split(params.value.profilesText),
+    extra_files: split(params.value.extraFilesText),
+    env_file: params.value.env_file.trim() || null,
+    build_policy: params.value.build_policy,
+    pull_policy: params.value.pull_policy,
+    remove_volumes: params.value.remove_volumes,
+    remove_images: params.value.remove_images,
+    remove_orphans: params.value.remove_orphans,
+    log_follow: params.value.log_follow,
+    log_tail: params.value.log_tail || 200,
+    detach: true,
+    rollback_on_cancel: true,
+  }
+}
 const logs = ref([]); const logBody = ref(null); const logHeight = ref(170)
 let timers = []
 function pushLog(kind, text) {
@@ -273,15 +323,19 @@ async function run(cmd) {
     const path = filePath.value.trim(); if (!path) { pushLog('err', $t('请先填写 compose 文件路径')); return }
     running.value = true; currentCmd.value = cmd; lastResult.value = ''
     pushLog('cmd', '$ docker compose -f ' + path + ' ' + cmd + (cmd === 'up' ? ' -d' : ''))
+    const unlisten = await onComposeOutput((p) => pushLog(p.kind === 'stderr' ? 'err' : 'info', p.line))
     try {
-      const out = await composeAction(path, cmd)
-      const text = typeof out === 'string' ? out : out == null ? '' : JSON.stringify(out, null, 2)
-      text.split(/\r?\n/).filter(l => l.length).forEach(l => pushLog('info', l))
+      const out = await composeAction(path, cmd, { options: composeOptions(), asset: rawOf(props.asset) })
+      // 流式事件已逐行显示；无事件时兜底显示全文
+      if (!logs.value.length || logs.value[logs.value.length - 1].kind === 'cmd') {
+        const text = typeof out === 'string' ? out : out == null ? '' : JSON.stringify(out, null, 2)
+        text.split(/\r?\n/).filter(l => l.length).forEach(l => pushLog('info', l))
+      }
       lastResult.value = $t('执行完毕'); pushLog('ok', $t('执行完毕'))
     } catch (e) {
       lastResult.value = $t('执行失败')
       pushLog('err', $t('执行失败：') + friendlyError(e))
-    } finally { running.value = false }
+    } finally { running.value = false; unlisten?.() }
     return
   }
   if (dirty.value) save()
@@ -321,6 +375,8 @@ onUnmounted(() => { removeEventListener('lmdesk:hotkey', onEditorHotkey); timers
 
 <style scoped>
 .docker-compose-editor{height:100%;display:flex;flex-direction:column;padding-top:10px;min-height:0}
+.compose-params{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 12px 8px;font-size:12px}
+.compose-params .lm-input{width:150px}
 .compose-target-note{flex:none;margin:0 12px 8px;padding:6px 10px;font-size:11.5px;line-height:1.5;color:var(--muted);background:var(--surface-2);border-radius:4px}
 .docker-compose-editor-toolbar{display:flex;justify-content:space-between;align-items:center;height:40px;padding-right:10px;flex:none;flex-wrap:wrap;gap:8px}
 .docker-compose-editor-toolbar .title{display:flex;align-items:center;gap:6px;font-size:16px;letter-spacing:1px;padding-left:10px}

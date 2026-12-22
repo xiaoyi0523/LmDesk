@@ -1,6 +1,6 @@
 // App 连接筛选/健康/收藏/标签（自 App.vue 拆分，逻辑逐字搬移）
 import { ref, computed } from 'vue'
-import { inTauriEnv, assetUpdate } from './api/tauri.js'
+import { inTauriEnv, assetUpdate, invoke } from './api/tauri.js'
 import { friendlyError } from './utils/errors.js'
 import { TAG_COLORS, setPendingFill, fmtTime } from './api/tools.js'
 import { healthState, healthRecord, healthStatusOf, healthDotOf, checkAssetHealth, checkAllHealth } from './api/health.js'
@@ -18,11 +18,11 @@ function cycleSort(){
   sortMode.value = sortMode.value==='favorite'?'name':sortMode.value==='name'?'type':'favorite'
   showToast($t('排序方式：')+sortLabel.value)
 }
-const density = computed(()=>({紧凑:'compact',舒适:'comfortable',宽松:'loose'})[appSettings['appearance/界面/连接列表密度']]||'comfortable')
+const density = computed(()=>appSettings['appearance/界面/连接列表密度']||'comfortable')
 function toggleDensity(){
-  const next = density.value==='compact'?'舒适':density.value==='comfortable'?'宽松':'紧凑'
+  const next = density.value==='compact'?'comfortable':density.value==='comfortable'?'loose':'compact'
   setAppSetting('appearance/界面/连接列表密度',next)
-  showToast($t('视图：')+$t(next))
+  showToast($t('视图：')+$t({compact:'紧凑',comfortable:'舒适',loose:'宽松'}[next]))
 }
 // 健康状态筛选：全部 / 在线 / 离线 / 未知（检测中按上次记录归类）
 const healthFilter = ref('all')
@@ -131,6 +131,30 @@ async function saveTags(){
   }catch(e){ tagErr.value = $t('保存失败：')+friendlyError(e) }
   finally{ tagSaving.value = false }
 }
+/* 标签全局管理（审计四-32）：改名合并/删除走后端，完成后刷新连接列表 */
+async function renameTagGlobal(tag){
+  const next = prompt($t('将标签「{0}」改名为（已有同名标签将合并）：', [tag.name]), tag.name)?.trim()
+  if(!next || next===tag.name) return
+  try{
+    if(inTauriEnv()){
+      const n = await invoke('tag_rename', { old: tag.name, new: next })
+      showToast($t('标签已改名，影响 {0} 个连接', [n]))
+      await loadRealAssets(keyword.value||null)
+    } else showToast($t('浏览器预览不执行全局改名'))
+    tagDraft.value = tagDraft.value.map(t=>t.name===tag.name?{...t,name:next}:t)
+  }catch(e){ tagErr.value = $t('改名失败：')+friendlyError(e) }
+}
+async function deleteTagGlobal(tag){
+  if(!confirm($t('从全部 {0} 个连接中删除标签「{1}」？', [tag.count, tag.name]))) return
+  try{
+    if(inTauriEnv()){
+      const n = await invoke('tag_delete', { name: tag.name })
+      showToast($t('标签已删除，影响 {0} 个连接', [n]))
+      await loadRealAssets(keyword.value||null)
+    } else showToast($t('浏览器预览不执行全局删除'))
+    tagDraft.value = tagDraft.value.filter(t=>t.name!==tag.name)
+  }catch(e){ tagErr.value = $t('删除失败：')+friendlyError(e) }
+}
 function onHistoryFill(sqlText, runIt, record){
   const asset = groups.value.flatMap(g=>g.assets).find(a=>String(a.id)===String(record?.asset_id) || a.name===record?.asset_name)
   if(!asset){ showToast($t('原连接已不存在，无法填回编辑器')); return }
@@ -141,5 +165,5 @@ function onHistoryFill(sqlText, runIt, record){
   showToast(runIt?$t('已填回查询编辑器并执行'):$t('已填回查询编辑器'))
 }
 // 连接树虚拟滚动：拍平为行（分组行 30px / 连接行 28px，固定行高），只渲染可视区 ± 缓冲
-return { anyCollapsed, onlyFavorite, activeTag, envFilter, sortMode, sortLabel, cycleSort, density, toggleDensity, healthFilter, healthFilters, healthCounts, healthLabel, healthTip, showHealthTip, checkAllAssets, checkOneAsset, envFilters, allTags, allFlatAssets, filteredGroups, tunnelOpen, queryHistoryOpen, syncAsset, scanOpen, onScanImported, toggleFavorite, tagEditAsset, tagDraft, newTagName, newTagColor, tagErr, tagSaving, tagSuggestions, openTagEditor, addTagDraft, saveTags, onHistoryFill }
+return { anyCollapsed, onlyFavorite, activeTag, envFilter, sortMode, sortLabel, cycleSort, density, toggleDensity, healthFilter, healthFilters, healthCounts, healthLabel, healthTip, showHealthTip, checkAllAssets, checkOneAsset, envFilters, allTags, allFlatAssets, filteredGroups, tunnelOpen, queryHistoryOpen, syncAsset, scanOpen, onScanImported, toggleFavorite, tagEditAsset, tagDraft, newTagName, newTagColor, tagErr, tagSaving, tagSuggestions, openTagEditor, addTagDraft, saveTags, onHistoryFill, renameTagGlobal, deleteTagGlobal }
 }

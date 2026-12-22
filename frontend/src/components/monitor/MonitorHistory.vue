@@ -22,6 +22,16 @@
         <MetricChart :series="brushSeries" :height="36" :max="100" :grid="false" />
         <div class="hi-brush-sel" :style="brushStyle"></div>
       </div>
+      <div class="hi-tools" style="margin-top:8px">
+        <label class="mon-sub">{{ $t('历史保留天数（0=永久保留）') }}
+          <input v-model.number="retentionDays" type="number" min="0" max="3650"
+            class="lm-input narrow" style="width:80px"></label>
+        <button class="lm-btn" @click="saveRetention">{{ $t('保存') }}</button>
+        <button class="lm-btn" @click="previewPrune">{{ $t('预计清理量') }}</button>
+        <button class="lm-btn" @click="doPrune">{{ $t('立即清理过期') }}</button>
+        <span v-if="retentionNote" class="mon-sub">{{ retentionNote }}</span>
+        <span v-if="retentionDays === 0" class="mon-chip warn">{{ $t('永久保留会持续占用磁盘') }}</span>
+      </div>
       <div class="hi-axis mon-sub"><span>{{ labels[0] || '' }}</span><span>{{ $t('拖动下方缩略图刷选时间段，点击曲线任意时刻查看当时最忙进程') }}</span><span>{{ labels[labels.length-1] || '' }}</span></div>
       <div class="hi-stats">
         <div v-for="m in statRows" :key="m.key" class="hi-stat">
@@ -86,7 +96,7 @@
 // 后端历史未就绪时回退内存环形缓冲并明确标注，不假装有落盘历史。
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import MetricChart from './MetricChart.vue'
-import { fetchHistory, fmtBytes, fmtRate, fmtPct, fmtTime, heatLevel, heatCellClass, metricColor } from '../../api/monitor.js'
+import { fetchHistory, fmtBytes, fmtRate, fmtPct, fmtTime, heatLevel, heatCellClass, metricColor, historyConfig, historyPrune, historyPrunePreview, historyStats } from '../../api/monitor.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({
@@ -100,6 +110,34 @@ const ranges = computed(() => [
   { hours: 720, label: $t('30 天') },
 ])
 const hours = ref(24), loading = ref(false), note = ref('')
+const retentionDays = ref(7), retentionNote = ref('')
+onMounted(async () => {
+  const cfg = await historyConfig().catch(() => null)
+  if (cfg?.retention_days != null) retentionDays.value = cfg.retention_days
+  const stats = await historyStats().catch(() => null)
+  if (stats) retentionNote.value = $t('历史 {0} 条 · {1}', [stats.rows ?? stats.count ?? 0,
+    fmtBytes(stats.bytes ?? stats.db_bytes ?? 0)])
+})
+async function saveRetention() {
+  if (retentionDays.value < 0) { retentionNote.value = $t('保留天数不能为负数'); return }
+  try {
+    const cfg = await historyConfig(retentionDays.value)
+    retentionNote.value = cfg.retention_days === 0
+      ? $t('已设为永久保留') : $t('已保存保留 {0} 天', [cfg.retention_days])
+  } catch (e) { retentionNote.value = String(e?.message || e) }
+}
+async function previewPrune() {
+  try {
+    const n = await historyPrunePreview(retentionDays.value)
+    retentionNote.value = $t('预计删除 {0} 条过期历史', [n])
+  } catch (e) { retentionNote.value = String(e?.message || e) }
+}
+async function doPrune() {
+  try {
+    const n = await historyPrune(retentionDays.value)
+    retentionNote.value = $t('已清理 {0} 条过期历史', [n])
+  } catch (e) { retentionNote.value = String(e?.message || e) }
+}
 const points = ref([]), events = ref([]), pickedIdx = ref(-1)
 const shown = reactive({ cpu: true, mem: true, gpu: true })
 const metricDefs = computed(() => [

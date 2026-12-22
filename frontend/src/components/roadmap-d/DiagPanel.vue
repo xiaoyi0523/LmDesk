@@ -79,7 +79,7 @@
     <div class="rh-sec">
       <div class="rh-sec-h"><v-icon size="15">mdi-heart-pulse</v-icon>{{ $t('健康报告') }}
         <span class="sp"></span>
-        <span class="rh-tag" :class="gradeClass">{{ gradeLabel }} · {{ report.score.toFixed(0) }}</span>
+        <span class="rh-tag" :class="gradeClass">{{ gradeLabel }}<template v-if="report.score != null"> · {{ report.score.toFixed(0) }}</template></span>
       </div>
       <div v-if="!findings.length" class="rh-empty">{{ $t('暂无健康结论；采集分区后由上层组装 findings，缺权限项标未知、不判健康') }}</div>
       <div v-else class="lm-grid-wrap">
@@ -145,9 +145,17 @@ const aligned = computed(() => {
   const bucket = Math.max(1000, Math.ceil((to - from) / 60 / 1000) * 1000)
   return alignMetrics(props.metricPoints, from, to, bucket)
 })
-const report = computed(() => healthReport(props.findings))
-const gradeLabel = computed(() => ({ healthy: $t('健康'), attention: $t('需关注'), critical: $t('严重'), unknown: $t('未知（有未采集/无权限项）') }[report.value.grade]))
-const gradeClass = computed(() => ({ healthy: 'ok', attention: 'warn', critical: 'bad', unknown: 'warn' }[report.value.grade]))
+const derivedFindings = computed(() => {
+  if (props.findings.length) return props.findings
+  return queries.value.filter((q) => q.status !== 'ok').map((q) => ({
+    title: q.title || q.section || $t('采集项'), severity: 'warn',
+    evidence: q.error || q.status, impact: '', suggestion: '',
+    deduction: 0, status: 'unknown',
+  }))
+})
+const report = computed(() => healthReport(derivedFindings.value))
+const gradeLabel = computed(() => ({ healthy: $t('健康'), attention: $t('需关注'), critical: $t('严重'), unknown: $t('未知（有未采集/无权限项）'), not_diagnosed: $t('尚未诊断') }[report.value.grade]))
+const gradeClass = computed(() => ({ healthy: 'ok', attention: 'warn', critical: 'bad', unknown: 'warn', not_diagnosed: 'warn' }[report.value.grade]))
 
 function fmtTime(ms) { return ms ? new Date(ms).toLocaleString() : '' }
 function statusLabel(s) {

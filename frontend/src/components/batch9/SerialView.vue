@@ -48,6 +48,7 @@ import { getAppSetting, settingBool, settingNum, onSettingsChange } from '../../
 import SerialView from './SerialView.vue'
 import { t as $t } from '../../locales/index.js'
 import { confirmTerminalCommand, copyMasked } from '../safety/safety-runtime.js'
+import { serialOpen, serialWrite, serialSetSignals, serialSignals, serialClose, onSerialData, onSerialClosed } from '../../api/remote-ext.js'
 const props = defineProps({ asset: Object, preview: Boolean, embedded: Boolean })
 const real = computed(()=>isReal(props.asset))
 const ports = ref([]), selectedPort = ref(''), busy = ref(false)
@@ -56,7 +57,7 @@ const serialCfg = computed(()=>{
   const extra = props.asset?.raw?.extra || {}, cfg = extra.config || {}
   const pick = (...ks)=>{ for(const src of [cfg,extra]) for(const k of ks) if(src[k]!==undefined && src[k]!=='' && src[k]!==null) return src[k]; return undefined }
   const parityRaw = String(pick('parity') ?? $t('无校验(None)'))
-  const parity = /odd|奇/i.test(parityRaw) ? 'O' : /even|偶/i.test(parityRaw) ? 'E' : 'N'
+  const parity = /odd|奇/i.test(parityRaw) ? 'O' : /even|偶/i.test(parityRaw) ? 'E' : /mark|标记/i.test(parityRaw) ? 'M' : /space|空格/i.test(parityRaw) ? 'S' : 'N'
   return {
     baud: Number(pick('baudRate','baud_rate')) || 115200,
     dataBits: Number(pick('dataBits','data_bits')) || 8,
@@ -140,6 +141,9 @@ const menuItems = computed(()=>[
   {label:recording.value?$t('停止记录日志'):$t('开始记录日志'),icon:'mdi-timer-play-outline',act:()=>{
     recording.value=!recording.value; flash(recording.value?$t('开始记录日志'):$t('已停止记录日志'))}},
   {label:$t('保存为日志'),icon:'mdi-file-export-outline',act:saveLog},
+  {label:$t('信号状态 CTS/DSR/CD/RI'),icon:'mdi-sine-wave',act:refreshSignals},
+  {label:'DTR '+(dtrOn.value?$t('开'):$t('关')),icon:'mdi-electric-switch',act:()=>toggleSignal('dtr')},
+  {label:'RTS '+(rtsOn.value?$t('开'):$t('关')),icon:'mdi-electric-switch',act:()=>toggleSignal('rts')},
   {label:$t('断开连接'),icon:'mdi-lan-disconnect',key:'Ctrl+W',danger:true,act:disconnect},
   {label:$t('垂直分屏'),icon:'mdi-arrow-split-horizontal',key:'Ctrl+Shift+=',act:()=>split('vertical')},
   {label:$t('水平分屏'),icon:'mdi-arrow-split-vertical',key:'Ctrl+Shift+-',act:()=>split('horizontal')},
@@ -165,9 +169,9 @@ async function openMenu(e){
   ctxMenu.value={x:Math.min(e.clientX,innerWidth-280),y:Math.min(e.clientY,innerHeight-560)}
 }
 function handlePasteText(t){
-  const policy=getAppSetting('ssh/终端/粘贴多行时')||$t('询问')
+  const policy=getAppSetting('ssh/终端/粘贴多行时')||'ask'
   if(/\n/.test(t.trim()) && policy==='询问'){ pasteAsk.value=t; return }
-  if(/\n/.test(t.trim()) && policy==='逐行发送'){ t.split(/\r?\n/).filter(x=>x.trim()).forEach(x=>send(x.trim())); return }
+  if(/\n/.test(t.trim()) && policy==='line'){ t.split(/\r?\n/).filter(x=>x.trim()).forEach(x=>send(x.trim())); return }
   draft.value+=t.trim(); focusInput()
 }
 function confirmPaste(mode){ const t=pasteAsk.value; pasteAsk.value=null
@@ -246,27 +250,63 @@ function pasteSel(){
   const sel = String(getSelection()||'').trim()
   if(sel){ draft.value=sel; focusInput() } else flash($t('没有选中文本'))
 }
-async function sendReal(t){
-  const eolText = { crlf:'\r\n', lf:'\n', cr:'\r', none:'' }[eol.value]
-  let payload
-  if(hexMode.value){
-    const bytes = t.replace(/0x/gi,'').split(/[\s,]+/).filter(Boolean).map(h=>parseInt(h,16))
-    if(bytes.some(b=>isNaN(b)||b<0||b>255)){ lines.value.push({ dir:'rx', ts:ts(), text:$t('[serial] HEX 格式错误，未发送') }); scroll(); return }
-    payload = String.fromCharCode(...bytes)
-  } else payload = t + eolText
+let sessionId='', unlistenData=null, unlistenClosed=null, partialLine=''
+const dtrOn = ref(true), rtsOn = ref(true), signalState = ref(null)
+function appendRx(text){
+  const clean = String(text||'').replace(/\r\n/g,'\n').replace(/\r/g,'\n')
+  const parts = (partialLine + clean).split('\n')
+  partialLine = parts.pop() ?? ''
+  for(const x of parts) if(x) lines.value.push({ dir:'rx', ts:ts(), text:x })
+  if(partialLine) lines.value.push({ dir:'rx', ts:ts(), text:partialLine })
+  onBellCheck(clean); logLines(parts.filter(Boolean)); trimLines(); scroll()
+}
+async function openSession(){
   busy.value=true
   try{
+    if(!unlistenData) unlistenData = await onSerialData(p=>{
+      if(p.session_id===sessionId || !sessionId) appendRx(p.text)
+    })
+    if(!unlistenClosed) unlistenClosed = await onSerialClosed(p=>{
+      if(p.session_id!==sessionId) return
+      connected.value=false; sessionId=''
+      lines.value.push({ dir:'rx', ts:ts(), text:$t('[serial] 连接断开：')+(p.reason||'') }); scroll()
+    })
     const raw = { ...rawOf(props.asset), host: selectedPort.value || props.asset.host }
-    const out = await invoke('serial_send', { asset: raw, data: payload, charset: hexMode.value ? 'ISO-8859-1' : charset.value })
-    const text = String(out||'').replace(/\r/g,'')
-    onBellCheck(text); logLines(text.split('\n').filter(Boolean))
-    if(text.trim()) text.split('\n').forEach(x=>{ if(x) lines.value.push({ dir:'rx', ts:ts(), text:x }) })
-    else lines.value.push({ dir:'rx', ts:ts(), text:$t('[serial] 无返回数据（读超时）') })
-    trimLines()
-    note.value=''
+    sessionId = await serialOpen(raw)
+    connected.value=true
+    lines.value.push({ dir:'rx', ts:ts(), text:$t('[serial] {0} · {1}（长连接，持续接收）', [selectedPort.value||props.asset.host, serialSummary.value]) })
+    refreshSignals()
+  }catch(e){
+    connected.value=false
+    lines.value.push({ dir:'rx', ts:ts(), text:$t('[serial] 打开失败：')+e })
+  }finally{ busy.value=false; scroll(); nextTick(focusInput) }
+}
+async function refreshSignals(){
+  if(!sessionId) return
+  try{
+    signalState.value = await serialSignals(sessionId)
+    const st = signalState.value
+    const fmt = v => v===null||v===undefined ? '?' : v ? '1' : '0'
+    flash($t('信号 CTS={0} DSR={1} CD={2} RI={3}', [fmt(st.cts),fmt(st.dsr),fmt(st.cd),fmt(st.ri)]))
+  }catch(e){ flash($t('读取信号失败：')+e) }
+}
+async function toggleSignal(kind){
+  if(kind==='dtr') dtrOn.value=!dtrOn.value; else rtsOn.value=!rtsOn.value
+  if(!sessionId){ flash($t('未连接')); return }
+  try{
+    await serialSetSignals(sessionId, dtrOn.value, rtsOn.value)
+    flash(`${kind.toUpperCase()} = ${kind==='dtr'?dtrOn.value:rtsOn.value}`)
+  }catch(e){ flash($t('设置信号失败：')+e) }
+}
+async function sendReal(t){
+  const eolText = { crlf:'\r\n', lf:'\n', cr:'\r', none:'' }[eol.value]
+  if(!sessionId){ await openSession(); if(!sessionId) return }
+  try{
+    await serialWrite(sessionId, hexMode.value ? t : t + eolText, hexMode.value)
   }catch(e){
     lines.value.push({ dir:'rx', ts:ts(), text:$t('[serial] 发送失败：')+e }); flash($t('发送失败'))
-  }finally{ busy.value=false; scroll(); nextTick(focusInput) }
+  }
+  scroll(); nextTick(focusInput)
 }
 async function send(cmd){
   const t = (cmd ?? draft.value).trim(); if(!t || !connected.value || busy.value) return
@@ -284,6 +324,7 @@ async function send(cmd){
   }, 350)
 }
 function disconnect(){
+  if(real.value && sessionId){ serialClose(sessionId).catch(()=>{}); sessionId='' }
   if(!connected.value) return
   connected.value = false; discTime.value = real.value ? new Date().toLocaleString() : '2026-12-20 12:04:31'
   lines.value.push({ dir:'rx', ts:ts(), text:'[serial] disconnected' }); scroll()
@@ -291,7 +332,7 @@ function disconnect(){
 function reconnect(){
   if(connected.value && !real.value){ flash($t('已连接')); return }
   connected.value = true; sec += 3
-  if(real.value){ lines.value.push({ dir:'rx', ts:ts(), text:$t('[serial] {0} · {1}（发送时按此参数打开端口）', [selectedPort.value||props.asset.host, serialSummary.value]) }); loadPorts(); scroll(); nextTick(focusInput); return }
+  if(real.value){ loadPorts(); openSession(); return }
   lines.value.push({ dir:'rx', ts:ts(), text:'[serial] COM3 reopened at '+serialSummary.value })
   lines.value.push({ dir:'rx', ts:ts(), text:'ready' }); scroll(); nextTick(focusInput)
 }
@@ -307,8 +348,8 @@ let offSettings=null
 onMounted(()=>{ emitState(); addEventListener('click',onDocClick)
   offSettings=onSettingsChange((key)=>{ stripedOn.value=settingBool('appearance-terminal/终端显示/条纹背景'); trimLines()
     if(key==='ssh/终端/字符编码' && !(props.asset?.raw?.extra?.config?.encoding)) charset.value=normCharset(getAppSetting('ssh/终端/字符编码')) })
-  if(real.value){ selectedPort.value = props.asset.host || ''; loadPorts() } nextTick(focusInput) })
-onUnmounted(()=>{ offSettings?.(); removeEventListener('click',onDocClick) })
+  if(real.value){ selectedPort.value = props.asset.host || ''; loadPorts(); openSession() } nextTick(focusInput) })
+onUnmounted(()=>{ offSettings?.(); removeEventListener('click',onDocClick); if(sessionId) serialClose(sessionId).catch(()=>{}); unlistenData?.(); unlistenClosed?.() })
 watch(()=>props.asset?.id, ()=>{ emitState()
   if(real.value){ lines.value=[]; selectedPort.value=props.asset.host||''; loadPorts() } })
 </script>

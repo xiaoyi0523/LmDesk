@@ -182,12 +182,11 @@ const columns = computed(()=>{
   const v=String(getAppSetting(props.local
     ? 'appearance-terminal/文件列表显示/本地文件显示列'
     : 'appearance-terminal/文件列表显示/远程文件显示列')
-    || (props.local ? $t('名称,修改时间,类型,大小') : $t('名称,大小')))
-  if(v==='全部') return ALL_COLUMNS
-  const titles=v.split(/[,，]/).map(x=>x.trim()).filter(Boolean)
-  const byTitle=Object.fromEntries(ALL_COLUMNS.map(c=>[c.title,c]))
-  byTitle['所有者']=byTitle['用户组']; byTitle['时间']=byTitle['修改时间']
-  const cols=titles.map(t=>byTitle[t]).filter(Boolean)
+    || (props.local ? 'name,modified,type,size' : 'name,size'))
+  if(v==='all') return ALL_COLUMNS
+  const idToKey = { name:'name', modified:'mtime', type:'type', size:'size', permissions:'mode', owner:'userGroup' }
+  const cols=v.split(',').map(x=>idToKey[x.trim()]).filter(Boolean)
+    .map(key=>ALL_COLUMNS.find(c=>c.key===key)).filter(Boolean)
   if(!cols.some(c=>c.key==='name')) cols.unshift(ALL_COLUMNS[0])
   return cols.length?cols:ALL_COLUMNS
 })

@@ -29,12 +29,18 @@
           </div>
         </div>
         <div class="rh-row" style="margin-top:8px">
-          <button class="lm-btn" @click="$emit('send-to-model', insight)">{{ $t('确认范围后发送给模型') }}</button>
+          <button class="lm-btn primary" :disabled="modelBusy" @click="sendToModel">
+            {{ modelBusy ? $t('模型生成中…') : $t('确认范围后发送给模型') }}</button>
           <button class="lm-btn" @click="showPrompt = !showPrompt">{{ showPrompt ? $t('收起提示词') : $t('查看提示词（已脱敏）') }}</button>
         </div>
         <pre v-if="showPrompt" class="rh-pre" style="margin-top:8px">{{ insight.system_prompt }}
 
 {{ insight.user_prompt }}</pre>
+        <div v-if="modelError" class="rh-note" style="margin-top:8px">{{ modelError }}</div>
+        <pre v-if="modelResult" class="rh-pre rh-scroll" style="margin-top:8px">{{ modelResult }}</pre>
+        <div v-if="modelResult" class="rh-row" style="margin-top:8px">
+          <button class="lm-btn" @click="downloadText('ai-insight.md', modelResult)">{{ $t('导出结果') }}</button>
+        </div>
       </template>
     </div>
 
@@ -103,6 +109,8 @@
           <button class="lm-btn primary" :disabled="!materials.some((m) => m.selected)" @click="generateDoc">{{ $t('生成文档') }}</button>
         </div>
         <pre v-if="doc" class="rh-pre rh-scroll" style="margin-top:8px">{{ doc }}</pre>
+        <button v-if="doc" class="lm-btn" style="margin-top:6px"
+          @click="downloadText('ai-doc.md', doc)">{{ $t('导出文档') }}</button>
       </div>
 
       <div class="rh-sec">
@@ -132,6 +140,7 @@
 // 健康摘要兜底。模型调用经上层既有 AI 通道，本组件不自动执行任何动作。
 import { ref, onMounted } from 'vue'
 import { aiSqlInsight, aiHealth, aiPlan, aiDoc, correlateTimeline } from '../../api/roadmap-d.js'
+import { aiModelsList, aiDefaultModelId, createChatStream } from '../../api/ai.js'
 import { t as $t } from '../../locales/index.js'
 import './roadmap-d.css'
 
@@ -150,7 +159,7 @@ const props = defineProps({
   // 模型摘要文本（上层调模型后传入；为空走本地兜底）
   modelText: { type: String, default: '' },
 })
-defineEmits(['send-to-model', 'open-evidence'])
+const emit = defineEmits(['send-to-model', 'open-evidence'])
 
 const sql = ref('')
 const schema = ref('')
@@ -166,6 +175,9 @@ const docTitle = ref($t('数据库文档'))
 const doc = ref('')
 const health = ref(null)
 const showPreview = ref(false)
+const modelBusy = ref(false)
+const modelResult = ref('')
+const modelError = ref('')
 
 function fmtTime(ms) { return ms ? new Date(ms).toLocaleString() : '' }
 
@@ -192,7 +204,42 @@ async function generateDoc() {
   const r = await aiDoc({ materials: materials.value }, docTitle.value)
   doc.value = r.markdown
 }
+function downloadText(name, text) {
+  const blob = new Blob([text], { type: 'text/markdown' })
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob); a.download = name; a.click()
+  URL.revokeObjectURL(a.href)
+}
+async function sendToModel() {
+  emit('send-to-model', insight.value)
+  modelBusy.value = true; modelError.value = ''; modelResult.value = ''
+  try {
+    const models = await aiModelsList().catch(() => [])
+    const defaultId = await aiDefaultModelId().catch(() => '')
+    const model = models.find((m) => m.id === defaultId) || models[0]
+    if (!model) throw new Error($t('尚未配置 AI 模型，请先在设置中配置模型'))
+    const handle = createChatStream({
+      modelId: model.id, scene: 'general',
+      messages: [
+        { role: 'system', content: insight.value.system_prompt },
+        { role: 'user', content: insight.value.user_prompt },
+      ],
+      onDelta: (chunk, full) => { modelResult.value = full },
+    })
+    const r = await handle.promise
+    modelResult.value = r.text || modelResult.value
+    if (r.mock) modelError.value = $t('浏览器预览为模拟回复，未真正调用模型')
+  } catch (e) {
+    modelError.value = String(e?.message || e)
+  } finally { modelBusy.value = false }
+}
 async function summarize() {
+  if (!props.healthInput?.check_lines?.length && !props.evidence.length) {
+    health.value = await aiHealth(props.healthInput, props.evidence, null)
+    health.value.summary.summary = $t('暂无巡检/证据数据，未生成健康结论；先运行巡检或诊断采集')
+    correlations.value = []
+    return
+  }
   health.value = await aiHealth(props.healthInput, props.evidence, props.modelText || null)
   correlations.value = health.value.correlations
 }

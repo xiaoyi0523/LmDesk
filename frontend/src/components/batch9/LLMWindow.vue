@@ -167,6 +167,36 @@
                             </span>
                           </label>
                         </template>
+                        <div class="silent-sep"></div>
+                        <div class="silent-title">{{ $t('Agent 运行参数') }}</div>
+                        <label class="silent-row"><span class="silent-label">{{ $t('最大步数') }}</span>
+                          <input v-model.number="agentSettings.max_steps" type="number" min="1" max="200"
+                            class="lm-input narrow" @change="saveAgentSettings"></label>
+                        <label class="silent-row"><span class="silent-label">{{ $t('审批超时秒') }}</span>
+                          <input v-model.number="agentSettings.approval_timeout_secs" type="number" min="5"
+                            class="lm-input narrow" @change="saveAgentSettings"></label>
+                        <label class="silent-row"><span class="silent-label">{{ $t('禁用工具（逗号分隔）') }}</span>
+                          <input v-model="disabledToolsText" class="lm-input mid"
+                            :placeholder="$t('如 bash,webfetch')" @change="saveAgentSettings"></label>
+                        <div class="silent-sep"></div>
+                        <div class="silent-title">{{ $t('已记住的总是允许') }}
+                          <button class="lm-btn ghost" @click="clearAlways">{{ $t('全部撤销') }}</button></div>
+                        <div v-for="r in alwaysRules" :key="r.id" class="silent-row">
+                          <span class="silent-label">{{ r.tool }}
+                            <template v-if="r.path_prefix">· {{ r.path_prefix }}</template>
+                            <template v-if="r.command_prefix">· {{ r.command_prefix }}</template>
+                            <template v-if="r.asset_id">· {{ r.asset_id }}</template></span>
+                          <button class="lm-btn ghost" @click="removeAlways(r.id)">{{ $t('撤销') }}</button>
+                        </div>
+                        <div v-if="!alwaysRules.length" class="silent-note">{{ $t('暂无规则') }}</div>
+                        <div class="silent-sep"></div>
+                        <div class="silent-title">{{ $t('工具结果原文豁免资产') }}</div>
+                        <div class="silent-note">{{ $t('默认脱敏后回填模型；勾选资产的工具结果原文回填并记审计') }}</div>
+                        <label v-for="a in (assets || []).slice(0, 20)" :key="a.id" class="silent-row">
+                          <span class="silent-label">{{ a.name }}</span>
+                          <input type="checkbox" :checked="rawExempt.includes(String(a.id))"
+                            @change="toggleRawExempt(a.id, $event.target.checked)">
+                        </label>
                       </div>
                     </div>
                   </Transition>
@@ -224,9 +254,11 @@
 import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { aiReal, aiModelsList, aiPresetsList, pickModel, aiSessionsList, aiSessionCreate,
   aiSessionDelete, aiSessionUpdate, aiMessagesList, aiMessageAppend, createChatStream,
-  fillSqlToEditor, goAiSettings, schemaToContext, estimateTokensMessages, revertAgentFiles,
-  isToolAlwaysAllowed } from '../../api/ai.js'
-import { getSilentPerms, setSilentPerm, resolveSilentDecision, SILENT_PERM_ITEMS } from '../../api/ai-silent.js'
+  fillSqlToEditor, goAiSettings, schemaToContext, estimateTokensMessages, revertAgentFiles, redoAgentFiles,
+ } from '../../api/ai.js'
+import { getSilentPerms, setSilentPerm, warmSilentPerms, SILENT_PERM_ITEMS } from '../../api/ai-silent.js'
+import { listAlwaysRules, removeAlwaysRule } from '../../api/ai.js'
+import { guardGet, guardSet } from '../../api/guard-state.js'
 import { fmtTime, mockSchema } from '../../api/tools.js'
 import { dbSchema } from '../../api/tauri.js'
 import { isReal, rawOf } from '../../api/real.js'
@@ -383,14 +415,53 @@ function placeSilentPanel() {
 function toggleSilentPanel() {
   if (silentOpen.value) { silentOpen.value = false; return }
   silentPerms.value = getSilentPerms()
+  loadAgentPanel()
   placeSilentPanel()
   silentOpen.value = true
   // 同一次点击会冒泡到 document，跳过这一拍避免刚打开就被关掉
   silentIgnoreDoc = true
   nextTick(() => { silentIgnoreDoc = false })
 }
-function onSilentToggle(key, on) {
-  silentPerms.value = { ...setSilentPerm(key, on) }
+async function onSilentToggle(key, on) {
+  silentPerms.value = { ...(await setSilentPerm(key, on)) }
+}
+const agentSettings = ref({ max_steps: 50, approval_timeout_secs: 120, enabled_tools: null })
+const disabledToolsText = ref('')
+const alwaysRules = ref([])
+const rawExempt = ref([])
+async function loadAgentPanel() {
+  silentPerms.value = await warmSilentPerms().catch(() => getSilentPerms())
+  const saved = await guardGet('ai_agent_settings', null).catch(() => null)
+  if (saved) {
+    agentSettings.value = { ...agentSettings.value, ...saved }
+    disabledToolsText.value = (saved.disabled_tools || []).join(',')
+  }
+  alwaysRules.value = await listAlwaysRules().catch(() => [])
+  rawExempt.value = await guardGet('ai_raw_exempt_assets', []).catch(() => []) || []
+}
+async function saveAgentSettings() {
+  const disabled = disabledToolsText.value.split(',').map((x) => x.trim()).filter(Boolean)
+  await guardSet('ai_agent_settings', {
+    max_steps: agentSettings.value.max_steps,
+    approval_timeout_secs: agentSettings.value.approval_timeout_secs,
+    disabled_tools: disabled,
+    enabled_tools: null,
+  }).catch((e) => { error.value = String(e?.message || e) })
+}
+async function removeAlways(id) {
+  await removeAlwaysRule(id).catch(() => {})
+  alwaysRules.value = await listAlwaysRules().catch(() => [])
+}
+async function clearAlways() {
+  await removeAlwaysRule('*').catch(() => {})
+  alwaysRules.value = []
+}
+async function toggleRawExempt(id, on) {
+  const set = new Set(rawExempt.value.map(String))
+  if (on) set.add(String(id)); else set.delete(String(id))
+  rawExempt.value = [...set]
+  await guardSet('ai_raw_exempt_assets', rawExempt.value)
+    .catch((e) => { error.value = String(e?.message || e) })
 }
 function onSilentDocClick(e) {
   if (!silentOpen.value || silentIgnoreDoc) return
@@ -580,6 +651,9 @@ async function send() {
       presetId: presetId.value || null,
       messages: history,
       context: mentionContext || (props.asset ? $t('当前连接：{0}（{1}）', [props.asset.name, props.asset.type || '']) : null),
+      mentionedAssetIds: mentionAssets.value.map(e => String(e.asset?.id)).filter(Boolean),
+      maxSteps: agentSettings.value.max_steps || null,
+      approvalTimeoutSecs: agentSettings.value.approval_timeout_secs || null,
       onDelta: (d, full) => { aiMsg.content = full; applyAgentEvent(aiMsg.agent, { kind: 'text', text: d }, { t: $t }); scrollBottom() },
       onReasoning: (d, full) => { aiMsg.reasoning = full; applyAgentEvent(aiMsg.agent, { kind: 'thinking', text: d }, { t: $t }); scrollBottom() },
       onAgentEvent: (raw) => {
@@ -587,12 +661,8 @@ async function send() {
         if (ev?.kind === 'approval' && ev.approval) {
           approvalError.value = ''
           const approval = ev.approval
-          // 静默权限 → 「总是允许」会话记忆：自动回传，失败则仍弹窗
-          const silent = resolveSilentDecision(approval, mentionAssets.value.map(e => e.asset?.id).filter(Boolean))
-          if (silent === 'deny' && handle) autoRespondApproval(aiMsg, approval, 'deny')
-          else if ((silent === 'allow' || isToolAlwaysAllowed(approval.tool)) && handle)
-            autoRespondApproval(aiMsg, approval, 'allow')
-          else currentApproval.value = approval
+          // 审批裁决在后端（静默/always/硬规则）；到达前端即需弹窗
+          currentApproval.value = approval
         }
         if (ev?.kind === 'approval_resolved' && currentApproval.value
           && (raw.approval_id === currentApproval.value.id || raw.approvalId === currentApproval.value.id))
@@ -644,8 +714,17 @@ async function onApprovalDecide(decision) {
 }
 // 文件变更撤销：后端 ai_file_revert，成功后行内标记已撤销
 async function onRevertFile(block, file) {
-  try { await revertAgentFiles([file.path]); file.reverted = true }
-  catch (e) { error.value = $t('撤销失败：') + errText(e) }
+  try { await revertAgentFiles([file.path]); file.reverted = true; file.redoable = true }
+  catch (e) {
+    if (window.confirm($t('撤销冲突：{0}。强制覆盖当前内容撤销？', [errText(e)]))) {
+      try { await revertAgentFiles([file.path], true); file.reverted = true; file.redoable = true }
+      catch (e2) { error.value = $t('撤销失败：') + errText(e2) }
+    } else error.value = $t('撤销失败：') + errText(e)
+  }
+}
+async function onRedoFile(block, file) {
+  try { await redoAgentFiles([file.path]); file.reverted = false; file.redoable = false }
+  catch (e) { error.value = $t('重做失败：') + errText(e) }
 }
 async function onRevertAll(block) {
   const paths = block.files.filter(f => !f.reverted).map(f => f.path)

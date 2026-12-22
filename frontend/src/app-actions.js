@@ -1,7 +1,7 @@
 // App 目录/快捷选择/批量创建/菜单动作/快捷键（自 App.vue 拆分，逻辑逐字搬移）
 import { ref, computed, nextTick } from 'vue'
 import { asyncComponent } from './registry.js'
-import { inTauriEnv, assetCreate, settingSet } from './api/tauri.js'
+import { inTauriEnv, assetCreate, settingSet, invoke } from './api/tauri.js'
 import { friendlyError } from './utils/errors.js'
 import { installGlobalHotkeys, onHotkey, onBindingsChange } from './utils/hotkeys.js'
 import { setPendingDbNav } from './api/tools.js'
@@ -10,14 +10,17 @@ import { t as $t } from './locales/index.js'
 import { isBuiltinAsset } from './builtin-assets.js'
 import { hashList, hashConn, setAppHash } from './app-route.js'
 
-export function useAppActions({ groups, emptyGroups, showToast, openAsset, keyword, loadRealAssets, mockGroups, kindType, menu, closeMenus, searching, showAssets, panelMode, openCreateMenu, openAiPanel, applyThemeSetting, activeTab, tabs, tunnelOpen, queryHistoryOpen, syncAsset, scanOpen, allFlatAssets, confirmBox, deleteAsset, clipboard, copyAsset, pasteClipboard, checkOneAsset, checkAllAssets, toggleFavorite, openTagEditor, openQuickCmdForm, copyQuickCmd, quickCmds, openAssetForm, typeKind, healthFilter, envFilters, envFilter, allTags, activeTag, onlyFavorite, toggleDensity, cycleSort, unlockOpen, dialogComp, searchComp, historyComp, rail, railClick, closeTab, bindingsVersion, dbNav, newWindow, winControl, checkUpdate, feedbackOpen, cleanInvalidData }){
+export function useAppActions({ groups, emptyGroups, showToast, openAsset, keyword, loadRealAssets, mockGroups, kindType, menu, closeMenus, searching, showAssets, panelMode, openCreateMenu, openAiPanel, applyThemeSetting, activeTab, tabs, tunnelOpen, queryHistoryOpen, syncAsset, scanOpen, allFlatAssets, confirmBox, deleteAsset, clipboard, copyAsset, pasteClipboard, checkOneAsset, checkAllAssets, toggleFavorite, openTagEditor, openQuickCmdForm, copyQuickCmd, quickCmds, openAssetForm, typeKind, healthFilter, envFilters, envFilter, allTags, activeTag, onlyFavorite, toggleDensity, cycleSort, unlockOpen, dialogComp, searchComp, historyComp, rail, railClick, closeTab, bindingsVersion, dbNav, newWindow, winControl, checkUpdate, feedbackOpen, cleanInvalidData, togglePin }){
 const dirDialogOpen=ref(false); const dirName=ref(''); const dirNameInput=ref(null)
 function openDirDialog(){ dirName.value=''; dirDialogOpen.value=true; nextTick(()=>dirNameInput.value?.focus()) }
 function createDirectory(){
   const name=dirName.value.trim(); if(!name) return
   if(groups.value.some(g=>g.name===name)){ showToast($t('目录已存在')); return }
   emptyGroups.value=[...emptyGroups.value,name]
+  // 空分组入连接库（审计四-32）；未解锁时暂存 localStorage，启动同步时迁移
   localStorage.setItem('lmdesk-empty-groups',JSON.stringify(emptyGroups.value))
+  if(inTauriEnv()) invoke('empty_groups_set',{groups:emptyGroups.value})
+    .then(()=>localStorage.removeItem('lmdesk-empty-groups')).catch(()=>{})
   dirDialogOpen.value=false; showToast($t('目录「{0}」已创建，右键目录可新建连接', [name]))
 }
 // 添加快捷连接选择器（参考实现请选择资产：搜索+多选+已选择 N 个/确定；确定打开所选连接）
@@ -89,6 +92,47 @@ function menuClick(m){
   closeMenus()
   switch(m.action){
     case 'newGroup': openDirDialog(); break
+    case 'groupRename': {
+      if(!group) break
+      const next = prompt($t('将目录「{0}」改名为：', [group]), group)?.trim()
+      if(!next || next===group) break
+      if(groups.value.some(g=>g.name===next)){ showToast($t('目录已存在')); break }
+      ;(async()=>{
+        try{
+          if(inTauriEnv()){
+            const n = await invoke('group_rename',{old:group,new:next})
+            emptyGroups.value = emptyGroups.value.map(g=>g===group?next:g)
+            showToast($t('目录已改名，影响 {0} 个连接', [n]))
+            await loadRealAssets(keyword.value||null)
+          } else {
+            emptyGroups.value = emptyGroups.value.map(g=>g===group?next:g)
+            for(const g of mockGroups.value) if(g.name===group){ g.name=next; g.assets.forEach(a=>a.group=next) }
+            showToast($t('目录已改名（浏览器模拟）'))
+          }
+        }catch(e){ showToast($t('目录改名失败：')+friendlyError(e)) }
+      })()
+      break
+    }
+    case 'groupDelete': {
+      if(!group) break
+      if(!confirm($t('删除目录「{0}」？其中连接将移回未分组，连接本身不删除', [group]))) break
+      ;(async()=>{
+        try{
+          if(inTauriEnv()){
+            const n = await invoke('group_delete',{name:group})
+            emptyGroups.value = emptyGroups.value.filter(g=>g!==group)
+            showToast($t('目录已删除，{0} 个连接移回未分组', [n]))
+            await loadRealAssets(keyword.value||null)
+          } else {
+            emptyGroups.value = emptyGroups.value.filter(g=>g!==group)
+            const mg = mockGroups.value.find(g=>g.name===group)
+            if(mg){ mg.name='未分组'; mg.assets.forEach(a=>a.group='未分组') }
+            showToast($t('目录已删除（浏览器模拟）'))
+          }
+        }catch(e){ showToast($t('目录删除失败：')+friendlyError(e)) }
+      })()
+      break
+    }
     case 'quickPick': quickPickKw.value=''; quickPickSel.value=[]; quickPickOpen.value=true; break
     case 'localScan': scanOpen.value=true; break
     case 'newAsset': showAssets.value=true; panelMode.value='assets'; openCreateMenu(null); break
@@ -150,7 +194,7 @@ function submenuClick(s){
   closeMenus()
   if(s===$t('设置')){ setAppHash('#/setting'); return }
   if(s==='简体中文 (当前)'||s==='English (Current)') return
-  if(s==='简体中文'||s==='English'){ setAppSetting('general/基本/语言',s); return }
+  if(s==='简体中文'||s==='English'){ setAppSetting('general/基本/语言', s==='English' ? 'en-US' : 'zh-CN'); return }
   if(s===$t('检测更新')){ checkUpdate(); return }
   if(s===$t('问题反馈')){ feedbackOpen.value=true; return }
   if(s===$t('常见问题')||s===$t('更新日志')){ showToast(s+$t('页面尚未接入（开发版）')); return }
@@ -254,6 +298,7 @@ function installHotkeys(){
     onHotkey('switchTab2',()=>{ if(tabs.value[1]){ activeTab.value=tabs.value[1]; syncActiveTabHash() } }),
     onHotkey('toggleAgent',()=>railClick(rail.find(r=>r.key==='ai'))),
     onHotkey('toggleTree',()=>{ showAssets.value=!showAssets.value }),
+    onHotkey('togglePin',()=>{ togglePin?.() }),
   ]
 }
 function uninstallHotkeys(){ hotkeyCleanups.forEach(fn=>{ try{ fn() }catch{} }); hotkeyCleanups=[] }

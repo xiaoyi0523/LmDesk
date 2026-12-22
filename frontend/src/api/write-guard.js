@@ -5,46 +5,72 @@
 import { t as $t } from '../locales/index.js'
 import { assetEnvOf, evaluateWrite, createGrant, targetLabel,
   defaultProtectionPolicy } from '../components/safety/safety.js'
-import { createTask, registerTask, nextRun, catchupRuns, shouldStart } from '../components/task-center/task-center.js'
-import { auditAppend, taskUpsert, scheduleList } from './safety-tasks.js'
+import { createTask, registerTask } from '../components/task-center/task-center.js'
+import { auditAppend, taskUpsert } from './safety-tasks.js'
+import { guardGet, guardSet, guardCached } from './guard-state.js'
+import { pruneExpiredGrants, normalizeAssetId } from '../components/safety/safety.js'
 import { requestChangePreview, previewSummaryText, saveSnapshot, updateSnapshot }
   from '../components/safety/safety-runtime.js'
 
-const POLICY_KEY = 'lmdesk-safety-policy'
-const GRANTS_KEY = 'lmdesk-safety-grants'
-const TICK_KEY = 'lmdesk-schedule-last-run'
-
-function lsGet(key, fallback) {
-  try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback }
-  catch { return fallback }
+let policyCache = null
+let grantsCache = null
+export async function warmSafetyState() {
+  const [policy, grants] = await Promise.all([
+    guardGet('safety_policy', null).catch(() => null),
+    guardGet('safety_grants', null).catch(() => null),
+  ])
+  policyCache = { ...defaultProtectionPolicy(), ...(policy || {}) }
+  grantsCache = pruneExpiredGrants(grants || {})
+  return { policy: policyCache, grants: grantsCache }
 }
-function lsSet(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* 预览环境忽略 */ }
-}
-
 export function loadPolicy() {
-  return { ...defaultProtectionPolicy(), ...lsGet(POLICY_KEY, {}) }
+  if (!policyCache) {
+    policyCache = { ...defaultProtectionPolicy(),
+      ...(guardCached('safety_policy', {}) || {}) }
+    warmSafetyState().catch(() => {})
+  }
+  return policyCache
 }
-export function savePolicy(policy) { lsSet(POLICY_KEY, policy); return policy }
+export async function savePolicy(policy) {
+  policyCache = { ...defaultProtectionPolicy(), ...policy }
+  await guardSet('safety_policy', policyCache)
+  return policyCache
+}
 export function grantFor(assetId) {
   if (!assetId) return null
-  return lsGet(GRANTS_KEY, {})[assetId] || null
+  if (!grantsCache) {
+    grantsCache = pruneExpiredGrants(guardCached('safety_grants', {}) || {})
+    warmSafetyState().catch(() => {})
+  }
+  const hit = Object.entries(grantsCache)
+    .find(([id]) => normalizeAssetId(id) === normalizeAssetId(assetId))
+  return hit ? hit[1] : null
 }
-export function saveGrant(grant) {
-  const all = lsGet(GRANTS_KEY, {})
-  all[grant.assetId] = grant
-  lsSet(GRANTS_KEY, all)
+export async function saveGrant(grant) {
+  if (!grantsCache) await warmSafetyState()
+  grantsCache = pruneExpiredGrants({ ...grantsCache, [grant.assetId]: grant })
+  await guardSet('safety_grants', grantsCache)
   return grant
+}
+export async function revokeGrant(assetId) {
+  if (!grantsCache) await warmSafetyState()
+  const next = { ...grantsCache }
+  for (const id of Object.keys(next)) {
+    if (normalizeAssetId(id) === normalizeAssetId(assetId)) delete next[id]
+  }
+  grantsCache = next
+  await guardSet('safety_grants', grantsCache)
 }
 /** 顶栏 SafetyBadge「临时授权写入」：问分钟数 -> 落授权 + 审计。取消返回 null。 */
 export async function requestGrant(asset) {
+  await warmSafetyState()
   const policy = loadPolicy()
   const input = prompt(
     $t('为生产连接「{0}」临时授权写入（最长 {1} 分钟），请输入分钟数', [asset?.name || '', policy.grantMaxMinutes]),
     String(Math.min(10, policy.grantMaxMinutes || 10)))
   if (input === null) return null
   const grant = createGrant(asset.id, Number(input), policy)
-  saveGrant(grant)
+  await saveGrant(grant)
   auditAppend({ project: '', asset_id: String(asset.id || ''), asset_name: asset?.name || '',
     env: assetEnvOf(asset), target: targetLabel(asset), entrypoint: 'sql',
     action: '临时授权写入', result: 'completed', task_id: '',
@@ -68,6 +94,7 @@ const swallow = (p) => Promise.resolve(p).catch(() => null)
  * opts.skipPreview 供整批已确认一次的内部逐项调用；opts.confirmFn 测试注入。
  */
 export async function guardedWrite(meta, fn, opts = {}) {
+  await warmSafetyState().catch(() => {})
   const asset = meta.asset || {}
   const env = assetEnvOf(asset)
   const target = meta.target || targetLabel(asset, meta.database)
@@ -111,7 +138,7 @@ export async function guardedWrite(meta, fn, opts = {}) {
   if (meta.snapshot && !opts.skipSnapshot) {
     const snap = typeof meta.snapshot === 'function' ? meta.snapshot() : meta.snapshot
     if (snap) {
-      snapshot = saveSnapshot({
+      snapshot = await saveSnapshot({
         assetId: String(asset.id || ''), assetName: asset.name || '', env, target,
         entrypoint: meta.entrypoint || 'sql', action: meta.action || meta.title || '',
         ...snap,
@@ -127,13 +154,13 @@ export async function guardedWrite(meta, fn, opts = {}) {
   await swallow(taskUpsert(task))
   try {
     const result = await fn()
-    if (snapshot) updateSnapshot(snapshot.id, { status: 'completed', taskId: task.id })
+    if (snapshot) await updateSnapshot(snapshot.id, { status: 'completed', taskId: task.id }).catch(() => {})
     task.status = 'completed'; task.progress = 1; task.finishedAt = Date.now()
     await swallow(taskUpsert(task))
     await swallow(auditAppend({ ...auditBase, result: 'completed', task_id: task.id }))
     return result
   } catch (e) {
-    if (snapshot) updateSnapshot(snapshot.id, { status: 'failed', taskId: task.id })
+    if (snapshot) await updateSnapshot(snapshot.id, { status: 'failed', taskId: task.id }).catch(() => {})
     task.status = 'failed'; task.error = String(e?.message || e); task.finishedAt = Date.now()
     await swallow(taskUpsert(task))
     await swallow(auditAppend({ ...auditBase, result: 'failed', task_id: task.id,
@@ -142,64 +169,21 @@ export async function guardedWrite(meta, fn, opts = {}) {
   }
 }
 
-// ---------- TASK04 定时调度 tick（进程内，应用退出后不执行） ----------
-// 到期判定用 task-center.nextRun 同口径的本地实现，避免循环 import 面板逻辑；
-// lastRun 存 localStorage。到期动作：登记任务 + 审计 + toast 提醒 +
-// 派发 lmdesk:schedule-due 事件（payload 原样带出，供上层绑定具体动作）。
-// 未绑定业务动作的定时只提醒，不假装执行了备份/巡检等具体任务。
-
-const runningSchedules = new Set()
-export async function scheduleTick(nowSec = Math.floor(Date.now() / 1000), deps = {}) {
-  const list = deps.list || scheduleList
-  const schedules = (await swallow(list())) || []
-  const lastRun = lsGet(TICK_KEY, {})
-  const fired = []
-  for (const s of schedules) {
-    if (!s.enabled) continue
-    const norm = { ...s, intervalMinutes: s.interval_minutes, tzOffsetMinutes: s.tz_offset_minutes }
-    const since = lastRun[s.id] ?? nowSec // 首次见到只记基线，不补跑历史
-    if (lastRun[s.id] === undefined) { lastRun[s.id] = nowSec; continue }
-    const due = catchupRuns(norm, since, nowSec)
-    if (!due) continue
-    if (!shouldStart(s, runningSchedules.has(s.id) ? 1 : 0)) continue
-    runningSchedules.add(s.id)
-    try {
-      for (let i = 0; i < due; i++) {
-        const task = registerTask(createTask({ kind: 'schedule',
-          title: s.name || $t('定时任务'), source: 'schedule', target: s.name || '',
-          supportsCancel: false, isWrite: false }))
-        task.status = 'completed'; task.progress = 1
-        task.startedAt = Date.now(); task.finishedAt = Date.now()
-        task.detail = $t('定时到期触发（进程内调度）')
-        await swallow(taskUpsert(task))
-        await swallow(auditAppend({ project: '', asset_id: '', asset_name: '', env: '',
-          target: s.name || '', entrypoint: 'schedule', action: '定时触发',
-          result: 'completed', task_id: task.id, detail: task.detail }))
-        fired.push(s)
-        if (typeof dispatchEvent === 'function') {
-          dispatchEvent(new CustomEvent('lmdesk:schedule-due', { detail: s }))
-          dispatchEvent(new CustomEvent('lmdesk:toast',
-            { detail: $t('定时任务「{0}」已到期', [s.name || '']) }))
-        }
-      }
-      // 推进基线到 now，避免同一到期点重复触发；nextRun 供面板显示下次时间
-      lastRun[s.id] = nowSec
-      void nextRun(norm, nowSec)
-    } finally { runningSchedules.delete(s.id) }
-  }
-  lsSet(TICK_KEY, lastRun)
-  return fired
+// ---------- TASK04 定时调度（后端进程内调度器真执行，29） ----------
+// 前端不再假装执行：到期由后端 schedule executor 真跑并落任务中心，
+// 这里只监听提醒/失败事件转 toast。应用退出后不执行，下次启动按
+// missed 策略补跑（任务中心明示）。
+let eventBound = false
+export function startScheduleTicker() {
+  if (eventBound || typeof addEventListener !== 'function') return null
+  eventBound = true
+  const toast = (text) => dispatchEvent(new CustomEvent('lmdesk:toast', { detail: text }))
+  addEventListener('lmdesk:schedule-remind', (e) => {
+    toast($t('定时提醒：{0}', [e.detail?.title || '']))
+  })
+  addEventListener('lmdesk:task-failed', (e) => {
+    toast($t('定时任务「{0}」执行失败：{1}', [e.detail?.title || '', e.detail?.error || '']))
+  })
+  return true
 }
-
-let tickTimer = null
-export function startScheduleTicker(intervalMs = 30000) {
-  if (tickTimer) return tickTimer
-  const run = () => { scheduleTick().catch(() => {}) }
-  run()
-  tickTimer = setInterval(run, intervalMs)
-  return tickTimer
-}
-export function stopScheduleTicker() {
-  if (tickTimer) clearInterval(tickTimer)
-  tickTimer = null
-}
+export function stopScheduleTicker() { /* 事件监听随页面生命周期，无定时器可停 */ }

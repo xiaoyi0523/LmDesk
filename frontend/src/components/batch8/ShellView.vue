@@ -219,10 +219,10 @@ const files = ref([]), selFiles = ref(new Set()), lastSelIdx = ref(-1)
 const fileLoading = ref(false), fileErr = ref('')
 const fileSearching = ref(false), fileKw = ref(''), showHidden = ref(settingBool('appearance-terminal/文件列表显示/显示隐藏文件')), pathSync = ref(false)
 const showPathHist = ref(false), showFileMenu = ref(false)
-const fileLayout = ref(String(getAppSetting('appearance-terminal/文件列表显示/文件列表布局')||'').startsWith('上下布局')?'bottom':'right')
+const fileLayout = ref(String(getAppSetting('appearance-terminal/文件列表显示/文件列表布局')||'').startsWith('bottom')?'bottom':'right')
 function colsFromSetting(){
-  const v=String(getAppSetting('appearance-terminal/文件列表显示/远程文件显示列')||$t('名称,大小'))
-  return { mtime:v.includes('修改时间'), type:v.includes('类型'), size:v.includes('大小'), perm:v.includes('权限') }
+  const v=String(getAppSetting('appearance-terminal/文件列表显示/远程文件显示列')||'name,size')
+  return { mtime:v.includes('modified'), type:v.includes('type'), size:v.includes('size'), perm:v.includes('permissions') }
 }
 const cols = ref(colsFromSetting())
 const serverMetricsOn = ref(settingBool('general/基本/服务器指标'))
@@ -666,14 +666,14 @@ function onSshAction(e){
   else if(a==='quick') dispatchEvent(new CustomEvent('lmdesk:open-quick-panel'))
 }
 function setFileLayout(v){ fileLayout.value=v
-  setAppSetting('appearance-terminal/文件列表显示/文件列表布局', v==='bottom'?$t('上下布局'):$t('左右布局')) }
+  setAppSetting('appearance-terminal/文件列表显示/文件列表布局', v==='bottom'?'bottom':'right') }
 function syncColsSetting(){
-  const parts=[$t('名称')]; if(cols.value.size)parts.push($t('大小')); if(cols.value.mtime)parts.push($t('修改时间')); if(cols.value.perm)parts.push($t('权限'))
+  const parts=['name']; if(cols.value.size)parts.push('size'); if(cols.value.mtime)parts.push('modified'); if(cols.value.perm)parts.push('permissions')
   setAppSetting('appearance-terminal/文件列表显示/远程文件显示列', parts.join(','))
 }
 let offSettings=null
 function applyFileSettings(){
-  fileLayout.value=String(getAppSetting('appearance-terminal/文件列表显示/文件列表布局')||'').startsWith('上下布局')?'bottom':'right'
+  fileLayout.value=String(getAppSetting('appearance-terminal/文件列表显示/文件列表布局')||'').startsWith('bottom')?'bottom':'right'
   showHidden.value=settingBool('appearance-terminal/文件列表显示/显示隐藏文件')
   cols.value=colsFromSetting()
   serverMetricsOn.value=settingBool('general/基本/服务器指标')

@@ -41,10 +41,10 @@ test('SAFE03 各入口统一确认规格、默认不勾选', () => {
 
 test('SAFE05 四出口脱敏与保存拦截', () => {
   const policy = defaultPrivacyPolicy()
-  assert.equal(maskForExit('phone', '13812345678', 'screen', policy), '138****5678')
-  assert.equal(maskForExit('phone', '13812345678', 'copy', policy), '138****5678')
-  assert.equal(maskForExit('phone', '13812345678', 'ai', policy), '138****5678')
-  assert.equal(maskForExit('phone', '13812345678', 'export', policy), '13812345678')
+  assert.equal(maskForExit('phone', '13812345678', 'screen', policy), '***')
+  assert.equal(maskForExit('phone', '13812345678', 'copy', policy), '***')
+  assert.equal(maskForExit('phone', '13812345678', 'ai', policy), '***')
+  assert.equal(maskForExit('phone', '13812345678', 'export', policy), '***')
   assert.throws(() => guardSaveMasked('phone', '13812345678', '138****5678'))
 })
 

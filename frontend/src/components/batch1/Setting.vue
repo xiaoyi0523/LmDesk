@@ -53,10 +53,10 @@
                     <div class="name">{{ $t(row.name) }}</div>
                     <div class="value">
                       <label v-if="row.type==='select'" class="pv-select-wrap">
-                        <span>{{ $t(row.value) }}</span>
+                        <span>{{ optionLabel(row) }}</span>
                         <v-icon size="16">mdi-chevron-down</v-icon>
                         <select class="pv-select" :value="row.value" @change="onRowSelect(row,$event)">
-                          <option v-for="o in row.options" :key="o" :value="o">{{ $t(o) }}</option>
+                          <option v-for="o in row.options" :key="optionValue(o)" :value="optionValue(o)">{{ $t(optionText(o)) }}</option>
                         </select>
                       </label>
                       <label v-else-if="row.type==='switch'" class="switch">
@@ -172,6 +172,12 @@ function persistKV(key,value){
 }
 function setTheme(v){ theme.value=v; applyThemeValue(v); persistKV('theme',v); dirty.value=true; applied.value=false }
 function setAccent(c){ accent.value=c; applyAccentValue(c); persistKV('accent',c); dirty.value=true; applied.value=false }
+const optionValue = o => (o && typeof o === 'object' ? o.value : o)
+const optionText = o => (o && typeof o === 'object' ? o.label : o)
+function optionLabel(row){
+  const o = (row.options||[]).find(x=>optionValue(x)===row.value)
+  return o ? $t(optionText(o)) : $t(row.value)
+}
 function onRowSelect(row,e){ row.value=e.target.value; markDirty(row) }
 function onRowSwitch(row,e){ row.value=e.target.checked; markDirty(row) }
 const persistTimers = {}
@@ -196,17 +202,38 @@ function applyBackupSettings(){
     try{
       const r=await invoke('backup_schedule_apply',{enabled:!!findRow('storage','自动备份连接')?.value,
         keep:Number(findRow('storage','备份保留份数')?.value)||7,
-        dir:String(findRow('storage','备份目录')?.value||'~/Downloads')})
+        dir:String(findRow('storage','备份目录')?.value||'~/Downloads'),
+        time:String(findRow('storage','备份时间')?.value||'03:00')})
       if(r) note.value=r
     }catch(e){ note.value=$t('自动备份设置生效失败：')+e }
   },500)
+}
+let autostartTimer=null
+function applyAutostart(){
+  if(!realEnv) return
+  clearTimeout(autostartTimer)
+  autostartTimer=setTimeout(async()=>{
+    try{
+      const st=await invoke('autostart_set',{enabled:!!findRow('general','开机自启')?.value,
+        hidden:!!findRow('general','静默启动到托盘')?.value})
+      const row=findRow('general','开机自启'); if(row) row.value=!!st?.enabled
+      note.value=st?.enabled ? $t('开机自启已开启') : $t('开机自启已关闭')
+    }catch(e){ note.value=$t('开机自启设置失败：')+e }
+  },400)
+}
+function applyTrayMetrics(){
+  if(!realEnv) return
+  invoke('monitor_tray_set_enabled',{enabled:!!findRow('general','托盘显示指标')?.value})
+    .then(()=>{ note.value=findRow('general','托盘显示指标')?.value ? $t('托盘指标已开启') : $t('托盘指标已关闭') })
+    .catch(e=>{ note.value=$t('托盘指标设置失败：')+e })
 }
 /* 锁屏配置双写：连接库 setting: 键供 UI 回显，~/.lmdesk/lock.json 供
    未解锁/镜像丢失时启动锁与自动锁真生效（LockScreen 以后端为准）。 */
 let lockHasPassword = false
 let lockConfigTimer = null
 function lockAutoMinutes(){
-  return { '关闭':0, '5 分钟':5, '15 分钟':15, '30 分钟':30, '1 小时':60 }[findRow('general','自动锁屏')?.value] ?? 0
+  const n = Number(findRow('general','自动锁屏')?.value)
+  return [5,15,30,60].includes(n) ? n : 0
 }
 function applyLockConfig(){
   const startup = !!findRow('general','启动时锁屏')?.value
@@ -260,9 +287,12 @@ function markDirty(row){
   if(row?._key && row.name!=='锁屏密码') setAppSetting(row._key,row.value,{persist:false})
   persistRow(row)
   // 需后端配合的设置：CLI 安装/别名/日志、自动备份调度、锁屏配置
-  if(row?._key?.startsWith($t('general/锁屏设置/'))) applyLockConfig()
+  if(row?._key?.startsWith('general/锁屏设置/')) applyLockConfig()
   if(row?._key?.startsWith('cli/')) applyCliSettings()
-  if(row?._key?.startsWith('storage/储存仓库/自动备份')||row?._key?.startsWith('storage/储存仓库/备份')) applyBackupSettings()
+  if(row?.name==='开机自启' || row?.name==='静默启动到托盘') applyAutostart()
+  if(row?.name==='托盘显示指标') applyTrayMetrics()
+  if(row?.name==='语言' && realEnv) invoke('tray_set_language',{lang:row.value}).catch(()=>{})
+  if(row?._key?.startsWith('storage/储存仓库/')) applyBackupSettings()
 }
 function retentionRow(){ return findRow('database','历史保留天数') }
 function healthIntervalRow(){ return findRow('general','定时巡检间隔') }
@@ -278,6 +308,13 @@ async function apply(){
   note.value = realEnv ? $t('已写入连接库设置') : $t('已保存（浏览器模拟，未写入连接库）')
 }
 async function resetAll(){
+  // 恢复默认全链路（审计四-7）：先列变更项确认，再走与手动改设置相同的
+  // apply 管线——设置中心、主题、CLI、备份调度、锁屏、巡检、快捷键当场生效。
+  const changed = allRows().filter(r=>JSON.stringify(r.value)!==JSON.stringify(r._default))
+  const lines = changed.slice(0,30).map(r=>`${$t(r.name)}: ${r.value} → ${r._default}`)
+  if(changed.length>30) lines.push($t('…共 {0} 项', [changed.length]))
+  if(!confirm($t('恢复默认设置？将变更以下 {0} 项：\n{1}', [changed.length, lines.join('\n')]))) return
+  const failures = []
   for(const r of allRows()) r.value = r._default
   if(retentionRow()) retentionRow().value = ''
   if(healthIntervalRow()) healthIntervalRow().value = ''
@@ -285,8 +322,21 @@ async function resetAll(){
   resetBindings(); refreshHotkeyRows()
   theme.value='light'; accent.value='#3671E8'
   applyThemeValue('light'); applyAccentValue('#3671E8')
+  // 设置中心逐项同步（即时生效消费方）
+  for(const r of allRows()) if(r._key && r.name!=='锁屏密码') setAppSetting(r._key, r.value, {persist:false})
   dirty.value=true; applied.value=false
-  await apply(); note.value=$t('已恢复默认设置')
+  try{ await apply() }catch(e){ failures.push(String(e)) }
+  // 后端调度类逐项重建：CLI / 备份 / 锁屏 / 巡检 / 关闭行为 / 自启 / 托盘
+  try{ applyCliSettings() }catch(e){ failures.push('CLI: '+e) }
+  try{ applyBackupSettings() }catch(e){ failures.push($t('备份')+': '+e) }
+  try{ applyLockConfig() }catch(e){ failures.push($t('锁屏')+': '+e) }
+  try{ await setHealthIntervalMinutes(0) }catch(e){ failures.push($t('巡检')+': '+e) }
+  try{ await saveCloseBehavior('tray') }catch(e){ failures.push($t('关闭行为')+': '+e) }
+  try{ applyAutostart() }catch(e){ failures.push($t('开机自启')+': '+e) }
+  try{ applyTrayMetrics() }catch(e){ failures.push($t('托盘指标')+': '+e) }
+  note.value = failures.length
+    ? $t('已恢复默认设置，但有 {0} 项失败：{1}', [failures.length, failures.join('；')])
+    : $t('已恢复默认设置')
 }
 
 function hotkeyRows(){
@@ -352,7 +402,7 @@ async function loadSettings(){
       lockHasPassword = !!cfg.has_password
       const s = findRow('general','启动时锁屏'); if(s) s.value = !!cfg.startup
       const a = findRow('general','自动锁屏')
-      if(a) a.value = cfg.auto_minutes ? (cfg.auto_minutes===60 ? $t('1 小时') : cfg.auto_minutes+$t(' 分钟')) : $t('关闭')
+      if(a) a.value = cfg.auto_minutes ? String(cfg.auto_minutes) : 'off'
       const p = findRow('general','锁屏密码')
       if(p) p.tip = lockHasPassword ? $t('已设置（输入新密码修改，清空输入框可清除）') : $t('设置后启动/自动锁屏时验证')
     }).catch(()=>{})
@@ -397,6 +447,12 @@ async function loadHealthIntervalRow(){
   const v = await getSetting(HEALTH_INTERVAL_KEY).catch(()=>null)
   const minutes = v == null ? healthState.intervalMinutes : parseInterval(v)
   row.value = minutes > 0 ? String(minutes) : ''
+  // 巡检状态说明（审计四-17）：未解锁暂停原因/下次巡检时间如实展示
+  const patrol = healthState.patrol
+  if (v == null && realEnv) row.tip = $t('连接库未解锁，巡检已暂停；解锁后立即首检。间隔单位分钟，0 或空为关闭')
+  else if (patrol?.state === 'paused') row.tip = patrol.reason || $t('巡检已暂停')
+  else if (patrol?.next_at) row.tip = $t('后端巡检，隐藏到托盘也继续；下次巡检 {0}', [new Date(patrol.next_at * 1000).toLocaleTimeString()])
+  else row.tip = $t('后端巡检，隐藏到托盘也继续；解锁后立即首检，不等一个间隔')
 }
 function findRow(page,name){
   for(const sec of (pages[page]||[])) for(const col of sec.cols) for(const row of col)
@@ -407,14 +463,14 @@ function findRow(page,name){
 const terminalPreview = computed(()=>{
   const value = name => findRow('appearance-terminal',name)?.value
   return {
-    font: value($t('终端字体')) || 'monospace',
-    fontSize: value($t('终端字号')) || '12px',
-    lineHeight: Number(value($t('终端行高'))) || 1,
-    spacing: Number(value($t('终端间距'))) || 0,
-    striped: value($t('条纹背景')) !== false,
-    highlight: value($t('终端高亮增强')) !== false,
-    columns: value($t('远程文件显示列')) || $t('名称,大小'),
-    showHidden: value($t('显示隐藏文件')) !== false,
+    font: value('终端字体') || 'monospace',
+    fontSize: value('终端字号') || '13px',
+    lineHeight: Number(value('终端行高')) || 1,
+    spacing: Number(value('终端间距')) || 0,
+    striped: value('条纹背景') !== false,
+    highlight: value('终端高亮增强') !== false,
+    columns: value('远程文件显示列') || 'name,size',
+    showHidden: value('显示隐藏文件') !== false,
   }
 })
 function formatBytes(n){
@@ -428,6 +484,30 @@ async function loadDataDir(){
   const row = findRow('storage','本地数据目录')
   try{ const dir = await appDataDir(); if(row && dir) row.value = dir }
   catch(e){ if(row) row.value=$t('获取失败'); note.value=$t('数据目录获取失败：')+e }
+  // 旧目录迁移提示（审计四-1）：确认复制到标准目录，拒绝则继续用旧目录
+  try{
+    const st = await invoke('data_dir_status')
+    if(st?.needs_migration){
+      if(confirm($t('检测到旧数据目录 {0}，是否迁移到平台标准目录 {1}？迁移复制数据并校验，旧目录保留备份，重启后生效', [st.legacy, st.standard]))){
+        note.value = await invoke('data_dir_migrate',{target:''})
+      }else{
+        await invoke('data_dir_decline_migration')
+        note.value = $t('已保留旧数据目录，不再提示迁移')
+      }
+    }
+  }catch{}
+  try{
+    const bs = await invoke('backup_status')
+    if(bs && findRow('storage','自动备份连接'))
+      findRow('storage','自动备份连接').tip = bs.enabled
+        ? $t('每天 {0} 备份；上次 {1} {2}；下次 {3}', [bs.time, bs.last_kind||'', bs.last_run_at||$t('尚未备份'), bs.next_run||''])
+        : $t('每天到设定时刻自动备份，错过将在下次启动补做')
+  }catch{}
+  try{
+    const as = await invoke('autostart_status')
+    const row = findRow('general','开机自启'); if(row) row.value = !!as?.enabled
+    const hrow = findRow('general','静默启动到托盘'); if(hrow) hrow.value = !!as?.hidden
+  }catch{}
 }
 async function loadStorageStats(){
   if(!realEnv) return
@@ -569,7 +649,7 @@ const SettingSections = defineComponent({
         ])
       }
       if (row.type==='select')
-        return lmSelect(row.options.map(o=>({value:o,label:$t(o)})), row.value, row.disabled,
+        return lmSelect(row.options.map(o=>({value:optionValue(o),label:$t(optionText(o))})), row.value, row.disabled,
           v=>{row.value=v;markDirty(row)})
       if (row.type==='password')
         return h('span',{class:'ctl-pwd'},[

@@ -67,6 +67,7 @@ import {
   localTerminalClose, localTerminalOpenDir, localListDir, onLocalTerminalData, inTauriEnv,
 } from '../../api/tauri.js'
 import { getAppSetting, settingBool, settingNum, onSettingsChange, fontStack } from '../../api/app-settings.js'
+import { createRendererManager } from '../../api/term-renderer.js'
 import { t as $t } from '../../locales/index.js'
 import { createLineTracker, confirmTerminalCommand, copyMasked }
   from '../safety/safety-runtime.js'
@@ -340,9 +341,12 @@ function syncStripeLineH() {
     if (h && hostRef.value) hostRef.value.style.setProperty('--term-line-h', `${h}px`)
   } catch {}
 }
+const renderer = createRendererManager(() => term, (m) => { note.value = m; setTimeout(() => { if (note.value === m) note.value = '' }, 4000) })
 function applyTermSettings() {
   stripedOn.value = settingBool('appearance-terminal/终端显示/条纹背景')
   if (!term) return
+  renderer.apply(settingBool('appearance-terminal/终端显示/WebGL 渲染'))
+  term.options.letterSpacing = Math.max(0, settingNum('appearance-terminal/终端显示/终端间距', 0) || 0)
   term.options.fontFamily = fontStack(getAppSetting('appearance-terminal/终端显示/终端字体'))
   term.options.fontSize = parseFloat(getAppSetting('appearance-terminal/终端显示/终端字号')) || 13
   term.options.lineHeight = settingNum('appearance-terminal/终端显示/终端行高', 1) || 1
@@ -367,9 +371,11 @@ onMounted(() => {
     fontSize: parseFloat(getAppSetting('appearance-terminal/终端显示/终端字号')) || 13,
     fontFamily: fontStack(getAppSetting('appearance-terminal/终端显示/终端字体')),
     lineHeight: settingNum('appearance-terminal/终端显示/终端行高', 1) || 1,
+    letterSpacing: Math.max(0, settingNum('appearance-terminal/终端显示/终端间距', 0) || 0),
     scrollback: 10000, theme: termTheme(),
   })
   fit = new FitAddon(); term.loadAddon(fit); term.open(hostRef.value)
+  renderer.apply(settingBool('appearance-terminal/终端显示/WebGL 渲染'))
   const ff = fontStack(getAppSetting('appearance-terminal/终端显示/终端字体'))
   if (term.element) { term.element.style.fontFamily = ff; term.element.style.letterSpacing = '0' }
   fit.fit(); syncStripeLineH()

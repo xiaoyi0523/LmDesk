@@ -79,7 +79,7 @@ export function useDbConnect({ props, cfg, type, real, db, schema, dbs, schemasB
       row.fields = cols.length; row.fieldCount = cols.length
       row.sampleFields = cols.map(c => c.name).join(', ') || '—'
       return cols
-    } catch { return [] } // 列拉取失败不挡数据页（数据页自带列名）
+    } catch (e) { toast($t('列信息加载失败：') + errText(e)); return [] }
   }
   async function connectReal(force) {
     if (!real) return

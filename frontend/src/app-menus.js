@@ -5,7 +5,7 @@ import { inTauriEnv, assetCreate, assetUpdate } from './api/tauri.js'
 import { friendlyError } from './utils/errors.js'
 import { getBindings, formatComboKeys, actionById } from './utils/hotkeys.js'
 import { DB_KINDS } from './api/tools.js'
-import { appSettings } from './api/app-settings.js'
+import { appSettings, setAppSetting } from './api/app-settings.js'
 import { transferTasks } from './api/transfers.js'
 import { isBuiltinAsset } from './builtin-assets.js'
 import { t as $t } from './locales/index.js'
@@ -22,7 +22,7 @@ const shortcuts = computed(()=>{
 function menuHotkey(h){ void bindingsVersion.value; return h?.startsWith('@') ? formatComboKeys(getBindings()[h.slice(1)]||'').join('+') : h }
 function closeMenus(){ menu.value=null; submenu.value=null }
 const clipboard = ref(null) // {asset, mode:'copy'|'cut'}
-function assetMenuItems(asset){
+function assetMenuItems(asset, group){
   const isDb = asset && DB_KINDS.includes(asset.raw?.kind||typeKind[asset.type])
   const more = [$t('导入'),$t('导出'),$t('通过文本批量导入SSH'),$t('批量创建 Docker 连接'),'—',$t('连接回收站'),$t('扫描本机服务'),$t('一键检测全部'),$t('只看收藏'),$t('健康筛选'),$t('环境筛选'),$t('标签筛选'),$t('视图密度'),$t('排序方式'),$t('解锁连接库'),$t('设置')]
   if(!asset) return [
@@ -30,8 +30,8 @@ function assetMenuItems(asset){
     {label:$t('新建目录'),icon:'mdi-folder-plus-outline',action:'newGroup'},
     {label:$t('新建连接'),icon:'mdi-link-variant-plus',submenu:connTypes},
     {label:$t('新建数据库连接'),icon:'mdi-database-plus-outline',submenu:dbTypes},
-    {label:$t('删除'),icon:'mdi-delete-outline',disabled:true},
-    {label:$t('重命名'),icon:'mdi-pencil-outline',disabled:true},
+    {label:$t('删除目录'),icon:'mdi-delete-outline',action:'groupDelete',disabled:!group||group==='未分组'},
+    {label:$t('重命名目录'),icon:'mdi-pencil-outline',action:'groupRename',disabled:!group||group==='未分组'},
     {label:$t('复制'),icon:'mdi-content-copy',disabled:true},
     {label:$t('剪切'),icon:'mdi-content-cut',disabled:true},
     {label:clipboard.value?$t('粘贴「{0}」', [clipboard.value.asset.name]):$t('粘贴'),icon:'mdi-content-paste',action:'paste',disabled:!clipboard.value},
@@ -59,7 +59,7 @@ function assetMenuItems(asset){
     {label:$t('更多'),icon:'mdi-chevron-down',submenu:[$t('打开连接'),$t('检测连接'),asset.favorite?$t('取消收藏'):$t('收藏'),$t('编辑标签'),$t('数据同步'),$t('复制'),$t('剪切'),...more]},
   ]
 }
-function openAssetMenu(e,asset,group){ menu.value={x:Math.min(e.clientX,innerWidth-220),y:Math.min(e.clientY,innerHeight-420),items:assetMenuItems(asset),asset,group:group||asset?.group||null}; submenu.value=null }
+function openAssetMenu(e,asset,group){ menu.value={x:Math.min(e.clientX,innerWidth-220),y:Math.min(e.clientY,innerHeight-420),items:assetMenuItems(asset,group),asset,group:group||asset?.group||null}; submenu.value=null }
 async function copyAsset(asset,targetGroup){
   const name = asset.name+$t(' 副本')
   if(asset.raw){
@@ -130,14 +130,25 @@ async function checkUpdate(){
   }catch(e){ showToast($t('检查更新失败：')+friendlyError(e)) }
 }
 const pinned = ref(false)
-async function togglePin(){
-  if(!inTauriEnv()){ pinned.value=!pinned.value; showToast(pinned.value?$t('已置顶（浏览器模拟）'):$t('已取消置顶（浏览器模拟）')); return }
+// 置顶持久化（审计四-26）：启动/窗口重建后恢复，按钮状态与窗口一致
+async function restorePin(){
+  pinned.value = !!appSettings['general/基本/窗口置顶']
+  if(!inTauriEnv() || !pinned.value) return
   try{
     const { getCurrentWindow } = await import('@tauri-apps/api/window')
-    pinned.value = !pinned.value
-    await getCurrentWindow().setAlwaysOnTop(pinned.value)
+    await getCurrentWindow().setAlwaysOnTop(true)
+  }catch{}
+}
+async function togglePin(){
+  const next = !pinned.value
+  if(!inTauriEnv()){ pinned.value=next; setAppSetting('general/基本/窗口置顶',next); showToast(pinned.value?$t('已置顶（浏览器模拟）'):$t('已取消置顶（浏览器模拟）')); return }
+  try{
+    const { getCurrentWindow } = await import('@tauri-apps/api/window')
+    await getCurrentWindow().setAlwaysOnTop(next)
+    pinned.value = next
+    setAppSetting('general/基本/窗口置顶',next)
     showToast(pinned.value?$t('窗口已置顶'):$t('已取消置顶'))
-  }catch(e){ pinned.value=false; showToast($t('置顶失败：')+friendlyError(e)) }
+  }catch(e){ showToast($t('置顶失败：')+friendlyError(e)) }
 }
 function clampMenuPos(x, y, w, h=0){
   const pad = 8
@@ -158,7 +169,7 @@ function openTopMenu(e){
   menu.value = { kind:'top', origin:'top right', x:pos.x, y:pos.y, width, asset:null, group:null, items:[
     {label:$t('新窗口'),icon:'mdi-open-in-new',action:'newWindow'},
     {label:$t('最近项目'),icon:'mdi-history',action:'recent',hotkey:'@recentHistory'},
-    {label:$t('语言'),icon:'mdi-translate',submenu:appSettings['general/基本/语言']==='English'?['简体中文','English (Current)']:['简体中文 (当前)','English']},
+    {label:$t('语言'),icon:'mdi-translate',submenu:appSettings['general/基本/语言']==='en-US'?['简体中文','English (Current)']:['简体中文 (当前)','English']},
     {label:$t('设置'),icon:'mdi-cog-outline',action:'settings'},
     {label:$t('快速搜索'),icon:'mdi-magnify',action:'quickSearch',hotkey:'@globalSearch'},
     {label:$t('重载'),icon:'mdi-refresh',action:'reload'},
@@ -272,5 +283,5 @@ function openCreateMenu(e){
   ]}; submenu.value=null
 }
 // 目录弹窗（参考实现请输入目录名称；后端无空目录实体，空目录存本地、连接保存进该分组后合并）
-return { bindingsVersion, shortcuts, menuHotkey, closeMenus, clipboard, assetMenuItems, openAssetMenu, copyAsset, pasteClipboard, locateCurrent, checkUpdate, pinned, togglePin, openTopMenu, newWindow, feedbackOpen, feedbackEmail, feedbackText, submitFeedback, cleanInvalidData, openThemeMenu, openQuickAddMenu, openRecentViews, transferActive, winControl, noIconSub, submenuIcon, openSubmenu, openCreateMenu }
+return { bindingsVersion, shortcuts, menuHotkey, closeMenus, clipboard, assetMenuItems, openAssetMenu, copyAsset, pasteClipboard, locateCurrent, checkUpdate, pinned, togglePin, restorePin, openTopMenu, newWindow, feedbackOpen, feedbackEmail, feedbackText, submitFeedback, cleanInvalidData, openThemeMenu, openQuickAddMenu, openRecentViews, transferActive, winControl, noIconSub, submenuIcon, openSubmenu, openCreateMenu }
 }

@@ -124,8 +124,8 @@ function langExt(){
 }
 function tabExt(){
   const t=appSettings['general/编辑器/Tab 键']
-  if(t==='2 个空格') return [indentUnit.of('  '),EditorState.tabSize.of(2)]
-  if(t==='4 个空格') return [indentUnit.of('    '),EditorState.tabSize.of(4)]
+  if(t==='2-spaces') return [indentUnit.of('  '),EditorState.tabSize.of(2)]
+  if(t==='4-spaces') return [indentUnit.of('    '),EditorState.tabSize.of(4)]
   return [indentUnit.of('\t'),EditorState.tabSize.of(4)]
 }
 function makeState(doc){

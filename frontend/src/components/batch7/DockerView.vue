@@ -95,7 +95,11 @@
           <div class="log-tools">
             <input v-model="logFilter" class="lm-input log-filter" :placeholder="$t('过滤日志')">
             <label><input type="checkbox" v-model="logWrap"> {{ $t('允许换行') }}</label>
-            <label><input type="checkbox" v-model="logAuto"> {{ $t('自动刷新') }}</label>
+            <label><input type="checkbox" v-model="logFollow" @change="toggleLogFollow"> {{ $t('实时跟随') }}</label>
+            <label><input type="checkbox" v-model="logStdout"> stdout</label>
+            <label><input type="checkbox" v-model="logStderr"> stderr</label>
+            <input v-model.number="logTail" type="number" class="lm-input mono" style="width:76px" :title="$t('tail 行数')">
+            <input v-model="logSince" class="lm-input mono" style="width:150px" :placeholder="$t('since（如 2026-01-01T00:00:00）')">
             <label><input type="checkbox" v-model="logTime"> {{ $t('追加时间') }}</label>
             <label><input type="checkbox" v-model="logLineNo"> {{ $t('显示行号') }}</label>
             <button class="lm-btn sm-btn" @click="downloadLogs"><v-icon size="13">mdi-download</v-icon>{{ $t('下载日志') }}</button>
@@ -298,6 +302,7 @@ import { isReal, rawOf } from '../../api/real.js'
 import { dockerContainerLogs, dockerStats, dockerExecOpen, dockerExecWrite,
   dockerExecResize, dockerExecClose, onEvent, invoke, dockerRenameContainer } from '../../api/tauri.js'
 import DockerComposeEditor from './DockerComposeEditor.vue'
+import { dockerLogsStream, dockerTaskCancel, onDockerLogLine } from '../../api/remote-ext.js'
 import { t as $t } from '../../locales/index.js'
 import { createLineTracker, confirmTerminalCommand } from '../safety/safety-runtime.js'
 import { useDockerData } from './docker-data.js'
@@ -422,7 +427,10 @@ function onDockerHotkey(e) {
 // 详情（摘要/分区见 docker-detail.js，调用在 stats 定义之后）
 
 // 日志 / 控制台
-const logFilter = ref(''); const logWrap = ref(false); const logAuto = ref(true); const logTime = ref(false); const logLineNo = ref(true)
+const logFilter = ref(''); const logWrap = ref(false); const logAuto = ref(false); const logTime = ref(false); const logLineNo = ref(true)
+const logFollow = ref(false); const logStdout = ref(true); const logStderr = ref(true)
+const logTail = ref(200); const logSince = ref('')
+let logTaskId = null, logUnlisten = null, lastLogTs = ''
 const logs = ref(real.value ? [] : [
   '2026/12/20 13:10:01 [notice] 1#1: start worker processes',
   '192.168.1.55 - - [20/Dec/2026:13:10:12] "GET /api/orders HTTP/1.1" 200 1284',
@@ -435,12 +443,42 @@ const logs = ref(real.value ? [] : [
 const filteredLogs = computed(() => logs.value.filter(l => !logFilter.value || l.toLowerCase().includes(logFilter.value.toLowerCase())))
 async function loadLogs(c) {
   if (!real.value || !c) return
+  await stopLogFollow()
   errMsg.value = ''
+  logs.value = []
+  const taskId = 'docker-log-' + Date.now()
+  logTaskId = taskId
+  logUnlisten = await onDockerLogLine((p) => {
+    if (p.task_id !== taskId) return
+    logs.value.push((p.kind === 'stderr' ? '[stderr] ' : '') + p.line)
+    if (logs.value.length > 5000) logs.value.splice(0, logs.value.length - 5000)
+  })
   try {
-    const text = await dockerContainerLogs(rawOf(props.asset), c.id, '200')
-    logs.value = String(text || '').replace(/\r\n/g, '\n').split('\n').filter(l => l.length)
+    const since = logSince.value.trim()
+      ? Math.floor(new Date(logSince.value.trim()).getTime() / 1000) || 0 : 0
+    lastLogTs = await dockerLogsStream(rawOf(props.asset), taskId, c.id, {
+      follow: logFollow.value, stdout: logStdout.value, stderr: logStderr.value,
+      since, until: 0, tail: String(logTail.value || 200), keyword: '',
+    })
     if (!logs.value.length) logs.value = [$t('（无日志）')]
-  } catch (e) { logs.value = []; fail(e) }
+  } catch (e) {
+    // 断线续接：follow 中断后以最后时间戳 since 重连一次
+    if (logFollow.value && lastLogTs) {
+      logSince.value = lastLogTs
+      notice.value = $t('日志流中断，正在按最后时间戳续接…')
+      return loadLogs(c)
+    }
+    fail(e)
+  } finally {
+    if (!logFollow.value) { logUnlisten?.(); logUnlisten = null; logTaskId = null }
+  }
+}
+async function stopLogFollow() {
+  if (logTaskId) { try { await dockerTaskCancel(logTaskId) } catch {} }
+  logUnlisten?.(); logUnlisten = null; logTaskId = null
+}
+function toggleLogFollow() {
+  if (selected.value) loadLogs(selected.value)
 }
 function openLog(c) { selected.value = c; detailTab.value = 'log'; loadLogs(c) }
 watch(detailTab, (t) => { if (t === 'log' && selected.value) loadLogs(selected.value); if (t === 'console' && real.value) nextTick(ensureExecTerm); if (t === 'trend' && real.value && selected.value && !statsInfo.value) loadStats() })

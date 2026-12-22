@@ -5,12 +5,17 @@ import { dbExecute } from '../../api/tauri.js'
 import { rawOf, quoteIdent, sqlLiteral } from '../../api/real.js'
 import { t as $t } from '../../locales/index.js'
 import { buildTableBatch } from './table-write-safety.js'
+import { qualifiedTableName, canonicalKind } from './db-dialect.js'
 
-export function useDbDataWrite({ props, cfg, real, sel, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, loadPage }) {
+export function useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, loadPage }) {
   const dialect = () => props.asset?.type || props.asset?.kind || cfg?.kind || ''
   const qi = (s) => quoteIdent(s, dialect())
-  const qualName=()=> sel.value?.schema&&sel.value.schema!=='—'&&cfg.schemaLevel
-    ? qi(sel.value.schema)+'.'+qi(sel.value.name) : qi(sel.value.name)
+  // 全限定坐标：kind/database/schema/table，缺坐标抛错拒裸表名（第 4 条）
+  const coords=(row)=>({ kind: canonicalKind(cfg.designerKind||dialect()),
+    database: row?._db || row?.db || db?.value || props.asset?.raw?.database || props.asset?.database || '',
+    schema: (row?.schema && row.schema!=='—' ? row.schema : schema?.value) || '',
+    table: row?.name || sel.value?.name || '' })
+  const qualName=(row)=> qualifiedTableName(coords(row||sel.value))
   /** 冻结当前写入目标，避免切标签后 props.asset 已变（A01） */
   function writeAsset(){ return rawOf(props.asset) }
   function whereClause(row){ const parts=[]
@@ -23,6 +28,17 @@ export function useDbDataWrite({ props, cfg, real, sel, dataCols, dataRows, selD
   async function execWrite(sqlText,label,opts={}){
     const asset=opts.asset||writeAsset()
     try{ const res=await dbExecute(asset,sqlText,opts)
+      // CH mutation 异步：轮询 system.mutations 直到 is_done（最多 30s）
+      if(canonicalKind(dialect())==='clickhouse'&&/^\s*ALTER\s+TABLE/i.test(sqlText)&&/\b(UPDATE|DELETE)\b/i.test(sqlText)){
+        const deadline=Date.now()+30000
+        while(Date.now()<deadline){
+          await new Promise(r=>setTimeout(r,500))
+          const q=await dbExecute(asset,"SELECT count() AS pending, any(latest_fail_reason) AS reason FROM system.mutations WHERE is_done=0 AND table='"+String(sel.value?.name||'').replace(/'/g,"''")+"'")
+          const pending=Number(q?.[0]?.rows?.[0]?.[0]||0)
+          if(pending===0) break
+          if(Date.now()>=deadline) dataMsg.value=label+$t(' mutation 仍在后台执行，可稍后刷新确认')
+        }
+      }
       const sets=Array.isArray(res)?res:[res]
       const aff=sets.reduce((a,s)=>a+(s?.affected||0),0)
       if(opts.requireAffected && aff===0){
@@ -102,6 +118,7 @@ export function useDbDataWrite({ props, cfg, real, sel, dataCols, dataRows, selD
     let ok=0, fail=0, skipped=0
     const failMsgs=[]
 
+    try { qualName() } catch(e){ dataMsg.value=e.message; return }
     for(const e of edits){
       const w=await confirmLocate(e.row,$t('更新'),asset); if(!w){ skipped++; failMsgs.push($t('更新已取消/定位失败')); break }
       const sql='UPDATE '+qualName()+' SET '+qi(dataCols.value[e.c])+' = '+(e.v===''?'NULL':sqlLiteral(e.v))+' WHERE '+w
@@ -131,5 +148,5 @@ export function useDbDataWrite({ props, cfg, real, sel, dataCols, dataRows, selD
     else if(skipped && !ok) dataMsg.value=failMsgs[0]||$t('提交已取消')
     else dataMsg.value=$t('提交成功')+(ok?$t(' · 共 {0} 项', [ok]):'')
   }
-  return { qualName, execWrite, addRow, delRow, startEdit, saveEdit, rollbackPending, commitPending }
+  return { qualName, coords, execWrite, addRow, delRow, startEdit, saveEdit, rollbackPending, commitPending }
 }

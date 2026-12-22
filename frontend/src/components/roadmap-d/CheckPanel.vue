@@ -88,8 +88,10 @@
 // CHECK01-04：按项目/环境选检查项、并发上限与单项超时隔离、结论
 // 全字段与未知状态分列、与上次对比、脱敏 Markdown、历史保留、
 // 计划巡检与手动共用同一套规则（同一 evaluate 路径）。
-import { ref, computed, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { checkEvaluate, runChecks } from '../../api/roadmap-d.js'
+import { guardGet, guardSet } from '../../api/guard-state.js'
+import { scheduleUpsert, scheduleDelete, scheduleList } from '../../api/safety-tasks.js'
 import { t as $t } from '../../locales/index.js'
 import './roadmap-d.css'
 
@@ -101,7 +103,6 @@ const props = defineProps({
 })
 const emit = defineEmits(['finished', 'open-detail'])
 
-const HISTORY_KEY = 'lmdesk-roadmap-check-history-v1'
 const projectId = ref(props.items[0]?.project_id || '')
 const env = ref('')
 const concurrency = ref(4)
@@ -110,8 +111,7 @@ const running = ref(false)
 const error = ref('')
 const result = ref(null)
 const schedule = ref({ enabled: false, intervalMins: 60, lastRunMs: null })
-const history = ref(loadHistory())
-let timer = null
+const history = ref([])
 
 const projects = computed(() => [...new Set(props.items.map((i) => i.project_id))])
 const envs = computed(() => [...new Set(props.items.map((i) => i.env).filter(Boolean))])
@@ -124,9 +124,14 @@ const nextDueText = computed(() => {
   return new Date(due).toLocaleString()
 })
 
-function loadHistory() {
-  try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]') } catch { return [] }
-}
+onMounted(async () => {
+  const saved = await guardGet('check_state', null).catch(() => null)
+  history.value = saved?.history || []
+  const schedules = await scheduleList().catch(() => [])
+  const mine = (schedules || []).find((s) => s.id === 'check-scheduled')
+  if (mine) schedule.value = { enabled: mine.enabled,
+    intervalMins: mine.interval_minutes || 60, lastRunMs: mine.last_run_at ? mine.last_run_at * 1000 : null }
+})
 function fmtTime(ms) { return ms ? new Date(ms).toLocaleString() : '' }
 function statusLabel(s) {
   return {
@@ -159,7 +164,8 @@ async function run(trigger) {
       .find((h) => h.project_id === projectId.value && h.env === (selectedItems.value[0]?.env || '')) || null
     result.value = await checkEvaluate(selectedItems.value, observations, prev, trigger)
     history.value = [...history.value, result.value.report].slice(-20)
-    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history.value)) } catch { /* 忽略 */ }
+    await guardSet('check_state', { history: history.value })
+      .catch((e) => { error.value = String(e?.message || e) })
     schedule.value.lastRunMs = Date.now()
     emit('finished', result.value)
   } catch (e) {
@@ -178,15 +184,21 @@ function downloadMarkdown() {
   URL.revokeObjectURL(url)
 }
 
-// 计划巡检：与手动共用 run()（同一规则）；应用退出后不调度（前端定时器）
-watch(() => [schedule.value.enabled, schedule.value.intervalMins], () => {
-  if (timer) { clearInterval(timer); timer = null }
-  if (!schedule.value.enabled) return
-  timer = setInterval(() => {
-    const due = schedule.value.lastRunMs == null
-      || Date.now() >= schedule.value.lastRunMs + schedule.value.intervalMins * 60000
-    if (due) run('scheduled')
-  }, 30000)
+// 计划巡检（23）：后端定时任务 check 动作真执行，前端只建/删计划
+watch(() => [schedule.value.enabled, schedule.value.intervalMins], async () => {
+  try {
+    if (!schedule.value.enabled) { await scheduleDelete('check-scheduled').catch(() => {}); return }
+    const targets = selectedItems.value
+    await scheduleUpsert({
+      id: 'check-scheduled', name: $t('计划巡检'), kind: 'interval',
+      interval_minutes: Math.max(1, schedule.value.intervalMins || 60),
+      hour: 0, minute: 0, weekday: 0, tz_offset_minutes: -new Date().getTimezoneOffset(),
+      missed: 'run_once', concurrency: 'skip_if_running', notify_on_failure: true,
+      enabled: true,
+      payload: { action: 'check',
+        target_asset_id: targets[0]?.target_id || null,
+        thresholds: { cpu: 95, memory: 95, disk: 95 } },
+    })
+  } catch (e) { error.value = String(e?.message || e) }
 })
-onBeforeUnmount(() => { if (timer) clearInterval(timer) })
 </script>

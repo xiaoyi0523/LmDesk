@@ -10,8 +10,10 @@ import { syncSources, selectSource, monitorState } from './api/monitor-store.js'
 import { setPendingDbNav } from './api/tools.js'
 import { startScheduleTicker, stopScheduleTicker } from './api/write-guard.js'
 import { taskReconcile } from './api/safety-tasks.js'
+import { markClaimed, markReleasedByName } from './api/cli-claim.js'
+import { invoke } from './api/tauri.js'
 
-export function useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice, closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset, loadAppearanceSettings, openMonitor, railActive }){
+export function useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice, closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset, loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups }){
 const route = ref('home')
 const routeCompName = computed(()=>({setting:'Setting',editor:'Editor'})[route.value])
 const aiPanelComp = computed(()=> asyncComponent('LLMWindow'))
@@ -75,7 +77,9 @@ function syncRoute(){
 onMounted(async ()=>{
   syncRoute()
   await loadRealAssets()
+  syncEmptyGroups?.()
   await loadAppSettings()
+  restorePin?.()
   restoreTabs()
   // 资源加载后再应用一次 hash（刷新 #/conn/… 时首轮可能还找不到连接）
   syncRoute()
@@ -91,6 +95,13 @@ onMounted(async ()=>{
   if(inTauriEnv()) onEvent('close-behavior-ask',(trayOk)=>{ closeAskTrayOk.value = trayOk!==false; closeAskChoice.value = closeAskTrayOk.value?'tray':'quit'; closeAskRemember.value=false; closeAskOpen.value=true }).then(off=>{ offCloseAsk = off }).catch(()=>{})
   // CLI 请求打开连接（lmdesk open/claim，后端轮询请求文件后 emit cli-open）
   if(inTauriEnv()) onEvent('cli-open',onCliOpen).then(off=>{ offCliOpen = off }).catch(()=>{})
+  if(inTauriEnv()) onEvent('cli-release',(p)=>{ markReleasedByName(p?.name); showToast($t('CLI 已释放连接「{0}」', [p?.name||''])) }).catch(()=>{})
+  if(inTauriEnv()) onEvent('cli-send',(p)=>{
+    // 转发给对应终端组件（按 assetId 过滤写入输入）
+    dispatchEvent(new CustomEvent('lmdesk:cli-send', { detail: p }))
+  }).catch(()=>{})
+  startAutoUpdateCheck()
+  notifyNewCrashLogs()
   installHotkeys()
   // TASK03/04：启动先核对未完成任务（写入结果未知禁止直接重试），
   // 再启动进程内定时调度 tick（应用退出后不执行，见任务中心说明）
@@ -120,6 +131,7 @@ async function onCliOpen(payload){
     return
   }
   openAsset(asset)
+  if(payload?.claim) markClaimed(asset, payload?.pid)
   showToast(payload?.claim ? $t('CLI 已认领连接「{0}」', [asset.name]) : $t('CLI 打开连接「{0}」', [asset.name]))
 }
 function onOpenDialogEvent(e){ if(e.detail==='LLMWindow'){ openAiPanel(); return } if(e.detail) openDialog(e.detail) }
@@ -136,6 +148,33 @@ function onWheelZoom(e){
   let i=steps.indexOf(appSettings['appearance/界面/整体缩放']); if(i<0)i=2
   i=Math.min(steps.length-1,Math.max(0,i+(e.deltaY<0?1:-1)))
   setAppSetting('appearance/界面/整体缩放',steps[i]); showToast($t('整体缩放 ')+steps[i])
+}
+// 自动检查更新（审计四-14）：启动后延迟查 + 按间隔周期查，非打扰提示
+let autoUpdateTimer = null
+async function autoCheckOnce(){
+  if(!inTauriEnv() || !settingBool('general/基本/自动检查更新')) return
+  try{
+    const channel = appSettings['general/基本/更新通道'] || 'stable'
+    const info = await invoke('check_update', { channel })
+    if(info?.available) showToast($t('发现新版本 v{0}（{1} 通道），可在设置「关于与更新」中安装', [info.latest_version, channel]))
+  }catch{}
+}
+function startAutoUpdateCheck(){
+  setTimeout(autoCheckOnce, 15000)
+  const hours = Math.max(1, Number(appSettings['general/基本/更新检查间隔（小时）']) || 24)
+  autoUpdateTimer = setInterval(autoCheckOnce, hours * 3600000)
+}
+// 重启后新崩溃日志提示（审计四-28）
+async function notifyNewCrashLogs(){
+  if(!inTauriEnv()) return
+  try{
+    const rows = await invoke('crash_log_list')
+    const list = Array.isArray(rows) ? rows : rows?.logs || []
+    const latest = list.map(r=>r.modified || r.modified_at || r.mtime || 0).reduce((a,b)=>Math.max(a,b),0)
+    const seen = Number(localStorage.getItem('lmdesk-crash-seen') || 0)
+    if(latest > seen && seen > 0) showToast($t('检测到新的崩溃日志，可在设置「关于与更新」中查看与导出'))
+    if(latest) localStorage.setItem('lmdesk-crash-seen', String(latest))
+  }catch{}
 }
 return { route, routeCompName, aiPanelComp, routeComponent }
 }

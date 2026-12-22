@@ -1,16 +1,26 @@
 <template>
-  <!-- 参考实现关于弹窗实测：宽约400，标题20，信息行14/21左对齐，官网链接，客服微信居中，右下「关闭」文字钮 -->
-  <LmDialog v-model="open" :width="400" hide-close :preview="preview" @close="emit('close')">
+  <!-- 关于弹窗（审计四-31）：真实安装 ID、GitHub 仓库/反馈入口、版本/通道/许可证 -->
+  <LmDialog v-model="open" :width="420" hide-close :preview="preview" @close="emit('close')">
     <div class="about">
       <div class="about-name">LmDesk</div>
       <div class="about-line">{{ $t('环境: {0}', [env]) }}</div>
       <div class="about-line">{{ $t('App版本: {0}', [version]) }}</div>
-      <div class="about-line">{{ $t('用户ID: None') }}</div>
+      <div class="about-line">{{ $t('更新通道: {0}', [channelLabel]) }}</div>
+      <div class="about-line">
+        {{ $t('安装ID: {0}', [installId || '—']) }}
+        <button v-if="installId" class="lm-btn ghost mini" @click="copyId">{{ $t('复制') }}</button>
+      </div>
       <div class="about-line">{{ $t('系统: {0}', [os]) }}</div>
       <div class="about-line">{{ $t('架构: {0}', [arch]) }}</div>
-      <div class="about-line">{{ $t('官网:') }} <a href="#" @click.prevent="note=$t('官网尚未上线（开发版）')">https://lmdesk.cn</a></div>
-      <div class="about-line">{{ $t('官方邮箱: support@lmdesk.cn') }}</div>
-      <div class="about-wechat">{{ $t('官方客服微信') }}</div>
+      <div class="about-line">{{ $t('官网:') }}
+        <a href="#" @click.prevent="openExternal('https://github.com/xiaoyi0523/LmDesk')">github.com/xiaoyi0523/LmDesk</a>
+      </div>
+      <div class="about-line">{{ $t('问题反馈:') }}
+        <a href="#" @click.prevent="openExternal('https://github.com/xiaoyi0523/LmDesk/issues')">GitHub Issues</a>
+      </div>
+      <div class="about-line">{{ $t('开源许可证:') }}
+        <a href="#" @click.prevent="openExternal('https://github.com/xiaoyi0523/LmDesk/blob/main/LICENSE')">MIT</a>
+      </div>
       <div v-if="note" class="about-note">{{ note }}</div>
     </div>
     <template #footer>
@@ -19,17 +29,31 @@
   </LmDialog>
 </template>
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import LmDialog from '../shared/LmDialog.vue'
-import { inTauriEnv, appInfo } from '../../api/tauri.js'
+import { inTauriEnv, appInfo, invoke } from '../../api/tauri.js'
+import { appSettings } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
 defineProps({ asset:Object, preview:Boolean })
 const emit = defineEmits(['close'])
 const open = ref(true); const note = ref('')
 const env = ref(inTauriEnv() ? 'production' : $t('浏览器预览'))
 const version = ref('0.1.0')
+const installId = ref('')
 const os = ref(navigator.platform || 'unknown')
 const arch = ref(/arm|aarch64/i.test(navigator.userAgent) ? 'arm64' : 'x86_64')
+const channelLabel = computed(() =>
+  appSettings['general/基本/更新通道'] === 'beta' ? $t('测试版 (beta)') : $t('稳定版 (stable)'))
+async function openExternal(url) {
+  if (inTauriEnv()) {
+    try { await invoke('open_external_url', { url }); return } catch {}
+  }
+  window.open(url, '_blank', 'noopener')
+}
+async function copyId() {
+  try { await navigator.clipboard.writeText(installId.value); note.value = $t('安装ID已复制') }
+  catch { note.value = $t('复制失败，请手动选中复制') }
+}
 onMounted(async ()=>{
   if(!inTauriEnv()) return
   try{
@@ -38,6 +62,7 @@ onMounted(async ()=>{
     if(info?.os) os.value = info.os
     if(info?.arch) arch.value = info.arch
   }catch{}
+  try{ installId.value = await invoke('install_id') }catch{}
 })
 </script>
 <style scoped>
@@ -45,6 +70,6 @@ onMounted(async ()=>{
 .about-name{font-size:20px;font-weight:600;margin-bottom:10px}
 .about-line{font-size:14px;line-height:21px;word-break:break-all}
 .about-line a{color:var(--primary)}
-.about-wechat{text-align:center;font-size:14px;margin-top:6px}
 .about-note{text-align:center;color:var(--muted);font-size:12px;margin-top:8px}
+.mini{padding:0 6px;font-size:12px}
 </style>

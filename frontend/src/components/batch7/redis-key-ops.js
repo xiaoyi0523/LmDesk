@@ -2,6 +2,8 @@
 import { friendlyError } from '../../utils/errors.js'
 import { fmtCell } from '../../api/real.js'
 import { redisTtl, redisStreamRange, redisExport, redisImport, redisSetJson } from '../../api/tauri.js'
+import { redisCollectionPage, redisExportProgress, onRedisExportProgress, dockerTaskCancel } from '../../api/remote-ext.js'
+import { ref, computed } from 'vue'
 import { t as $t } from '../../locales/index.js'
 import { basePreview } from '../safety/safety.js'
 import { copyMasked } from '../safety/safety-runtime.js'
@@ -9,8 +11,47 @@ import { copyMasked } from '../safety/safety-runtime.js'
 export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members, zsetRows, blobFormat, loadBlob, blobErr, stringValue, notice, loadInspect, streamLoading, streamErr, streamEntries, streamCount, fail, exporting, importing, importFileRef, sim, scanPattern, db, loadKeys, loadDbs, current, renameTo, values, errMsg, saveBlob, inspect, jsonText, addStreamEntry, lastQueryTruncated, keyLoadEpoch }) {
   let origFields = [], origMembers = [], origHashRows = [], origZsetRows = []
   let loadEpoch = 0
+  let exportTaskId = null
+  async function cancelExport() { if (exportTaskId) await dockerTaskCancel(exportTaskId) }
   let membersTruncated = false
   let savedTtl = -1
+  const collectionCursor = ref(0)
+  const collectionTotal = ref(0)
+  const collectionLoaded = ref(0)
+  const collectionHasMore = computed(() => collectionCursor.value !== 0)
+  let collectionKey = null
+  async function loadCollectionPage(k, reset) {
+    const page = await redisCollectionPage(rawAsset(), k.key, reset ? 0 : collectionCursor.value, 200, '*')
+    collectionCursor.value = page.cursor
+    collectionTotal.value = page.total
+    const items = page.items || []
+    if (k.type === 'hash') {
+      const rows = items.map(([field, value]) => ({ field, value }))
+      hashRows.value = reset ? rows : hashRows.value.concat(rows)
+      origHashRows = hashRows.value.map(r => ({ ...r }))
+      origFields = hashRows.value.map(r => r.field)
+      collectionLoaded.value = hashRows.value.length
+    } else if (k.type === 'zset') {
+      const rows = items.map(([member, score]) => ({ member, score: Number(score) }))
+      zsetRows.value = reset ? rows : zsetRows.value.concat(rows)
+      origZsetRows = zsetRows.value.map(r => ({ ...r }))
+      origMembers = zsetRows.value.map(r => r.member)
+      collectionLoaded.value = zsetRows.value.length
+    } else {
+      const vals = items.map(([, v]) => v ?? '')
+      // set 的 items 为 [member, null]，list 为 [index, value]
+      const membersList = k.type === 'set' ? items.map(([m]) => m) : vals
+      members.value = reset ? membersList : members.value.concat(membersList)
+      origMembers = [...members.value]
+      collectionLoaded.value = members.value.length
+    }
+    membersTruncated = collectionCursor.value !== 0
+    if (membersTruncated) notice.value = $t('集合分页加载中（已加载 {0}/{1}），加载全部前禁止整键回写', [collectionLoaded.value, collectionTotal.value])
+  }
+  async function loadMoreCollection() {
+    if (!collectionKey || !collectionHasMore.value) return
+    await loadCollectionPage(collectionKey, false)
+  }
   async function selectKeyReal(k) {
     errMsg.value = ''
     const epoch = ++loadEpoch
@@ -18,26 +59,10 @@ export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members
     membersTruncated = false
     try {
       const ttl = await redisTtl(rawAsset(), k.key); k.ttl = ttl; savedTtl = ttl
-      if (k.type === 'hash') {
-        const rows = await execLines(['HGETALL ' + q(k.key)])
+      if (['hash', 'list', 'set', 'zset'].includes(k.type)) {
+        collectionKey = k
+        await loadCollectionPage(k, true)
         if (epoch !== loadEpoch) return
-        const flat = (rows[0] || []).map(fmtCell)
-        hashRows.value = []; for (let i = 0; i + 1 < flat.length; i += 2) hashRows.value.push({ field: flat[i], value: flat[i + 1] })
-        origFields = hashRows.value.map(r => r.field); origHashRows = hashRows.value.map(r => ({ ...r }))
-        membersTruncated = !!(lastQueryTruncated?.value)
-      } else if (k.type === 'list' || k.type === 'set') {
-        const rows = await execLines([(k.type === 'list' ? 'LRANGE ' + q(k.key) + ' 0 -1' : 'SMEMBERS ' + q(k.key))])
-        if (epoch !== loadEpoch) return
-        members.value = (rows[0] || []).map(fmtCell); origMembers = [...members.value]
-        membersTruncated = !!(lastQueryTruncated?.value)
-        if (membersTruncated) notice.value = $t('列表已截断，禁止整键回写；请缩小扫描上限或分批编辑')
-      } else if (k.type === 'zset') {
-        const rows = await execLines(['ZRANGE ' + q(k.key) + ' 0 -1 WITHSCORES'])
-        if (epoch !== loadEpoch) return
-        const flat = rows[0] || []; zsetRows.value = []
-        for (let i = 0; i + 1 < flat.length; i += 2) zsetRows.value.push({ member: fmtCell(flat[i]), score: Number(flat[i + 1]) })
-        origMembers = zsetRows.value.map(r => r.member); origZsetRows = zsetRows.value.map(r => ({ ...r }))
-        membersTruncated = !!(lastQueryTruncated?.value)
       } else if (k.type === 'stream') {
         await loadStream(k)
       } else if (k.type === 'string' || k.type === 'none') {
@@ -67,9 +92,14 @@ export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members
     if (!real.value) { sim($t('导出数据')); return }
     if (exporting.value) return
     exporting.value = true; errMsg.value = ''
+    const taskId = 'redis-export-' + Date.now()
+    exportTaskId = taskId
+    const unlisten = await onRedisExportProgress((p) => {
+      if (p.task_id === taskId) notice.value = $t('导出中 {0}/{1}', [p.done, p.total])
+    })
     try {
       const pattern = scanPattern()
-      const json = await redisExport(rawAsset(), pattern)
+      const json = await redisExportProgress(rawAsset(), pattern, taskId)
       const rawText = typeof json === 'string' ? json : JSON.stringify(json, null, 2)
       const { maskForCurrentExit } = await import('../safety/safety-runtime.js')
       const text = maskForCurrentExit(rawText, 'export')
@@ -78,7 +108,7 @@ export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members
       a.href = URL.createObjectURL(blob); a.download = 'redis-export-db' + db.value + '.json'; a.click()
       URL.revokeObjectURL(a.href)
       notice.value = $t('已导出 DB') + db.value + $t('（模式 ') + pattern + '）'
-    } catch (e) { fail(e) } finally { exporting.value = false }
+    } catch (e) { fail(e) } finally { exporting.value = false; exportTaskId = null; unlisten?.() }
   }
   function importData() {
     if (!real.value) { sim($t('导入数据')); return }
@@ -205,5 +235,5 @@ export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members
     } catch (e) { fail(e) }
   }
   async function copyText(t) { try { await copyMasked(t); notice.value = $t('已复制') } catch { notice.value = $t('复制失败') } }
-  return { selectKeyReal, loadStream, exportData, importData, onImportFile, selectKey, doRename, saveValue, copyText }
+  return { loadMoreCollection, collectionHasMore, collectionLoaded, collectionTotal, cancelExport, selectKeyReal, loadStream, exportData, importData, onImportFile, selectKey, doRename, saveValue, copyText }
 }

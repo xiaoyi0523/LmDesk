@@ -12,6 +12,9 @@
           <button v-for="p in store.projects" :key="p.id" :class="{ on: currentId === p.id }"
                   @click="currentId = p.id">{{ p.name }}</button>
         </div>
+        <button class="lm-btn" @click="exportStore">{{ $t('导出') }}</button>
+        <label class="lm-btn">{{ $t('导入') }}
+          <input type="file" accept=".json" hidden @change="importStore"></label>
         <button v-if="current" class="lm-btn danger" @click="deleteProject">{{ $t('删除项目（只移除关联）') }}</button>
       </div>
       <div v-if="error" class="rh-note" style="margin-top:8px">{{ error }}</div>
@@ -26,7 +29,7 @@
             <option v-for="a in assets" :key="a.id" :value="a.id">{{ a.name }}（{{ a.kind }}）</option>
           </select>
           <select v-model="linkDraft.env" class="lm-input">
-            <option>{{ $t('生产') }}</option><option>{{ $t('测试') }}</option><option>{{ $t('开发') }}</option>
+            <option>{{ $t('生产') }}</option><option>{{ $t('预发') }}</option><option>{{ $t('测试') }}</option><option>{{ $t('开发') }}</option>
           </select>
           <input v-model="linkDraft.role" class="lm-input" :placeholder="$t('角色（主库/从库/API 服务器）')" style="width:190px">
           <button class="lm-btn primary" :disabled="!linkDraft.asset_id" @click="link">{{ $t('引用连接') }}</button>
@@ -86,7 +89,8 @@
           </div>
           <div v-for="(r, i) in store.relations" :key="i" class="rh-kv">
             <span class="k">{{ relationLabel(r.kind) }}</span>
-            <span class="v rh-mono">{{ r.from_id }} → {{ r.to_id }}</span>
+            <span class="v rh-mono">{{ r.from_id }} → {{ r.to_id }}
+              <button class="lm-btn ghost" @click="deleteRelation(r)">{{ $t('删除') }}</button></span>
           </div>
           <div class="rh-toolbar" style="margin-top:8px">
             <input v-model="jumpDbId" class="lm-input" :placeholder="$t('慢查询的数据库连接 id')" style="width:170px">
@@ -148,10 +152,10 @@ const props = defineProps({
   // 可搜索项 [{id,kind,title,project_id,project_name,env,asset_id,keywords}]
   searchItems: { type: Array, default: () => [] },
 })
-defineEmits(['reconnect', 'jump', 'restored'])
+const emit = defineEmits(['reconnect', 'jump', 'restored'])
 
-const store = ref(loadSpaceStore())
-const currentId = ref(store.value.projects[0]?.id || '')
+const store = ref({ schema_version: 1, projects: [], refs: [], relations: [], sessions: {}, favorites: [] })
+const currentId = ref('')
 const newProjectName = ref('')
 const error = ref('')
 const linkDraft = ref({ asset_id: '', env: $t('生产'), role: '' })
@@ -213,6 +217,7 @@ async function saveSession() {
 }
 async function restore() {
   restorePlan.value = await apply('restore', { project_id: current.value.id })
+  if (restorePlan.value) emit('restored', restorePlan.value)
 }
 async function addRelation() {
   await apply('add_relation', { ...relDraft.value, note: '' })
@@ -221,6 +226,7 @@ async function jump() {
   jumpResult.value = await apply('jump', {
     database_asset_id: jumpDbId.value, at_ms: Date.now(), window_ms: 300000,
   })
+  if (jumpResult.value) emit('jump', jumpResult.value)
 }
 async function search() {
   hits.value = await apply('search', {
@@ -232,5 +238,31 @@ async function toggleFavorite(itemId) {
   await apply('toggle_favorite', { item_id: itemId })
   await search()
 }
-onMounted(search)
+function exportStore() {
+  const blob = new Blob([JSON.stringify(store.value, null, 2)], { type: 'application/json' })
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob); a.download = 'lmdesk-space.json'; a.click()
+  URL.revokeObjectURL(a.href)
+}
+async function importStore(e) {
+  try {
+    const text = await e.target.files[0].text()
+    const parsed = JSON.parse(text)
+    const { validateSpaceStore, saveSpaceStore } = await import('../../api/roadmap-d.js')
+    store.value = validateSpaceStore(parsed)
+    await saveSpaceStore(store.value)
+    currentId.value = store.value.projects[0]?.id || ''
+  } catch (err) { error.value = String(err?.message || err) }
+  e.target.value = ''
+}
+async function deleteRelation(r) {
+  await apply('delete_relation', r)
+}
+onMounted(async () => {
+  try {
+    store.value = await loadSpaceStore()
+    currentId.value = store.value.projects[0]?.id || ''
+  } catch (e) { error.value = String(e?.message || e) }
+  search()
+})
 </script>

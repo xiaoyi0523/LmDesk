@@ -15,6 +15,8 @@
           <input type="checkbox" v-model="freezeOrder">{{ $t('固定排序') }}</label>
         <span style="flex:1"></span>
         <span v-if="checked.size" class="mon-sub">{{ $t('已选 {0} 个', [checked.size]) }}</span>
+        <label class="pr-check" :title="$t('强制结束（SIGKILL），默认先温和结束')">
+          <input type="checkbox" v-model="forceKill">{{ $t('强制') }}</label>
         <button class="lm-btn pr-kill" :disabled="!checked.size || killing" @click="killChecked">
           <v-icon size="14">mdi-close-circle-outline</v-icon>{{ killing ? $t('结束中…') : $t('结束进程') }}</button>
       </div>
@@ -52,7 +54,7 @@ function onKey(e) {
 onMounted(() => window.addEventListener('keydown', onKey))
 onUnmounted(() => window.removeEventListener('keydown', onKey))
 const sortKey = ref('cpu'), sortDir = ref(-1)
-const checked = ref(new Set()), killing = ref(false), killErr = ref('')
+const checked = ref(new Set()), killing = ref(false), killErr = ref(''), forceKill = ref(false)
 const HEAT_BG = ['transparent', '#fdf3e3', '#fbe7c8', '#f7d9a8']
 const heatBg = (v) => HEAT_BG[['h0','h1','h2','h3'].indexOf(heatCellClass(v))]
 const numCell = (text, pct) => ({ text: pct ? text : '0', align: 'right',
@@ -151,6 +153,10 @@ const statusLabel = (s) => ({
 }[String(s).toLowerCase()] || s)
 const statusCls = (s) => String(s).toLowerCase() === 'running' ? 'ok'
   : String(s).toLowerCase() === 'zombie' ? 'bad' : ''
+function startSecsOf(pid) {
+  const p = (props.sample?.processes || []).find((x) => x.pid === pid)
+  return p?.startSecs ?? p?.start_secs ?? null
+}
 async function killChecked() {
   const pids = [...checked.value]
   const names = (props.sample?.processes || []).filter(p => pids.includes(p.pid))
@@ -159,7 +165,7 @@ async function killChecked() {
   killing.value = true; killErr.value = ''
   const failed = []
   for (const pid of pids) {
-    try { await killProcess(props.source, pid) } catch (e) { failed.push(pid + ': ' + (e?.message || e)) }
+    try { await killProcess(props.source, pid, { force: forceKill.value, expectedStartSecs: startSecsOf(pid) }) } catch (e) { failed.push(pid + ': ' + (e?.message || e)) }
   }
   killing.value = false
   if (failed.length) killErr.value = $t('部分进程结束失败：{0}', [failed.join('；')])

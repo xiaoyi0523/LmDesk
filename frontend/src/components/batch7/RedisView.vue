@@ -50,6 +50,8 @@
         <span class="muted">TTL：<b>{{ ttlText(current.ttl) }}</b></span>
         <span class="muted">{{ $t('大小 {0}', [current.size]) }}</span>
         <label class="auto-refresh"><input type="checkbox" v-model="autoRefresh"> {{ $t('自动刷新{0}', [autoRefresh ? ':5s' : '']) }}</label>
+        <button v-if="collectionHasMore" class="lm-btn sm-btn" @click="loadMoreCollection">{{ $t('加载更多成员') }} ({{ collectionLoaded }}/{{ collectionTotal }})</button>
+        <button v-if="exporting" class="lm-btn sm-btn" @click="cancelExport">{{ $t('取消导出') }}</button>
         <span v-if="notice" class="notice">{{ notice }}</span>
       </div>
       <div class="detail-body">
@@ -290,6 +292,7 @@ import CanvasGrid from '../shared/CanvasGrid.vue'
 import { redisKeys } from '../../mock/data.js'
 import { isReal, rawOf, fmtCell } from '../../api/real.js'
 import { redisScan, redisSet, dbExecute, dbMetadata, redisInspectUnknown } from '../../api/tauri.js'
+import { redisScanMode, redisPing } from '../../api/remote-ext.js'
 import { t as $t } from '../../locales/index.js'
 import { useRedisBlob } from './redis-blob.js'
 import { useRedisKeyOps } from './redis-key-ops.js'
@@ -430,14 +433,21 @@ function scanPattern() {
   return searchMode.value === 'pattern' ? kw : '*' + kw + '*'
 }
 async function loadKeys(reset) {
-  if (!real.value || loading.value) return
+  if (!real.value || loading.value || !connected.value) return
   loading.value = true; errMsg.value = ''
   try {
     if (reset) scannedKeyword.value = keyword.value
-    const [next, batch] = await redisScan(rawAsset(), scanPattern(), reset ? 0 : cursor.value, Math.max(1, Math.min(10000, maxBatches.value || 512)))
+    // 扫描模式真传参：fast=COUNT 1000 无节流，safe=COUNT 100+节流；游标续扫增量渲染
+    let next, batch
+    if (real.value) {
+      const r = await redisScanMode(rawAsset(), scanPattern(), reset ? 0 : cursor.value, scanMode.value)
+      next = r.cursor; batch = r.keys
+    } else {
+      ;[next, batch] = await redisScan(rawAsset(), scanPattern(), reset ? 0 : cursor.value, 512)
+    }
     cursor.value = next; hasMore.value = next !== 0
     const fresh = (batch || []).filter(k => reset || !keys.value.some(x => x.key === k))
-      .map(k => ({ key: k, type: 'string', ttl: null, size: '-' }))
+      .map(k => ({ key: k, type: 'unknown', ttl: null, size: '-' }))
     keys.value = reset ? fresh : keys.value.concat(fresh)
     connected.value = true
     // 类型/TTL/大小无专用批量命令，经 dbExecute 一次批量取（每键 TYPE+TTL+MEMORY USAGE）
@@ -446,7 +456,7 @@ async function loadKeys(reset) {
         const lines = fresh.flatMap(k => ['TYPE ' + q(k.key), 'TTL ' + q(k.key), 'MEMORY USAGE ' + q(k.key)])
         const rows = await execLines(lines)
         fresh.forEach((k, i) => {
-          k.type = fmtCell(rows[i * 3]?.[0]) || 'string'
+          k.type = fmtCell(rows[i * 3]?.[0]) || 'unknown'
           const t = Number(rows[i * 3 + 1]?.[0]); k.ttl = isNaN(t) ? null : t
           const mv = rows[i * 3 + 2]?.[0]; const m = Number(mv); k.size = mv == null || isNaN(m) ? '-' : fmtBytes(m)
         })
@@ -497,15 +507,34 @@ function refreshKeys() {
   if (real.value) { loadKeys(true).then(() => { if (!errMsg.value) notice.value = $t('键列表已刷新（已加载 ') + keys.value.length + $t(' 条）') }); return }
   notice.value = $t('键列表已刷新（') + filtered.value.length + $t(' 条）')
 }
-function toggleConn() {
-  connected.value = !connected.value; notice.value = connected.value ? $t('重新连接成功') : $t('连接已断开')
-  if (real.value && connected.value) { loadDbs(); loadKeys(true) }
+async function toggleConn() {
+  if (!real.value) {
+    connected.value = !connected.value
+    notice.value = connected.value ? $t('重新连接成功') : $t('连接已断开')
+    return
+  }
+  if (connected.value) {
+    // 真断开：停止自动刷新与后续请求，清空键列表状态
+    connected.value = false
+    keys.value = []; current.value = null; cursor.value = 0; hasMore.value = false
+    notice.value = $t('连接已断开')
+    return
+  }
+  try {
+    const pong = await redisPing(rawAsset())
+    connected.value = true
+    notice.value = $t('重新连接成功') + ` (${pong})`
+    loadDbs(); loadKeys(true)
+  } catch (e) {
+    connected.value = false
+    fail(e)
+  }
 }
 function toggleCheck(key) { const s = new Set(checked.value); s.has(key) ? s.delete(key) : s.add(key); checked.value = s }
 function toggleAll(e) { const s = new Set(checked.value); pageKeys.value.forEach(k => e.target.checked ? s.add(k.key) : s.delete(k.key)); checked.value = s }
 
 const keyLoadEpoch = ref(0)
-const { selectKeyReal, loadStream, exportData, importData, onImportFile, selectKey, doRename, saveValue, copyText } = useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members, zsetRows, blobFormat, loadBlob, blobErr, stringValue, notice, loadInspect, streamLoading, streamErr, streamEntries, streamCount, fail, exporting, importing, importFileRef, sim, scanPattern, db, loadKeys, loadDbs, current, renameTo, values, errMsg, saveBlob, inspect, jsonText, addStreamEntry, lastQueryTruncated, keyLoadEpoch })
+const { selectKeyReal, loadStream, exportData, importData, onImportFile, selectKey, doRename, saveValue, copyText, loadMoreCollection, collectionHasMore, collectionLoaded, collectionTotal, cancelExport } = useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members, zsetRows, blobFormat, loadBlob, blobErr, stringValue, notice, loadInspect, streamLoading, streamErr, streamEntries, streamCount, fail, exporting, importing, importFileRef, sim, scanPattern, db, loadKeys, loadDbs, current, renameTo, values, errMsg, saveBlob, inspect, jsonText, addStreamEntry, lastQueryTruncated, keyLoadEpoch })
 
 const { addOpen, newKey, doAdd, ttlOpen, ttlTarget, ttlSeconds, ttlAt, ttlError, ttlPresets, openTtl, doSetTtl, deleteOpen, deleteTargets, askDelete, askDeleteChecked, doDelete, clearOpen, clearText, doClear } = useRedisDialogs({ real, errMsg, rawAsset, q, execLines, loadKeys, keys, selectKey, values, notice, fail, checked, current, dbs, db, loadDbs })
 

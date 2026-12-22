@@ -5,6 +5,16 @@ import { saveCloseBehavior } from './api/close-behavior.js'
 
 export function useAppTheme(){
 const dark = ref(localStorage.getItem('lm-theme')==='dark')
+// 主题模式三态独立保存（审计四-6）：light/dark/system，顶栏切换不丢 system
+const themeMode = ref(localStorage.getItem('lm-theme-mode') || (dark.value ? 'dark' : 'light'))
+const systemQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null
+function onSystemThemeChange(e){
+  if(themeMode.value !== 'system') return
+  dark.value = e.matches
+  localStorage.setItem('lm-theme', dark.value ? 'dark' : 'light')
+  applyTheme()
+}
+systemQuery?.addEventListener?.('change', onSystemThemeChange)
 // macOS Overlay 标题栏：红绿灯悬浮在顶栏左上角，顶栏需留出左侧空间
 const isMac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent)
 function applyTheme(){
@@ -13,16 +23,17 @@ function applyTheme(){
   try{ dispatchEvent(new CustomEvent('lmdesk:theme',{ detail:{ dark: dark.value }})) }catch{}
 }
 function applyThemeSetting(v){
-  if(v==='dark'||v==='light') dark.value = v==='dark'
-  else if(v==='system') dark.value = matchMedia('(prefers-color-scheme: dark)').matches
-  else return
+  if(v!=='dark' && v!=='light' && v!=='system') return
+  themeMode.value = v
+  localStorage.setItem('lm-theme-mode', v)
+  dark.value = v==='dark' || (v==='system' && !!systemQuery?.matches)
   localStorage.setItem('lm-theme',dark.value?'dark':'light'); applyTheme()
 }
 function commitThemeToggle(){
-  dark.value=!dark.value
-  localStorage.setItem('lm-theme',dark.value?'dark':'light')
-  applyTheme()
-  if(inTauriEnv()) settingSet('theme',dark.value?'dark':'light').catch(()=>{})
+  // 顶栏快捷切换明确切到浅/深（模式同步保存，设置页可见，可再选跟随系统恢复）
+  applyThemeSetting(dark.value ? 'light' : 'dark')
+  if(inTauriEnv()) settingSet('theme',themeMode.value).catch(()=>{})
+  else { try{ const blob=JSON.parse(localStorage.getItem('lmdesk-settings')||'{}'); blob.theme=themeMode.value; localStorage.setItem('lmdesk-settings',JSON.stringify(blob)) }catch{} }
 }
 function themeRippleOrigin(e){
   const x = e?.clientX
@@ -142,5 +153,5 @@ async function confirmCloseAsk(){
   else if(choice === 'destroy') await appDestroyWindow().catch(()=>{})
   else await appHideToTray().catch(()=>{})
 }
-return { dark, isMac, applyThemeSetting, toggleTheme, loadAppearanceSettings, toast, showToast, confirmBox, closeAskOpen, closeAskChoice, closeAskTrayOk, closeAskRemember, confirmCloseAsk }
+return { dark, themeMode, isMac, applyThemeSetting, toggleTheme, loadAppearanceSettings, toast, showToast, confirmBox, closeAskOpen, closeAskChoice, closeAskTrayOk, closeAskRemember, confirmCloseAsk }
 }

@@ -1,7 +1,21 @@
 // 生产环境保护纯逻辑（SAFE01/02/03/05/06），与后端 lm-core::safety 同口径。
 import { t as $t } from '../../locales/index.js'
 
-export const isProduction = (env) => env === '生产' || env === 'production' || env === 'prod'
+export function envKindOf(env) {
+  const e = String(env || '').trim().toLowerCase()
+  if (['生产', 'production', 'prod', 'live', 'online', '正式'].includes(e)) return 'production'
+  if (['预发', 'staging', 'stage', 'preprod', 'pre-prod', 'uat'].includes(e)) return 'staging'
+  if (['测试', 'test', 'testing', 'qa'].includes(e)) return 'test'
+  if (['开发', 'dev', 'development', 'local', '本地'].includes(e)) return 'dev'
+  return 'unknown'
+}
+export const isProduction = (env) => envKindOf(env) === 'production'
+export const envNeedsProtection = (env) =>
+  ['production', 'unknown'].includes(envKindOf(env))
+export const normalizeAssetId = (id) => {
+  const t = String(id ?? '').trim()
+  return /^\d+$/.test(t) ? t.replace(/^0+(?=\d)/, '') : t
+}
 export function assetEnvOf(asset) {
   return asset?.raw?.extra?.config?.env || asset?.extra?.config?.env || asset?.env || ''
 }
@@ -15,16 +29,31 @@ export const defaultProtectionPolicy = () => ({
   productionMode: 'default_readonly', grantMaxMinutes: 30, confirmRowThreshold: 1000,
 })
 export function createGrant(assetId, minutes, policy, now = Date.now(), reason = '') {
-  if (!minutes || !policy.grantMaxMinutes) throw new Error($t('临时写入授权未启用'))
-  if (minutes > policy.grantMaxMinutes)
+  const mins = Number(minutes)
+  if (!Number.isFinite(mins) || mins <= 0)
+    throw new Error($t('授权分钟数必须大于 0'))
+  if (!policy.grantMaxMinutes) throw new Error($t('临时写入授权未启用'))
+  if (mins > policy.grantMaxMinutes)
     throw new Error($t('临时授权最长 {0} 分钟', [policy.grantMaxMinutes]))
-  return { assetId, grantedAt: now, expiresAt: now + minutes * 60000, reason }
+  return { assetId: String(assetId), grantedAt: now, expiresAt: now + mins * 60000, reason }
 }
+export const pruneExpiredGrants = (grants, now = Date.now()) =>
+  Object.fromEntries(Object.entries(grants || {})
+    .filter(([, g]) => g && g.expiresAt > now))
 /** 返回 allowed|allowed_by_grant|needs_confirm|blocked_readonly|blocked_grant_expired */
 export function evaluateWrite({ env, explicitReadonly, policy, grant, assetId, now = Date.now() }) {
   if (explicitReadonly) return 'blocked_readonly'
-  if (!isProduction(env) || policy.productionMode === 'off') return 'allowed'
-  if (grant?.assetId === assetId) return now < grant.expiresAt ? 'allowed_by_grant' : 'blocked_grant_expired'
+  if (policy.productionMode === 'off') return 'allowed'
+  const kind = envKindOf(env)
+  const grantMatch = grant
+    && normalizeAssetId(grant.assetId) === normalizeAssetId(assetId)
+  if (kind === 'unknown') {
+    // 未标记环境默认需确认（36），有效授权可放行，过期回落确认不死锁
+    if (grantMatch && now < grant.expiresAt) return 'allowed_by_grant'
+    return 'needs_confirm'
+  }
+  if (kind !== 'production') return 'allowed'
+  if (grantMatch) return now < grant.expiresAt ? 'allowed_by_grant' : 'blocked_grant_expired'
   return policy.productionMode === 'confirm_write' ? 'needs_confirm' : 'blocked_readonly'
 }
 export const grantRemainingText = (grant, now = Date.now()) => {
@@ -35,7 +64,9 @@ export const grantRemainingText = (grant, now = Date.now()) => {
 
 // SAFE02 变更预览：estimatedRows=null 为未知，绝不显示 0；指纹变化即失效
 export function previewFingerprint(p) {
-  const parts = [p.assetId, p.database, p.schema, p.table, p.filter, p.deleteCount, p.summary,
+  const parts = [p.assetId, p.assetName, p.env, p.database, p.schema, p.table,
+    p.filter, p.params ? JSON.stringify(p.params) : '', p.deleteCount,
+    p.estimatedRows, p.summary,
     ...(p.changes || []).map(c => `${c.field}=${c.before ?? ''}->${c.after ?? ''}`)]
   let h = 0xcbf29ce484222325n
   for (const b of new TextEncoder().encode(parts.join('\x1f'))) {
@@ -69,31 +100,21 @@ const DESTRUCTIVE = new Set(['redis_overwrite', 'file_replace', 'container_delet
 export function confirmSpec(action, env, target) {
   return {
     action, title: `${$t(RISK_ACTIONS[action] || action)}：${target}`, target,
-    requireTypedConfirm: isProduction(env) && DESTRUCTIVE.has(action),
+    requireTypedConfirm: envNeedsProtection(env) && DESTRUCTIVE.has(action),
     defaultChecked: false, cancelMeansNoWrite: true,
   }
 }
 
 // SAFE05 脱敏：屏幕/复制/导出/AI 四出口分别控制
-export const defaultPrivacyPolicy = () => ({ screen: true, copy: true, export: false, ai: true })
+export const defaultPrivacyPolicy = () => ({ screen: true, copy: true, export: true, ai: true })
 const SENSITIVE = ['phone', 'mobile', 'tel', 'email', 'id_card', 'idcard', '身份证', '手机',
   '电话', '邮箱', 'bank', 'card_no', '银行卡', 'password', '密码', 'token', 'secret', 'api_key']
 export const isSensitiveField = (field) =>
   SENSITIVE.some(h => String(field || '').toLowerCase().includes(h))
 export function maskValue(value) {
-  const v = String(value ?? '').trim()
-  if (!v) return String(value ?? '')
-  const at = v.indexOf('@')
-  if (at > 0 && v.slice(at).includes('.')) return `${v[0]}***${v.slice(at)}`
-  const digits = v.replace(/\D/g, '')
-  if (digits.length >= 7 && digits.length * 2 >= v.length) {
-    if (digits.length === 11) return `${digits.slice(0, 3)}****${digits.slice(7)}`
-    const [head, tail] = digits.length >= 10 ? [4, 4] : [2, 2]
-    return digits.slice(0, head) + '*'.repeat(digits.length - head - tail) + digits.slice(-tail)
-  }
-  const chars = [...v]
-  return chars.length <= 2 ? '*'.repeat(chars.length)
-    : chars[0] + '*'.repeat(chars.length - 2) + chars[chars.length - 1]
+  const v = String(value ?? '')
+  if (!v.trim()) return v
+  return '***'
 }
 const looksSensitive = (v) => {
   const s = String(v ?? ''); const d = s.replace(/\D/g, '')
@@ -105,7 +126,7 @@ export function maskForExit(field, value, exit, policy) {
 }
 /** 脱敏展示不得当真实值保存 */
 export function guardSaveMasked(field, original, candidate) {
-  if (String(candidate).includes('*') && candidate !== original && maskValue(original) === candidate)
+  if (isMaskedValue(field, original, candidate))
     throw new Error($t('字段「{0}」当前为脱敏展示，不能把脱敏值保存为真实值', [field]))
 }
 
@@ -131,19 +152,35 @@ export function recoveryPlan(support, snapshots, expectedAfter, current) {
 
 // SAFE05 文本级脱敏：任意文本（复制/导出/AI/审计/预览）扫描手机号、邮箱、
 // 身份证、银行卡与 password/token/secret/api_key 赋值；字段级走 maskForExit。
-const MASK_PATTERNS = [
-  // 键值赋值先行，避免值被后续规则部分命中后残留
-  [/((?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|authorization|密码|令牌)\s*[:=]\s*["']?)([^\s"',;}\]]+)/gi,
-    (m, head, v) => head + maskValue(v)],
-  [/([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, '$1***$2'],
-  [/\b([1-9]\d{5})(\d{8})(\d{3}[\dXx])\b/g, (m, a, b, c) => a + '*'.repeat(8) + c.slice(-1)],
-  [/(?<!\d)(1[3-9]\d)(\d{4})(\d{4})(?!\d)/g, '$1****$3'],
-  [/(?<!\d)(\d{4})[\s-]?(\d{4})[\s-]?(\d{4})[\s-]?(\d{4,7})(?!\d)/g,
-    (m, a, b, c, d) => a + ' **** **** ' + d.slice(-4)],
-]
-export function maskText(text) {
+export function maskText(text, customRules = []) {
   let out = String(text ?? '')
-  for (const [re, rep] of MASK_PATTERNS) out = out.replace(re, rep)
+  out = out.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    '***[私钥]')
+  out = out.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi, '$1 ***[令牌]')
+  out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g, '***[JWT]')
+  out = out.replace(/\b(AKIA|ASIA|AKID|AIza)[A-Za-z0-9_-]{8,}\b/g, '***[云密钥]')
+  out = out.replace(/\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{8,}|glpat-[A-Za-z0-9_-]{8,})\b/g,
+    '***[令牌]')
+  out = out.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/@\s:]+:[^/@\s]+@/g, '$1***@')
+  const keys = 'password|passwd|pwd|pass|token|access_token|refresh_token|secret|client_secret|api_key|apikey|api-key|access_key|secret_key|authorization|auth|private_key|credential|credentials|session|cookie|set-cookie|密码|令牌|密钥|口令'
+  out = out.replace(new RegExp(`("(?:${keys})"\\s*:\\s*")[^"]*(")`, 'gi'), '$1***[凭据]$2')
+  out = out.replace(new RegExp(`(\\b(?:${keys})\\b\\s*[:=]\\s*['"]?)[^\\s"',;\\}\\] ]+`, 'gi'),
+    '$1***[凭据]')
+  for (const rule of customRules || []) {
+    if (rule?.pattern) {
+      try { out = out.replace(new RegExp(rule.pattern, 'g'), '***[自定义]') } catch { /* 无效正则保存时已拦截 */ }
+    }
+    if (rule?.field) {
+      const f = String(rule.field).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      out = out.replace(new RegExp(`("${f}"\\s*:\\s*")[^"]*(")`, 'gi'), '$1***[自定义]$2')
+      out = out.replace(new RegExp(`(\\b${f}\\b\\s*[:=]\\s*['"]?)[^\\s"',;\\}\\] ]+`, 'gi'),
+        '$1***[自定义]')
+    }
+  }
+  out = out.replace(/\b1[3-9]\d{9}\b/g, '***[手机号]')
+  out = out.replace(/\b[1-9]\d{16}[\dXx]\b/g, '***[身份证]')
+  out = out.replace(/\b\d{16,19}\b/g, '***[银行卡]')
+  out = out.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '***[邮箱]')
   return out
 }
 /** 单元格脱敏（单次）：敏感字段按值脱敏，其余按文本扫描 */
@@ -163,9 +200,12 @@ export function maskRowsForExit(cols, rows, exit, policy) {
     : Object.fromEntries(Object.entries(row || {}).map(([k, v]) =>
       [k, (v == null || typeof v === 'object') ? v : maskCell(k, v, exit, policy)])))
 }
-export const isMaskedValue = (field, original, candidate) =>
-  String(candidate ?? '').includes('*') && String(candidate) !== String(original ?? '')
-  && (maskValue(original) === candidate || maskText(original) === candidate)
+export const isMaskedValue = (field, original, candidate) => {
+  const c = String(candidate ?? '')
+  if (!c.includes('*') || c === String(original ?? '')) return false
+  if (maskValue(original) === c || maskText(original) === c) return true
+  return /^\S{0,4}\*{3,}\S{0,8}$/.test(c) && (isSensitiveField(field) || looksSensitive(original))
+}
 
 // SAFE03 终端/sshExec 危险命令分类：dangerous 必须确认，write 走守卫确认，
 // read 直通。交互式终端在回车提交时用同一分类拦截（见 safety-runtime）。

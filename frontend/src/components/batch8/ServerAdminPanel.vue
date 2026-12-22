@@ -38,6 +38,7 @@
     <template v-else-if="tab === 'systemd'">
       <div class="tools">
         <button class="lm-btn primary" :disabled="busy || !real" @click="loadUnits">{{ $t('刷新服务') }}</button>
+        <span v-if="platformLabel" class="muted">{{ $t('平台：') }}{{ platformLabel }}</span>
         <input v-model="unitKw" class="lm-input grow" :placeholder="$t('筛选服务')">
       </div>
       <div v-for="u in filteredUnits" :key="u.name" class="row-card">
@@ -231,12 +232,17 @@ async function previewSshConfig() {
   sshConfigHosts.value = await call('ssh_config_preview', { text: sshConfigText.value, existing: [] }).catch(() => [])
 }
 // SSH02
-const units = ref([]), unitKw = ref(''), unitLogText = ref('')
+const units = ref([]), unitKw = ref(''), unitLogText = ref(''), platformLabel = ref('')
 const filteredUnits = computed(() => units.value.filter(u => !unitKw.value || u.name.includes(unitKw.value)))
-async function loadUnits() { units.value = await call('systemd_list').catch(() => []) }
+async function loadUnits() {
+  const r = await call('systemd_list').catch(() => null)
+  if (Array.isArray(r)) { units.value = r; return }
+  units.value = r?.units || []
+  platformLabel.value = r?.platform_label || ''
+}
 async function unitAction(u, op) {
   const r = await call('systemd_action', { unit: u.name, op }).catch(() => null)
-  if (r) { units.value = r.units; notice.value = $t('{0} {1} 完成，状态已重新读取', [u.name, op]) }
+  if (r) { units.value = r.units || []; platformLabel.value = r.platform_label || platformLabel.value; notice.value = $t('{0} {1} 完成，状态已重新读取', [u.name, op]) }
 }
 async function unitLogs(u) {
   const r = await call('systemd_logs', { unit: u.name, lines: 200 }).catch(() => null)

@@ -96,6 +96,7 @@ import { sshSftpList, ftpList, localListDir, localMkdir, localRemove, localRenam
   localCopy, localCreateFile, localChmod, localCompress, localDecompress, remoteFileOp,
   localPathInfo, localReveal, localReadFile, localWriteFile, inTauriEnv } from '../../api/tauri.js'
 import { startTransfer, cancelTransfer, transferPanelOpen } from '../../api/transfers.js'
+import { compressMulti, ftpListEntries, sftpChmod } from '../../api/remote-ext.js'
 import { getAppSetting, onSettingsChange } from '../../api/app-settings.js'
 import { formatFromSaveName, uniqueName, baseName, copyText, pickLocalFile, pickLocalDir, pickDownloadDir,
   loadFavPaths, loadFavPathsRemote, saveFavPaths, mockTransferRun } from '../../api/fileops.js'
@@ -106,9 +107,9 @@ const host = computed(()=>isSftp.value?props.asset.host:'192.168.1.30')
 const port = computed(()=>isSftp.value?(props.asset.port||(props.asset.raw?.kind==='ftp'?21:22)):22)
 const user = computed(()=>isSftp.value&&props.asset.user?props.asset.user:'ftp')
 const localSel = ref([]), remoteSel = ref([]), showQueue = ref(true), notice = ref('')
-const fileLayout = ref(getAppSetting('appearance-terminal/文件列表显示/文件列表布局') || $t('左右布局'))
-const fileLayoutStacked = computed(()=>String(fileLayout.value).startsWith('上下布局'))
-const hideLocalPane = computed(()=>String(fileLayout.value).includes('不显示本地'))
+const fileLayout = ref(getAppSetting('appearance-terminal/文件列表显示/文件列表布局') || 'right')
+const fileLayoutStacked = computed(()=>String(fileLayout.value).startsWith('bottom'))
+const hideLocalPane = computed(()=>String(fileLayout.value)==='right-no-local')
 let offSettings=null
 const favPaths = ref([]), showFavs = ref(false)
 const assetKey = computed(()=> String(props.asset?.id || `${user.value}@${host.value}:${port.value}`))
@@ -190,13 +191,24 @@ async function loadRemote(path, push=true){
   try{
     let files
     if(isFtpKind.value){
-      const lines = await ftpList(rawOf(props.asset), path) || []
-      files = lines.filter(l=>l && l.trim()).map(parseFtpLine)
+      const entries = await ftpListEntries(rawOf(props.asset), path) || []
+      files = entries.filter(e=>e.name!=='.' && e.name!=='..').map(e=>({
+        name: e.parse_failed ? (e.raw || e.name) : e.name,
+        dir: !!e.is_dir, link: !!e.is_symlink,
+        size: e.is_dir ? '—' : fmtSize(e.size),
+        mtime: e.mtime_unix ? fmtMtime(e.mtime_unix) : (e.mtime || '—'),
+        mode: e.permissions != null ? e.permissions.toString(8) : (e.permissions_text || '—'),
+        userGroup: e.owner || e.group ? `${e.owner||''}:${e.group||''}` : '—',
+      }))
     }else{
       const entries = await sshSftpList(rawOf(props.asset), path) || []
       files = entries.filter(e=>e.name!=='.' && e.name!=='..')
         .map(e=>({ name:e.name, dir:!!e.is_dir, link:!!e.is_symlink,
-          size:e.is_dir?'—':fmtSize(e.size), mtime:'—', userGroup:'—' }))
+          size:e.is_dir?'—':fmtSize(e.size),
+          mtime: e.mtime_unix ? fmtMtime(e.mtime_unix) : '—',
+          mode: e.permissions != null ? e.permissions.toString(8) : '—',
+          userGroup: e.owner || e.group ? `${e.owner||''}:${e.group||''}`
+            : (e.uid != null || e.gid != null ? `${e.uid ?? ''}:${e.gid ?? ''}` : '—') }))
     }
     files.forEach(f => { f.fullPath = joinPath(path, f.name) })
     if(path!=='/') files.unshift({ name:'..', dir:true, mtime:'—', userGroup:'—', fullPath: parentPath(path) || '/' })
@@ -371,6 +383,18 @@ async function realFileOp(a){
           只读: info.readonly ? $t('是') : $t('否') } }
       } else {
         const text = await remoteFileOp(raw, 'stat', rowPath, null, null, false, !!a.row?.dir)
+        let statJson = null
+        try { statJson = JSON.parse(String(text)) } catch {}
+        if(statJson && !isFtpKind.value){
+          propInfo.value = { name: a.row?.name || baseName(rowPath), rows: {
+            路径: rowPath, 类型: statJson.is_dir ? $t('文件夹') : statJson.is_symlink ? $t('符号链接') : $t('文件'),
+            大小: fmtSize(statJson.size) + '（' + (statJson.size ?? '—') + $t(' 字节）'),
+            权限: statJson.permissions != null ? statJson.permissions.toString(8) : '—',
+            用户组: statJson.owner || statJson.group ? `${statJson.owner||''}:${statJson.group||''}`
+              : `${statJson.uid ?? '—'}:${statJson.gid ?? '—'}`,
+            修改时间: statJson.mtime_unix ? new Date(statJson.mtime_unix*1000).toLocaleString('zh-CN',{hour12:false}) : '—' } }
+          return
+        }
         const parts = String(text).split('|')
         propInfo.value = { name: a.row?.name || baseName(rowPath), rows: isFtpKind.value
           ? { 路径: rowPath, 大小: fmtSize(Number(parts[1])) + '（' + parts[1] + $t(' 字节）'), 类型: parts[2] || '—', 列表行: parts.slice(3).join('|') || '—' }
@@ -457,6 +481,7 @@ async function realFileOp(a){
           const res=await sshExec(raw,`sudo -n chmod ${a.recursive?'-R ':''}${a.octal} ${quote(rp)}`)
           if(res?.exit_code!==0) throw new Error((res?.stderr||$t('sudo 提权执行失败（可能需要密码）')).trim())
         }
+        else if(!isFtpKind.value && !a.recursive) await sftpChmod(raw, rp, mode)
         else await remoteFileOp(raw, 'chmod', rp, null, mode, !!a.recursive, !!r.dir)
       }
       flash($t('权限已改为 ') + (a.octal || mode.toString(8)) + (a.recursive ? $t('（递归）') : ''))
@@ -464,26 +489,11 @@ async function realFileOp(a){
       const saveName=(a.name||'').trim(), format=formatFromSaveName(saveName)
       if(!format) throw new Error($t('保存名称需带压缩扩展名（.tar.gz/.zip/.tar/.tar.bz2/.tar.xz/.gz/.bz2/.xz）'))
       flash($t('正在后台压缩…'))
-      if(isLocal){
-        if(rows.length>1) throw new Error($t('本地多选压缩暂不支持，请逐个压缩'))
-        const out=await localCompress(rowPath, format)
-        const want=joinPath(localPath.value,saveName)
-        if(out && out!==want) await localRename(out,want)
-      }else if(rows.length===1){
-        const out=await remoteFileOp(raw, 'compress', rowPath, null, null, false, !!a.row.dir, format)
-        const want=joinPath(remotePath.value,saveName)
-        if(out && out!==want) await remoteFileOp(raw,'move',out,want,null,false,false)
-      }else if(isFtpKind.value){
-        throw new Error($t('FTP 多选压缩暂不支持，请逐个压缩'))
-      }else{
-        const names=rows.map(r=>quote(r.name)).join(' ')
-        const tarFlag={'tar.gz':'-czf','tar.bz2':'-cjf','tar.xz':'-cJf',tar:'-cf'}[format]
-        let cmd
-        if(tarFlag) cmd=`tar ${tarFlag} ${quote(joinPath(remotePath.value,saveName))} -C ${quote(remotePath.value)} ${names}`
-        else if(format==='zip') cmd=`cd ${quote(remotePath.value)} && zip -r -q ${quote(saveName)} ${names}`
-        else throw new Error(format+$t(' 只能压缩单个文件，多选请用 tar.gz/zip 等打包格式'))
-        const res=await sshExec(raw,cmd)
-        if(res?.exit_code!==0) throw new Error((res?.stderr||$t('压缩失败')).trim())
+      {
+        const base = isLocal ? localPath.value : remotePath.value
+        const dest = joinPath(base, saveName)
+        await compressMulti(isLocal ? null : raw, rows.map(r=>pathOf(r)), dest, format, null,
+          rows.map(r=>!!r.dir))
       }
       flash($t('已压缩为 ') + saveName)
     }else if(a.type === 'decompress'){
@@ -733,7 +743,7 @@ function emitState(){
 }
 watch(()=>props.asset?.id, emitState)
 onMounted(async ()=>{
-  offSettings=onSettingsChange(()=>{ fileLayout.value=getAppSetting('appearance-terminal/文件列表显示/文件列表布局') || $t('左右布局') })
+  offSettings=onSettingsChange(()=>{ fileLayout.value=getAppSetting('appearance-terminal/文件列表显示/文件列表布局') || 'right' })
   emitState()
   favPaths.value=loadFavPaths(assetKey.value); loadFavPathsRemote(assetKey.value).then(v=>favPaths.value=v)
   addEventListener('click', closeFavs)
