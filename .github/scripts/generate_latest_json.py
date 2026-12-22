@@ -27,15 +27,20 @@ REPO = "xiaoyi0523/LmDesk"
 # 路径标识来自 CI artifact 名（LmDesk-<target>），文件名标识兜底：
 # macOS updater 包名未必带架构，靠目录区分 arm64/x64 更可靠。
 PLATFORMS = {
-    "darwin-aarch64": (".app.tar.gz", ("aarch64-apple-darwin", "aarch64")),
-    "darwin-x86_64": (".app.tar.gz", ("x86_64-apple-darwin", "x64")),
+    # macOS updater 产物在 CI 里已按架构改名
+    # （LmDesk_<版本>_aarch64.app.tar.gz / LmDesk_<版本>_x64.app.tar.gz），
+    # 标记用完整后缀，避免 x64 误配到 aarch64 之类子串问题
+    "darwin-aarch64": (".app.tar.gz", ("aarch64-apple-darwin", "_aarch64.app.tar.gz")),
+    "darwin-x86_64": (".app.tar.gz", ("x86_64-apple-darwin", "_x64.app.tar.gz")),
     "windows-x86_64": ("-setup.exe", ("x86_64-pc-windows", "setup")),
     "linux-x86_64": (".AppImage", ("x86_64-unknown-linux", "AppImage")),
 }
 
 
 def find_platforms(dist: Path, tag: str) -> dict:
-    files = [p for p in dist.rglob("*") if p.is_file()]
+    # 排除 linuxdeploy 工具本身（打包时落在 bundle 目录，曾混入 Release）
+    files = [p for p in dist.rglob("*")
+             if p.is_file() and not p.name.startswith("linuxdeploy")]
     platforms = {}
     missing = []
     for key, (suffix, markers) in PLATFORMS.items():
@@ -56,6 +61,13 @@ def find_platforms(dist: Path, tag: str) -> dict:
         url = (f"https://github.com/{REPO}/releases/download/{tag}/"
                + urllib.parse.quote(artifact.name))
         platforms[key] = {"signature": signature, "url": url}
+    # 同名守卫：两个平台指向同一个 Release 文件名必然有一个被覆盖
+    # （曾发生 darwin 两架构同为 LmDesk.app.tar.gz），直接失败不发残缺清单
+    urls = [v["url"] for v in platforms.values()]
+    if len(urls) != len(set(urls)):
+        dup = sorted({u for u in urls if urls.count(u) > 1})
+        raise SystemExit("::error::多个平台 updater 产物同名会互相覆盖: "
+                         + ", ".join(dup))
     if missing:
         raise SystemExit(
             "::error::缺少 updater 产物/签名: " + ", ".join(missing)
