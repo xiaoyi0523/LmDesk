@@ -125,7 +125,9 @@ jobs:
             libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev \
             libudev-dev \
-            libfuse2
+            libfuse2 \
+            file \
+            desktop-file-utils
 
       - name: 安装 Node.js
         uses: actions/setup-node@v4
@@ -218,10 +220,15 @@ jobs:
           # AppImage/linuxdeploy 在 CI 无 FUSE 时需解包运行，否则 linuxdeploy 失败
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
+          # linuxdeploy 部署依赖时按 DT_NEEDED 找 libduckdb.so：二进制 RUNPATH 是
+          # $ORIGIN/../../vendor/...（本地 target/release 布局），CI 带 --target 后
+          # 路径对不上，linuxdeploy 报 Could not find dependency: libduckdb.so。
+          # 用 LD_LIBRARY_PATH 指到下载的 DuckDB 目录，linuxdeploy 即可找到并打包进 AppDir。
+          LD_LIBRARY_PATH: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
         with:
           projectPath: .
           tauriScript: npx --yes @tauri-apps/cli@2
-          args: ${{ matrix.tauri_args }} --bundles ${{ matrix.bundles }}
+          args: ${{ matrix.tauri_args }} --bundles ${{ matrix.bundles }} --verbose
 
       - name: 上传安装包到 Artifacts
         uses: actions/upload-artifact@v4
