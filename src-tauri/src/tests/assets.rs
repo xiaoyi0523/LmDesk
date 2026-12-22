@@ -62,8 +62,8 @@ assert!(!asset_delete(state.clone(), "no-such-id".into()).unwrap());
 let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn unlocked_tunnel_crud_and_history_commands() {
+#[tokio::test]
+async fn unlocked_tunnel_crud_and_history_commands() {
 use tauri::Manager as _;
 let (app, dir) = unlocked_app("tunnel-history");
 let state = app.state::<AppState>();
@@ -83,7 +83,7 @@ assert_eq!(tunnel_list(state.clone()).unwrap().len(), 1);
 let mut updated = created.clone();
 updated.name = "MySQL 转发改名".into();
 updated.bind_port = 13307;
-let updated = tunnel_update(state.clone(), updated).unwrap();
+let updated = tunnel_update(app.handle().clone(), state.clone(), updated).await.unwrap();
 assert_eq!(updated.bind_port, 13307);
 // 状态列表：未启动
 let statuses = tunnel_status(state.clone()).unwrap();

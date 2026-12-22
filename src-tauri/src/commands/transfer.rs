@@ -9,7 +9,7 @@ pub(crate) struct TransferProgress { transferred: u64, total: u64, transfer_id: 
 pub(crate) fn local_list_dir(path: Option<String>) -> Result<Vec<lm_transfer::LocalEntry>, String> {
     let p = match path.filter(|s| !s.is_empty()) {
         Some(p) => PathBuf::from(p),
-        None => PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())),
+        None => crate::settings_backend::home_dir().unwrap_or_else(|| crate::settings_backend::lmdesk_home()),
     };
     lm_transfer::list_local_dir(&p).map_err(friendly)
 }
@@ -125,19 +125,59 @@ pub(crate) fn ftp_params(asset: &Asset) -> Result<lm_transfer::FtpParams, String
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
-    Ok(lm_transfer::FtpParams {
+    let cfg = extra.get("config");
+    let cfg_str = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|k| {
+            cfg.and_then(|c| c.get(k)).or_else(|| extra.get(k))
+                .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+                .map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+        })
+    };
+    let cfg_u64 = |keys: &[&str], default: u64| -> u64 {
+        cfg_str(keys).and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or(default)
+    };
+    // TLS 模式也认 config.tlsMode（explicit/implicit/none）
+    let tls_mode = match cfg_str(&["ftpTlsMode", "tlsMode", "tls_mode", "ftpsMode"]) {
+        Some(mode) => lm_transfer::FtpTlsMode::parse(&mode).map_err(friendly)?,
+        None => tls_mode,
+    };
+    let mode = match cfg_str(&["ftpMode", "mode", "passiveMode"]) {
+        Some(m) => lm_transfer::FtpMode::parse(&m).map_err(friendly)?,
+        None => lm_transfer::FtpMode::Auto,
+    };
+    let proxy = {
+        let kind = cfg_str(&["proxyMode", "proxy_mode"]).unwrap_or_default().to_ascii_lowercase();
+        if matches!(kind.as_str(), "socks5" | "http") {
+            Some(lm_transfer::FtpProxy {
+                kind,
+                host: cfg_str(&["proxyHost", "proxy_host"]).unwrap_or_default(),
+                port: cfg_str(&["proxyPort", "proxy_port"]).and_then(|v| v.parse().ok()).unwrap_or(0),
+                username: cfg_str(&["proxyUser", "proxy_user"]),
+                password: cfg_str(&["proxyPassword", "proxy_password"]),
+            })
+        } else { None }
+    };
+    let params = lm_transfer::FtpParams {
         host: asset.host.clone().ok_or("FTP 连接缺少主机")?,
         port: asset.port.unwrap_or(21),
         username: asset.username.clone().unwrap_or_else(|| "anonymous".into()),
         password: asset.password.clone().unwrap_or_default(),
         tls_mode,
-        tls_server_name: extra_str("tls_server_name"),
-        tls_ca_cert_path: extra_str("tls_ca_cert_path"),
+        tls_server_name: extra_str("tls_server_name").or_else(|| cfg_str(&["tlsServerName"])),
+        tls_ca_cert_path: extra_str("tls_ca_cert_path").or_else(|| cfg_str(&["tlsCaCertPath"])),
         tls_insecure_skip_verify: extra
             .get("tls_insecure")
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
-    })
+        connect_timeout_secs: cfg_u64(&["connectTimeout", "connect_timeout_secs", "timeout"], 15),
+        read_timeout_secs: cfg_u64(&["readTimeout", "read_timeout_secs"], 30),
+        write_timeout_secs: cfg_u64(&["writeTimeout", "write_timeout_secs"], 30),
+        mode,
+        proxy,
+        encoding: cfg_str(&["encoding", "charset"]).unwrap_or_else(|| "auto".into()),
+    };
+    params.validate().map_err(friendly)?;
+    Ok(params)
 }
 
 /// 传输取消注册守卫：transfer_id 非空时登记到全局注册表，
@@ -159,6 +199,16 @@ impl TransferGuard {
                     return Err(format!("transfer_id 已有传输在运行: {id}"));
                 }
                 map.insert(id.clone(), cancel.clone());
+                // 持久化任务的限速真下发；状态置 running 落盘（崩溃恢复 interrupted）
+                if let Ok(mut queue) = state.transfer_queue.lock() {
+                    if let Some(task) = queue.get(id).cloned() {
+                        if task.rate_bps > 0 {
+                            cancel.set_rate_bps(task.rate_bps);
+                        }
+                    }
+                    let _ = queue.start(id);
+                }
+                save_transfer_queue(state);
                 Some(cancel)
             }
             None => None,
@@ -200,9 +250,30 @@ pub(crate) fn progress_emitter(
     app: &tauri::AppHandle,
     transfer_id: &Option<String>,
 ) -> impl FnMut(u64, u64) + Send {
+    progress_emitter_state(app, None, transfer_id)
+}
+
+pub(crate) fn progress_emitter_state(
+    app: &tauri::AppHandle,
+    state: Option<AppState>,
+    transfer_id: &Option<String>,
+) -> impl FnMut(u64, u64) + Send {
     let app = app.clone();
     let transfer_id = transfer_id.clone();
+    let mut last_save = std::time::Instant::now();
     move |t, total| {
+        if let (Some(state), Some(id)) = (&state, &transfer_id) {
+            if let Ok(mut queue) = state.transfer_queue.lock() {
+                let _ = queue.report_progress(id, t);
+                if let Some(task) = queue.tasks_mut().iter_mut().find(|x| &x.id == id) {
+                    if total > 0 { task.total_bytes = Some(total); }
+                }
+            }
+            if last_save.elapsed() > std::time::Duration::from_secs(2) {
+                last_save = std::time::Instant::now();
+                save_transfer_queue(state);
+            }
+        }
         let _ = app.emit(
             "transfer-progress",
             TransferProgress {
@@ -223,7 +294,7 @@ pub(crate) async fn ftp_upload(app: tauri::AppHandle, state: State<'_, AppState>
             std::path::Path::new(&local_path),
             &remote_path,
             guard.cancel.clone(),
-            progress_emitter(&app, &guard.id),
+            progress_emitter_state(&app, Some(state.inner().clone()), &guard.id),
         )
         .await
         .map_err(friendly);
@@ -239,7 +310,7 @@ pub(crate) async fn ftp_download(app: tauri::AppHandle, state: State<'_, AppStat
             &remote_path,
             std::path::Path::new(&local_path),
             guard.cancel.clone(),
-            progress_emitter(&app, &guard.id),
+            progress_emitter_state(&app, Some(state.inner().clone()), &guard.id),
         )
         .await
         .map_err(friendly);
@@ -256,7 +327,7 @@ pub(crate) async fn ftp_upload_dir(app: tauri::AppHandle, state: State<'_, AppSt
             std::path::Path::new(&local_path),
             &remote_path,
             guard.cancel.clone(),
-            progress_emitter(&app, &guard.id),
+            progress_emitter_state(&app, Some(state.inner().clone()), &guard.id),
         )
         .await
         .map_err(friendly);
@@ -273,7 +344,7 @@ pub(crate) async fn ftp_download_dir(app: tauri::AppHandle, state: State<'_, App
             &remote_path,
             std::path::Path::new(&local_path),
             guard.cancel.clone(),
-            progress_emitter(&app, &guard.id),
+            progress_emitter_state(&app, Some(state.inner().clone()), &guard.id),
         )
         .await
         .map_err(friendly);
@@ -288,7 +359,7 @@ pub(crate) async fn sftp_upload(app: tauri::AppHandle, state: State<'_, AppState
         std::path::Path::new(&local_path),
         &remote_path,
         guard.cancel.clone(),
-        progress_emitter(&app, &guard.id),
+        progress_emitter_state(&app, Some(state.inner().clone()), &guard.id),
     )
     .await
     .map_err(friendly)
@@ -301,7 +372,7 @@ pub(crate) async fn sftp_download(app: tauri::AppHandle, state: State<'_, AppSta
         &remote_path,
         std::path::Path::new(&local_path),
         guard.cancel.clone(),
-        progress_emitter(&app, &guard.id),
+        progress_emitter_state(&app, Some(state.inner().clone()), &guard.id),
     )
     .await
     .map_err(friendly)
@@ -315,7 +386,7 @@ pub(crate) async fn sftp_upload_dir(app: tauri::AppHandle, state: State<'_, AppS
         std::path::Path::new(&local_path),
         &remote_path,
         guard.cancel.clone(),
-        progress_emitter(&app, &guard.id),
+        progress_emitter_state(&app, Some(state.inner().clone()), &guard.id),
     )
     .await
     .map_err(friendly)
@@ -329,7 +400,7 @@ pub(crate) async fn sftp_download_dir(app: tauri::AppHandle, state: State<'_, Ap
         &remote_path,
         std::path::Path::new(&local_path),
         guard.cancel.clone(),
-        progress_emitter(&app, &guard.id),
+        progress_emitter_state(&app, Some(state.inner().clone()), &guard.id),
     )
     .await
     .map_err(friendly)
@@ -347,7 +418,7 @@ pub(crate) async fn scp_upload(app: tauri::AppHandle, state: State<'_, AppState>
             std::path::Path::new(&local_path),
             &remote_path,
             guard.cancel.clone(),
-            progress_emitter(&app, &guard.id),
+            progress_emitter_state(&app, Some(state.inner().clone()), &guard.id),
         )
         .await
         .map_err(friendly)
@@ -366,7 +437,7 @@ pub(crate) async fn scp_download(app: tauri::AppHandle, state: State<'_, AppStat
             std::path::Path::new(&local_path),
             recursive.unwrap_or(false),
             guard.cancel.clone(),
-            progress_emitter(&app, &guard.id),
+            progress_emitter_state(&app, Some(state.inner().clone()), &guard.id),
         )
         .await
         .map_err(friendly)
@@ -462,6 +533,35 @@ pub(crate) async fn remote_file_op(state: State<'_, AppState>, asset: Asset, op:
         return result;
     }
     let conn = ssh_conn(&state, &asset).await?;
+    // 能力层：优先 SFTP 协议（不依赖 POSIX shell，Windows OpenSSH 可用）
+    match op.as_str() {
+        "copy" if !is_dir.unwrap_or(false) => {
+            let to = to.clone().ok_or("复制缺少目标路径")?;
+            return conn.sftp_copy_remote(&from, &to, None, |_, _| {}).await
+                .map(|_| to).map_err(friendly);
+        }
+        "move" | "rename" => {
+            let to = to.clone().ok_or("移动缺少目标路径")?;
+            return conn.sftp_rename(&from, &to).await.map(|_| to).map_err(friendly);
+        }
+        "chmod" if !recursive.unwrap_or(false) => {
+            let mode = mode.ok_or("chmod 缺少权限值")?;
+            return conn.sftp_chmod(&from, mode).await.map(|_| from.clone()).map_err(friendly);
+        }
+        "stat" => {
+            return match conn.sftp_stat(&from).await {
+                Ok(entry) => Ok(serde_json::to_string(&entry).unwrap_or_default()),
+                Err(e) => Err(friendly(e)),
+            };
+        }
+        "size" if !is_dir.unwrap_or(false) => {
+            return match conn.sftp_stat(&from).await {
+                Ok(entry) => Ok(entry.size.unwrap_or(0).to_string()),
+                Err(e) => Err(friendly(e)),
+            };
+        }
+        _ => {}
+    }
     let (cmd, result_path) = match op.as_str() {
         "copy" => {
             let to = to.ok_or("复制缺少目标路径")?;

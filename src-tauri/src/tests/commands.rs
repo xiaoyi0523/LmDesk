@@ -2,21 +2,39 @@ use super::*;
 
 #[test]
 fn sync_kind_check_all() {
-for kind in [AssetKind::Mysql, AssetKind::Postgres, AssetKind::Sqlite] {
+// 13 种数据源同类型放行
+for kind in [
+    AssetKind::Mysql, AssetKind::Postgres, AssetKind::Sqlite, AssetKind::Redis,
+    AssetKind::Duckdb, AssetKind::SqlServer, AssetKind::Mongo, AssetKind::Clickhouse,
+    AssetKind::Elasticsearch, AssetKind::Cassandra, AssetKind::Doris,
+    AssetKind::Starrocks, AssetKind::Tdengine,
+] {
     let a = Asset::new("a", kind);
     let b = Asset::new("b", kind);
-    assert_eq!(sync_kind_check(&a, &b).unwrap(), kind.as_str());
+    assert_eq!(sync_kind_check(&a, &b).unwrap(), (kind.as_str(), kind.as_str()));
 }
-// 跨类型拒绝并说明两边类型
-let err = sync_kind_check(
-    &Asset::new("a", AssetKind::Mysql),
-    &Asset::new("b", AssetKind::Postgres),
-)
-.unwrap_err();
-assert!(err.contains("跨类型"), "{err}");
-// 同类型但不支持同步
-for kind in [AssetKind::Redis, AssetKind::Mongo, AssetKind::Docker, AssetKind::Ssh] {
-    let err = sync_kind_check(&Asset::new("a", kind), &Asset::new("b", kind)).unwrap_err();
+// 跨类型放行（类型映射矩阵管线），返回两边 kind
+assert_eq!(
+    sync_kind_check(
+        &Asset::new("a", AssetKind::Mysql),
+        &Asset::new("b", AssetKind::Postgres),
+    )
+    .unwrap(),
+    ("mysql", "postgres")
+);
+assert_eq!(
+    sync_kind_check(
+        &Asset::new("a", AssetKind::Sqlite),
+        &Asset::new("b", AssetKind::Redis),
+    )
+    .unwrap(),
+    ("sqlite", "redis")
+);
+// 非数据库连接拒绝（源或目标任一侧）
+for kind in [AssetKind::Docker, AssetKind::Ssh, AssetKind::Ftp, AssetKind::Telnet, AssetKind::Serial, AssetKind::LocalTerminal] {
+    let err = sync_kind_check(&Asset::new("a", kind), &Asset::new("b", AssetKind::Mysql)).unwrap_err();
+    assert!(err.contains("暂不支持"), "{kind}: {err}");
+    let err = sync_kind_check(&Asset::new("a", AssetKind::Mysql), &Asset::new("b", kind)).unwrap_err();
     assert!(err.contains("暂不支持"), "{kind}: {err}");
 }
 }
@@ -59,8 +77,8 @@ assert!(matches!(
 // fnv1a 已知向量：空输入为 offset basis
 assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
 assert_ne!(fnv1a(b"a"), fnv1a(b"b"));
-// store_path 在 ~/.lmdesk 下
-assert!(store_path().ends_with(".lmdesk/assets.db"), "{:?}", store_path());
+// store_path 在平台数据目录 LmDesk 下
+assert!(store_path().ends_with("LmDesk/assets.db"), "{:?}", store_path());
 }
 
 #[test]
@@ -99,7 +117,7 @@ assert!(!info.version.is_empty());
 let drivers = driver_list();
 assert_eq!(drivers.len(), 13);
 assert!(drivers.iter().any(|d| d.kind == "mysql" && d.name == "MySQL"));
-assert!(app_data_dir().unwrap().ends_with(".lmdesk"));
+assert!(app_data_dir().unwrap().ends_with("LmDesk"));
 let stats = storage_stats();
 assert!(stats.data_dir_bytes >= stats.cache_bytes);
 // 串口枚举不报错（无硬件时为空列表）

@@ -36,6 +36,7 @@ pub(crate) mod commands {
     pub(crate) mod roadmap_c;
     pub(crate) mod roadmap_d;
     pub(crate) mod safety_tasks;
+    pub(crate) mod remote_ext;
 }
 pub(crate) use commands::state::*;
 pub(crate) use commands::app::*;
@@ -54,17 +55,35 @@ pub(crate) use commands::monitor::*;
 pub(crate) use commands::roadmap_c::*;
 pub(crate) use commands::roadmap_d::*;
 pub(crate) use commands::safety_tasks::*;
+pub(crate) use commands::remote_ext::*;
 
 /// 托盘是否建成功。无托盘宿主的环境（如无 session bus 的 Linux）建托盘会失败，
 /// 此时应用照常运行，关闭行为 tray 回退为每次询问，避免窗口隐藏后找不回来。
 pub(crate) static TRAY_AVAILABLE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-pub(crate) fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+pub(crate) fn tray_menu<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    lang: &str,
+) -> tauri::Result<tauri::menu::Menu<R>> {
+    let (open_label, quit_label) = settings_backend::tray_labels(lang);
     let open_item =
-        tauri::menu::MenuItem::with_id(app, "tray-open", "打开主窗口", true, None::<&str>)?;
-    let quit_item = tauri::menu::MenuItem::with_id(app, "tray-quit", "退出", true, None::<&str>)?;
-    let menu = tauri::menu::Menu::with_items(app, &[&open_item, &quit_item])?;
+        tauri::menu::MenuItem::with_id(app, "tray-open", open_label, true, None::<&str>)?;
+    let quit_item = tauri::menu::MenuItem::with_id(app, "tray-quit", quit_label, true, None::<&str>)?;
+    tauri::menu::Menu::with_items(app, &[&open_item, &quit_item])
+}
+
+/// 语言切换时重建托盘菜单（审计四-25），即时生效。
+pub(crate) fn rebuild_tray_menu(app: &tauri::AppHandle, lang: &str) -> Result<(), String> {
+    if let Some(tray) = app.tray_by_id("lmdesk-tray") {
+        let menu = tray_menu(app, lang).map_err(|e| e.to_string())?;
+        tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let menu = tray_menu(app.handle(), &settings_backend::ui_language())?;
     // 托盘图标句柄由 Tauri 内部资源表持有，build 后无需自己保活
     let _tray = tauri::tray::TrayIconBuilder::with_id("lmdesk-tray")
         .icon(tauri::include_image!("icons/icon.png"))
@@ -91,8 +110,23 @@ pub(crate) fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 pub fn run() {
-    // 崩溃日志：panic 时脱敏落盘到 ~/.lmdesk/logs/，不自动上传（设置页主动导出）
+    // 数据目录解析失败（无 HOME/USERPROFILE）明确报错阻止启动，
+    // 绝不以当前工作目录冒充数据目录（审计四-1）。
+    if settings_backend::home_dir().is_none()
+        && std::env::var_os("LMDESK_DATA_DIR").is_none()
+    {
+        eprintln!("[LmDesk] 无法解析用户主目录（HOME/USERPROFILE 均缺失），已阻止启动以免数据落入工作目录");
+        return;
+    }
+    eprintln!(
+        "[LmDesk] 数据目录：{}",
+        settings_backend::lmdesk_home().display()
+    );
+    // CLI 鉴权令牌轮换（审计四-10）
+    settings_backend::ensure_cli_token();
+    // 崩溃日志：panic + 原生信号捕获，脱敏落盘，不自动上传
     crash_log::install_panic_hook();
+    crash_log::install_native_crash_handler();
     // 命令层 State 与后端巡检任务共用同一份 AppState（字段均为 Arc，Clone 即共享）。
     // 窗口隐藏到托盘只是 hide，进程不退出：隧道/MCP/巡检都随 AppState 常驻。
     let app_state = AppState::new();
@@ -124,6 +158,7 @@ pub fn run() {
             // 同样随进程常驻，窗口隐藏到托盘不影响。
             spawn_cli_request_poller(app.handle().clone(), patrol_state.clone());
             spawn_backup_scheduler(patrol_state.clone());
+            start_schedule_executor(app.handle().clone(), patrol_state.clone());
             // LMDESK_START_HIDDEN=1：启动即隐藏到托盘（开机自启常驻用，
             // 也便于实测隐藏态内存）；窗口可能短暂闪现后隐藏。
             // 自动化验证钩子（无托盘宿主时测关窗销毁/重开流程用，正常使用不设）：
@@ -148,9 +183,10 @@ pub fn run() {
                 }
             }
             if TRAY_AVAILABLE.load(std::sync::atomic::Ordering::SeqCst)
-                && std::env::var("LMDESK_START_HIDDEN")
-                    .map(|v| matches!(v.trim(), "1" | "true" | "yes"))
-                    .unwrap_or(false)
+                && (std::env::args().any(|a| a == "--hidden")
+                    || std::env::var("LMDESK_START_HIDDEN")
+                        .map(|v| matches!(v.trim(), "1" | "true" | "yes"))
+                        .unwrap_or(false))
             {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
@@ -193,9 +229,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info, get_close_behavior, set_close_behavior, app_show_window, app_hide_to_tray, app_destroy_window, app_quit, store_status, store_reset, unlock_store, asset_list, asset_create, asset_update, asset_delete,
-            setting_get, setting_set, asset_export, asset_import, db_test_connection, db_metadata, db_list_databases, db_list_tables, db_list_columns, db_table_page, db_execute,
+            setting_get, setting_set, asset_export, asset_import, db_test_connection, db_metadata, db_list_databases, db_list_tables, db_list_columns, db_table_page, db_execute, db_pool_status,
             redis_scan, redis_get, redis_set, redis_delete, redis_ttl,
-            ssh_exec, ssh_metrics, ssh_sftp_list, ssh_agent_identities,
+            ssh_exec, ssh_metrics, ssh_sftp_list, ftp_list_entries, ssh_agent_identities,
             docker_containers, docker_images, docker_container_action, docker_container_logs, docker_rename_container,
             docker_networks, docker_volumes, docker_image_pull, docker_image_remove,
             serial_ports, ssh_terminal_open, ssh_terminal_write, ssh_terminal_resize, ssh_terminal_close, ssh_terminal_set_charset, terminal_log_append,
@@ -219,32 +255,39 @@ pub fn run() {
             lock_password_set, lock_password_status, lock_password_verify,
             global_search::global_search,
             settings_backend::lock_config_get, settings_backend::lock_config_set, settings_backend::lock_password_clear,
-            cli_apply, backup_schedule_apply, check_update,
+            settings_backend::data_dir_status, settings_backend::data_dir_migrate, settings_backend::data_dir_decline_migration,
+            settings_backend::lock_state_set, settings_backend::autostart_status, settings_backend::autostart_set,
+            settings_backend::backup_status, settings_backend::install_id, settings_backend::tray_set_language,
+            cli_apply, backup_schedule_apply, check_update, update_install_channel, update_install_cancel,
             crash_log::crash_log_list, crash_log::crash_log_read, crash_log::crash_log_export, crash_log::crash_log_clear, crash_log::crash_log_report_frontend,
             db_schema, db_sync_compare_schema, db_sync_compare_data, db_sync_execute,
             db_table_design, db_design_preview, db_design_apply, db_design_types,
             tunnel_list, tunnel_create, tunnel_update, tunnel_delete, tunnel_start, tunnel_stop, tunnel_status,
-            history_list, history_delete, history_clear, history_set_favorite, history_cleanup,
+            history_list, tag_list, tag_rename, tag_delete, empty_groups_get, empty_groups_set, group_rename, group_delete, history_page, history_export, history_delete_many, history_delete, history_clear, history_set_favorite, history_cleanup,
             asset_health_check, asset_health_check_all, asset_health_list,
             ai_models_list, ai_model_save, ai_model_delete, ai_model_test,
             ai_presets_list, ai_preset_save, ai_preset_delete, ai_presets_reset,
             ai_chat_stream, ai_chat_cancel,
-            ai_agent_stream, ai_tool_approve, ai_tools_list,
+            ai_agent_stream, ai_tool_approve, ai_tools_list, ai_file_ledger_list, ai_file_revert, ai_file_redo, ai_always_rule_add, ai_always_rule_remove,
             ai_sessions_list, ai_session_create, ai_session_update, ai_session_delete,
             ai_messages_list, ai_message_append,
             ai_mcp_start, ai_mcp_stop, ai_mcp_status, ai_mcp_token_get, ai_mcp_token_reset,
             ai_mcp_config_save, ai_mcp_log_list, ai_mcp_log_clear, ai_mcp_sessions_clear, ai_mcp_self_test,
             local_service_scan,
-            monitor_local_sample, monitor_processes, monitor_process_tree, monitor_process_kill, monitor_process_priority, monitor_capabilities,
+            monitor_local_sample, monitor_processes, monitor_processes_page, monitor_process_tree, monitor_docker_containers, monitor_process_kill, monitor_process_priority, monitor_capabilities,
             monitor_remote_sample, monitor_remote_connections, monitor_remote_file_holders, monitor_remote_gpu, monitor_remote_smart,
             monitor_connections, monitor_overview, monitor_tray_metrics, monitor_tray_set_enabled,
             monitor_sampler_start, monitor_sampler_stop, monitor_sampler_status,
             monitor_history_config, monitor_history_query, monitor_history_at, monitor_history_events, monitor_recent_points, monitor_history_stats, monitor_history_prune,
-            monitor_gpu, monitor_smart, monitor_file_holders,
-            roadmap_diag_collect, roadmap_diag_kill, roadmap_alert_evaluate, roadmap_alert_preview, roadmap_disk_forecast,
+            monitor_gpu, monitor_smart, monitor_smart_refresh, monitor_file_holders, monitor_history_prune_preview,
+            roadmap_diag_collect, roadmap_diag_kill, roadmap_alert_evaluate, roadmap_alert_action, roadmap_alert_preview, roadmap_disk_forecast,
             roadmap_space_apply, roadmap_check_evaluate, roadmap_ai_sql_insight, roadmap_ai_health, roadmap_ai_plan, roadmap_ai_doc,
-            audit_append, audit_list, task_upsert, task_list, task_clear_finished, task_reconcile,
-            schedule_upsert, schedule_list, schedule_delete,
+            audit_append, audit_list, audit_count, audit_verify, audit_export, audit_prune,
+            guard_state_get, guard_state_set, redact_preview,
+            snapshot_save, snapshot_list, snapshot_get, snapshot_delete, snapshot_usage,
+            snapshot_restore_plan, snapshot_restore_execute,
+            task_upsert, task_list, task_get, task_clear_finished, task_reconcile, task_action,
+            schedule_upsert, schedule_list, schedule_delete, schedule_run_now, webhook_test,
             ssh_admin, file_roadmap, docker_roadmap,
             wb_query_start, wb_query_status, wb_query_stop, wb_query_abandon, wb_query_export_result,
             wb_tx_action, wb_tx_state, wb_session_close, wb_table_filter,
@@ -258,7 +301,16 @@ pub fn run() {
             wb_batch_edit_preview, wb_batch_edit_apply,
             wb_backup_create, wb_backup_list, wb_backup_restore,
             wb_backup_plans_list, wb_backup_plan_save, wb_backup_plan_delete, wb_backup_run_due,
-            wb_store_backup_preview, wb_store_restore
+            wb_store_backup_preview, wb_store_restore,
+            host_key_list, host_key_trust, host_key_revoke, host_key_import, host_key_export, host_key_probe,
+            ssh_agent_identities_detailed, ssh_agent_test_sign,
+            sftp_stat, sftp_chmod, sftp_chown, sftp_copy, compress_multi,
+            transfer_pause, transfer_resume, transfer_set_rate, transfer_set_global_rate, transfer_cancel2,
+            transfer_tasks, transfer_task_upsert, transfer_task_remove, transfer_tasks_clear_finished,
+            telnet_open, telnet_write, telnet_resize, telnet_close,
+            serial_open, serial_write, serial_set_signals, serial_signals, serial_close,
+            docker_task_cancel, docker_long_task, docker_logs_stream, docker_cleanup_helpers,
+            redis_scan_mode, redis_ping, redis_key_meta, redis_collection_page, redis_get_bytes, redis_set_bytes, redis_export_progress
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

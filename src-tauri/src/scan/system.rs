@@ -103,26 +103,69 @@ pub(crate) async fn system_services() -> Vec<(String, bool)> {
     }
     #[cfg(windows)]
     {
-        let text = run_cmd("sc", &["query", "type=", "service", "state=", "all"]).await;
-        let mut current: Option<String> = None;
-        for line in text.lines() {
-            let t = line.trim();
-            if let Some(name) = t.strip_prefix("SERVICE_NAME:") {
-                if let Some(prev) = current.take() {
-                    out.push((prev, false));
-                }
-                current = Some(name.trim().to_string());
-            } else if t.contains("STATE") && t.contains("RUNNING") {
-                if let Some(name) = current.take() {
-                    out.push((name, true));
-                }
-            }
-        }
-        if let Some(name) = current {
-            out.push((name, false));
+        // 语言无关（审计四-29）：PowerShell Get-Service 的 Name/Status 结构化
+        // 输出（Status 枚举数值 4=Running），不解析 sc 的本地化标签；
+        // PowerShell 不可用时退回注册表 Services 子键名（同样与语言无关，
+        // 运行状态未知按未启动标注）。
+        let text = run_cmd(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-Command",
+                "Get-Service | Select-Object Name,Status | ConvertTo-Json -Compress",
+            ],
+        )
+        .await;
+        out = parse_windows_services_json(&text);
+        if out.is_empty() {
+            let reg = run_cmd(
+                "reg",
+                &["query", r"HKLM\SYSTEM\CurrentControlSet\Services"],
+            )
+            .await;
+            out = parse_windows_services_registry(&reg);
         }
     }
     out
+}
+
+/// 解析 Get-Service JSON：[{"Name":"MySQL80","Status":4},...]，Status 数值
+/// 4=Running（也兼容字符串 "Running"）。纯函数，中文 Windows 同样成立。
+pub fn parse_windows_services_json(text: &str) -> Vec<(String, bool)> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
+        return Vec::new();
+    };
+    let items: Vec<&serde_json::Value> = match &value {
+        serde_json::Value::Array(a) => a.iter().collect(),
+        serde_json::Value::Object(_) => vec![&value],
+        _ => Vec::new(),
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let name = item.get("Name")?.as_str()?.trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            let running = match item.get("Status") {
+                Some(serde_json::Value::Number(n)) => n.as_i64() == Some(4),
+                Some(serde_json::Value::String(t)) => t.eq_ignore_ascii_case("Running"),
+                _ => false,
+            };
+            Some((name, running))
+        })
+        .collect()
+}
+
+/// 解析 reg query Services 输出：子键路径末段即服务名（语言无关）。
+pub fn parse_windows_services_registry(text: &str) -> Vec<(String, bool)> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| l.contains(r"\Services\"))
+        .filter_map(|l| l.rsplit('\\').next().map(str::trim))
+        .filter(|name| !name.is_empty() && *name != "Services")
+        .map(|name| (name.to_string(), false))
+        .collect()
 }
 
 /// 进程名列表（去重）。
@@ -174,7 +217,7 @@ pub(crate) async fn process_names() -> Vec<String> {
 
 /// 配置文件候选：(kind, 展示名, 路径列表, 端口键名)。
 pub(crate) fn config_candidates() -> Vec<(&'static str, &'static str, Vec<PathBuf>, &'static [&'static str])> {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::settings_backend::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
     let p = |s: &str| PathBuf::from(s.replace('~', &home));
     vec![
         ("mysql", "MySQL", vec![p("/etc/my.cnf"), p("/etc/mysql/my.cnf"), p("/etc/mysql/mysql.conf.d/mysqld.cnf"), p("/opt/homebrew/etc/my.cnf"), p("/usr/local/etc/my.cnf"), p("~/.my.cnf")], &["port"]),

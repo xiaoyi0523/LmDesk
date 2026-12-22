@@ -41,8 +41,9 @@ assert_eq!(page.rows.len(), 1);
 
 // 实时信息 / 账号 / 索引（SQLite 口径）
 assert!(!db_realtime_info(state.clone(), asset.clone()).await.unwrap().is_empty());
-// SQLite 无账号体系，明确 Unsupported 而不是假空列表
-assert!(db_users(state.clone(), asset.clone()).await.unwrap_err().contains("不支持"));
+// SQLite 应用层账号档案：未配置时默认管理员一行（审计数据源第 13 条）
+let users = db_users(state.clone(), asset.clone()).await.unwrap();
+assert!(format!("{users:?}").contains("admin"), "{users:?}");
 let _ = db_indexes(state.clone(), asset.clone(), None, Some("users".into())).await.unwrap();
 
 // 导出表/查询/DDL + CSV 导入

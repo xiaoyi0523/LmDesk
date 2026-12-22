@@ -77,8 +77,8 @@ assert_eq!(
     compose_read(compose.to_string_lossy().into_owned()).unwrap(),
     "services: {}\n"
 );
-assert!(compose_action(state.clone(), compose.to_string_lossy().into_owned(), "bogus".into()).await.is_err());
-assert!(compose_action(state.clone(), dir.join("missing.yml").to_string_lossy().into_owned(), "up".into()).await.is_err());
+assert!(compose_action(app.handle().clone(), state.clone(), compose.to_string_lossy().into_owned(), "bogus".into(), None, None).await.is_err());
+assert!(compose_action(app.handle().clone(), state.clone(), dir.join("missing.yml").to_string_lossy().into_owned(), "up".into(), None, None).await.is_err());
 assert!(compose_read(dir.join("missing.yml").to_string_lossy().into_owned()).is_err());
 
 // 本地文件命令层
@@ -210,10 +210,10 @@ let cfg = lm_core::TunnelConfig {
     ..Default::default()
 };
 let cfg = tunnel_create(state.clone(), cfg).unwrap();
-let status = tunnel_start(state.clone(), cfg.id.clone()).await.unwrap();
+let status = tunnel_start(app.handle().clone(), state.clone(), cfg.id.clone()).await.unwrap();
 assert!(status.running);
 assert!(status.local_addr.is_some());
-let status = tunnel_start(state.clone(), cfg.id.clone()).await.unwrap();
+let status = tunnel_start(app.handle().clone(), state.clone(), cfg.id.clone()).await.unwrap();
 assert!(status.running, "重复启动应返回已运行状态");
 let statuses = tunnel_status(state.clone()).unwrap();
 assert!(statuses.iter().any(|s| s.id == cfg.id && s.running));
@@ -222,7 +222,7 @@ assert!(!status.running);
 // 删除运行中的隧道先停再删（停后监听释放是异步的，同端口重启需等释放）
 let mut restarted = false;
 for _ in 0..20 {
-    if tunnel_start(state.clone(), cfg.id.clone()).await.is_ok() {
+    if tunnel_start(app.handle().clone(), state.clone(), cfg.id.clone()).await.is_ok() {
         restarted = true;
         break;
     }
@@ -241,13 +241,13 @@ let cfg = lm_core::TunnelConfig {
     ..Default::default()
 };
 let cfg = tunnel_create(state.clone(), cfg).unwrap();
-let status = tunnel_start(state.clone(), cfg.id.clone()).await.unwrap();
+let status = tunnel_start(app.handle().clone(), state.clone(), cfg.id.clone()).await.unwrap();
 assert!(status.running);
 tunnel_stop(state.clone(), cfg.id.clone()).unwrap();
 tunnel_delete(state.clone(), cfg.id.clone()).unwrap();
 
 // 隧道启动错误路径：配置不存在 / 未绑定 / 绑定连接不存在
-assert!(tunnel_start(state.clone(), "no-such-id".into()).await.is_err());
+assert!(tunnel_start(app.handle().clone(), state.clone(), "no-such-id".into()).await.is_err());
 let cfg = lm_core::TunnelConfig {
     name: "未绑定".into(),
     kind: "local".into(),
@@ -258,11 +258,11 @@ let cfg = lm_core::TunnelConfig {
     ..Default::default()
 };
 let cfg = tunnel_create(state.clone(), cfg).unwrap();
-assert!(tunnel_start(state.clone(), cfg.id.clone()).await.is_err());
+assert!(tunnel_start(app.handle().clone(), state.clone(), cfg.id.clone()).await.is_err());
 let mut cfg2 = cfg.clone();
 cfg2.ssh_asset_id = Some("no-such-asset".into());
-let cfg2 = tunnel_update(state.clone(), cfg2).unwrap();
-assert!(tunnel_start(state.clone(), cfg2.id.clone()).await.is_err());
+let cfg2 = tunnel_update(app.handle().clone(), state.clone(), cfg2).await.unwrap();
+assert!(tunnel_start(app.handle().clone(), state.clone(), cfg2.id.clone()).await.is_err());
 let _ = std::fs::remove_dir_all(&dir);
 }
 

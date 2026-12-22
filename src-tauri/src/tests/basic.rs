@@ -206,3 +206,49 @@ fn which_cli_and_dir_size() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
+#[test]
+fn isolation_level_sql_ids_and_sqlserver() {
+    // 稳定 id 与 SQLServer（审计四-24）
+    assert_eq!(
+        isolation_level_sql(AssetKind::SqlServer, Some("read-committed")).as_deref(),
+        Some("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+    );
+    assert_eq!(
+        isolation_level_sql(AssetKind::Mysql, Some("serializable")).as_deref(),
+        Some("SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+    );
+    assert_eq!(
+        isolation_level_sql(AssetKind::Doris, Some("read-uncommitted")).as_deref(),
+        Some("SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED")
+    );
+}
+
+#[test]
+fn update_manifest_url_channels() {
+    assert_eq!(
+        update_manifest_url("stable", "").unwrap(),
+        "https://github.com/xiaoyi0523/LmDesk/releases/latest/download/latest.json"
+    );
+    assert_eq!(
+        update_manifest_url("beta", "v0.2.0-beta.1").unwrap(),
+        "https://github.com/xiaoyi0523/LmDesk/releases/download/v0.2.0-beta.1/latest-beta.json"
+    );
+    assert!(update_manifest_url("beta", "").is_err());
+}
+
+#[test]
+fn windows_services_language_independent_parse() {
+    // 中文 Windows 上 Get-Service JSON 结构不变（审计四-29）
+    let json = r#"[{"Name":"MySQL80","Status":4},{"Name":"Redis","Status":1}]"#;
+    assert_eq!(
+        crate::scan::parse_windows_services_json(json),
+        vec![("MySQL80".to_string(), true), ("Redis".to_string(), false)]
+    );
+    let reg = "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\MySQL80\n\
+               HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Redis\n";
+    assert_eq!(
+        crate::scan::parse_windows_services_registry(reg),
+        vec![("MySQL80".to_string(), false), ("Redis".to_string(), false)]
+    );
+}

@@ -2,8 +2,9 @@
 //!
 //! 防慢查询：并发上限 4、单连接超时 10 秒（含隧道建立）、整体超时 15 秒、
 //! 单连接命中上限 20、总命中上限默认 50（硬顶 100）；单个连接失败/超时只记入
-//! `errors` 不拖垮整次搜索，不支持搜索的种类（Redis/Cassandra/TDengine）
-//! 静默跳过。连接库未解锁直接报错（拿不到连接清单）。
+//! `errors` 不拖垮整次搜索。Redis 按键名 SCAN 检索，Cassandra/TDengine 走
+//! 目录查询（lm-db search_objects）；仍不支持的种类记入 `skipped` 并带原因，
+//! 不静默（审计四-30）。连接库未解锁直接报错（拿不到连接清单）。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,6 +53,8 @@ pub struct GlobalSearchResult {
     pub searched: usize,
     /// 命中是否因总上限/整体超时被截断。
     pub truncated: bool,
+    /// 跳过的连接及原因（不支持搜索等），界面明示不静默。
+    pub skipped: Vec<GlobalSearchError>,
 }
 
 /// 可搜索的数据库种类（与 lm-db search_objects 覆盖一致）。
@@ -68,7 +71,44 @@ fn searchable(kind: AssetKind) -> bool {
             | AssetKind::Elasticsearch
             | AssetKind::Doris
             | AssetKind::Starrocks
+            | AssetKind::Redis
+            | AssetKind::Cassandra
+            | AssetKind::Tdengine
     )
+}
+
+/// Redis 键名检索：SCAN pattern 转义 glob 元字符后走驱动 table_page。
+async fn search_redis_keys(
+    driver: &dyn lm_db::DbDriver,
+    params: &lm_db::ConnectionParams,
+    keyword: &str,
+    limit: usize,
+) -> Result<Vec<lm_db::SearchObject>, String> {
+    let escaped: String = keyword
+        .chars()
+        .flat_map(|c| {
+            if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+                vec!['\\', c]
+            } else {
+                vec![c]
+            }
+        })
+        .collect();
+    let page = driver
+        .table_page(params, None, &format!("*{escaped}*"), 1, limit as u32)
+        .await
+        .map_err(friendly)?;
+    Ok(page
+        .rows
+        .iter()
+        .filter_map(|r| r.first().and_then(|v| v.as_str()).map(str::to_string))
+        .map(|name| lm_db::SearchObject {
+            database: params.database.clone(),
+            schema: None,
+            name,
+            kind: "key".to_string(),
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -102,26 +142,36 @@ pub async fn global_search(
             let _permit = semaphore.acquire_owned().await.ok();
             let driver = match driver_for(asset.kind) {
                 Ok(d) => d,
-                Err(e) => return (asset, Err(e)),
+                Err(e) => return (asset, Err((true, e))),
             };
             // C08: 与 db_execute 相同，先 resolve_db_params（含隧道）
             let params = match resolve_db_params(&app_state, &asset).await {
                 Ok(p) => p,
-                Err(e) => return (asset, Err(e)),
+                Err(e) => return (asset, Err((true, e))),
             };
-            let result = tokio::time::timeout(
-                PER_ASSET_TIMEOUT,
-                driver.search_objects(&params, &keyword, PER_ASSET_LIMIT),
-            )
-            .await;
+            let search_fut = async {
+                if asset.kind == AssetKind::Redis {
+                    search_redis_keys(driver.as_ref(), &params, &keyword, PER_ASSET_LIMIT)
+                        .await
+                        .map_err(|e| (false, e))
+                } else {
+                    driver
+                        .search_objects(&params, &keyword, PER_ASSET_LIMIT)
+                        .await
+                        .map_err(|e| match e {
+                            DbError::Unsupported(m) => (true, m),
+                            e => (false, friendly(e)),
+                        })
+                }
+            };
+            let result = tokio::time::timeout(PER_ASSET_TIMEOUT, search_fut).await;
             let result = match result {
                 Ok(Ok(hits)) => Ok(hits),
-                Ok(Err(DbError::Unsupported(_))) => Ok(Vec::new()),
-                Ok(Err(e)) => Err(friendly(e)),
-                Err(_) => Err(format!(
+                Ok(Err((skipped, msg))) => Err((skipped, msg)),
+                Err(_) => Err((false, format!(
                     "搜索超时（超过 {} 秒，该连接可能不可达或目录过大）",
                     PER_ASSET_TIMEOUT.as_secs()
-                )),
+                ))),
             };
             (asset, result)
         });
@@ -129,6 +179,7 @@ pub async fn global_search(
 
     let mut hits: Vec<GlobalSearchHit> = Vec::new();
     let mut errors: Vec<GlobalSearchError> = Vec::new();
+    let mut skipped: Vec<GlobalSearchError> = Vec::new();
     let mut truncated = false;
     let deadline = tokio::time::Instant::now() + TOTAL_TIMEOUT;
     while !join.is_empty() {
@@ -147,11 +198,14 @@ pub async fn global_search(
                     });
                 }
             }
-            Ok(Some(Ok((asset, Err(error))))) => errors.push(GlobalSearchError {
-                asset_id: asset.id.clone(),
-                asset_name: asset.name.clone(),
-                error,
-            }),
+            Ok(Some(Ok((asset, Err((is_skipped, error)))))) => {
+                let entry = GlobalSearchError {
+                    asset_id: asset.id.clone(),
+                    asset_name: asset.name.clone(),
+                    error,
+                };
+                if is_skipped { skipped.push(entry) } else { errors.push(entry) }
+            }
             Ok(Some(Err(_))) => { /* 单个搜索任务 panic：跳过，不拖垮整次搜索 */ }
             Ok(None) => break,
             Err(_) => {
@@ -188,10 +242,12 @@ pub async fn global_search(
     }
     errors.sort_by(|a, b| a.asset_name.cmp(&b.asset_name));
 
+    skipped.sort_by(|a, b| a.asset_name.cmp(&b.asset_name));
     Ok(GlobalSearchResult {
         hits,
         errors,
         searched,
         truncated,
+        skipped,
     })
 }

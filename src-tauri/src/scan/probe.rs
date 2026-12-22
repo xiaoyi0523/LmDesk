@@ -217,7 +217,7 @@ pub(crate) async fn probe_docker_sockets() -> Vec<LocalService> {
     let mut out = Vec::new();
     #[cfg(unix)]
     {
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = crate::settings_backend::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
         let candidates = [
             "/var/run/docker.sock".to_string(),
             "/run/docker.sock".to_string(),
@@ -260,15 +260,59 @@ pub(crate) async fn probe_docker_sockets() -> Vec<LocalService> {
     }
     #[cfg(windows)]
     {
-        // 命名管道存在性（不做协议握手，导入后由 Docker 驱动连接）
+        // 命名管道真连通（审计四-29）：连管道发 HTTP /version 区分三态——
+        // API 应答=运行中已确认；管道在但无应答=已安装未启动/引擎未就绪；
+        // 管道不在但 Docker Desktop 已装=已安装未启动；都没装不报。
         let pipe = r"\\.\pipe\docker_engine";
+        let desktop_installed = [
+            r"C:\Program Files\Docker\Docker\Docker Desktop.exe",
+            r"C:\Program Files\Docker\Docker\resources\com.docker.backend.exe",
+        ]
+        .iter()
+        .any(|p| Path::new(p).exists());
         if Path::new(pipe).exists() {
             let mut svc = LocalService::new("docker", "Docker");
             svc.host = pipe.to_string();
-            svc.status = "running".into();
-            svc.confidence = "probable".into();
             svc.add_source("Docker Socket");
-            svc.detail = Some(format!("本地命名管道 {pipe}"));
+            let mut answered = false;
+            if let Ok(mut client) =
+                tokio::net::windows::named_pipe::ClientOptions::new().open(pipe)
+            {
+                let req = "GET /version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+                if client.write_all(req.as_bytes()).await.is_ok() {
+                    let mut buf = [0u8; 8192];
+                    let n = match tokio::time::timeout(IO_TIMEOUT, client.read(&mut buf)).await {
+                        Ok(Ok(n)) => n,
+                        _ => 0,
+                    };
+                    let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                    if let Some((_, body)) = text.split_once("\r\n\r\n") {
+                        if body.contains("ApiVersion") {
+                            answered = true;
+                            svc.version = parse_http_version("docker", body);
+                        }
+                    }
+                }
+            }
+            if answered {
+                svc.status = "running".into();
+                svc.confidence = "confirmed".into();
+                svc.detail = Some(format!("Docker 命名管道 {pipe}，API 应答"));
+            } else {
+                svc.status = "installed".into();
+                svc.confidence = "probable".into();
+                svc.detail = Some(format!(
+                    "Docker 命名管道 {pipe} 存在但 API 无应答（引擎未启动或未就绪）"
+                ));
+            }
+            out.push(svc);
+        } else if desktop_installed {
+            let mut svc = LocalService::new("docker", "Docker");
+            svc.host = pipe.to_string();
+            svc.status = "installed".into();
+            svc.confidence = "installed".into();
+            svc.add_source("Docker Socket");
+            svc.detail = Some("Docker Desktop 已安装但未启动（命名管道不存在）".into());
             out.push(svc);
         }
     }

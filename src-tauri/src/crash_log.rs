@@ -10,16 +10,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde::Serialize;
 
-pub const MAX_LOG_FILES: usize = 20;
+pub const MAX_LOG_FILES: usize = 50;
+/// 崩溃日志总大小上限（按大小轮转，审计四-28）。
+pub const MAX_LOG_TOTAL_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_LOG_BYTES: usize = 256 * 1024;
 const REDACTED: &str = "***已脱敏***";
 
 /// 应用数据目录（与 store_path 同源：~/.lmdesk；Windows 回退 USERPROFILE）。
 pub fn data_dir() -> PathBuf {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".lmdesk")
+    crate::settings_backend::lmdesk_home()
 }
 
 pub fn log_dir() -> PathBuf {
@@ -45,12 +44,8 @@ fn is_value_char(c: char) -> bool {
 
 /// 脱敏一段文本。纯函数，便于单测；宁可多脱不可漏脱。
 pub fn redact(input: &str) -> String {
-    let mut s = redact_pem(input);
-    s = redact_bearer(&s);
-    s = redact_url_credentials(&s);
-    s = redact_known_tokens(&s);
-    s = redact_key_values(&s);
-    s
+    // 统一脱敏引擎（38）：与审计/AI/导出同口径，含自定义规则
+    lm_core::guard::redact_full(input, &[]).0
 }
 
 /// -----BEGIN ... PRIVATE KEY----- ... -----END ...----- 整块替换。
@@ -305,13 +300,24 @@ pub fn write_log(source: &str, body: &str) -> Result<String, String> {
 /// 只保留最近 keep 份 crash-*.log（按文件名时间戳排序，旧的删除）。
 pub fn rotate_in(dir: &Path, keep: usize) {
     let mut names = list_names_in(dir);
-    if names.len() <= keep {
-        return;
-    }
     names.sort(); // 文件名含时间戳，字典序即时间序
-    let remove_count = names.len() - keep;
-    for name in names.into_iter().take(remove_count) {
-        let _ = std::fs::remove_file(dir.join(name));
+    // 先按份数轮转
+    if names.len() > keep {
+        let remove_count = names.len() - keep;
+        for name in names.drain(..remove_count) {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+    // 再按总大小轮转：从最旧开始删到上限内（至少保留最新一份）
+    let mut total: u64 = names
+        .iter()
+        .map(|n| std::fs::metadata(dir.join(n)).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    while total > MAX_LOG_TOTAL_BYTES && names.len() > 1 {
+        let oldest = names.remove(0);
+        let size = std::fs::metadata(dir.join(&oldest)).map(|m| m.len()).unwrap_or(0);
+        let _ = std::fs::remove_file(dir.join(&oldest));
+        total = total.saturating_sub(size);
     }
 }
 
@@ -450,6 +456,121 @@ pub fn install_panic_hook() {
         previous(info);
     }));
 }
+
+
+// ---------------- 原生崩溃捕获（审计四-28） ----------------
+static NATIVE_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// 原生崩溃（段错误等）捕获：预先备好日志文件路径，信号处理里只做
+/// async-signal-safe 的 open/write/close 写一份最小报告（信号、版本、
+/// 平台、pid），随后恢复默认处理并重新抛信号，进程按原样终止。
+/// 重启后设置页崩溃日志列表可见（与 panic 日志统一目录/命名）。
+#[cfg(unix)]
+pub fn install_native_crash_handler() {
+    if NATIVE_INSTALLED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    use std::os::unix::ffi::OsStrExt;
+    let dir = log_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let name = format!("crash-native-{}-{}.log", now_stamp(), std::process::id());
+    let path = dir.join(name);
+    // 路径与报告头预先拼好存静态缓冲，信号里不再分配
+    static mut PATH_BUF: [u8; 1024] = [0; 1024];
+    static mut PATH_LEN: usize = 0;
+    static mut HEAD_BUF: [u8; 512] = [0; 512];
+    static mut HEAD_LEN: usize = 0;
+    unsafe {
+        let bytes = path.as_os_str().as_bytes();
+        let n = bytes.len().min(1023);
+        PATH_BUF[..n].copy_from_slice(&bytes[..n]);
+        PATH_BUF[n] = 0;
+        PATH_LEN = n;
+        let head = format!(
+            "LmDesk 崩溃日志\n来源：native-signal\n版本：{}\n系统：{} / {}\npid：{}\n----\n原生崩溃信号：",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            std::process::id()
+        );
+        let hb = head.as_bytes();
+        let hn = hb.len().min(511);
+        HEAD_BUF[..hn].copy_from_slice(&hb[..hn]);
+        HEAD_LEN = hn;
+    }
+    extern "C" fn handler(sig: i32) {
+        unsafe {
+            extern "C" {
+                fn open(path: *const i8, flags: i32, ...) -> i32;
+                fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+                fn close(fd: i32) -> i32;
+                fn signal(sig: i32, handler: usize) -> usize;
+                fn raise(sig: i32) -> i32;
+            }
+            // O_WRONLY|O_CREAT|O_TRUNC（Linux/macOS 通用值 0x241 / 0x601 取并集不安全，
+            // 用平台常量）
+            #[cfg(target_os = "macos")]
+            let flags = 0x0601;
+            #[cfg(not(target_os = "macos"))]
+            let flags = 0x0241;
+            let fd = open(PATH_BUF.as_ptr() as *const i8, flags, 0o600);
+            if fd >= 0 {
+                write(fd, HEAD_BUF.as_ptr(), HEAD_LEN);
+                let mut num = [0u8; 12];
+                let mut v = sig;
+                let mut i = 0;
+                if v == 0 { num[0] = b'0'; i = 1; }
+                while v > 0 { num[i] = b'0' + (v % 10) as u8; v /= 10; i += 1; }
+                num[..i].reverse();
+                write(fd, num.as_ptr(), i);
+                write(fd, b"\n".as_ptr(), 1);
+                close(fd);
+            }
+            signal(sig, 0); // SIG_DFL
+            raise(sig);
+        }
+    }
+    extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    // SIGSEGV=11 SIGABRT=6 SIGBUS=7(linux)/10(macos) SIGILL=4 SIGFPE=8
+    for sig in [11, 6, 4, 8] {
+        unsafe { signal(sig, handler) };
+    }
+    #[cfg(target_os = "macos")]
+    unsafe { signal(10, handler) };
+    #[cfg(not(target_os = "macos"))]
+    unsafe { signal(7, handler) };
+}
+
+#[cfg(windows)]
+pub fn install_native_crash_handler() {
+    if NATIVE_INSTALLED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // Windows：未处理异常过滤器写最小报告后交回系统默认处理。
+    // 路径在过滤器里拼（异常上下文非信号语义，可用常规 IO）。
+    extern "system" fn filter(_info: *mut std::ffi::c_void) -> i32 {
+        let body = format!(
+            "Windows 未处理异常\n版本：{}\n系统：{} / {}\npid：{}\n",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            std::process::id()
+        );
+        let _ = write_log("native-exception", &body);
+        0 // EXCEPTION_CONTINUE_SEARCH
+    }
+    extern "system" {
+        fn SetUnhandledExceptionFilter(
+            f: extern "system" fn(*mut std::ffi::c_void) -> i32,
+        ) -> usize;
+    }
+    unsafe { SetUnhandledExceptionFilter(filter) };
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn install_native_crash_handler() {}
 
 // ---------------- Tauri 命令 ----------------
 
