@@ -236,11 +236,14 @@ pub(crate) fn unlock_store(
         let app_state = state.inner().clone();
         tauri::async_runtime::spawn(async move {
             let result = mcp_start_inner(
-                app,
+                app.clone(),
                 &app_state,
                 config.port,
                 config.allow_sql,
                 config.allow_terminal,
+                config.asset_allowlist.clone(),
+                config.ssh_mode.clone(),
+                config.command_allowlist.clone(),
             )
             .await;
             let (ok, summary) = match &result {
@@ -250,6 +253,10 @@ pub(crate) fn unlock_store(
                 ),
                 Err(e) => (false, format!("解锁后自动恢复 MCP 失败：{e}")),
             };
+            if !ok {
+                use tauri::Emitter as _;
+                let _ = app.emit("mcp-auto-start-failed", summary.clone());
+            }
             if let Ok(guard) = app_state.store.lock() {
                 if let Some(store) = guard.as_ref() {
                     let _ = mcp_log_append_store(

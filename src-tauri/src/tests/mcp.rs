@@ -9,12 +9,16 @@ let mut asset = Asset::new("本地 SQLite", AssetKind::Sqlite);
 asset.id = "asset-sqlite-1".into();
 asset.database = Some(db_path.to_string_lossy().into_owned());
 asset.password = Some("should-not-leak".into());
-let ctx = McpContext {
+let ctx: McpContext = McpContext {
     state: app_state(None),
     allow_sql: true,
     allow_terminal: false,
     assets: Ok(vec![asset.clone()]),
     row_limit: 1000,
+    ssh_mode: "allowlist".to_string(),
+    command_allowlist: vec!["ls".to_string()],
+    app: None,
+    client: "test".to_string(),
 };
 let rt = tokio::runtime::Runtime::new().unwrap();
 rt.block_on(async {
@@ -211,8 +215,13 @@ let (app, dir) = unlocked_app("mcp-http");
 let handle = app.handle().clone();
 let token = "test-token-0123456789abcdef0123456789abcdef".to_string();
 let auth = McpAuth {
-    token: Arc::new(Mutex::new(token.clone())),
-    sessions: Arc::new(Mutex::new(std::collections::HashSet::new())),
+token: Arc::new(Mutex::new(token.clone())),
+    sessions: Arc::new(Mutex::new(std::collections::HashMap::new())),
+    asset_allowlist: None,
+    ssh_mode: "approval".to_string(),
+    command_allowlist: vec![],
+    rate: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+    semaphore: Arc::new(tokio::sync::Semaphore::new(MCP_CONCURRENCY)),
 };
 let rt = tokio::runtime::Runtime::new().unwrap();
 rt.block_on(async {
@@ -362,6 +371,48 @@ rt.block_on(async {
     .await;
     assert!(resp.starts_with("HTTP/1.1 202"), "{resp}");
 
+    // keep-alive 同连接两请求 + chunked 请求体 + DELETE 终止会话
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let body1 = r#"{"jsonrpc":"2.0","id":20,"method":"ping"}"#;
+        let req1 = format!("POST /mcp HTTP/1.1\r\nHost: {addr}\r\n{session_header}Content-Length: {}\r\n\r\n{body1}", body1.len());
+        stream.write_all(req1.as_bytes()).await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = stream.read(&mut buf).await.unwrap();
+        let resp1 = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(resp1.contains("keep-alive"), "{resp1}");
+        // chunked 第二请求（同连接）
+        let body2 = r#"{"jsonrpc":"2.0","id":21,"method":"ping"}"#;
+        let req2 = format!("POST /mcp HTTP/1.1\r\nHost: {addr}\r\n{session_header}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body2}\r\n0\r\n\r\n", body2.len());
+        stream.write_all(req2.as_bytes()).await.unwrap();
+        let mut resp2 = String::new();
+        stream.read_to_string(&mut resp2).await.unwrap();
+        assert!(resp2.starts_with("HTTP/1.1 200"), "chunked 应 200: {resp2}");
+    }
+    // GET 无 SSE 返回 405
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!("GET /mcp HTTP/1.1\r\nHost: {addr}\r\n{bearer}Connection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 405"), "{resp}");
+    }
+    // DELETE 终止会话后再用应 404
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!("DELETE /mcp HTTP/1.1\r\nHost: {addr}\r\n{session_header}Connection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200"), "DELETE 应 200: {resp}");
+    }
+    let resp = post(addr, &session_header, r#"{"jsonrpc":"2.0","id":22,"method":"ping"}"#).await;
+    assert!(resp.starts_with("HTTP/1.1 404"), "会话终止后应 404: {resp}");
+
     // 伪造会话 id 拒绝
     let resp = post(
         addr,
@@ -377,12 +428,12 @@ rt.block_on(async {
     use tauri::Manager as _;
     let state = app.state::<AppState>();
     let logs = ai_mcp_log_list(state.clone(), None).unwrap();
-    assert_eq!(logs.len(), 4, "{logs:?}");
+    assert_eq!(logs.len(), 8, "{logs:?}");
     assert!(logs.iter().any(|l| l.tool.as_deref() == Some("list_assets") && l.ok));
     assert!(logs.iter().any(|l| l.method == "resources/read" && l.ok));
     assert!(logs.iter().any(|l| l.method == "resources/read" && !l.ok));
     assert!(logs.iter().any(|l| l.method == "prompts/get" && l.ok));
-    assert_eq!(ai_mcp_log_clear(state.clone()).unwrap(), 4);
+    assert_eq!(ai_mcp_log_clear(state.clone()).unwrap(), 8);
     assert!(ai_mcp_log_list(state, None).unwrap().is_empty());
 }
 let _ = std::fs::remove_dir_all(&dir);
@@ -398,12 +449,16 @@ let mut asset = Asset::new("工具 SQLite", AssetKind::Sqlite);
 asset.id = "asset-tools-1".into();
 asset.database = Some(db_path.to_string_lossy().into_owned());
 asset.password = Some("should-not-leak".into());
-let ctx = McpContext {
+let ctx: McpContext = McpContext {
     state: app_state(None),
     allow_sql: true,
     allow_terminal: true,
     assets: Ok(vec![asset.clone()]),
     row_limit: 1000,
+    ssh_mode: "allowlist".to_string(),
+    command_allowlist: vec!["ls".to_string()],
+    app: None,
+    client: "test".to_string(),
 };
 let rt = tokio::runtime::Runtime::new().unwrap();
 rt.block_on(async {
@@ -481,12 +536,16 @@ rt.block_on(async {
     assert!(resp.contains("-32602") && resp.contains("table"), "{resp}");
 
     // 门控关：工具不暴露、直调被拒、表结构资源不列出且读被拒
-    let gated = McpContext {
+    let gated: McpContext = McpContext {
         state: app_state(None),
         allow_sql: false,
         allow_terminal: false,
         assets: Ok(vec![asset.clone()]),
         row_limit: 1000,
+        ssh_mode: "allowlist".to_string(),
+        command_allowlist: vec![],
+        app: None,
+        client: "test".to_string(),
     };
     let (resp, _) = mcp_handle_rpc(
         r#"{"jsonrpc":"2.0","id":6,"method":"tools/list"}"#,
@@ -528,21 +587,21 @@ assert_eq!(status.config_port, MCP_DEFAULT_PORT);
 assert!(!status.allow_sql && !status.allow_terminal);
 
 // 保存端口/开关后状态即反映（未启动 port 仍为空）
-let status = ai_mcp_config_save(state.clone(), 19001, true, false).unwrap();
+let status = ai_mcp_config_save(state.clone(), 19001, true, false, None, None, None).unwrap();
 assert_eq!(status.config_port, 19001);
 assert!(status.allow_sql && !status.allow_terminal && status.port.is_none());
-assert!(ai_mcp_config_save(state.clone(), 0, false, false).is_err());
+assert!(ai_mcp_config_save(state.clone(), 0, false, false, None, None, None).is_err());
 
 // 启动（自动选口）-> enabled 持久化为 true、实际端口落盘
 let rt = tokio::runtime::Runtime::new().unwrap();
 let started = rt
-    .block_on(mcp_start_inner(app.handle().clone(), state.inner(), 0, true, true))
+    .block_on(mcp_start_inner(app.handle().clone(), state.inner(), 0, true, true, None, "approval".to_string(), vec![]))
     .unwrap();
 assert!(started.running && started.enabled);
 let actual_port = started.port.unwrap();
 assert_eq!(started.config_port, actual_port);
 // 运行中不允许改配置
-assert!(ai_mcp_config_save(state.clone(), 19002, false, false).is_err());
+assert!(ai_mcp_config_save(state.clone(), 19002, false, false, None, None, None).is_err());
 
 // 停止 -> enabled 落盘为 false，端口/权限保留
 let stopped = ai_mcp_stop(state.clone()).unwrap();
@@ -553,7 +612,7 @@ assert!(stopped.allow_sql && stopped.allow_terminal);
 let saved = mcp_config_load_state(state.inner());
 assert_eq!(
     saved,
-    McpConfig { port: actual_port, allow_sql: true, allow_terminal: true, enabled: false }
+    McpConfig { port: actual_port, allow_sql: true, allow_terminal: true, enabled: false, asset_allowlist: None, ssh_mode: "approval".to_string(), command_allowlist: vec![] }
 );
 
 // 调用记录：追加、封顶、列表、清空
@@ -586,3 +645,84 @@ assert!(ai_mcp_log_list(state, None).unwrap().is_empty());
 let _ = std::fs::remove_dir_all(&dir);
 }
 
+
+#[test]
+fn mcp_protocol_batch_version_pagination_and_guards() {
+let ctx: McpContext = McpContext {
+    state: app_state(None),
+    allow_sql: true,
+    allow_terminal: true,
+    assets: Ok(vec![]),
+    row_limit: 1000,
+    ssh_mode: "allowlist".to_string(),
+    command_allowlist: vec!["ls".to_string(), "df -h".to_string()],
+    app: None,
+    client: "test".to_string(),
+};
+let rt = tokio::runtime::Runtime::new().unwrap();
+rt.block_on(async {
+    // 版本协商：未知版本回最新支持版
+    let (resp, _) = mcp_handle_rpc(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#, &ctx).await.unwrap();
+    assert!(resp.contains("2025-06-18"), "{resp}");
+    // id:null 是请求不是通知，必须回响应
+    let (resp, _) = mcp_handle_rpc(r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#, &ctx).await.unwrap();
+    assert!(resp.contains("\"id\":null"), "{resp}");
+    // batch：通知不回、请求逐条回
+    let (resp, _) = mcp_handle_rpc(r#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":2,"method":"tools/list"}]"#, &ctx).await.unwrap();
+    let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 2, "{resp}");
+    // tools/list 含 annotations/outputSchema 与 mongo/es 工具
+    assert!(resp.contains("readOnlyHint") && resp.contains("outputSchema"), "{resp}");
+    assert!(resp.contains("mongo_query") && resp.contains("es_search"), "{resp}");
+    // structuredContent
+    let (resp, _) = mcp_handle_rpc(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_assets","arguments":{}}}"#, &ctx).await.unwrap();
+    assert!(resp.contains("structuredContent"), "{resp}");
+    // 分页 cursor 无效报错
+    let (resp, _) = mcp_handle_rpc(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"cursor":"abc"}}"#, &ctx).await.unwrap();
+    assert!(resp.contains("-32602"), "{resp}");
+    // file_list 敏感目录拒绝
+    let (resp, _) = mcp_handle_rpc(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"file_list","arguments":{"path":"/home/x/.ssh"}}}"#, &ctx).await.unwrap();
+    assert!(resp.contains("敏感目录"), "{resp}");
+});
+// 命令白名单判定
+assert!(mcp_command_allowlisted("ls -la /tmp", &ctx.command_allowlist));
+assert!(mcp_command_allowlisted("df -h", &ctx.command_allowlist));
+assert!(!mcp_command_allowlisted("ls; rm -rf /", &ctx.command_allowlist));
+assert!(!mcp_command_allowlisted("lsof", &ctx.command_allowlist));
+assert!(!mcp_command_allowlisted("cat /etc/passwd", &ctx.command_allowlist));
+// chunked 解码
+let raw = b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+let (body, consumed) = mcp_decode_chunked(raw).unwrap();
+assert_eq!(body, b"hello world");
+assert_eq!(consumed, raw.len());
+assert!(mcp_decode_chunked(b"5\r\nhel").is_none());
+}
+
+#[test]
+#[ignore]
+fn mcp_serve_for_client_test() {
+let (app, _dir) = unlocked_app("mcp-serve");
+let handle = app.handle().clone();
+let auth = McpAuth {
+    token: Arc::new(Mutex::new("test-token-0123456789abcdef0123456789abcdef".to_string())),
+    sessions: Arc::new(Mutex::new(std::collections::HashMap::new())),
+    asset_allowlist: None,
+    ssh_mode: "approval".to_string(),
+    command_allowlist: vec![],
+    rate: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+    semaphore: Arc::new(tokio::sync::Semaphore::new(MCP_CONCURRENCY)),
+};
+let rt = tokio::runtime::Runtime::new().unwrap();
+rt.block_on(async {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:18799").await.unwrap();
+    let serve = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let h = handle.clone();
+            let a = auth.clone();
+            tokio::spawn(async move { mcp_handle_connection(socket, h, true, true, a).await; });
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_secs(110)).await;
+    serve.abort();
+});
+}

@@ -1,9 +1,9 @@
 use crate::*;
 
-pub(crate) async fn mcp_call_tool(
+pub(crate) async fn mcp_call_tool<R: tauri::Runtime>(
     name: &str,
     args: &serde_json::Value,
-    ctx: &McpContext,
+    ctx: &McpContext<R>,
 ) -> (String, bool) {
     let assets = match &ctx.assets {
         Ok(a) => a,
@@ -106,6 +106,24 @@ pub(crate) async fn mcp_call_tool(
                         .to_string(),
                     true,
                 );
+            }
+            // 审批/白名单：allowlist 模式命中前缀放行；approval 模式弹窗确认
+            if ctx.ssh_mode == "allowlist" {
+                if !mcp_command_allowlisted(command, &ctx.command_allowlist) {
+                    return ("ssh_exec 命令不在白名单内，已拒绝（可在 MCP 设置里调整白名单或改审批模式）".to_string(), true);
+                }
+            } else {
+                match &ctx.app {
+                    Some(app) => {
+                        let approved = mcp_request_approval(app,
+                            &format!("MCP 客户端{}请求在「{}」执行命令", if ctx.client.is_empty() { "".to_string() } else { format!("（{}）", ctx.client) }, asset.name),
+                            command).await;
+                        if !approved {
+                            return ("ssh_exec 已被用户拒绝或审批超时，未执行".to_string(), true);
+                        }
+                    }
+                    None => return ("ssh_exec 审批模式需要应用窗口确认，当前不可用".to_string(), true),
+                }
             }
             let params = match ssh_params_with_settings_state(&ctx.state, &asset) {
                 Ok(p) => p,
@@ -311,6 +329,77 @@ pub(crate) async fn mcp_call_tool(
                 Err(_) => (format!("{name} 执行超时（30 秒），已中止等待"), true),
             }
         }
+        "mongo_query" | "es_search" => {
+            if !ctx.allow_sql {
+                return (format!("{name} 未启用（MCP 设置里未允许数据读取）"), true);
+            }
+            let asset = match find_asset(args) {
+                Ok(a) => a.clone(),
+                Err(e) => return (e, true),
+            };
+            let params = match resolve_db_params(&ctx.state, &asset).await {
+                Ok(p) => p,
+                Err(e) => return (e, true),
+            };
+            if name == "mongo_query" {
+                if asset.kind != AssetKind::Mongo {
+                    return (format!("连接「{}」不是 MongoDB 连接（类型 {}）", asset.name, asset.kind.as_str()), true);
+                }
+                let database = args.get("database").and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty())
+                    .map(str::to_string).or_else(|| asset.database.clone()).unwrap_or_default();
+                let collection = args.get("collection").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                if database.is_empty() || collection.is_empty() {
+                    return ("mongo_query 缺少 database 或 collection".to_string(), true);
+                }
+                // 只读：pipeline 含 $out/$merge 一律拒绝
+                if let Some(pipeline) = args.get("pipeline").filter(|v| !v.is_null()) {
+                    let text = pipeline.to_string();
+                    if text.contains("$out") || text.contains("$merge") {
+                        return ("mongo_query 只读：含 $out/$merge 的管道已被拒绝".to_string(), true);
+                    }
+                    let driver = lm_driver_mongo::MongoDriver;
+                    match tokio::time::timeout(std::time::Duration::from_secs(30),
+                        driver.aggregate_documents(&params, &database, &collection, pipeline.clone())).await {
+                        Ok(Ok(page)) => (mcp_cap_text(serde_json::to_string_pretty(&page).unwrap_or_default()), false),
+                        Ok(Err(e)) => (friendly(e), true),
+                        Err(_) => ("mongo_query 执行超时（30 秒）".to_string(), true),
+                    }
+                } else {
+                    let filter = args.get("filter").cloned().unwrap_or_else(|| serde_json::json!({}));
+                    let sort = args.get("sort").cloned().filter(|v| !v.is_null());
+                    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(100).clamp(1, 1000) as i64;
+                    let driver = lm_driver_mongo::MongoDriver;
+                    match tokio::time::timeout(std::time::Duration::from_secs(30),
+                        driver.query_documents(&params, &database, &collection, filter, sort, limit)).await {
+                        Ok(Ok(page)) => (mcp_cap_text(serde_json::to_string_pretty(&page).unwrap_or_default()), false),
+                        Ok(Err(e)) => (friendly(e), true),
+                        Err(_) => ("mongo_query 执行超时（30 秒）".to_string(), true),
+                    }
+                }
+            } else {
+                if asset.kind != AssetKind::Elasticsearch {
+                    return (format!("连接「{}」不是 Elasticsearch 连接（类型 {}）", asset.name, asset.kind.as_str()), true);
+                }
+                let query = match args.get("query") {
+                    Some(q) if q.is_object() => q.clone(),
+                    _ => return ("es_search 缺少 query 对象（Query DSL）".to_string(), true),
+                };
+                let mut params = params;
+                if let Some(index) = args.get("index").and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()) {
+                    params.database = Some(index.to_string());
+                }
+                let driver = match driver_for(asset.kind) { Ok(d) => d, Err(e) => return (e, true) };
+                match tokio::time::timeout(std::time::Duration::from_secs(30),
+                    driver.execute(&params, &query.to_string())).await {
+                    Ok(Ok(mut results)) => {
+                        lm_db::truncate_results(&mut results, ctx.row_limit);
+                        (mcp_cap_text(serde_json::to_string_pretty(&results).unwrap_or_default()), false)
+                    }
+                    Ok(Err(e)) => (friendly(e), true),
+                    Err(_) => ("es_search 执行超时（30 秒）".to_string(), true),
+                }
+            }
+        }
         "file_list" => {
             if !ctx.allow_terminal {
                 return ("file_list 未启用（MCP 设置里未允许终端与文件）".to_string(), true);
@@ -329,6 +418,11 @@ pub(crate) async fn mcp_call_tool(
             match asset_id {
                 // 本机目录列表
                 None => {
+                    if let Some(raw) = &path {
+                        if mcp_path_is_sensitive(raw) {
+                            return ("file_list 已拒绝敏感目录（密钥/凭证类目录不经 MCP 列出）".to_string(), true);
+                        }
+                    }
                     let dir = path
                         .map(PathBuf::from)
                         .unwrap_or_else(|| {

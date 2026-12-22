@@ -366,13 +366,25 @@
       <div class="tooltip-body health-tip-body">{{ healthTip.text }}</div>
       <div class="tooltip-arrow right"></div>
     </div>
+    <!-- MCP ssh_exec 审批（后端 emit mcp-approval-request） -->
+    <Transition name="lm-pop"><div v-if="mcpApproval" class="lm-mask">
+      <div class="lm-dialog">
+        <h3>{{ mcpApproval.title }}</h3>
+        <pre class="mono" style="white-space:pre-wrap;word-break:break-all">{{ mcpApproval.detail }}</pre>
+        <p class="muted">{{ $t('120 秒内未确认将自动拒绝') }}</p>
+        <div class="lm-actions">
+          <button class="lm-btn" @click="decideMcpApproval(false)">{{ $t('拒绝') }}</button>
+          <button class="lm-btn primary" @click="decideMcpApproval(true)">{{ $t('允许执行') }}</button>
+        </div>
+      </div>
+    </div></Transition>
     <div v-if="toast" class="lm-toast">{{ toast }}</div>
   </div>
 </template>
 <script setup>
 import { ref, reactive, computed, shallowRef, watch, nextTick } from 'vue'
 import { assetGroups, typeIcon, typeColor } from './mock/data.js'
-import { inTauriEnv } from './api/tauri.js'
+import { inTauriEnv, onEvent, invoke } from './api/tauri.js'
 import LmDialog from './components/shared/LmDialog.vue'
 import TransferPanel from './components/shared/TransferPanel.vue'
 import SafetyConfirmHost from './components/safety/SafetyConfirmHost.vue'
@@ -488,6 +500,16 @@ const { dirDialogOpen, dirName, dirNameInput, createDirectory, quickPickOpen, qu
     feedbackOpen, cleanInvalidData })
 // 路线图枢纽（任务/审计/诊断/告警/空间/巡检/AI）与生产临时授权
 const hubOpen = ref(false); const hubTab = ref('tasks')
+// MCP 审批弹窗 + 自动恢复失败告警
+const mcpApproval = ref(null)
+async function decideMcpApproval(ok){
+  const cur = mcpApproval.value; mcpApproval.value = null
+  if(cur) { try{ await invoke('ai_tool_approve', { approvalId: cur.approval_id, approved: ok }) }catch{} }
+}
+if(inTauriEnv()){
+  onEvent('mcp-approval-request', (payload)=>{ mcpApproval.value = payload }).catch(()=>{})
+  onEvent('mcp-auto-start-failed', (msg)=>{ showToast(String(msg || $t('MCP 自动恢复失败'))) }).catch(()=>{})
+}
 function toggleHub(){ hubOpen.value = !hubOpen.value }
 function openHub(tab){ hubTab.value = tab || 'tasks'; hubOpen.value = true }
 const grantTick = ref(0)

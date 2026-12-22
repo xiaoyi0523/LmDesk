@@ -2,7 +2,7 @@ use crate::*;
 
 /// 资源列表：连接总览恒有；每个连接一条详情，数据库连接另有表结构
 /// 资源（仅允许数据读取时列出，与 db_schema 工具同一门控）。
-pub(crate) fn mcp_resources(ctx: &McpContext) -> Vec<serde_json::Value> {
+pub(crate) fn mcp_resources<R: tauri::Runtime>(ctx: &McpContext<R>) -> Vec<serde_json::Value> {
     let mut resources = vec![serde_json::json!({
         "uri": "lmdesk://assets",
         "name": "连接列表",
@@ -38,15 +38,14 @@ pub(crate) fn mcp_asset_public(asset: &Asset) -> serde_json::Value {
         "host": asset.host,
         "port": asset.port,
         "database": asset.database,
-        "username": asset.username,
     })
 }
 
 /// 读资源：lmdesk://assets、lmdesk://assets/{id}、.../{id}/schema。
 /// 表结构与 db_schema 同门控（allow_sql）+ 30 秒超时 + 结果截断。
-pub(crate) async fn mcp_read_resource(
+pub(crate) async fn mcp_read_resource<R: tauri::Runtime>(
     uri: &str,
-    ctx: &McpContext,
+    ctx: &McpContext<R>,
 ) -> Result<serde_json::Value, (i64, String)> {
     let assets = ctx
         .assets

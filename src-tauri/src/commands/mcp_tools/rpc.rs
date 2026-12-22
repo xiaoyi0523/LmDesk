@@ -96,7 +96,41 @@ pub(crate) fn mcp_redact_literals(text: &str) -> String {
 
 /// 处理一条 JSON-RPC 请求，返回 (响应 JSON, 是否 initialize)；
 /// 通知类消息返回 None。支持 initialize / ping / tools/list / tools/call。
-pub(crate) async fn mcp_handle_rpc(body: &str, ctx: &McpContext) -> Option<(String, bool)> {
+pub(crate) const MCP_SUPPORTED_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// 分页：cursor 为偏移量字符串，返回 (页, nextCursor)。
+pub(crate) fn mcp_page<T: Clone>(items: &[T], params: &serde_json::Value, size: usize) -> Result<(Vec<T>, Option<String>), String> {
+    let offset = match params.get("cursor").and_then(|v| v.as_str()) {
+        None | Some("") => 0,
+        Some(c) => c.parse::<usize>().map_err(|_| "无效的分页 cursor".to_string())?,
+    };
+    if offset > items.len() { return Err("分页 cursor 超出范围".to_string()); }
+    let end = (offset + size).min(items.len());
+    let next = if end < items.len() { Some(end.to_string()) } else { None };
+    Ok((items[offset..end].to_vec(), next))
+}
+
+pub(crate) async fn mcp_handle_rpc<R: tauri::Runtime>(body: &str, ctx: &McpContext<R>) -> Option<(String, bool)> {
+    // JSON-RPC batch：数组逐条处理，通知不回，全部通知则 202
+    if let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(body) {
+        if items.is_empty() {
+            return Some((serde_json::json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request: 空 batch"}}).to_string(), false));
+        }
+        let mut responses = Vec::new();
+        let mut any_init = false;
+        for item in &items {
+            if let Some((resp, is_init)) = Box::pin(mcp_handle_rpc_single(&item.to_string(), ctx)).await {
+                any_init = any_init || is_init;
+                responses.push(serde_json::from_str::<serde_json::Value>(&resp).unwrap_or_default());
+            }
+        }
+        if responses.is_empty() { return None; }
+        return Some((serde_json::Value::Array(responses).to_string(), any_init));
+    }
+    mcp_handle_rpc_single(body, ctx).await
+}
+
+async fn mcp_handle_rpc_single<R: tauri::Runtime>(body: &str, ctx: &McpContext<R>) -> Option<(String, bool)> {
     let request: serde_json::Value = match serde_json::from_str(body) {
         Ok(v) => v,
         Err(_) => {
@@ -138,16 +172,30 @@ pub(crate) async fn mcp_handle_rpc(body: &str, ctx: &McpContext) -> Option<(Stri
         ))
     };
     match method.as_str() {
-        "initialize" => ok(serde_json::json!({
-            "protocolVersion": params
-                .get("protocolVersion")
-                .and_then(|v| v.as_str())
-                .unwrap_or("2024-11-05"),
-            "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
-            "serverInfo": {"name": "LmDesk", "version": env!("CARGO_PKG_VERSION")},
-        })),
+        "initialize" => {
+            // 版本协商：客户端版本受支持则回该版本，否则回最新支持版
+            let requested = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
+            let version = if MCP_SUPPORTED_VERSIONS.contains(&requested) { requested } else { MCP_SUPPORTED_VERSIONS[0] };
+            ok(serde_json::json!({
+                "protocolVersion": version,
+                "capabilities": {
+                    "tools": {"listChanged": false},
+                    "resources": {"listChanged": false, "subscribe": false},
+                    "prompts": {"listChanged": false},
+                },
+                "serverInfo": {"name": "LmDesk", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": "LmDesk 只读 MCP 服务：数据工具只读，写操作请回应用内；ssh_exec 需用户审批或命中命令白名单。",
+            }))
+        }
         "ping" => ok(serde_json::json!({})),
-        "tools/list" => ok(serde_json::json!({"tools": mcp_tools(ctx)})),
+                "tools/list" => match mcp_page(&mcp_tools(ctx), &params, 50) {
+            Ok((page, next)) => {
+                let mut result = serde_json::json!({"tools": page});
+                if let Some(next) = next { result["nextCursor"] = serde_json::json!(next); }
+                ok(result)
+            }
+            Err(e) => err(-32602, e),
+        },
         "tools/call" => {
             let name = params
                 .get("name")
@@ -159,12 +207,29 @@ pub(crate) async fn mcp_handle_rpc(body: &str, ctx: &McpContext) -> Option<(Stri
                 .cloned()
                 .unwrap_or(serde_json::json!({}));
             let (text, is_error) = mcp_call_tool(&name, &args, ctx).await;
-            ok(serde_json::json!({
+            let mut result = serde_json::json!({
                 "content": [{"type": "text", "text": text}],
                 "isError": is_error,
-            }))
+            });
+            // 结构化结果：文本是 JSON 时同步给 structuredContent 供新版客户端渲染
+            if !is_error {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                    result["structuredContent"] = match value {
+                        serde_json::Value::Object(_) => value,
+                        other => serde_json::json!({"result": other}),
+                    };
+                }
+            }
+            ok(result)
         }
-        "resources/list" => ok(serde_json::json!({"resources": mcp_resources(ctx)})),
+                "resources/list" => match mcp_page(&mcp_resources(ctx), &params, 50) {
+            Ok((page, next)) => {
+                let mut result = serde_json::json!({"resources": page});
+                if let Some(next) = next { result["nextCursor"] = serde_json::json!(next); }
+                ok(result)
+            }
+            Err(e) => err(-32602, e),
+        },
         "resources/templates/list" => ok(serde_json::json!({
             "resourceTemplates": [
                 {"uriTemplate": "lmdesk://assets/{asset_id}", "name": "连接详情", "mimeType": "application/json"},
@@ -178,7 +243,14 @@ pub(crate) async fn mcp_handle_rpc(body: &str, ctx: &McpContext) -> Option<(Stri
                 Err((code, message)) => err(code, message),
             }
         }
-        "prompts/list" => ok(serde_json::json!({"prompts": mcp_prompts()})),
+                "prompts/list" => match mcp_page(&mcp_prompts(), &params, 50) {
+            Ok((page, next)) => {
+                let mut result = serde_json::json!({"prompts": page});
+                if let Some(next) = next { result["nextCursor"] = serde_json::json!(next); }
+                ok(result)
+            }
+            Err(e) => err(-32602, e),
+        },
         "prompts/get" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params

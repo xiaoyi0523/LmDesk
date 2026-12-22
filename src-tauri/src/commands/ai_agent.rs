@@ -92,6 +92,32 @@ impl Approver for TauriApprover {
     }
 }
 
+/// MCP ssh_exec 审批：emit 全局事件给前端弹窗，经 ai_tool_approve 回填，
+/// 120 秒超时拒绝。复用 Agent 审批注册表。
+pub(crate) async fn mcp_request_approval<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    title: &str,
+    detail: &str,
+) -> bool {
+    use tauri::Emitter as _;
+    let approval_id = format!("mcp-{}", mcp_random_hex(8));
+    let _ = app.emit("mcp-approval-request", serde_json::json!({
+        "approval_id": approval_id,
+        "title": title,
+        "detail": detail,
+    }));
+    let request = ApprovalRequest {
+        approval_id,
+        tool_call_id: String::new(),
+        name: "ssh_exec".to_string(),
+        arguments: serde_json::json!({"detail": detail}),
+        reason: title.to_string(),
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(120), TauriApprover.approve(&request))
+        .await
+        .unwrap_or(false)
+}
+
 const AGENT_SYSTEM_PROMPT: &str = "\
 你现在处于 Agent 模式，可以调用工具真正执行操作（查数据库、跑命令、读写文件、联网搜索等）。\
 规则：\

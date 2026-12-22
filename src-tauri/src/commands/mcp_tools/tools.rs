@@ -1,6 +1,6 @@
 use crate::*;
 
-pub(crate) fn mcp_tools(ctx: &McpContext) -> Vec<serde_json::Value> {
+pub(crate) fn mcp_tools<R: tauri::Runtime>(ctx: &McpContext<R>) -> Vec<serde_json::Value> {
     let asset_id_prop = serde_json::json!({
         "type": "string", "description": "连接 id（先用 list_assets 查看）"
     });
@@ -101,6 +101,36 @@ pub(crate) fn mcp_tools(ctx: &McpContext) -> Vec<serde_json::Value> {
                 "required": ["asset_id", "container_id"],
             },
         }));
+        tools.push(serde_json::json!({
+            "name": "mongo_query",
+            "description": "MongoDB 只读查询：filter 做 find（可带 sort/limit），或 pipeline 做 aggregate（含 $out/$merge 的管道会被拒绝）",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "asset_id": asset_id_prop,
+                    "database": {"type": "string", "description": "库名（缺省用连接默认库）"},
+                    "collection": {"type": "string", "description": "集合名"},
+                    "filter": {"type": "object", "description": "find 过滤条件"},
+                    "sort": {"type": "object", "description": "排序"},
+                    "limit": {"type": "integer", "description": "条数上限，缺省 100、上限 1000"},
+                    "pipeline": {"type": "array", "description": "aggregate 管道（只读阶段）"},
+                },
+                "required": ["asset_id", "collection"],
+            },
+        }));
+        tools.push(serde_json::json!({
+            "name": "es_search",
+            "description": "Elasticsearch 只读搜索：传 index 与 Query DSL（JSON 对象），只做 _search 不写索引",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "asset_id": asset_id_prop,
+                    "index": {"type": "string", "description": "索引名（可选，缺省全部）"},
+                    "query": {"type": "object", "description": "Query DSL 对象，如 {\"query\":{\"match_all\":{}},\"size\":10}"},
+                },
+                "required": ["asset_id", "query"],
+            },
+        }));
         // 资源监控只读组（方案 5.4）：本机/远程指标、进程、历史
         tools.push(serde_json::json!({
             "name": "system_metrics",
@@ -171,7 +201,31 @@ pub(crate) fn mcp_tools(ctx: &McpContext) -> Vec<serde_json::Value> {
             },
         }));
     }
+    // annotations / outputSchema：只读工具标 readOnlyHint，ssh_exec 标非只读
+    for tool in &mut tools {
+        let name = tool.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+        let readonly = name != "ssh_exec";
+        tool["annotations"] = serde_json::json!({
+            "title": name,
+            "readOnlyHint": readonly,
+            "destructiveHint": false,
+            "idempotentHint": readonly,
+            "openWorldHint": false,
+        });
+        tool["outputSchema"] = serde_json::json!({"type": "object"});
+    }
     tools
+}
+
+/// ssh_exec 命令白名单判定：命中前缀且无 shell 元字符才放行。
+pub(crate) fn mcp_command_allowlisted(command: &str, allowlist: &[String]) -> bool {
+    let cmd = command.trim();
+    if cmd.chars().any(|c| matches!(c, ';' | '|' | '&' | '$' | '>' | '<' | '`' | '\n' | '\r')) {
+        return false;
+    }
+    allowlist.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).any(|prefix| {
+        cmd == prefix || cmd.strip_prefix(prefix).map(|rest| rest.starts_with(' ')).unwrap_or(false)
+    })
 }
 
 /// 工具结果文本封顶（防大结果撑爆客户端上下文）。

@@ -166,10 +166,46 @@
               <span class="name">{{ $t('允许终端与文件（SSH 命令 / 文件列表，高风险）') }}</span>
               <span class="value"><label class="switch"><input type="checkbox" v-model="mcpAllowTerminal" :disabled="mcp.running" @change="saveMcpConfig"><span class="track"></span></label></span>
             </div>
+            <div class="item">
+              <span class="name">{{ $t('SSH 命令模式') }}</span>
+              <span class="value">
+                <select v-model="mcpSshMode" class="lm-input ctl-input-sm" :disabled="mcp.running" @change="saveMcpConfig">
+                  <option value="approval">{{ $t('弹窗审批') }}</option>
+                  <option value="allowlist">{{ $t('命令白名单') }}</option>
+                </select>
+              </span>
+            </div>
+            <div v-if="mcpSshMode==='allowlist'" class="item stack">
+              <div class="item-head"><span class="setting-tip">{{ $t('命令前缀白名单（每行一条，如 ls / df -h / systemctl status；含 ; | & 等符号的命令一律拒绝）') }}</span></div>
+              <div class="item-body"><textarea v-model="mcpCmdAllow" class="lm-input area mono" rows="3" :disabled="mcp.running" @change="saveMcpConfig" placeholder="ls&#10;df -h"></textarea></div>
+            </div>
             <div class="item stack">
-              <div class="item-head"><span class="setting-tip">{{ $t('工具：连接列表恒有；数据读取含只读 SQL、表结构、Redis 键、Docker 容器/镜像/日志；终端与文件含 SSH 命令（危险命令拦截）、文件列表与本机文本读取。另提供 resources（连接/表结构）与 prompts 模板。开启前请确认') }}</span></div>
-              <div class="item-body">
+              <div class="item-head">
+                <span class="name">{{ $t('连接白名单') }}</span>
+                <span class="setting-tip">{{ $t('不勾选任何连接 = 全部暴露；勾选后仅勾选的连接对 MCP 可见') }}</span>
+              </div>
+              <div class="item-body" style="flex-wrap:wrap;gap:6px;justify-content:flex-start">
+                <label v-for="a in mcpAssets" :key="a.id" class="lm-tag" style="cursor:pointer">
+                  <input type="checkbox" :checked="mcpAllowlist.includes(a.id)" :disabled="mcp.running" @change="toggleAllowAsset(a.id, $event.target.checked)"> {{ a.name }}
+                </label>
+                <span v-if="!mcpAssets.length" class="muted">{{ $t('暂无连接') }}</span>
+              </div>
+            </div>
+            <div class="item stack">
+              <div class="item-head"><span class="setting-tip">{{ $t('当前暴露工具（随开关动态）：') }}{{ (mcp.tools || []).join('、') }}{{ $t('。数据工具只读，写操作请回应用内。') }}</span></div>
+              <div class="item-body" style="gap:6px;flex-wrap:wrap">
                 <button class="lm-btn ghost" :disabled="busy" @click="loadMcp"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新状态') }}</button>
+                <button class="lm-btn ghost" :disabled="busy || !mcp.running" @click="selfTestMcp">{{ $t('测试连接') }}</button>
+                <span v-if="mcpSelfTest" class="setting-tip">{{ mcpSelfTest }}</span>
+              </div>
+            </div>
+            <div class="item stack">
+              <div class="item-head">
+                <span class="name">{{ $t('当前会话') }}（{{ mcp.session_count || 0 }}）</span>
+                <span class="setting-tip">{{ (mcp.sessions || []).map(x => x.client || x.id_prefix).join('、') || $t('暂无客户端连接') }}</span>
+              </div>
+              <div class="item-body">
+                <button class="lm-btn ghost sm danger-text" :disabled="busy || !mcp.session_count" @click="clearSessions">{{ $t('清空会话') }}</button>
               </div>
             </div>
           </div>
@@ -202,8 +238,12 @@
             <div class="item stack">
               <div class="item-head"><span class="setting-tip">{{ $t('一键复制到 AI 客户端的 MCP 配置里（含真实 token，请勿外发）') }}</span></div>
               <div class="item-body">
-                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('json')">{{ $t('复制 JSON 配置') }}</button>
-                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('curl')">{{ $t('复制 curl 示例') }}</button>
+                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('claude')">{{ $t('Claude Code') }}</button>
+                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('cursor')">{{ $t('Cursor') }}</button>
+                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('vscode')">{{ $t('VS Code') }}</button>
+                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('codex')">{{ $t('Codex') }}</button>
+                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('json')">{{ $t('通用 JSON') }}</button>
+                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('curl')">{{ $t('curl 示例') }}</button>
               </div>
             </div>
             <div class="item stack">
@@ -220,15 +260,20 @@
             <div class="item">
               <span class="setting-tip">{{ $t('工具调用、资源读取与提示词获取都会落库保存（最新在前，最多 200 条；只记参数摘要与成败，不记结果正文）') }}</span>
               <span class="value">
+                <input v-model="mcpLogKw" class="lm-input ctl-input-sm" :placeholder="$t('筛选工具/连接/客户端')">
+                <select v-model="mcpLogOk" class="lm-input ctl-input-sm">
+                  <option value="">{{ $t('全部') }}</option><option value="ok">{{ $t('成功') }}</option><option value="bad">{{ $t('失败') }}</option>
+                </select>
                 <button class="lm-btn ghost" :disabled="busy" @click="loadMcpLogs"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新记录') }}</button>
+                <button class="lm-btn ghost" :disabled="!filteredLogs.length" @click="exportLogs">{{ $t('导出') }}</button>
                 <button class="lm-btn ghost danger-text" :disabled="busy || !mcpLogs.length" @click="clearMcpLogs">{{ $t('清空记录') }}</button>
               </span>
             </div>
             <div v-if="!mcpLogs.length" class="item"><span class="muted">{{ $t('暂无调用记录，外部客户端调用工具后会出现在这里。') }}</span></div>
-            <div v-for="log in mcpLogs" :key="log.id" class="item log-item">
+            <div v-for="log in filteredLogs" :key="log.id" class="item log-item">
               <span class="lm-tag" :class="{ok:log.ok, bad:!log.ok}">{{ log.ok ? $t('成功') : $t('失败') }}</span>
               <div class="model-main">
-                <span class="name mono">{{ log.tool || log.method }}<span v-if="log.asset_name" class="muted"> · {{ log.asset_name }}</span></span>
+                <span class="name mono">{{ log.tool || log.method }}<span v-if="log.asset_name" class="muted"> · {{ log.asset_name }}</span><span v-if="log.client" class="muted"> · {{ log.client }}</span></span>
                 <span v-if="log.summary" class="setting-tip mono">{{ log.summary }}</span>
               </div>
               <span class="value muted mono hint">{{ fmtLogTime(log.ts_ms) }} · {{ log.duration_ms }}ms</span>
@@ -243,7 +288,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { aiReal, aiModelsList, aiModelSave, aiModelDelete, aiModelTest, aiDefaultModelId, aiSetDefaultModel,
   aiPresetsList, aiPresetSave, aiPresetDelete, aiPresetsReset, aiMcpStart, aiMcpStop, aiMcpStatus, aiMcpTokenGet, aiMcpTokenReset,
-  aiMcpConfigSave, aiMcpLogList, aiMcpLogClear } from '../../api/ai.js'
+  aiMcpConfigSave, aiMcpLogList, aiMcpLogClear, aiMcpSessionsClear, aiMcpSelfTest } from '../../api/ai.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 
@@ -256,6 +301,14 @@ const mcp = ref({ running: false, port: 18765 }), mcpPort = ref(18765)
 const mcpAllowSql = ref(false), mcpAllowTerminal = ref(false)
 const mcpToken = ref(''), showToken = ref(false)
 const mcpLogs = ref([])
+const mcpSshMode = ref('approval'), mcpCmdAllow = ref(''), mcpAllowlist = ref([]), mcpAssets = ref([])
+const mcpSelfTest = ref(''), mcpLogKw = ref(''), mcpLogOk = ref('')
+const filteredLogs = computed(() => mcpLogs.value.filter(l => {
+  if (mcpLogOk.value === 'ok' && !l.ok) return false
+  if (mcpLogOk.value === 'bad' && l.ok) return false
+  const kw = mcpLogKw.value.trim().toLowerCase()
+  return !kw || [l.tool, l.method, l.asset_name, l.client, l.summary].some(v => (v || '').toLowerCase().includes(kw))
+}))
 
 function show(text, ok = true) { msg.value = text; msgOk.value = ok }
 const sceneLabel = (s) => ({ chat: $t('通用对话'), sql_generate: $t('SQL 生成'), terminal_command: $t('终端命令') })[s] || s || $t('通用对话')
@@ -396,6 +449,10 @@ async function loadMcp() {
     mcpPort.value = mcp.value.port || mcp.value.config_port || 18765
     mcpAllowSql.value = !!mcp.value.allow_sql
     mcpAllowTerminal.value = !!mcp.value.allow_terminal
+    mcpSshMode.value = mcp.value.ssh_mode || 'approval'
+    mcpCmdAllow.value = (mcp.value.command_allowlist || []).join('\n')
+    mcpAllowlist.value = mcp.value.asset_allowlist || []
+    try { const { assetList } = await import('../../api/tauri.js'); mcpAssets.value = (await assetList(null)) || [] } catch { mcpAssets.value = [] }
     mcpToken.value = await aiMcpTokenGet().catch(() => '')
     await loadMcpLogs()
   } catch (e) { show($t('MCP 状态获取失败：') + errText(e), false) }
@@ -405,12 +462,44 @@ async function saveMcpConfig() {
   const port = Number(mcpPort.value)
   if (!port || port < 1 || port > 65535) { show($t('端口需在 1–65535 之间'), false); return }
   try {
-    mcp.value = await aiMcpConfigSave(port, mcpAllowSql.value, mcpAllowTerminal.value)
+    mcp.value = await aiMcpConfigSave(port, mcpAllowSql.value, mcpAllowTerminal.value, mcpExtra())
     show($t('MCP 端口与权限已保存，重启后自动恢复'))
   } catch (e) { show($t('保存 MCP 配置失败：') + errText(e), false); await loadMcp() }
 }
+function mcpExtra() {
+  return {
+    assetAllowlist: mcpAllowlist.value.length ? [...mcpAllowlist.value] : null,
+    sshMode: mcpSshMode.value,
+    commandAllowlist: mcpCmdAllow.value.split('\n').map(x => x.trim()).filter(Boolean),
+  }
+}
+function toggleAllowAsset(id, on) {
+  mcpAllowlist.value = on ? [...new Set([...mcpAllowlist.value, id])] : mcpAllowlist.value.filter(x => x !== id)
+  saveMcpConfig()
+}
+async function selfTestMcp() {
+  try {
+    const r = await aiMcpSelfTest()
+    mcpSelfTest.value = (r.steps || []).map(x => `${x.step} ${x.ok ? '✓' : '✗'} ${x.detail}`).join('；')
+    show(r.ok ? $t('MCP 自检通过') : $t('MCP 自检未通过'), r.ok)
+  } catch (e) { show($t('MCP 自检失败：') + errText(e), false) }
+}
+async function clearSessions() {
+  try { const n = await aiMcpSessionsClear(); show($t('已清空 {0} 个会话', [n])); await loadMcp() }
+  catch (e) { show(errText(e), false) }
+}
+function exportLogs() {
+  const blob = new Blob([JSON.stringify(filteredLogs.value, null, 2)], { type: 'application/json' })
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob); a.download = 'lmdesk-mcp-log.json'; a.click()
+  URL.revokeObjectURL(a.href)
+}
 const mcpUrl = computed(() => `http://127.0.0.1:${mcp.value.port || mcpPort.value}/mcp`)
 function mcpSnippet(kind, token) {
+  if (kind === 'claude') return `claude mcp add --transport http lmdesk ${mcpUrl.value} --header "Authorization: Bearer ${token}"`
+  if (kind === 'codex') return `[mcp_servers.lmdesk]\nurl = "${mcpUrl.value}"\nhttp_headers = { Authorization = "Bearer ${token}" }`
+  if (kind === 'vscode') return JSON.stringify({ servers: { lmdesk: { type: 'http', url: mcpUrl.value, headers: { Authorization: `Bearer ${token}` } } } }, null, 2)
+  if (kind === 'cursor') return JSON.stringify({ mcpServers: { lmdesk: { url: mcpUrl.value, headers: { Authorization: `Bearer ${token}` } } } }, null, 2)
   if (kind === 'curl') {
     return `curl -s ${mcpUrl.value} -H 'Content-Type: application/json' -H 'Authorization: Bearer ${token}' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}' -i`
   }
@@ -462,7 +551,7 @@ async function toggleMcp(on) {
     if (on) {
       const port = Number(mcpPort.value)
       if (!port || port < 1 || port > 65535) { show($t('端口需在 1–65535 之间'), false); return }
-      await aiMcpStart(port, mcpAllowSql.value, mcpAllowTerminal.value)
+      await aiMcpStart(port, mcpAllowSql.value, mcpAllowTerminal.value, mcpExtra())
       show($t('MCP 服务已启动，监听端口 {0}', [port]) + (real ? '' : $t('（模拟）')))
     } else {
       await aiMcpStop(); show($t('MCP 服务已停止'))

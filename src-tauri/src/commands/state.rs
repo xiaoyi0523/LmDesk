@@ -10,8 +10,13 @@ pub struct McpHandle {
     pub(crate) allow_terminal: bool,
     /// 鉴权 token（与连接库 secret_setting 里保存的一致；重置时同步更新）。
     pub(crate) token: Arc<Mutex<String>>,
-    /// 已 initialize 的会话 id 集合（后续请求必须携带有效 Mcp-Session-Id）。
-    pub(crate) sessions: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// 已 initialize 的会话表（后续请求必须携带有效 Mcp-Session-Id）。
+    pub(crate) sessions: McpSessions,
+    pub(crate) asset_allowlist: Option<Vec<String>>,
+    pub(crate) ssh_mode: String,
+    pub(crate) command_allowlist: Vec<String>,
+    pub(crate) rate: Arc<Mutex<std::collections::VecDeque<std::time::Instant>>>,
+    pub(crate) semaphore: Arc<tokio::sync::Semaphore>,
     pub(crate) shutdown: Arc<std::sync::atomic::AtomicBool>,
 }
 

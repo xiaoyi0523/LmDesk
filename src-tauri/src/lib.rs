@@ -233,7 +233,7 @@ pub fn run() {
             ai_sessions_list, ai_session_create, ai_session_update, ai_session_delete,
             ai_messages_list, ai_message_append,
             ai_mcp_start, ai_mcp_stop, ai_mcp_status, ai_mcp_token_get, ai_mcp_token_reset,
-            ai_mcp_config_save, ai_mcp_log_list, ai_mcp_log_clear,
+            ai_mcp_config_save, ai_mcp_log_list, ai_mcp_log_clear, ai_mcp_sessions_clear, ai_mcp_self_test,
             local_service_scan,
             monitor_local_sample, monitor_processes, monitor_process_tree, monitor_process_kill, monitor_process_priority, monitor_capabilities,
             monitor_remote_sample, monitor_remote_connections, monitor_remote_file_holders, monitor_remote_gpu, monitor_remote_smart,

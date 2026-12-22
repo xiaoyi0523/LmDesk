@@ -22,7 +22,7 @@ const BUILTIN_PRESETS = [
 { id: 'builtin-terminal', name: '终端命令', scene: 'terminal_command', system_prompt: '根据需求生成一条安全的 shell 命令，只输出命令代码块。', extra: '', builtin: true},
 ]
 // 浏览器降级：端口/开关/启用状态与调用记录存 localStorage 模拟持久化
-let mockMcp = lsGet('lmdesk-mcp-config', { running: false, port: 18765, config_port: 18765, enabled: false, allow_sql: false, allow_terminal: false })
+let mockMcp = lsGet('lmdesk-mcp-config', { running: false, port: 18765, config_port: 18765, enabled: false, allow_sql: false, allow_terminal: false, asset_allowlist: null, ssh_mode: 'approval', command_allowlist: [], session_count: 0, sessions: [], tools: ['list_assets'] })
 function mockMcpSave() { lsSet('lmdesk-mcp-config', mockMcp); return { ...mockMcp } }
 
 /* ---------------- 模型配置 ---------------- */
@@ -151,11 +151,19 @@ return msg
 }
 
 /* ---------------- MCP 服务 ---------------- */
-export async function aiMcpStart(port, allowSql, allowTerminal) {
-if (aiReal()) return invoke('ai_mcp_start', { port: Number(port) || 18765, allowSql:!!allowSql, allowTerminal:!!allowTerminal})
+export async function aiMcpStart(port, allowSql, allowTerminal, extra = {}) {
+if (aiReal()) return invoke('ai_mcp_start', { port: Number(port) || 18765, allowSql:!!allowSql, allowTerminal:!!allowTerminal, assetAllowlist: extra.assetAllowlist ?? null, sshMode: extra.sshMode || null, commandAllowlist: extra.commandAllowlist || null })
 const p = Number(port) || 18765
-mockMcp = { ...mockMcp, running: true, port: p, config_port: p, enabled: true, allow_sql: !!allowSql, allow_terminal: !!allowTerminal }
+mockMcp = { ...mockMcp, running: true, port: p, config_port: p, enabled: true, allow_sql: !!allowSql, allow_terminal: !!allowTerminal, asset_allowlist: extra.assetAllowlist ?? mockMcp.asset_allowlist, ssh_mode: extra.sshMode || mockMcp.ssh_mode, command_allowlist: extra.commandAllowlist || mockMcp.command_allowlist }
 return mockMcpSave()
+}
+export async function aiMcpSessionsClear() {
+if (aiReal()) return invoke('ai_mcp_sessions_clear')
+return 0
+}
+export async function aiMcpSelfTest() {
+if (aiReal()) return invoke('ai_mcp_self_test')
+return { ok: false, steps: [{ step: 'initialize', ok: false, detail: '浏览器预览无 MCP 服务' }] }
 }
 export async function aiMcpStop() {
 if (aiReal()) return invoke('ai_mcp_stop')
@@ -167,10 +175,10 @@ if (aiReal()) return (await invoke('ai_mcp_status')) || { running: false, port: 
 return { ...mockMcp }
 }
 // 保存端口/权限开关（不启动）：后端落连接库，重启后恢复；启用状态不变
-export async function aiMcpConfigSave(port, allowSql, allowTerminal) {
-if (aiReal()) return invoke('ai_mcp_config_save', { port: Number(port) || 18765, allowSql: !!allowSql, allowTerminal: !!allowTerminal })
+export async function aiMcpConfigSave(port, allowSql, allowTerminal, extra = {}) {
+if (aiReal()) return invoke('ai_mcp_config_save', { port: Number(port) || 18765, allowSql: !!allowSql, allowTerminal: !!allowTerminal, assetAllowlist: extra.assetAllowlist ?? null, sshMode: extra.sshMode || null, commandAllowlist: extra.commandAllowlist || null })
 const p = Number(port) || 18765
-mockMcp = { ...mockMcp, config_port: p, allow_sql: !!allowSql, allow_terminal: !!allowTerminal }
+mockMcp = { ...mockMcp, config_port: p, allow_sql: !!allowSql, allow_terminal: !!allowTerminal, asset_allowlist: extra.assetAllowlist ?? mockMcp.asset_allowlist, ssh_mode: extra.sshMode || mockMcp.ssh_mode, command_allowlist: extra.commandAllowlist || mockMcp.command_allowlist }
 return mockMcpSave()
 }
 // 调用记录：后端落连接库持久化（最新在前，封顶 200 条）
