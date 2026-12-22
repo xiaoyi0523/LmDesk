@@ -60,7 +60,7 @@ jobs:
           # macos-15 为 arm64 标准标签（上一代 macOS 14 镜像已于 2026-11-02 退役，
           # 再用会报 configuration is not supported、job 拿不到 runner）
           - label: macOS arm64
-            os: macos-15
+            os: macos-26
             target: aarch64-apple-darwin
             duckdb_asset: duckdb-shared-libs-osx-universal.tar.gz
             duckdb_dir: vendor/duckdb/macos-arm64
@@ -73,7 +73,7 @@ jobs:
           # 平台配置在 CI 未可靠生效（#12 Linux deb 缺 libduckdb.so），四平台一律显式 --config 注入 resources；
           # x64 用 null 删掉平台配置里的 macos-arm64 路径（JSON Merge Patch），避免指向不存在的文件
           - label: macOS x64
-            os: macos-15
+            os: macos-15-intel
             target: x86_64-apple-darwin
             duckdb_asset: duckdb-shared-libs-osx-universal.tar.gz
             duckdb_dir: vendor/duckdb/macos-x64
