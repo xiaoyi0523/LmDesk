@@ -34,3 +34,4 @@ features:
 ![智能动态首页](/images/guide/home.jpg)
 
 首页长这样。卡片可以拖着换，点开能展开成一列慢慢看。
+
