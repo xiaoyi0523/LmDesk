@@ -17,6 +17,15 @@ pub mod aggregate;
 pub mod alert;
 pub mod check;
 pub mod diag;
+pub mod disk;
+pub mod feed;
+pub mod feed_baseline;
+pub mod feed_deep;
+pub mod feed_learn;
+pub mod feed_tune;
+pub mod disk_knowledge;
+#[cfg(windows)]
+pub mod disk_mft;
 pub mod model;
 pub mod space;
 pub mod parse;

@@ -49,10 +49,11 @@
         <button class="rail-btn" :title="$t('添加快捷项')" @click.stop="openQuickAddMenu($event)"><v-icon size="18">mdi-plus</v-icon></button>
       </nav>
       <!-- 连接面板 -->
-      <aside v-if="route==='home' && showAssets" class="asset-panel lm-card" :class="{'ai-panel':panelMode==='ai','monitor-panel':panelMode==='monitor'}">
+      <aside v-if="route==='home' && showAssets" class="asset-panel lm-card" :class="{'ai-panel':panelMode==='ai','monitor-panel':panelMode==='monitor'||panelMode==='schedule'}">
         <component v-if="panelMode==='ai'" :is="aiPanelComp" panel :assets="allFlatAssets" />
         <MonitorPanel v-if="panelMode==='monitor'" :assets="allFlatAssets" @open="openMonitor" />
-        <div v-if="panelMode!=='ai' && panelMode!=='monitor'" class="asset-head">
+        <SchedulePanel v-if="panelMode==='schedule'" :assets="allFlatAssets" @open="openSchedule" @toast="showToast" />
+        <div v-if="panelMode!=='ai' && panelMode!=='monitor' && panelMode!=='schedule'" class="asset-head">
           <span class="asset-title">{{ $t(panelMode==='quick' ? $t('快捷命令') : $t('连接列表')) }}</span>
           <div class="asset-tools">
             <button class="tool-btn" :class="{on:searching}" :title="$t('搜索')" @click="toggleSearch"><v-icon size="16">mdi-magnify</v-icon></button>
@@ -63,7 +64,7 @@
             <button class="tool-btn" :title="panelMode==='quick'?$t('创建快捷命令'):$t('创建连接')" @click.stop="panelMode==='quick'?openQuickCmdForm():openCreateMenu($event)"><v-icon size="16">mdi-link-plus</v-icon></button>
           </div>
         </div>
-        <div v-if="searching && panelMode!=='ai' && panelMode!=='monitor'" class="asset-search"><v-icon size="15">mdi-magnify</v-icon><input ref="searchInput" v-model="keyword" :placeholder="panelMode==='quick'?$t('搜索快捷命令...'):$t('搜索连接...')" @keydown.esc="toggleSearch"></div>
+        <div v-if="searching && panelMode!=='ai' && panelMode!=='monitor' && panelMode!=='schedule'" class="asset-search"><v-icon size="15">mdi-magnify</v-icon><input ref="searchInput" v-model="keyword" :placeholder="panelMode==='quick'?$t('搜索快捷命令...'):$t('搜索连接...')" @keydown.esc="toggleSearch"></div>
         <div v-if="panelMode==='assets' && (healthFilter!=='all'||onlyFavorite||activeTag||envFilter)" class="asset-filter">
           <button v-for="f in healthFilters" :key="f.key" class="filter-chip" :class="{on:healthFilter===f.key}"
                   :title="$t('按健康状态筛选：')+f.label" @click="healthFilter=f.key">
@@ -159,7 +160,9 @@
       <section class="content lm-card" :class="{plain:route!=='home'}">
         <template v-if="route==='home'">
           <div class="tabs-bar" :class="{multiline:settingBool('general/标签/多行标签'),shrink:settingBool('general/标签/自动缩略标签')}">
-            <button class="tab list-tab" :class="{on:!activeTab||activeTab.hidden}" @click="listTabClick"><v-icon size="14">mdi-format-list-bulleted</v-icon>{{ $t('列表') }}<span class="tab-chev" :title="$t('最近视图')" @click.stop="openRecentViews($event)"><v-icon size="14">mdi-chevron-down</v-icon></span></button>
+            <button v-if="settingBool('general/基本/智能动态首页')" class="tab list-tab" :class="{on:!activeTab&&feedOpen}" @click="openFeed"><v-icon size="14">mdi-home-outline</v-icon>{{ $t('首页') }}</button>
+            <button class="tab list-tab" :class="{on:(!activeTab&&!feedOpen&&!scheduleOpen)||activeTab?.hidden}" @click="scheduleOpen=false;listTabClick()"><v-icon size="14">mdi-format-list-bulleted</v-icon>{{ $t('列表') }}<span class="tab-chev" :title="$t('最近视图')" @click.stop="openRecentViews($event)"><v-icon size="14">mdi-chevron-down</v-icon></span></button>
+            <button class="tab list-tab" :class="{on:!activeTab&&scheduleOpen}" @click="openSchedule()"><v-icon size="14">mdi-clock-outline</v-icon>{{ $t('定时任务') }}</button>
             <button v-for="t in tabs" v-show="!t.hidden" :key="t.assetId" class="tab" :class="{on:activeTab?.assetId===t.assetId,flash:t.flash}" :title="t.label||$t(t.asset.name)" @click="activateTab(t)" @mousedown.middle.prevent="middleCloseTab(t)">
               <v-icon size="15" :color="typeColor[t.asset.type]||'#888'">{{ typeIcon[t.asset.type]||'mdi-database' }}</v-icon>
               <span class="tab-title">{{ t.label||$t(t.asset.name) }}</span>
@@ -179,6 +182,8 @@
               </KeepAlive>
             </template>
             <div v-else-if="activeTab" class="placeholder">{{ $t('{0} 视图组件尚未还原', [activeTab.asset.name]) }}</div>
+            <ScheduleView v-else-if="scheduleOpen" :assets="allFlatAssets" :initial-task-id="scheduleTaskId" @toast="showToast" />
+            <HomeFeed v-else-if="feedOpen && settingBool('general/基本/智能动态首页')" @open="onFeedOpen" @quick="onFeedQuick" />
             <div v-else class="home-empty">
               <div class="shortcuts">
                 <div v-for="s in shortcuts" :key="s.label" class="sc-row"><span class="sc-label">{{ s.label }}</span>
@@ -413,6 +418,9 @@ const QueryHistory = defineAsyncComponent(() => import('./components/shared/Quer
 const SyncDialog = defineAsyncComponent(() => import('./components/shared/SyncDialog.vue'))
 const LocalServiceScan = defineAsyncComponent(() => import('./components/shared/LocalServiceScan.vue'))
 const MonitorPanel = defineAsyncComponent(() => import('./components/monitor/MonitorPanel.vue'))
+const HomeFeed = defineAsyncComponent(() => import('./components/home/HomeFeed.vue'))
+const SchedulePanel = defineAsyncComponent(() => import('./components/schedule/SchedulePanel.vue'))
+const ScheduleView = defineAsyncComponent(() => import('./components/schedule/ScheduleView.vue'))
 const SafetyBadge = defineAsyncComponent(() => import('./components/safety/SafetyBadge.vue'))
 const RoadmapHub = defineAsyncComponent(() => import('./components/roadmap-hub/RoadmapHub.vue'))
 import { assetEnvOf as envOf } from './components/safety/safety.js'
@@ -427,11 +435,13 @@ import { useAppMenus } from './app-menus.js'
 import { useAppActions } from './app-actions.js'
 import { useAppLifecycle } from './app-lifecycle.js'
 import { withBuiltinLocalTerminal } from './builtin-assets.js'
-import { settingBool } from './api/app-settings.js'
+import { settingBool, getAppSetting } from './api/app-settings.js'
+import { hashHome, hashSchedule, setAppHash } from './app-route.js'
 import { claimOf, releaseClaim } from './api/cli-claim.js'
 import { friendlyError } from './utils/errors.js'
 import { t as $t } from './locales/index.js'
-import { healthRecord } from './api/health.js'
+import { healthRecord, checkAssetHealth } from './api/health.js'
+import { taskAction } from './api/safety-tasks.js'
 
 // 核心共享状态（各 composable 以依赖注入方式共用同一批 ref；
 // 后置定义的函数以懒包装传入，避免 const 解构的 TDZ）
@@ -490,11 +500,22 @@ const { kindType, assetsLoading, loadRealAssets, unlockOpen, masterPassword, unl
   vaultExists, doUnlock, resetVault, typeKind, editorState, sshAssetOptions, openAssetForm, saveFromEditor, deleteAsset } =
   useAppAssets({ groups, tabs, activeTab, realGroups, mockGroups, keyword, showToast,
     loadAppearanceSettings, restoreTabs: (...a) => restoreTabs(...a) })
+const scheduleOpen = ref(location.hash.startsWith('#/schedule'))
+const scheduleTaskId = ref(null)
+function openSchedule(taskId){
+  activeTab.value=null; feedOpen.value=false; scheduleOpen.value=true
+  scheduleTaskId.value = null
+  requestAnimationFrame(()=>{ scheduleTaskId.value = taskId || null })
+  panelMode.value='schedule'; showAssets.value=true; railActive.value='schedule'
+  setAppHash(hashSchedule(taskId))
+}
 const { rail, railActive, railTitle, showAssets, panelMode, category, dbKindTypes, consoleTypes,
   openAiPanel, railClick, railOn, dbTrees, assetTreeExpandable, breadcrumb, sshTab, sshAction, onDbState, dbNav,
   assetMore, toggleAssetExpand, onAssetRowClick, clearAssetTree, toggleDbExpand, toggleCatExpand, openDbMenu, openCatMenu, openTnodeMenu, listTabClick } =
   useAppRail({ activeTab, tabs, groups, menu, submenu,
-    openAsset: (...a) => openAsset(...a), openAssetMenu: (...a) => openAssetMenu(...a) })
+    openAsset: (...a) => openAsset(...a), openAssetMenu: (...a) => openAssetMenu(...a),
+    onSchedule: () => openSchedule() })
+if(scheduleOpen.value){ panelMode.value='schedule'; railActive.value='schedule' }
 const { anyCollapsed, onlyFavorite, activeTag, envFilter, cycleSort, density,
   toggleDensity, healthFilter, healthFilters, healthCounts, healthLabel, healthTip,
   checkAllAssets, checkOneAsset, envFilters, allTags, allFlatAssets, filteredGroups, tunnelOpen,
@@ -565,11 +586,59 @@ async function onRequestGrant(){
     if(g){ grantTick.value++; showToast($t('临时写入授权已生效，到期自动回收')) } }
   catch(e){ showToast(String(e?.message || e)) }
 }
+// 智能动态首页：无激活标签时按设置/路由显示；动作直达连接/监控/枢纽
+const feedOpen = ref(getAppSetting('general/基本/启动打开') !== 'list')
+function openFeed(){ activeTab.value=null; feedOpen.value=true; scheduleOpen.value=false; railActive.value='home'; setAppHash(hashHome()) }
+function onFeedOpen(it){
+  const a = it?.action || {}
+  if(a.kind==='conn' && a.target){
+    const asset = groups.value.flatMap(g=>g.assets).find(x=>String(x.id)===String(a.target))
+    if(asset){ openAsset(asset,true); return }
+    showToast($t('连接不存在或连接库未解锁')); return
+  }
+  if(a.kind==='monitor'){ openMonitor({ id:a.target||'local', kind:'local', name:$t('本机'), host:'' }, a.tab||'overview'); return }
+  if(a.kind==='hub'){ openHub(a.target||'tasks'); return }
+  if(a.kind==='setting'){ setAppHash('#/setting'); return }
+  feedOpen.value=false; setAppHash('#/list')
+}
+// 一键处理：安全动作直接执行；危险动作（重试任务）走统一确认弹窗
+async function onFeedQuick(it, done){
+  const q = it?.quick || {}
+  try{
+    if(q.kind==='recheck'){
+      const asset = groups.value.flatMap(g=>g.assets).find(x=>String(x.id)===String(q.payload || it.asset_id))
+      if(!asset){ showToast($t('连接不存在或连接库未解锁')); return }
+      const rec = await checkAssetHealth(asset)
+      showToast(rec?.status==='online'
+        ? $t('「{0}」已恢复在线（{1}ms）', [asset.name, rec.latency_ms ?? '-'])
+        : $t('「{0}」仍连不上：{1}', [asset.name, rec?.error || $t('检测失败')]))
+      return
+    }
+    if(q.kind==='disk-scan'){
+      // 磁盘分析页挂载即自动扫描，直达即一键扫描
+      openMonitor({ id:'local', kind:'local', name:$t('本机'), host:'' }, 'disk')
+      return
+    }
+    if(q.kind==='retry-task'){
+      // 统一确认：确认后才重试，取消不执行
+      await new Promise(resolve=>{
+        confirmBox.value = { title:$t('一键重试'), plain:false,
+          msg:$t('确定重试任务吗？写操作可能重复生效，结果未知的任务请先核对'),
+          ok: async()=>{ try{ await taskAction(q.payload,'retry'); showToast($t('已提交重试')) }
+                         catch(e){ showToast(String(e?.message || e)) } resolve() } }
+        // 用户点取消时 confirmBox 被置空，轮询兜底 resolve
+        const iv=setInterval(()=>{ if(!confirmBox.value){ clearInterval(iv); resolve() } },300)
+      })
+      return
+    }
+    onFeedOpen(it)
+  } finally { done && done() }
+}
 const { route, aiPanelComp, routeComponent } =
   useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets,
     closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice,
     closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset,
-    loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups })
+    loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups, feedOpen })
 </script>
 <style scoped>
 .app{height:100%;display:flex;flex-direction:column}

@@ -87,6 +87,8 @@ pub mod audit;
 pub use audit::{AuditEntry, AuditFilter, AuditResult};
 /// TASK01-04 统一任务中心与定时计划。
 pub mod task_center;
+/// 定时任务大模块纯逻辑（cron/变量/健康分/聚类/环检测/密钥剥离等）。
+pub mod schedule_logic;
 /// 安全守卫：脱敏/加密状态/加密快照/changeset 恢复。
 pub mod guard;
 pub use task_center::{Schedule, TaskRecord, TaskStatus};

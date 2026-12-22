@@ -1,0 +1,337 @@
+<template>
+  <div class="sv">
+    <div class="sv-toolbar">
+      <v-icon size="18" color="var(--primary)">mdi-clock-outline</v-icon>
+      <span class="sv-title">{{ $t('定时任务') }}</span>
+      <span v-if="mock" class="sc-tag warn">{{ $t('浏览器模拟') }}</span>
+      <span class="sp"></span>
+      <button class="lm-btn" @click="dialog='global'"><v-icon size="15">mdi-code-tags</v-icon>{{ $t('全局变量') }}</button>
+      <button class="lm-btn" @click="dialog='trash'"><v-icon size="15">mdi-trash-can-outline</v-icon>{{ $t('回收站') }}</button>
+      <button class="lm-icon-btn" :title="$t('刷新')" @click="refreshAll"><v-icon size="16">mdi-refresh</v-icon></button>
+      <button class="lm-btn primary" @click="openNew"><v-icon size="15">mdi-plus</v-icon>{{ $t('新建任务') }}</button>
+    </div>
+    <div class="sv-tabs">
+      <button v-for="t in TABS" :key="t.v" :class="{on:tab===t.v}" @click="tab=t.v">
+        <v-icon size="15">{{ t.icon }}</v-icon>{{ $t(t.label) }}
+        <span v-if="t.v==='tasks'" class="sv-tab-n">{{ tasks.length }}</span>
+      </button>
+    </div>
+
+    <div class="sv-body">
+      <!-- 任务列表 -->
+      <div v-if="tab==='tasks'" class="sv-tasks">
+        <div class="sv-tools">
+          <div class="sc-search" style="width:220px">
+            <v-icon size="15">mdi-magnify</v-icon>
+            <input v-model="query" class="lm-input" :placeholder="$t('搜索任务 / 分组 / 目标')">
+          </div>
+          <select v-model="groupFilter" class="lm-input" style="width:auto">
+            <option value="">{{ $t('全部分组') }}</option>
+            <option v-for="g in groups" :key="g" :value="g">{{ g || $t('未分组') }}</option>
+          </select>
+          <button v-for="s in [['','全部'],['enabled','启用中'],['disabled','已停用'],['failed','最近失败']]"
+                  :key="s[0]" class="sc-chip" :class="{on:stateFilter===s[0]}"
+                  @click="stateFilter=s[0]">{{ $t(s[1]) }}</button>
+          <span class="sp"></span>
+          <template v-if="checked.size">
+            <span class="muted">{{ $t('已选 {0} 个', [checked.size]) }}</span>
+            <button class="lm-btn" @click="batchToggle(true)">{{ $t('批量启用') }}</button>
+            <button class="lm-btn" @click="batchToggle(false)">{{ $t('批量停用') }}</button>
+            <button class="lm-btn" @click="batchExport">{{ $t('导出所选') }}</button>
+            <button class="lm-btn danger" @click="batchDelete">{{ $t('批量删除') }}</button>
+          </template>
+        </div>
+        <div v-if="loading" class="sc-empty">{{ $t('正在加载…') }}</div>
+        <div v-else-if="!filtered.length" class="sc-empty">
+          {{ tasks.length ? $t('没有匹配的任务') : $t('暂无定时任务，点击右上角新建或从模板创建') }}</div>
+        <div v-else class="sv-grid">
+          <div v-for="(task,i) in filtered" :key="task.id" class="sv-card sc-card hoverable sc-rise"
+               :style="{'--i':Math.min(i,14)}">
+            <div class="sv-card-head">
+              <input type="checkbox" :checked="checked.has(task.id)" @change="toggleCheck(task.id, $event.target.checked)">
+              <span class="sc-dot" :class="{pulse:task.last_status==='awaiting_approval'}"
+                    :style="{background:statusOf(task.last_status).color}"
+                    :title="$t(statusOf(task.last_status).label)"></span>
+              <span class="sv-card-name" @click="openEdit(task)">{{ task.name }}</span>
+              <v-icon v-if="task.payload.spec.important" size="14" color="var(--warning)">mdi-star</v-icon>
+              <label class="sc-switch" :title="task.enabled ? $t('停用') : $t('启用')">
+                <input type="checkbox" :checked="task.enabled" @change="toggle(task, $event.target.checked)"><i></i>
+              </label>
+            </div>
+            <div class="sv-card-meta">
+              <span class="sc-tag" :style="{color:groupColor(task.payload.spec.group),
+                borderColor:groupColor(task.payload.spec.group)+'66',
+                background:groupColor(task.payload.spec.group)+'1a'}">
+                {{ task.payload.spec.group || $t('未分组') }}</span>
+              <span class="sc-tag">{{ scheduleSummary(task) }}</span>
+              <span v-if="task.payload.spec.danger_level==='high'" class="sc-tag danger">{{ $t('高危') }}</span>
+            </div>
+            <div class="sv-card-line">
+              <span>{{ $t('目标') }}：{{ targetSummary(task) }}</span>
+            </div>
+            <div class="sv-card-line">
+              <span>{{ $t('动作') }}：{{ stepSummary(task) }}</span>
+            </div>
+            <div class="sv-card-line">
+              <span v-if="task.enabled && task.next_run_at">
+                {{ $t('下次') }} {{ fmtTime(task.next_run_at) }}
+                <span class="sc-count">{{ fmtCountdown(task.next_run_at, now) }}</span></span>
+              <span v-else class="muted">{{ task.enabled ? $t('无下次排期') : $t('已停用') }}</span>
+              <span v-if="task.last_run_at" class="sv-last">
+                {{ $t('上次') }} <span :style="{color:statusOf(task.last_status).color}">
+                  {{ $t(statusOf(task.last_status).label) }}</span></span>
+            </div>
+            <div class="sv-card-actions">
+              <button class="lm-btn ghost" @click="runNow(task)"><v-icon size="14">mdi-play</v-icon>{{ $t('立即执行') }}</button>
+              <button class="lm-btn ghost" @click="dryRun(task)"><v-icon size="14">mdi-play-circle-outline</v-icon>{{ $t('模拟') }}</button>
+              <button class="lm-btn ghost" @click="openEdit(task)"><v-icon size="14">mdi-pencil-outline</v-icon>{{ $t('编辑') }}</button>
+              <span class="sp"></span>
+              <button class="lm-icon-btn" :title="$t('执行历史')" @click="openHistory(task)"><v-icon size="15">mdi-history</v-icon></button>
+              <button class="lm-icon-btn" :title="$t('版本历史')" @click="openVersions(task)"><v-icon size="15">mdi-restore</v-icon></button>
+              <button class="lm-icon-btn" :title="$t('另存为模板')" @click="saveAsTemplate(task)"><v-icon size="15">mdi-clipboard-text-outline</v-icon></button>
+              <button class="lm-icon-btn" :title="$t('删除（进回收站）')" @click="remove(task)"><v-icon size="15">mdi-delete-outline</v-icon></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 编辑器 -->
+      <ScheduleEditor v-else-if="tab==='editor' && draft" :key="editorKey" :draft="draft"
+        :assets="assets" :tasks="tasks" @save="previewSave" @dry="dryRun(draft)" @cancel="tab='tasks'" />
+      <div v-else-if="tab==='editor'" class="sc-empty">
+        {{ $t('选择一个任务编辑，或新建任务') }}
+        <div style="margin-top:12px"><button class="lm-btn primary" @click="openNew">
+          <v-icon size="15">mdi-plus</v-icon>{{ $t('新建任务') }}</button></div>
+      </div>
+
+      <ScheduleHistory v-else-if="tab==='history'" ref="historyRef" :tasks="tasks"
+        :initial-task-id="historyTaskId" @toast="emit('toast', $event)" @refresh="load" />
+      <ScheduleCalendar v-else-if="tab==='calendar'" ref="calendarRef" :tasks="tasks"
+        @toast="emit('toast', $event)" @refresh="load" @open-task="openTaskById" />
+      <ScheduleTemplates v-else-if="tab==='templates'" ref="templatesRef" :tasks="tasks"
+        @toast="emit('toast', $event)" @refresh="load" @use-template="useTemplate" />
+      <ScheduleHealth v-else-if="tab==='health'" ref="healthRef"
+        @toast="emit('toast', $event)" @open-task="openTaskById" />
+    </div>
+
+    <ScheduleDialogs v-if="dialog" :mode="dialog" :task="dialogTask" :diff-rows="diffRows"
+      :dry-result="dryResult" @close="dialog=''" @toast="emit('toast', $event)"
+      @refresh="load" @confirm-save="confirmSave" />
+  </div>
+</template>
+<script setup>
+// 定时任务右侧大页：任务/编辑器/历史/日历/模板/健康 六个子页。
+// initialTaskId：任务 id 打开编辑器；'__new__' 新建；'__templates__' 模板子页。
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import './schedule.css'
+import ScheduleEditor from './ScheduleEditor.vue'
+import ScheduleHistory from './ScheduleHistory.vue'
+import ScheduleCalendar from './ScheduleCalendar.vue'
+import ScheduleTemplates from './ScheduleTemplates.vue'
+import ScheduleHealth from './ScheduleHealth.vue'
+import ScheduleDialogs from './ScheduleDialogs.vue'
+import { scheduleList, scheduleUpsert, scheduleDelete, scheduleRunNow, scheduleDryRun,
+  scheduleExport, scheduleTemplateSave, scheduleMock, scheduleSummary, newSchedule,
+  normalizeSchedule, fmtTime, fmtCountdown } from '../../api/schedule.js'
+import { statusOf, groupColor, actionOf, diffSchedules } from './schedule-meta.js'
+import { friendlyError } from '../../utils/errors.js'
+import { t as $t } from '../../locales/index.js'
+
+const props = defineProps({ assets: { type: Array, default: () => [] },
+  initialTaskId: { type: String, default: '' } })
+const emit = defineEmits(['toast'])
+const mock = scheduleMock
+const TABS = [
+  { v: 'tasks', label: '任务', icon: 'mdi-format-list-checks' },
+  { v: 'editor', label: '编辑器', icon: 'mdi-pencil-outline' },
+  { v: 'history', label: '历史', icon: 'mdi-history' },
+  { v: 'calendar', label: '日历', icon: 'mdi-calendar' },
+  { v: 'templates', label: '模板', icon: 'mdi-clipboard-text-outline' },
+  { v: 'health', label: '健康', icon: 'mdi-pulse' },
+]
+const tab = ref('tasks')
+const tasks = ref([]), loading = ref(true)
+const query = ref(''), groupFilter = ref(''), stateFilter = ref('')
+const checked = ref(new Set())
+const draft = ref(null), original = ref(null), editorKey = ref(0)
+const dialog = ref(''), dialogTask = ref(null), diffRows = ref([]), dryResult = ref(null)
+const historyTaskId = ref('')
+const historyRef = ref(null), calendarRef = ref(null), templatesRef = ref(null), healthRef = ref(null)
+const now = ref(Date.now())
+let timer = null
+
+const groups = computed(() => [...new Set(tasks.value.map(t => t.payload.spec.group || ''))])
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  return tasks.value.filter(task => {
+    if (groupFilter.value && (task.payload.spec.group || '') !== groupFilter.value) return false
+    if (stateFilter.value === 'enabled' && !task.enabled) return false
+    if (stateFilter.value === 'disabled' && task.enabled) return false
+    if (stateFilter.value === 'failed' && task.last_status !== 'failed') return false
+    if (q && !`${task.name} ${task.payload.spec.group} ${targetSummary(task)}`.toLowerCase().includes(q)) return false
+    return true
+  }).sort((a, b) => (b.payload.spec.important - a.payload.spec.important) ||
+    ((a.next_run_at || Infinity) - (b.next_run_at || Infinity)))
+})
+const targetSummary = (task) =>
+  task.payload.spec.targets.map(t => t.label || t.host || t.type).join('、') || '—'
+const stepSummary = (task) =>
+  task.payload.spec.steps.map(s => s.name || $t(actionOf(s.action).label)).join(' → ') || '—'
+
+async function load() {
+  loading.value = true
+  try { tasks.value = (await scheduleList() || []).map(normalizeSchedule) }
+  catch (e) { emit('toast', friendlyError(e)) }
+  finally { loading.value = false }
+}
+function refreshAll() {
+  load()
+  historyRef.value?.refresh(); calendarRef.value?.refresh()
+  templatesRef.value?.refresh(); healthRef.value?.refresh()
+}
+function openNew() {
+  original.value = null
+  draft.value = reactive(newSchedule())
+  editorKey.value++
+  tab.value = 'editor'
+}
+function openEdit(task) {
+  original.value = normalizeSchedule(task)
+  draft.value = reactive(normalizeSchedule(task))
+  editorKey.value++
+  tab.value = 'editor'
+}
+function openTaskById(id) {
+  const task = tasks.value.find(t => t.id === id)
+  if (task) openEdit(task)
+}
+function openHistory(task) { historyTaskId.value = task.id; tab.value = 'history' }
+function openVersions(task) { dialogTask.value = task; dialog.value = 'versions' }
+function useTemplate(tpl) {
+  original.value = null
+  const s = normalizeSchedule(tpl.schedule)
+  s.id = ''
+  s.name = tpl.name
+  draft.value = reactive(s)
+  editorKey.value++
+  tab.value = 'editor'
+  emit('toast', $t('已套用模板「{0}」，选好目标后保存', [tpl.name]))
+}
+function previewSave() {
+  diffRows.value = diffSchedules(original.value || {}, draft.value)
+  if (original.value && !diffRows.value.length) { emit('toast', $t('没有变更')); return }
+  dialog.value = 'diff'
+}
+async function confirmSave() {
+  try {
+    const saved = await scheduleUpsert(JSON.parse(JSON.stringify(draft.value)))
+    emit('toast', $t('已保存「{0}」', [draft.value.name]) + (mock ? $t('（浏览器模拟）') : ''))
+    dialog.value = ''
+    await load()
+    const task = tasks.value.find(t => t.id === (saved?.id || draft.value.id))
+    if (task) { original.value = normalizeSchedule(task); draft.value = reactive(normalizeSchedule(task)); editorKey.value++ }
+    tab.value = 'tasks'
+  } catch (e) { emit('toast', friendlyError(e)) }
+}
+async function dryRun(task) {
+  dialog.value = 'dry'; dryResult.value = null
+  try { dryResult.value = await scheduleDryRun(JSON.parse(JSON.stringify(task))) }
+  catch (e) { emit('toast', friendlyError(e)); dialog.value = '' }
+}
+async function toggle(task, enabled) {
+  try {
+    await scheduleUpsert({ ...task, enabled })
+    emit('toast', enabled ? $t('已启用「{0}」', [task.name]) : $t('已停用「{0}」', [task.name]))
+    load()
+  } catch (e) { emit('toast', friendlyError(e)); load() }
+}
+async function runNow(task) {
+  try {
+    const run = await scheduleRunNow(task.id)
+    emit('toast', run?.status === 'awaiting_approval'
+      ? $t('「{0}」等待审批', [task.name]) : $t('「{0}」已执行', [task.name]))
+    load()
+  } catch (e) { emit('toast', friendlyError(e)) }
+}
+async function remove(task) {
+  try {
+    await scheduleDelete(task.id)
+    emit('toast', $t('「{0}」已移入回收站', [task.name]))
+    load()
+  } catch (e) { emit('toast', friendlyError(e)) }
+}
+async function saveAsTemplate(task) {
+  try {
+    await scheduleTemplateSave(task.id, '')
+    emit('toast', $t('「{0}」已另存为模板', [task.name]))
+  } catch (e) { emit('toast', friendlyError(e)) }
+}
+function toggleCheck(id, on) {
+  const next = new Set(checked.value)
+  if (on) next.add(id); else next.delete(id)
+  checked.value = next
+}
+async function batchToggle(enabled) {
+  try {
+    for (const task of tasks.value.filter(t => checked.value.has(t.id)))
+      await scheduleUpsert({ ...task, enabled })
+    emit('toast', enabled ? $t('已批量启用') : $t('已批量停用'))
+    checked.value = new Set(); load()
+  } catch (e) { emit('toast', friendlyError(e)) }
+}
+async function batchDelete() {
+  try {
+    for (const id of checked.value) await scheduleDelete(id)
+    emit('toast', $t('已移入回收站'))
+    checked.value = new Set(); load()
+  } catch (e) { emit('toast', friendlyError(e)) }
+}
+async function batchExport() {
+  try {
+    const json = await scheduleExport([...checked.value])
+    await navigator.clipboard.writeText(typeof json === 'string' ? json : JSON.stringify(json, null, 2))
+    emit('toast', $t('所选任务 JSON 已复制'))
+  } catch (e) { emit('toast', friendlyError(e)) }
+}
+function applyInitial(id) {
+  if (!id) return
+  if (id === '__new__') openNew()
+  else if (id === '__templates__') tab.value = 'templates'
+  else openTaskById(id)
+}
+watch(() => props.initialTaskId, applyInitial)
+onMounted(async () => {
+  await load()
+  applyInitial(props.initialTaskId)
+  timer = setInterval(() => { now.value = Date.now() }, 1000)
+})
+onUnmounted(() => clearInterval(timer))
+defineExpose({ refresh: refreshAll })
+</script>
+<style scoped>
+.sv{display:flex;flex-direction:column;height:100%;min-height:0;font-size:12.5px}
+.sv-toolbar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border-soft);flex:none}
+.sv-title{font-size:14px;font-weight:650}
+.sp{flex:1}
+.sv-tabs{display:flex;gap:2px;padding:0 12px;border-bottom:1px solid var(--border-soft);flex:none}
+.sv-tabs button{display:inline-flex;align-items:center;gap:5px;padding:7px 12px;font-size:13px;
+  color:var(--muted);border-bottom:2px solid transparent;transition:color .15s}
+.sv-tabs button:hover{color:var(--text)}
+.sv-tabs button.on{color:var(--text);font-weight:600;border-bottom-color:var(--text)}
+.sv-tab-n{font-size:11px;background:var(--surface-2);border-radius:8px;padding:0 6px}
+.sv-body{flex:1;min-height:0;display:flex;flex-direction:column}
+.sv-tasks{flex:1;overflow:auto;padding:12px}
+.sv-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.sv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px}
+.sv-card{padding:12px 14px;display:flex;flex-direction:column;gap:7px}
+.sv-card-head{display:flex;align-items:center;gap:8px}
+.sv-card-name{flex:1;min-width:0;font-weight:650;font-size:13px;cursor:pointer;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sv-card-name:hover{color:var(--primary)}
+.sv-card-meta{display:flex;gap:6px;flex-wrap:wrap}
+.sv-card-line{color:var(--muted);font-size:12px;display:flex;gap:8px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sv-last{margin-left:auto}
+.sv-card-actions{display:flex;align-items:center;gap:2px;border-top:1px solid var(--border-soft);padding-top:8px}
+.lm-btn.ghost{padding:4px 8px}
+</style>

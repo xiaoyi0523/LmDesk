@@ -33,9 +33,13 @@ pub(crate) mod commands {
     pub(crate) mod mcp;
     pub(crate) mod mcp_tools;
     pub(crate) mod monitor;
+    pub(crate) mod disk;
+    pub(crate) mod feed;
     pub(crate) mod roadmap_c;
     pub(crate) mod roadmap_d;
     pub(crate) mod safety_tasks;
+    pub(crate) mod schedule;
+    pub(crate) mod schedule_exec;
     pub(crate) mod remote_ext;
 }
 pub(crate) use commands::state::*;
@@ -52,9 +56,13 @@ pub(crate) use commands::ai_agent::*;
 pub(crate) use commands::mcp::*;
 pub(crate) use commands::mcp_tools::*;
 pub(crate) use commands::monitor::*;
+pub(crate) use commands::disk::*;
+pub(crate) use commands::feed::*;
 pub(crate) use commands::roadmap_c::*;
 pub(crate) use commands::roadmap_d::*;
 pub(crate) use commands::safety_tasks::*;
+pub(crate) use commands::schedule::*;
+pub(crate) use commands::schedule_exec::*;
 pub(crate) use commands::remote_ext::*;
 
 /// 托盘是否建成功。无托盘宿主的环境（如无 session bus 的 Linux）建托盘会失败，
@@ -279,7 +287,8 @@ pub fn run() {
             monitor_connections, monitor_overview, monitor_tray_metrics, monitor_tray_set_enabled,
             monitor_sampler_start, monitor_sampler_stop, monitor_sampler_status,
             monitor_history_config, monitor_history_query, monitor_history_at, monitor_history_events, monitor_recent_points, monitor_history_stats, monitor_history_prune,
-            monitor_gpu, monitor_smart, monitor_smart_refresh, monitor_file_holders, monitor_history_prune_preview,
+            disk_scan_local, disk_scan_cancel, disk_scan_ssh, disk_delete_local, disk_delete_ssh,
+            feed_generate, feed_feedback, monitor_gpu, monitor_smart, monitor_smart_refresh, monitor_file_holders, monitor_history_prune_preview,
             roadmap_diag_collect, roadmap_diag_kill, roadmap_alert_evaluate, roadmap_alert_action, roadmap_alert_preview, roadmap_disk_forecast,
             roadmap_space_apply, roadmap_check_evaluate, roadmap_ai_sql_insight, roadmap_ai_health, roadmap_ai_plan, roadmap_ai_doc,
             audit_append, audit_list, audit_count, audit_verify, audit_export, audit_prune,
@@ -288,6 +297,11 @@ pub fn run() {
             snapshot_restore_plan, snapshot_restore_execute,
             task_upsert, task_list, task_get, task_clear_finished, task_reconcile, task_action,
             schedule_upsert, schedule_list, schedule_delete, schedule_run_now, webhook_test,
+            schedule_dry_run, schedule_runs, schedule_calendar, schedule_next_runs,
+            schedule_templates, schedule_template_save, schedule_export, schedule_import,
+            schedule_versions, schedule_rollback, schedule_trash_list, schedule_trash_restore,
+            schedule_approve, schedule_heartbeat, schedule_trigger_event, schedule_health,
+            schedule_replay, schedule_global_vars_get, schedule_global_vars_set,
             ssh_admin, file_roadmap, docker_roadmap,
             wb_query_start, wb_query_status, wb_query_stop, wb_query_abandon, wb_query_export_result,
             wb_tx_action, wb_tx_state, wb_session_close, wb_table_filter,
@@ -310,7 +324,7 @@ pub fn run() {
             telnet_open, telnet_write, telnet_resize, telnet_close,
             serial_open, serial_write, serial_set_signals, serial_signals, serial_close,
             docker_task_cancel, docker_long_task, docker_logs_stream, docker_cleanup_helpers,
-            redis_scan_mode, redis_ping, redis_key_meta, redis_collection_page, redis_get_bytes, redis_set_bytes, redis_export_progress
+            redis_scan_mode, redis_ping, redis_key_meta, redis_collection_page, redis_get_bytes, redis_set_bytes, redis_export_progress, redis_big_keys_chunk
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

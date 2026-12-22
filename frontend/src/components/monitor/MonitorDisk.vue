@@ -1,0 +1,364 @@
+<template>
+  <div class="dk">
+    <div class="mon-card dk-tools">
+      <span class="dk-title"><v-icon size="15">mdi-harddisk</v-icon>{{ $t('磁盘分析') }}
+        <span class="mon-chip">{{ source.kind === 'ssh' ? $t('SSH 服务器') : $t('本机') }}</span>
+        <span v-if="scan" class="mon-chip ok">{{ scan.engine }}</span>
+        <span v-if="mock" class="mon-chip warn">{{ $t('浏览器模拟') }}</span></span>
+      <input v-model="path" class="lm-input dk-path" :placeholder="source.kind === 'ssh' ? '/' : $t('目录路径，如 /home 或 C:\\')"
+             @keydown.enter="startScan">
+      <button v-if="!scanning" class="lm-btn primary" @click="startScan">
+        <v-icon size="14">mdi-magnify</v-icon>{{ scan ? $t('重新扫描') : $t('开始扫描') }}</button>
+      <button v-else class="lm-btn" @click="cancelScan">
+        <v-icon size="14">mdi-stop-circle-outline</v-icon>{{ $t('取消') }}</button>
+      <span style="flex:1"></span>
+      <button class="lm-btn" :disabled="!collector.length" @click="confirmOpen = true">
+        <v-icon size="14">mdi-delete-outline</v-icon>
+        {{ $t('收集器') }} {{ collector.length }} · {{ fmtBytes(collectorBytes) }}</button>
+    </div>
+
+    <div v-if="scanning" class="mon-card dk-progress">
+      <span class="dk-spinner"></span>
+      <span>{{ $t('扫描中…已扫 {0} 个文件 · {1}', [progress.scanned.toLocaleString(), fmtBytes(progress.bytes)]) }}</span>
+      <div class="mon-bar dk-bar"><i :style="{ width: '70%' }"></i></div>
+    </div>
+    <div v-if="error" class="mon-note dk-err"><v-icon size="14">mdi-alert-circle-outline</v-icon><span>{{ error }}</span></div>
+
+    <template v-if="scan">
+      <div class="dk-stats">
+        <div class="mon-card dk-stat"><div class="mon-sub">{{ $t('实际占用') }}</div>
+          <div class="mon-big">{{ fmtBytes(scan.totalAllocated) }}</div>
+          <div class="mon-sub">{{ $t('逻辑大小') }} {{ fmtBytes(scan.totalApparent) }}</div></div>
+        <div class="mon-card dk-stat"><div class="mon-sub">{{ $t('已扫文件') }}</div>
+          <div class="mon-big">{{ scan.scanned.toLocaleString() }}</div>
+          <div class="mon-sub">{{ scan.elapsedMs }} ms</div></div>
+        <div class="mon-card dk-stat"><div class="mon-sub">{{ $t('未读目录') }}</div>
+          <div class="mon-big" :class="{ 'mon-heat1': scan.unreadCount }">{{ scan.unreadCount }}</div>
+          <div class="mon-sub">{{ scan.unreadCount ? $t('无权限，未计入合计') : $t('全部可读') }}</div></div>
+        <div v-if="scan.reconcile" class="mon-card dk-stat"><div class="mon-sub">df {{ $t('已用') }}</div>
+          <div class="mon-big">{{ fmtBytes(scan.reconcile.dfUsed) }}</div>
+          <div class="mon-sub">{{ $t('差额') }} {{ fmtBytes(Math.max(0, scan.reconcile.dfUsed - scan.totalAllocated)) }}
+            · inode {{ inodePct }}%</div></div>
+        <div v-if="scan.reconcile?.deletedOpenBytes" class="mon-card dk-stat">
+          <div class="mon-sub">{{ $t('已删未释放') }}</div>
+          <div class="mon-big mon-heat2">{{ fmtBytes(scan.reconcile.deletedOpenBytes) }}</div>
+          <div class="mon-sub">{{ scan.reconcile.deletedOpen[0] || '' }}</div></div>
+      </div>
+
+      <div class="dk-crumbs">
+        <button v-for="(c, i) in crumbs" :key="c.path" class="dk-crumb" @click="goto(c.path)">
+          {{ c.name }}<v-icon v-if="i < crumbs.length - 1" size="12">mdi-chevron-right</v-icon></button>
+        <span style="flex:1"></span>
+        <span v-for="[cat, bytes] in scan.categories.slice(0, 5)" :key="cat" class="mon-chip">
+          <i class="dk-dot" :style="{ background: catColor(cat) }"></i>{{ cat }} {{ fmtBytes(bytes) }}</span>
+      </div>
+
+      <div class="dk-main">
+        <div class="mon-card dk-list">
+          <CanvasGrid :columns="cols" :rows="rows" selectable :row-height="32"
+            :selected-indexes="selectedIndexes" :active-index="activeIndex"
+            :empty-text="$t('暂无数据')" @selection="onSelection" @row-click="onRowClick" @row-dblclick="onRowDbl" />
+        </div>
+        <div class="mon-card dk-tree">
+          <div class="mon-card-h"><v-icon size="14">mdi-chart-tree</v-icon>{{ $t('矩形树图') }}
+            <span class="sp"></span><span class="mon-sub">{{ $t('单击看详情，双击下钻') }}</span></div>
+          <DiskTreemap :items="scan.children" :total="scan.totalAllocated"
+            :selected-path="detail?.path || ''" :nav-depth="crumbs.length"
+            @select="onTreeSelect" @drill="onTreeDrill" />
+          <div class="mon-sub dk-hover">{{ $t('悬停查看，面积=实际占用') }}</div>
+        </div>
+      </div>
+      <div v-if="detail" class="mon-card dk-detail" :key="detail.path">
+        <div class="dk-detail-h">
+          <v-icon size="16">{{ detail.isDir ? 'mdi-folder-outline' : 'mdi-file-outline' }}</v-icon>
+          <span class="dk-detail-name">{{ detail.name }}</span>
+          <span class="dk-level" :class="detail.level">{{ levelText(detail.level) }}</span>
+          <span class="mon-chip">{{ detail.title }}</span>
+          <span style="flex:1"></span>
+          <b>{{ fmtBytes(detail.allocated) }}</b>
+          <button v-if="detail.isDir" class="lm-btn" @click="goto(detail.path)">{{ $t('进入目录') }}</button>
+          <button v-if="detail.level !== 'forbidden'" class="lm-btn"
+            @click="toggleCollector(detail)">{{ inCollector(detail) ? $t('移出收集器') : $t('加入收集器') }}</button>
+        </div>
+        <div class="dk-detail-path">{{ detail.path }}</div>
+        <div class="dk-detail-grid">
+          <div><div class="mon-sub">{{ $t('这是什么') }}</div><div>{{ detail.what }}</div></div>
+          <div><div class="mon-sub">{{ $t('谁产生的') }}</div><div>{{ detail.source }}</div></div>
+          <div><div class="mon-sub">{{ $t('清了的影响') }}</div><div>{{ detail.impact }}</div></div>
+          <div><div class="mon-sub">{{ $t('建议清理方式') }}</div><div>{{ detail.advice }}</div></div>
+        </div>
+      </div>
+      <div v-for="n in scan.notes" :key="n" class="mon-note"><v-icon size="14">mdi-information-outline</v-icon><span>{{ n }}</span></div>
+      <div v-if="resultMsg" class="mon-note"><v-icon size="14">mdi-check-circle-outline</v-icon><span>{{ resultMsg }}</span></div>
+    </template>
+    <div v-else-if="!scanning" class="mon-empty dk-empty">
+      <v-icon size="34">mdi-harddisk</v-icon>
+      <div>{{ $t('选目录扫描，看空间被什么占了、哪些能清') }}</div>
+      <div class="mon-sub">{{ source.kind === 'ssh'
+        ? $t('服务器只读采集，不跨文件系统，删除需确认')
+        : $t('Windows 整卷走 MFT 直读，Mac/Linux 并行遍历') }}</div>
+    </div>
+
+    <div v-if="confirmOpen" class="dk-mask" @click.self="confirmOpen = false">
+      <div class="dk-dialog">
+        <div class="dk-dialog-t">{{ source.kind === 'ssh' ? $t('确认永久删除（服务器无回收站）') : $t('确认移到回收站') }}</div>
+        <div class="dk-dialog-list">
+          <template v-for="g in collectorGroups" :key="g.level">
+            <div class="dk-group-h"><span class="dk-level" :class="g.level">{{ levelText(g.level) }}</span>
+              <span class="mon-sub">{{ g.items.length }} · {{ fmtBytes(g.bytes) }}</span></div>
+            <div v-for="c in g.items" :key="c.path" class="mon-kv">
+              <span class="k dk-path-cell">{{ c.path }}<span class="mon-sub"> · {{ c.title }}</span></span>
+              <span class="v">{{ fmtBytes(c.allocated) }}</span></div>
+          </template>
+        </div>
+        <div class="mon-sub">{{ $t('共 {0} 项，预计释放 {1}；禁删清单内会被后端拒绝', [collector.length, fmtBytes(collectorBytes)]) }}</div>
+        <div class="dk-dialog-btns">
+          <button class="lm-btn" @click="confirmOpen = false">{{ $t('取消') }}</button>
+          <button class="lm-btn primary" :disabled="deleting" @click="doDelete">
+            {{ deleting ? $t('删除中…') : $t('确认删除') }}</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+<script setup>
+// 磁盘分析子页：本机/SSH 同页，左 CanvasGrid 列表 + 右 Canvas 矩形树图联动，
+// 分类着色、收集器攒清单统一确认删除（本地回收站/SSH 永久删）。
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import CanvasGrid from '../shared/CanvasGrid.vue'
+import DiskTreemap from './DiskTreemap.vue'
+import { invoke, inTauriEnv } from '../../api/invoke.js'
+import { fmtBytes } from '../../api/monitor.js'
+import { t as $t } from '../../locales/index.js'
+
+const props = defineProps({ source: { type: Object, required: true } })
+const path = ref('')
+const scan = ref(null)
+const scanning = ref(false)
+const progress = ref({ scanned: 0, bytes: 0 })
+const error = ref('')
+const mock = ref(false)
+const collector = ref([])
+const confirmOpen = ref(false)
+const deleting = ref(false)
+const resultMsg = ref('')
+const activeIndex = ref(-1)
+const detail = ref(null)
+let unlisten = null
+
+const CAT_COLORS = {
+  '构建产物': '#7C5CD6', '日志': '#D9534F', '缓存': '#D98A1F', '临时/转储': '#E0B341',
+  '回收站': '#999999', 'Docker': '#2496ED', '大文件/媒体': '#2EA36B', '备份': '#3671E8',
+  '系统/数据库（禁删）': '#B03A3A', '其他': '#8A94A6',
+}
+const catColor = (c) => CAT_COLORS[c] || '#8A94A6'
+const LEVEL_TEXT = { safe: '可放心清', caution: '谨慎', forbidden: '禁删', unknown: '未识别' }
+const levelText = (l) => $t(LEVEL_TEXT[l] || '未识别')
+const LEVEL_COLOR = { safe: '#2EA36B', caution: '#D98A1F', forbidden: '#D9534F', unknown: '#8A94A6' }
+const inCollector = (d) => collector.value.some(c => c.path === d.path)
+function toggleCollector(d) {
+  collector.value = inCollector(d) ? collector.value.filter(c => c.path !== d.path) : [...collector.value, d]
+}
+const collectorGroups = computed(() => ['safe', 'caution', 'unknown', 'forbidden']
+  .map(level => {
+    const items = collector.value.filter(c => (c.level || 'unknown') === level)
+    return { level, items, bytes: items.reduce((s, c) => s + c.allocated, 0) }
+  }).filter(g => g.items.length))
+const collectorBytes = computed(() => collector.value.reduce((s, c) => s + c.allocated, 0))
+const inodePct = computed(() => {
+  const r = scan.value?.reconcile
+  return r?.inodeTotal ? Math.round(r.inodeUsed / r.inodeTotal * 100) : 0
+})
+const crumbs = computed(() => {
+  const root = scan.value?.root || path.value
+  if (!root) return []
+  const sep = root.includes('\\') ? '\\' : '/'
+  const parts = root.split(sep).filter(Boolean)
+  const out = [{ name: sep === '/' ? '/' : parts[0] + sep, path: sep === '/' ? '/' : parts[0] + sep }]
+  let cur = out[0].path
+  for (const p of parts.slice(sep === '/' ? 0 : 1)) {
+    cur = cur.endsWith(sep) ? cur + p : cur + sep + p
+    out.push({ name: p, path: cur })
+  }
+  return out
+})
+const rows = computed(() => (scan.value?.children || []).map(c => ({
+  ...c,
+  nameCell: (c.isDir ? '📁 ' : '') + c.name,
+  allocText: fmtBytes(c.allocated),
+  pct: scan.value.totalAllocated ? (c.allocated / scan.value.totalAllocated * 100).toFixed(1) + '%' : '—',
+  mtimeText: c.mtime ? new Date(c.mtime * 1000).toLocaleDateString() : '—',
+  levelText: levelText(c.level),
+})))
+const cols = computed(() => [
+  { key: 'nameCell', label: $t('名称'), width: 185 },
+  { key: 'allocText', label: $t('实际占用'), width: 92, align: 'right' },
+  { key: 'pct', label: $t('占比'), width: 64, align: 'right' },
+  { key: 'title', label: $t('这是什么'), width: 132 },
+  { key: 'levelText', label: $t('安全等级'), width: 92,
+    format: r => ({ text: r.levelText, chip: { bg: 'var(--surface-2)', fg: LEVEL_COLOR[r.level] || LEVEL_COLOR.unknown, mono: false } }) },
+  { key: 'mtimeText', label: $t('修改时间'), width: 92 },
+])
+const selectedIndexes = computed(() => {
+  const set = new Set(collector.value.map(c => c.path))
+  return rows.value.map((r, i) => set.has(r.path) ? i : -1).filter(i => i >= 0)
+})
+
+function onSelection(indexes) {
+  const picked = indexes.map(i => rows.value[i]).filter(r => r && r.level !== 'forbidden')
+  const others = collector.value.filter(c => !rows.value.some(r => r.path === c.path))
+  collector.value = [...others, ...picked]
+}
+function onRowClick(row, index) { activeIndex.value = index; detail.value = row }
+function onRowDbl(row) { if (row?.isDir) goto(row.path) }
+function goto(p) { path.value = p; startScan() }
+
+async function startScan() {
+  if (scanning.value) return
+  scanning.value = true; error.value = ''; resultMsg.value = ''
+  progress.value = { scanned: 0, bytes: 0 }
+  try {
+    if (!inTauriEnv()) {
+      mock.value = true
+      await new Promise(r => setTimeout(r, 500))
+      scan.value = mockScan(path.value || '/home/user')
+    } else {
+      mock.value = false
+      scan.value = props.source.kind === 'ssh'
+        ? await invoke('disk_scan_ssh', { asset: props.source.asset, path: path.value || '/' })
+        : await invoke('disk_scan_local', { path: path.value || defaultPath() })
+    }
+    path.value = scan.value.root
+    activeIndex.value = -1
+    detail.value = scan.value.children[0] || null
+    await nextTick()
+  } catch (e) { error.value = String(e?.message || e) }
+  scanning.value = false
+}
+function defaultPath() {
+  return navigator.platform?.startsWith('Win') ? 'C:\\' : '/'
+}
+async function cancelScan() {
+  if (inTauriEnv()) await invoke('disk_scan_cancel').catch(() => {})
+}
+async function doDelete() {
+  deleting.value = true
+  try {
+    const paths = collector.value.map(c => c.path)
+    const results = !inTauriEnv()
+      ? paths.map(p => ({ path: p, ok: true, error: '' }))
+      : props.source.kind === 'ssh'
+        ? await invoke('disk_delete_ssh', { asset: props.source.asset, paths })
+        : await invoke('disk_delete_local', { paths })
+    const ok = results.filter(r => r.ok).length
+    const failed = results.filter(r => !r.ok)
+    resultMsg.value = $t('已删除 {0}/{1} 项', [ok, results.length])
+      + (failed.length ? ' · ' + failed.map(f => f.path + ': ' + f.error).join('；') : '')
+    collector.value = collector.value.filter(c => failed.some(f => f.path === c.path))
+    confirmOpen.value = false
+    if (ok) startScan()
+  } catch (e) { error.value = String(e?.message || e) }
+  deleting.value = false
+}
+
+function onTreeSelect(item) {
+  detail.value = item
+  activeIndex.value = rows.value.findIndex(r => r.path === item.path)
+}
+function onTreeDrill(item) { goto(item.path) }
+
+function mockScan(root) {
+  const KB = {
+    '构建产物': ['Node 依赖目录', 'npm/yarn/pnpm 安装的项目依赖', 'safe', '前端/Node 项目的第三方依赖包', '删了下次运行需重新 install', '可放心清，项目不用时删掉最省空间'],
+    '缓存': ['应用/系统缓存', '各应用运行时生成', 'safe', '临时缓存数据', '删了应用首次打开稍慢', '可放心清，运行中的应用先退出'],
+    '日志': ['日志文件', '系统/应用运行记录', 'safe', '运行与错误日志', '删了失去排查记录，不影响运行', '可清旧日志'],
+    '大文件/媒体': ['下载目录', '浏览器/下载工具保存的文件', 'caution', '下载来的文件集合', '可能混有重要文件', '逐个确认，安装包优先清'],
+    '备份': ['备份文件', '数据库导出/备份工具', 'caution', '数据备份副本', '删了出事时没得恢复', '只留最近几份'],
+    '其他': ['未识别文件', '未知', 'unknown', '没匹配到已知规则，无法判断用途', '影响未知', '先打开看看，确认后再决定'],
+  }
+  const mk = (name, gb, cat, isDir = true) => {
+    const [title, source, level, what, impact, advice] = KB[cat] || KB['其他']
+    return {
+      path: root.replace(/\/$/, '') + '/' + name, name, isDir,
+      allocated: gb * 1e9, apparent: gb * 1.05e9, mtime: 1766000000,
+      category: cat, title, source, level, what, impact, advice,
+      cleanable: level === 'safe', forbidden: level === 'forbidden', hardlinks: 1,
+    }
+  }
+  const children = [mk('node_modules', 18.4, '构建产物'), mk('Library', 15.2, '其他'),
+    mk('.cache', 9.6, '缓存'), mk('Downloads', 7.1, '大文件/媒体'), mk('target', 5.3, '构建产物'),
+    mk('logs', 2.8, '日志'), mk('Documents', 1.9, '其他'), mk('backup.sql', 1.2, '备份', false)]
+  const total = children.reduce((s, c) => s + c.allocated, 0)
+  return {
+    root, engine: '并行遍历', totalAllocated: total, totalApparent: total * 1.04,
+    scanned: 128431, elapsedMs: 1830, children, largest: children,
+    categories: [['构建产物', 23.7e9], ['其他', 17.1e9], ['缓存', 9.6e9], ['大文件/媒体', 7.1e9], ['日志', 2.8e9]],
+    unread: [], unreadCount: 3, notes: ['3 个目录无权限未读，未计入合计（提权/完全磁盘访问后重扫）'],
+    reconcile: props.source.kind === 'ssh'
+      ? { dfTotal: 100e9, dfUsed: 78e9, dfAvail: 22e9, inodeTotal: 6553600, inodeUsed: 2100000, deletedOpenBytes: 3.2e9, deletedOpen: ['mysqld(1234) /var/log/mysql.log (deleted)'], checkedDeletedOpen: true }
+      : null,
+    cancelled: false,
+  }
+}
+
+watch(() => props.source.id, () => {
+  scan.value = null; collector.value = []; path.value = props.source.kind === 'ssh' ? '/' : ''
+})
+onMounted(async () => {
+  path.value = props.source.kind === 'ssh' ? '/' : ''
+  if (inTauriEnv()) {
+    const { listen } = await import('@tauri-apps/api/event')
+    unlisten = await listen('disk-scan-progress', e => { progress.value = e.payload })
+  }
+  startScan()
+})
+onUnmounted(() => { unlisten?.() })
+</script>
+<style scoped>
+.dk{display:flex;flex-direction:column;gap:10px;min-height:0}
+.dk-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dk-title{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700}
+.dk-title .v-icon{color:var(--primary)}
+.dk-path{width:300px;height:30px}
+.dk-progress{display:flex;align-items:center;gap:10px;font-size:12px}
+.dk-bar{flex:1}.dk-bar i{animation:dk-pulse 1.2s var(--ease) infinite alternate}
+@keyframes dk-pulse{from{opacity:.45}to{opacity:1}}
+.dk-spinner{width:16px;height:16px;border-radius:50%;border:2px solid var(--border-soft);
+  border-top-color:var(--primary);animation:dk-spin .8s linear infinite;flex:none}
+@keyframes dk-spin{to{transform:rotate(360deg)}}
+.dk-err{color:var(--danger)}
+.dk-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.dk-stat{animation:dk-in .3s var(--ease)}
+@keyframes dk-in{from{opacity:0;transform:translateY(4px)}to{opacity:1}}
+.dk-crumbs{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.dk-crumb{display:inline-flex;align-items:center;gap:2px;font-size:12px;padding:3px 7px;
+  border-radius:6px;color:var(--muted)}
+.dk-crumb:hover{background:var(--surface);color:var(--text)}
+.dk-dot{width:8px;height:8px;border-radius:2px;display:inline-block}
+.dk-main{display:grid;grid-template-columns:1.15fr 1fr;gap:10px;min-height:420px}
+@media (max-width:900px){.dk-main{grid-template-columns:1fr}}
+.dk-list{padding:0;overflow:hidden;display:flex;flex-direction:column}
+.dk-list :deep(.canvas-grid){flex:1;min-height:380px}
+.dk-tree{display:flex;flex-direction:column}
+.dk-hover{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-top:6px}
+.dk-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:60px 20px;text-align:center}
+.dk-mask{position:fixed;inset:0;background:rgba(0,0,0,.38);display:flex;align-items:center;
+  justify-content:center;z-index:90;animation:dk-fade .15s var(--ease)}
+@keyframes dk-fade{from{opacity:0}}
+.dk-dialog{background:var(--surface);border-radius:12px;padding:18px;width:min(560px,92vw);
+  box-shadow:0 16px 48px rgba(0,0,0,.22);animation:dk-pop .2s var(--ease)}
+@keyframes dk-pop{from{opacity:0;transform:scale(.97) translateY(4px)}}
+.dk-dialog-t{font-size:14px;font-weight:700;margin-bottom:10px}
+.dk-dialog-list{max-height:240px;overflow:auto;margin-bottom:10px}
+.dk-path-cell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:400px}
+.dk-dialog-btns{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.dk-detail{animation:dk-in .25s var(--ease)}
+.dk-detail-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dk-detail-name{font-size:14px;font-weight:700}
+.dk-detail-path{font-size:11px;color:var(--muted);margin:6px 0 10px;word-break:break-all}
+.dk-detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;font-size:12px;line-height:1.6}
+.dk-level{font-size:11px;font-weight:700;padding:2px 9px;border-radius:100px;background:var(--surface-2)}
+.dk-level.safe{color:#2EA36B}.dk-level.caution{color:#D98A1F}
+.dk-level.forbidden{color:#D9534F}.dk-level.unknown{color:#8A94A6}
+.dk-group-h{display:flex;align-items:center;gap:8px;margin:10px 0 4px}
+</style>

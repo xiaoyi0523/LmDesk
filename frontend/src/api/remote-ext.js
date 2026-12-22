@@ -72,6 +72,8 @@ export const redisGetBytes = (asset, key) => invoke('redis_get_bytes', { asset, 
 export const redisSetBytes = (asset, key, base64) => invoke('redis_set_bytes', { asset, key, base64 })
 export const redisExportProgress = (asset, pattern, taskId) =>
   invoke('redis_export_progress', { asset, pattern, taskId })
+export const redisBigKeysChunk = (asset, pattern, cursor, count) =>
+  invoke('redis_big_keys_chunk', { asset, pattern, cursor, count })
 export const onRedisExportProgress = (handler) => onEvent('redis-export-progress', handler)
 
 export const ftpListEntries = (asset, path) => invoke('ftp_list_entries', { asset, path: path || null })

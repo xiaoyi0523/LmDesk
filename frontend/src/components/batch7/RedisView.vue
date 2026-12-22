@@ -7,6 +7,7 @@
       <div class="toolbar">
         <button class="tb-btn teal" @click="refreshKeys"><v-icon size="15">mdi-table-refresh</v-icon>{{ $t('刷新') }}</button>
         <button class="tb-btn blue" @click="searchSettings = false; addOpen = true"><v-icon size="15">mdi-plus</v-icon>{{ $t('添加') }}</button>
+        <button class="tb-btn" :title="$t('按内存大小分析大 key')" @click="bigKeysOpen = true"><v-icon size="15">mdi-chart-bar</v-icon>{{ $t('大 key 分析') }}</button>
         <span class="tb-status">{{ statusText }}<span v-if="notice" class="notice"> · {{ notice }}</span></span>
         <span class="spacer"></span>
         <div class="search-wrap">
@@ -264,6 +265,9 @@
       </template>
     </LmDialog>
 
+    <RedisBigKeys ref="bigKeysRef" v-model="bigKeysOpen" :real="real" :db="db" :raw-asset="rawAsset" :mock-keys="keys"
+      @open-key="openBigKey" @delete-key="deleteBigKey" />
+
     <LmDialog v-model="deleteOpen" :title="$t('确认是否删除')" :width="420">
       <p class="confirm-text">{{ $t('确认是否删除:') }}{{ deleteTargets.length > 1 ? deleteTargets[0] + $t('等') + deleteTargets.length + $t('项') : deleteTargets[0] }}</p>
       <template #footer>
@@ -289,6 +293,7 @@ import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from
 import LmDialog from '../shared/LmDialog.vue'
 import LmField from '../shared/LmField.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
+import RedisBigKeys from './RedisBigKeys.vue'
 import { redisKeys } from '../../mock/data.js'
 import { isReal, rawOf, fmtCell } from '../../api/real.js'
 import { redisScan, redisSet, dbExecute, dbMetadata, redisInspectUnknown } from '../../api/tauri.js'
@@ -544,6 +549,18 @@ const { runCmd, historyUp } = useRedisConsole({ cmd, cmdHistory, consoleLines, r
 
 // ---- 一比一形态：列表 / 键详情 / 控制台 + 面板 db 树同步 ----
 const mode = ref('list') // list | detail | console
+const bigKeysOpen = ref(false); const bigKeysRef = ref(null); let bigDeleteKey = null
+function openBigKey(r) {
+  bigKeysOpen.value = false
+  openDetail({ key: r.key, type: r.type, ttl: r.ttl, size: r.memory == null ? '-' : fmtBytes(r.memory) })
+}
+function deleteBigKey(key) { bigDeleteKey = key; askDelete([key]) }
+watch(deleteOpen, (v) => {
+  if (!v && bigDeleteKey) {
+    if (!keys.value.some(k => k.key === bigDeleteKey)) bigKeysRef.value?.removeKey(bigDeleteKey)
+    bigDeleteKey = null
+  }
+})
 const visibleDbs = ref(new Set([0, 1, 2, 3]))
 const dbPop = ref(null); const dbPopFilter = ref('')
 const collapsedDirs = ref(new Set())

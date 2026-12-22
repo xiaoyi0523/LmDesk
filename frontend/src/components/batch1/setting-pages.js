@@ -80,7 +80,12 @@ export function createSettingPages() {
     ],
     general:[
       { title:'基本', cols:[
-        [S('中键关闭标签',true), S('界面动画',false), S('服务器指标',false,$t('关闭后隐藏右侧实时指标')),
+        [S('中键关闭标签',true), S('界面动画',false), S('智能动态首页',true,$t('首页居中动态流：统计学习分析连接状态并提醒注意事项')), SEL('启动打开','feed',[{value:'feed',label:'智能动态首页'},{value:'list',label:'连接列表'}],$t('启动时默认打开的页面')),
+         S('安静时段',true,$t('安静时段内智能动态只推要紧的，其余暂缓')),
+         INP('安静开始','23:00',$t('安静时段开始时间，如 23:00')),
+         INP('安静结束','07:00',$t('安静时段结束时间，如 07:00')),
+         S('作息学习',true,$t('按你的活动时间自动学安静时段，样本不足时用上面设置的时间')),
+         S('服务器指标',false,$t('关闭后隐藏右侧实时指标')),
          {name:'关闭窗口行为',tip:'',type:'close-behavior',value:'tray'}, {name:'关闭按钮位置',tip:'',type:'switch-label',value:true,label:$t('靠左')},
          SEL('提示消息位置','bottom',[{value:'top',label:'上'},{value:'bottom',label:'下'},{value:'bottom-left',label:'左下'},{value:'bottom-right',label:'右下'}])],
         [SEL('语言','zh-CN',[{value:'zh-CN',label:'简体中文'},{value:'en-US',label:'English'}]),

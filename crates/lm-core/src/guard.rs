@@ -128,6 +128,9 @@ pub const GUARD_STATE_KEYS: &[&str] = &[
     "ai_silent_perms","ai_always_allow","ai_agent_settings","ai_raw_exempt_assets",
     "alert_state","check_state","space_state","monitor_sampler_config",
     "schedule_last_run","snapshot_policy","webhook_config",
+    // 定时任务大模块：版本/回收站/模板/全局变量/触发器运行状态（加密存）
+    "schedule_versions","schedule_trash","schedule_templates",
+    "schedule_global_vars","schedule_state",
 ];
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuardState {

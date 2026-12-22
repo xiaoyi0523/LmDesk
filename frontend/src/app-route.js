@@ -8,7 +8,7 @@
 // #/monitor[/<sourceId>[/<tab>]]  资源监控（含数据源与子页签）
 // #/agent                      Agent 左侧面板
 
-export const MONITOR_TABS = ['overview', 'performance', 'processes', 'ports', 'history']
+export const MONITOR_TABS = ['overview', 'performance', 'processes', 'ports', 'history', 'disk']
 
 export function parseAppHash(hash = location.hash) {
   const raw = String(hash || '').replace(/^#\/?/, '')
@@ -16,7 +16,8 @@ export function parseAppHash(hash = location.hash) {
     try { return decodeURIComponent(p) } catch { return p }
   })
   const head = parts[0] || ''
-  if (!head || head === 'list' || head === 'home') return { kind: 'list' }
+  if (head === 'home') return { kind: 'feed' }
+  if (!head || head === 'list') return { kind: 'list' }
   if (head === 'setting' || head.startsWith('setting')) return { kind: 'setting' }
   if (head === 'editor') return { kind: 'editor' }
   if (head === 'monitor') {
@@ -27,6 +28,7 @@ export function parseAppHash(hash = location.hash) {
     return { kind: 'monitor', sourceId: a, tab: MONITOR_TABS.includes(b) ? b : null }
   }
   if (head === 'agent') return { kind: 'agent' }
+  if (head === 'schedule') return { kind: 'schedule', taskId: parts[1] || null }
   if (head === 'conn' && parts[1]) {
     const id = parts[1]
     const rest = parts.slice(2)
@@ -41,6 +43,7 @@ export function parseAppHash(hash = location.hash) {
 }
 
 export function hashList() { return '#/list' }
+export function hashHome() { return '#/home' }
 /** @param {string|number} assetId
  *  @param {{ view?: string, db?: string|null, schema?: string|null, table?: string }|null} [detail] */
 export function hashConn(assetId, detail) {
@@ -63,6 +66,9 @@ export function hashMonitor(sourceId, tab) {
   return h
 }
 export function hashAgent() { return '#/agent' }
+export function hashSchedule(taskId) {
+  return taskId ? `#/schedule/${encodeURIComponent(String(taskId))}` : '#/schedule'
+}
 
 /** 写入 hash；已相同则跳过（避免多余 hashchange） */
 export function setAppHash(hash) {

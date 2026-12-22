@@ -165,6 +165,13 @@ pub struct Schedule {
     #[serde(default)] pub tz_name: String,
     #[serde(default)] pub timeout_secs: u64,
     #[serde(default)] pub failure_policy: String,
+    /// kind=cron 的表达式（5/6 段）；也可只写 payload.spec.schedule.cron，
+    /// 保存时由 validate/next_run 统一读取（字段优先）。
+    #[serde(default)] pub cron_expr: String,
+    /// kind=once 的执行时刻（Unix 秒）；也可写 spec.schedule.run_at。
+    #[serde(default)] pub run_at: i64,
+    /// 最近一次运行状态（schedule_list 附带填充，不落库语义）。
+    #[serde(default)] pub last_status: String,
 }
 fn default_tz() -> i32 { 480 }
 fn default_missed() -> MissedPolicy { MissedPolicy::RunOnce }
@@ -175,38 +182,139 @@ pub fn system_tz_offset_minutes() -> i32 {
     chrono::Local::now().offset().fix().local_minus_utc() / 60
 }
 impl Schedule {
+    /// pipeline spec（payload={action:'pipeline',spec:{...}}），旧 payload 为 None。
+    pub fn spec(&self) -> Option<&serde_json::Value> {
+        if self.payload.get("action").and_then(|v| v.as_str()) == Some("pipeline") {
+            self.payload.get("spec")
+        } else { None }
+    }
+    pub fn cron_expr(&self) -> String {
+        if !self.cron_expr.trim().is_empty() { return self.cron_expr.trim().to_string(); }
+        self.spec().and_then(|s| s.pointer("/schedule/cron"))
+            .and_then(|v| v.as_str()).unwrap_or("").trim().to_string()
+    }
+    pub fn run_at(&self) -> i64 {
+        if self.run_at > 0 { return self.run_at; }
+        self.spec().and_then(|s| s.pointer("/schedule/run_at"))
+            .and_then(|v| v.as_i64()).unwrap_or(0)
+    }
+    /// spec.schedule.timezone 覆盖 tz_name。
+    pub fn tz_name_eff(&self) -> String {
+        if !self.tz_name.trim().is_empty() { return self.tz_name.trim().to_string(); }
+        self.spec().and_then(|s| s.pointer("/schedule/timezone"))
+            .and_then(|v| v.as_str()).unwrap_or("").trim().to_string()
+    }
     pub fn validate(&self) -> std::result::Result<(), String> {
         match self.kind.as_str() {
             "interval" if self.interval_minutes == 0 =>
-                Err("间隔分钟必须大于 0".into()),
+                return Err("间隔分钟必须大于 0".into()),
             "daily" | "weekly" if self.hour > 23 || self.minute > 59 || self.weekday > 6 =>
-                Err("执行时间/星期无效".into()),
-            "interval" | "daily" | "weekly" => {
-                let action = self.payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
-                if !matches!(action, "sql"|"script"|"transfer"|"check"|"backup"|"remind"|"sync") {
-                    return Err("定时任务必须选择动作类型（执行 SQL/脚本/传输/巡检/备份/同步/仅提醒）".into());
-                }
-                if !self.tz_name.trim().is_empty()
-                    && self.tz_name.trim().parse::<chrono_tz::Tz>().is_err() {
-                    return Err(format!("未知时区：{}（须为 IANA 名称，如 Asia/Shanghai）", self.tz_name));
-                }
-                if matches!(action, "sql"|"script") {
-                    let body = self.payload.get("body").and_then(|v| v.as_str()).unwrap_or("");
-                    if body.trim().is_empty() { return Err("SQL/脚本内容不能为空".into()); }
-                }
-                Ok(())
+                return Err("执行时间/星期无效".into()),
+            "cron" => {
+                let expr = self.cron_expr();
+                if expr.is_empty() { return Err("cron 任务须填表达式".into()); }
+                crate::schedule_logic::parse_cron(&expr)?;
             }
-            other => Err(format!("未知定时类型：{other}")),
+            "once" if self.run_at() <= 0 =>
+                return Err("一次性任务须填执行时间 run_at".into()),
+            "interval" | "daily" | "weekly" | "once" => {}
+            other => return Err(format!("未知定时类型：{other}")),
         }
+        let action = self.payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
+        if action == "pipeline" {
+            let spec = self.payload.get("spec")
+                .ok_or("流水线任务缺少 spec")?;
+            let errs = crate::schedule_logic::validate_spec(spec);
+            if !errs.is_empty() { return Err(errs.join("；")); }
+            // 依赖自引用直接拒（跨任务环在命令层保存时全图检测）
+            if let Some(deps) = spec.get("dependencies").and_then(|v| v.as_array()) {
+                if deps.iter().any(|d| d.get("task_id").and_then(|v| v.as_str())
+                    == Some(self.id.as_str()) && !self.id.is_empty()) {
+                    return Err("任务不能依赖自己".into());
+                }
+            }
+        } else if !matches!(action, "sql"|"script"|"transfer"|"check"|"backup"|"remind"|"sync") {
+            return Err("定时任务必须选择动作类型（流水线/执行 SQL/脚本/传输/巡检/备份/同步/仅提醒）".into());
+        }
+        let tz = self.tz_name_eff();
+        if !tz.is_empty() && tz.parse::<chrono_tz::Tz>().is_err() {
+            return Err(format!("未知时区：{tz}（须为 IANA 名称，如 Asia/Shanghai）"));
+        }
+        if matches!(action, "sql"|"script") {
+            let body = self.payload.get("body").and_then(|v| v.as_str()).unwrap_or("");
+            if body.trim().is_empty() { return Err("SQL/脚本内容不能为空".into()); }
+        }
+        Ok(())
     }
     /// 应用退出后无调度能力（进程内调度），界面必须明示。
     pub const EXIT_NOTE: &'static str = "定时任务由 LmDesk 进程内调度，应用退出后不会执行；下次启动按错过策略处理";
     fn local(&self, ts: i64) -> i64 { ts + i64::from(self.tz_offset_minutes) * 60 }
     fn utc(&self, local: i64) -> i64 { local - i64::from(self.tz_offset_minutes) * 60 }
-    /// 严格晚于 after 的下一次执行时间（Unix 秒）。
+    /// 严格晚于 after 的下一次执行时间（Unix 秒），含生效窗口/星期过滤。
     pub fn next_run(&self, after: i64) -> Option<i64> {
         if !self.enabled { return None; }
+        let sched = self.spec().and_then(|s| s.get("schedule")).cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let active_from = sched.get("active_from").and_then(|v| v.as_i64()).unwrap_or(0);
+        let active_to = sched.get("active_to").and_then(|v| v.as_i64()).unwrap_or(0);
+        let weekdays: Vec<i64> = sched.get("weekdays").and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+        let mut cursor = after.max(active_from.saturating_sub(1));
+        for _ in 0..400 {
+            let t = self.next_run_raw(cursor)?;
+            if active_to > 0 && t > active_to { return None; }
+            if weekdays.is_empty() { return Some(t); }
+            // 按任务时区墙钟星期（0=周日）
+            let local = t + i64::from(self.tz_offset_minutes) * 60;
+            let wd = (local.div_euclid(86400) + 4).rem_euclid(7);
+            if weekdays.contains(&wd) { return Some(t); }
+            cursor = t;
+        }
+        None
+    }
+    fn next_run_raw(&self, after: i64) -> Option<i64> {
         match self.kind.as_str() {
+            "once" => {
+                let at = self.run_at();
+                if at > after { Some(at) } else { None }
+            }
+            "cron" => {
+                let cron = crate::schedule_logic::parse_cron(&self.cron_expr()).ok()?;
+                if let Ok(tz) = self.tz_name_eff().parse::<chrono_tz::Tz>() {
+                    use chrono::{LocalResult, TimeZone};
+                    // IANA 时区墙钟求解，DST 口径同 daily：不存在顺延、重复取第一次
+                    let mut cursor = after;
+                    for _ in 0..8 {
+                        let local = tz.timestamp_opt(cursor, 0).single()?;
+                        let naive_after = local.naive_local().and_utc().timestamp();
+                        let naive_next = crate::schedule_logic::cron_next_naive(
+                            &cron, naive_after)?;
+                        let naive = chrono::NaiveDateTime::from_timestamp_opt(
+                            naive_next, 0)?;
+                        let cand = match tz.from_local_datetime(&naive) {
+                            LocalResult::Single(dt) => dt.timestamp(),
+                            LocalResult::Ambiguous(first, _) => first.timestamp(),
+                            LocalResult::None => {
+                                let mut found = None;
+                                for m in 1..=180 {
+                                    let n2 = naive + chrono::Duration::minutes(m);
+                                    if let LocalResult::Single(dt) =
+                                        tz.from_local_datetime(&n2) {
+                                        found = Some(dt.timestamp()); break;
+                                    }
+                                }
+                                found?
+                            }
+                        };
+                        if cand > after { return Some(cand); }
+                        cursor = cand;
+                    }
+                    return None;
+                }
+                let local_after = self.local(after);
+                let naive_next = crate::schedule_logic::cron_next_naive(&cron, local_after)?;
+                Some(self.utc(naive_next))
+            }
             "interval" => {
                 if self.interval_minutes == 0 { return None; }
                 let step = i64::from(self.interval_minutes) * 60;
@@ -218,7 +326,7 @@ impl Schedule {
             }
             "daily" | "weekly" => {
                 if self.hour > 23 || self.minute > 59 || self.weekday > 6 { return None; }
-                if let Ok(tz) = self.tz_name.trim().parse::<chrono_tz::Tz>() {
+                if let Ok(tz) = self.tz_name_eff().parse::<chrono_tz::Tz>() {
                     // IANA 时区 + 夏令时：按该时区墙钟逐日找候选，
                     // DST 跳变日不存在的墙钟取跳变后首个有效时刻（earliest），
                     // 重复墙钟取第一次（earliest），口径固定可测。
@@ -372,6 +480,10 @@ impl AssetStore {
         schedule.validate().map_err(CoreError::Invalid)?;
         if schedule.id.trim().is_empty() { schedule.id = uuid::Uuid::new_v4().to_string(); }
         if schedule.anchor_at == 0 { schedule.anchor_at = now_secs(); }
+        // spec 里的 cron/run_at/timezone 同步到字段，前端两种写法都认
+        if schedule.cron_expr.trim().is_empty() { schedule.cron_expr = schedule.cron_expr(); }
+        if schedule.run_at <= 0 { schedule.run_at = schedule.run_at(); }
+        if schedule.tz_name.trim().is_empty() { schedule.tz_name = schedule.tz_name_eff(); }
         if schedule.tz_name.trim().is_empty() {
             schedule.tz_offset_minutes = system_tz_offset_minutes();
         } else if let Ok(tz) = schedule.tz_name.trim().parse::<chrono_tz::Tz>() {

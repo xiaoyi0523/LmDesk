@@ -5,7 +5,7 @@ import { inTauriEnv, onEvent } from './api/tauri.js'
 import { initHealth } from './api/health.js'
 import { appSettings, loadAppSettings, setAppSetting, settingBool } from './api/app-settings.js'
 import { t as $t } from './locales/index.js'
-import { parseAppHash, hashList, setAppHash } from './app-route.js'
+import { parseAppHash, hashHome, hashList, setAppHash } from './app-route.js'
 import { syncSources, selectSource, monitorState } from './api/monitor-store.js'
 import { setPendingDbNav } from './api/tools.js'
 import { startScheduleTicker, stopScheduleTicker } from './api/write-guard.js'
@@ -13,7 +13,7 @@ import { taskReconcile } from './api/safety-tasks.js'
 import { markClaimed, markReleasedByName } from './api/cli-claim.js'
 import { invoke } from './api/tauri.js'
 
-export function useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice, closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset, loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups }){
+export function useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice, closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset, loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups, feedOpen }){
 const route = ref('home')
 const routeCompName = computed(()=>({setting:'Setting',editor:'Editor'})[route.value])
 const aiPanelComp = computed(()=> asyncComponent('LLMWindow'))
@@ -47,6 +47,7 @@ function syncRoute(){
   if(p.kind==='editor'){ route.value='editor'; return }
   if(p.kind==='monitor'){ restoreMonitorRoute(p); return }
   route.value='home'
+  if(p.kind==='feed'){ activeTab.value=null; if(feedOpen) feedOpen.value=true; return }
   if(p.kind==='agent'){ openAiPanel(); return }
   if(p.kind==='conn' && p.id){
     // 兼容旧链接 #/conn/monitor:<sourceId>
@@ -73,6 +74,7 @@ function syncRoute(){
   }
   // list / 空 hash：回到连接列表（保留已打开标签，只取消激活）
   activeTab.value=null
+  if(feedOpen) feedOpen.value=false
 }
 onMounted(async ()=>{
   syncRoute()
@@ -84,7 +86,8 @@ onMounted(async ()=>{
   // 资源加载后再应用一次 hash（刷新 #/conn/… 时首轮可能还找不到连接）
   syncRoute()
   // 空地址归一到 #/list，刷新后路径稳定可读
-  if(!location.hash || location.hash==='#' || location.hash==='#/') setAppHash(hashList())
+  if(!location.hash || location.hash==='#' || location.hash==='#/')
+    setAppHash(appSettings['general/基本/启动打开']==='list' || !settingBool('general/基本/智能动态首页') ? hashList() : hashHome())
   addEventListener('wheel',onWheelZoom,{passive:false})
   addEventListener('lmdesk:tab-activity',onTabActivity)
   // 健康检查：加载历史状态显示 + 按设置间隔启动定时巡检（未解锁时失败静默，解锁后重试）

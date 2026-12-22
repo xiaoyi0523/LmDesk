@@ -45,6 +45,10 @@ export const SETTING_ENUMS = {
     { value: 'stable', label: '稳定通道', aliases: ['Stable channel', 'Stable'] },
     { value: 'beta', label: '测试通道', aliases: ['Beta channel', 'Test channel', 'Beta'] },
   ],
+  'general/基本/启动打开': [
+    { value: 'feed', label: '智能动态首页', aliases: ['Smart feed home'] },
+    { value: 'list', label: '连接列表', aliases: ['Connection list'] },
+  ],
   'general/锁屏设置/自动锁屏': [
     { value: 'off', label: '关闭', aliases: ['Off', 'Disabled', '0'] },
     { value: '5', label: '5 分钟', aliases: ['5 minutes', '5 min'] },

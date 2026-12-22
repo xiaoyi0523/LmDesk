@@ -84,6 +84,12 @@ export const SETTING_DEFAULTS = {
   'general/基本/开机自启': false,
   'general/基本/静默启动到托盘': false,
   'general/基本/窗口置顶': false,
+  'general/基本/智能动态首页': true,
+  'general/基本/启动打开': 'feed',
+  'general/基本/安静时段': true,
+  'general/基本/安静开始': '23:00',
+  'general/基本/安静结束': '07:00',
+  'general/基本/作息学习': true,
 }
 export const appSettings = reactive({ ...SETTING_DEFAULTS })
 const listeners = new Set()

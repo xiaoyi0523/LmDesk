@@ -9,5 +9,7 @@ import part07 from './zh-CN/part-07.js'
 import part08 from './zh-CN/part-08.js'
 import part09 from './zh-CN/part-09.js'
 import part10 from './zh-CN/part-10.js'
+import part11 from './zh-CN/part-11.js'
 
-export default { ...part01, ...part02, ...part03, ...part04, ...part05, ...part06, ...part07, ...part08, ...part09, ...part10 }
+export default { ...part01, ...part02, ...part03, ...part04, ...part05, ...part06, ...part07, ...part08, ...part09, ...part10,
+  ...part11 }

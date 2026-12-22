@@ -37,6 +37,7 @@
         <button class="lm-btn primary" @click="refreshSource(source,{force:true})">
           <v-icon size="14">mdi-refresh</v-icon>{{ $t('重试') }}</button>
       </div>
+      <div v-else-if="tab==='disk'"><MonitorDisk :source="source" /></div>
       <div v-else-if="!sample" class="mon-empty mv-loading">
         <span class="mv-spinner"></span>{{ $t('正在采集「{0}」指标…', [source.name]) }}
       </div>
@@ -46,6 +47,7 @@
         <MonitorPerformance v-else-if="tab==='performance'" :source="source" :sample="sample" :entry="entry" />
         <MonitorProcesses v-else-if="tab==='processes'" :source="source" :sample="sample" :entry="entry" />
         <MonitorPorts v-else-if="tab==='ports'" :source="source" :sample="sample" :entry="entry" />
+        <MonitorDisk v-else-if="tab==='disk'" :source="source" />
         <MonitorHistory v-else :source="source" :sample="sample" :entry="entry" />
       </template>
     </div>
@@ -70,6 +72,7 @@ import MonitorPerformance from './MonitorPerformance.vue'
 import MonitorProcesses from './MonitorProcesses.vue'
 import MonitorPorts from './MonitorPorts.vue'
 import MonitorHistory from './MonitorHistory.vue'
+import MonitorDisk from './MonitorDisk.vue'
 import './monitor.css'
 import { monitorState as state, selectedSource, selectSource, entryOf,
   refreshSource, watchMonitor, bindMonitorEvents, syncSources,
@@ -93,6 +96,7 @@ const tabs = computed(() => [
   { key: 'performance', icon: 'mdi-gauge', label: $t('性能') },
   { key: 'processes', icon: 'mdi-format-list-bulleted-square', label: $t('进程') },
   { key: 'ports', icon: 'mdi-lan-connect', label: $t('连接与端口') },
+  { key: 'disk', icon: 'mdi-harddisk', label: $t('磁盘分析') },
   { key: 'history', icon: 'mdi-chart-timeline-variant', label: $t('历史') },
 ])
 const kindIcon = { local: 'mdi-laptop', ssh: 'mdi-server-network', docker: 'mdi-docker' }

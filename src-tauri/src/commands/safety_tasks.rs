@@ -411,6 +411,9 @@ pub(crate) async fn task_action(app: tauri::AppHandle, state: State<'_, AppState
 #[tauri::command]
 pub(crate) fn schedule_upsert(state: State<'_, AppState>, schedule: lm_core::Schedule)
     -> Result<lm_core::Schedule, String> {
+    // 大模块钩子：依赖环检测 + 保存前版本快照
+    validate_dep_cycle(state.inner(), &schedule)?;
+    record_version_before_save(state.inner(), &schedule);
     let saved = with_store(&state, |s| s.schedule_upsert(schedule).map_err(friendly))?;
     audit_event(state.inner(), "task", "schedule_upsert",
         lm_core::AuditResult::Completed, &saved.id,
@@ -420,12 +423,36 @@ pub(crate) fn schedule_upsert(state: State<'_, AppState>, schedule: lm_core::Sch
 #[tauri::command]
 pub(crate) fn schedule_list(state: State<'_, AppState>)
     -> Result<Vec<lm_core::Schedule>, String> {
-    with_store(&state, |s| s.schedule_list().map_err(friendly))
+    let mut schedules = with_store(&state, |s| s.schedule_list().map_err(friendly))?;
+    // 附带 last_status（含 awaiting_approval）
+    let runs = with_store(&state, |s| s.task_list(None, None, 1000)
+        .map_err(friendly)).unwrap_or_default();
+    for sch in &mut schedules {
+        if let Some(run) = runs.iter().find(|t| t.schedule_id == sch.id) {
+            let waiting = run.status == lm_core::TaskStatus::Paused
+                && !run.payload.pointer("/run_detail/waiting_approval")
+                    .map(|v| v.is_null()).unwrap_or(true);
+            sch.last_status = if waiting { "awaiting_approval".into() }
+                else { run.status.as_str().into() };
+        }
+    }
+    Ok(schedules)
 }
 #[tauri::command]
 pub(crate) fn schedule_delete(state: State<'_, AppState>, id: String)
     -> Result<bool, String> {
-    with_store(&state, |s| s.schedule_delete(&id).map_err(friendly))
+    // 大模块钩子：删除进回收站可恢复
+    if let Ok(schedules) = with_store(&state, |s| s.schedule_list().map_err(friendly)) {
+        if let Some(sch) = schedules.iter().find(|x| x.id == id) {
+            record_trash(state.inner(), sch);
+        }
+    }
+    let deleted = with_store(&state, |s| s.schedule_delete(&id).map_err(friendly))?;
+    if deleted {
+        audit_event(state.inner(), "schedule", "schedule_delete",
+            lm_core::AuditResult::Completed, &id, "定时任务删除（已进回收站）");
+    }
+    Ok(deleted)
 }
 #[tauri::command]
 pub(crate) async fn schedule_run_now(app: tauri::AppHandle,
@@ -434,11 +461,16 @@ pub(crate) async fn schedule_run_now(app: tauri::AppHandle,
     let schedule = with_store(&state, |s| s.schedule_list().map_err(friendly))?
         .into_iter().find(|s| s.id == id)
         .ok_or_else(|| "定时任务不存在".to_string())?;
-    Ok(start_schedule_run(app, state.inner().clone(), &schedule))
+    Ok(start_schedule_run(app, state.inner().clone(), &schedule, "manual"))
 }
 
 fn start_schedule_run(app: tauri::AppHandle, state: AppState,
-    schedule: &lm_core::Schedule) -> lm_core::TaskRecord {
+    schedule: &lm_core::Schedule, trigger: &str) -> lm_core::TaskRecord {
+    // 大模块：流水线规格走 schedule_exec 引擎（含门禁/策略）
+    if is_pipeline(schedule) {
+        return start_pipeline_run(app, state, schedule, trigger,
+            serde_json::json!({}), trigger == "manual");
+    }
     let action = schedule.payload.get("action").and_then(|v| v.as_str())
         .unwrap_or("remind").to_string();
     let mut task = lm_core::TaskRecord::new(&action, &schedule.name);
@@ -463,6 +495,20 @@ fn start_schedule_run(app: tauri::AppHandle, state: AppState,
 
 pub(crate) fn spawn_task_execution(app: tauri::AppHandle, state: AppState,
     task: lm_core::TaskRecord) {
+    // 流水线任务重试：按 schedule_id 取原规格真重跑
+    if task.payload.get("action").and_then(|v| v.as_str()) == Some("pipeline") {
+        let schedule = with_store_state(&state, |s| s.schedule_list()
+            .map_err(friendly)).ok()
+            .and_then(|list| list.into_iter()
+                .find(|x| x.id == task.schedule_id));
+        if let Some(schedule) = schedule {
+            tauri::async_runtime::spawn(async move {
+                execute_pipeline(app, state, task, schedule, "retry".into(),
+                    serde_json::json!({}), None, 0).await;
+            });
+            return;
+        }
+    }
     tauri::async_runtime::spawn(async move {
         let _ = execute_task(app, state, task).await;
     });
@@ -756,7 +802,17 @@ pub(crate) fn start_schedule_executor(app: tauri::AppHandle, state: AppState) {
             let now = now_secs();
             for schedule in schedules.iter().filter(|s| s.enabled) {
                 let due = if first_tick && schedule.last_run_at > 0 {
-                    schedule.catchup_runs(schedule.last_run_at, now)
+                    // spec.policies.miss 覆盖旧 missed 字段
+                    let miss = schedule.spec()
+                        .and_then(|sp| sp.pointer("/policies/miss"))
+                        .and_then(|v| v.as_str()).unwrap_or("");
+                    let missed = schedule.missed_count(schedule.last_run_at, now);
+                    match miss {
+                        "skip" => 0,
+                        "latest" => missed.min(1),
+                        "all" => missed.min(100),
+                        _ => schedule.catchup_runs(schedule.last_run_at, now),
+                    }
                 } else if schedule.next_run_at > 0 && schedule.next_run_at <= now {
                     1
                 } else { 0 };
@@ -766,7 +822,7 @@ pub(crate) fn start_schedule_executor(app: tauri::AppHandle, state: AppState) {
                 }).map(|tasks| tasks.iter()
                     .filter(|t| t.schedule_id == schedule.id).count())
                     .unwrap_or(0);
-                if !schedule.should_start(running_this) {
+                if !is_pipeline(schedule) && !schedule.should_start(running_this) {
                     if schedule.concurrency
                         == lm_core::task_center::ConcurrencyPolicy::Queue {
                         continue;
@@ -784,10 +840,13 @@ pub(crate) fn start_schedule_executor(app: tauri::AppHandle, state: AppState) {
                     continue;
                 }
                 for _ in 0..due.min(100) {
-                    start_schedule_run(app.clone(), state.clone(), schedule);
+                    start_schedule_run(app.clone(), state.clone(), schedule,
+                        if first_tick { "miss" } else { "time" });
                 }
             }
             first_tick = false;
+            // 大模块触发器 tick（文件/连接/指标/心跳/webhook/排队续跑）
+            trigger_tick(app.clone(), state.clone()).await;
         }
     });
 }

@@ -2,10 +2,11 @@
 import { ref, computed, nextTick } from 'vue'
 import { getBindings, formatComboKeys } from './utils/hotkeys.js'
 import { t as $t } from './locales/index.js'
-import { hashAgent, hashConn, hashList, hashMonitor, parseAppHash, setAppHash } from './app-route.js'
+import { hashAgent, hashConn, hashHome, hashList, hashMonitor, hashSchedule, parseAppHash, setAppHash } from './app-route.js'
 
-export function useAppRail({ activeTab, tabs, groups, menu, submenu, openAsset, openAssetMenu }){
+export function useAppRail({ activeTab, tabs, groups, menu, submenu, openAsset, openAssetMenu, onSchedule }){
 const rail = [
+  {key:'home',icon:'mdi-home-outline',title:$t('智能动态首页')},
   {key:'ai',icon:'mdi-creation-outline',title:'Agent（Ctrl+Shift+A）'},
   {key:'tree',icon:'mdi-folder-outline',title:$t('显示/隐藏连接树（Ctrl+Shift+B）')},
   {key:'all',icon:'mdi-format-list-bulleted-square',title:$t('显示全部')},
@@ -15,6 +16,7 @@ const rail = [
   {key:'docker',icon:'mdi-docker',title:'Docker'},
   {key:'quick',icon:'mdi-comment-flash-outline',title:$t('快捷命令')},
   {key:'monitor',icon:'mdi-pulse',title:$t('资源监控')},
+  {key:'schedule',icon:'mdi-clock-outline',title:$t('定时任务')},
 ]
 const railActive = ref('all')
 function railTitle(r){
@@ -45,16 +47,24 @@ function leaveStandaloneRoute(){
 }
 function railClick(r){
   const leaving = leaveStandaloneRoute()
+  if(r.key==='home'){
+    showAssets.value=true; railActive.value='home'
+    if(panelMode.value==='ai'||panelMode.value==='monitor'||panelMode.value==='schedule') panelMode.value='assets'
+    activeTab.value=null
+    setAppHash(hashHome())
+    return
+  }
   if(r.key==='tree'){
     if(leaving){ showAssets.value=true; return }
     showAssets.value=!showAssets.value; return
   }
-  const target = r.key==='ai' ? 'ai' : r.key==='quick' ? 'quick' : r.key==='monitor' ? 'monitor' : 'assets'
+  const target = r.key==='ai' ? 'ai' : r.key==='quick' ? 'quick' : r.key==='monitor' ? 'monitor' : r.key==='schedule' ? 'schedule' : 'assets'
   const same = !leaving && showAssets.value && panelMode.value===target && (target!=='assets' || category.value===r.key)
   if(same){ showAssets.value=false; return }
   showAssets.value=true; railActive.value=r.key; panelMode.value=target
   if(target==='assets') category.value=r.key
-  if(r.key==='ai') setAppHash(hashAgent())
+  if(r.key==='schedule'){ if(onSchedule) onSchedule(); else setAppHash(hashSchedule()) }
+  else if(r.key==='ai') setAppHash(hashAgent())
   else if(r.key==='monitor'){
     const mon = activeTab.value?.asset?.type === '资源监控' || activeTab.value?.asset?.type === 'Resource Monitor'
       || String(activeTab.value?.assetId || '').startsWith('monitor:')
@@ -69,11 +79,13 @@ function railClick(r){
   else setAppHash(hashList())
 }
 function railOn(r){
+  if(r.key==='home') return !activeTab.value && railActive.value==='home'
   if(r.key==='tree') return showAssets.value
   if(!showAssets.value) return false
   if(r.key==='ai') return panelMode.value==='ai'
   if(r.key==='quick') return panelMode.value==='quick'
   if(r.key==='monitor') return panelMode.value==='monitor'
+  if(r.key==='schedule') return panelMode.value==='schedule'
   return panelMode.value==='assets' && category.value===r.key
 }
 // ---- 数据库面板树（参考实现：连接展开库、库展开分类，右侧内容由标签决定） ----
@@ -203,6 +215,13 @@ function openCatMenu(e,row){
     {label:$t('导入'),icon:'mdi-import',action:'catImport'},
   ]}; submenu.value=null
 }
+function openTnodeMenu(e,row){
+  // 视图自带菜单的树节点（如 Docker 容器/镜像）：菜单项由视图在 treeRows 里给出，
+  // 点击经 db-nav 回到视图执行，与该视图列表右键同一套动作
+  if(!row?.menuItems?.length) return
+  menu.value={x:Math.min(e.clientX,innerWidth-280),y:Math.min(e.clientY,innerHeight-560),
+    asset:null,group:null,tnodeRow:row,items:row.menuItems}; submenu.value=null
+}
 function listTabClick(){
   if(activeTab.value?.hidden) return
   if(activeTab.value && dbTrees.value[activeTab.value.assetId]?.backToList){
@@ -211,5 +230,5 @@ function listTabClick(){
   activeTab.value=null
   setAppHash(hashList())
 }
-return { rail, railActive, railTitle, showAssets, panelMode, category, dbKindTypes, consoleTypes, openAiPanel, railClick, railOn, dbTrees, assetTreeExpandable, breadcrumb, sshTab, sshAction, onDbState, dbNav, assetMore, toggleAssetExpand, onAssetRowClick, clearAssetTree, toggleDbExpand, toggleCatExpand, openDbMenu, openCatMenu, listTabClick }
+return { rail, railActive, railTitle, showAssets, panelMode, category, dbKindTypes, consoleTypes, openAiPanel, railClick, railOn, dbTrees, assetTreeExpandable, breadcrumb, sshTab, sshAction, onDbState, dbNav, assetMore, toggleAssetExpand, onAssetRowClick, clearAssetTree, toggleDbExpand, toggleCatExpand, openDbMenu, openCatMenu, openTnodeMenu, listTabClick }
 }

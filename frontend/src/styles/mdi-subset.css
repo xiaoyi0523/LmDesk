@@ -1,4 +1,4 @@
-/* 由 scripts/gen-mdi-subset.mjs 生成，勿手改。图标 284 个（全量约 7000 个）。 */
+/* 由 scripts/gen-mdi-subset.mjs 生成，勿手改。图标 317 个（全量约 7000 个）。 */
 @font-face {
   font-family: "Material Design Icons";
   src: url("../../node_modules/@mdi/font/fonts/materialdesignicons-webfont.woff2") format("woff2");
@@ -27,6 +27,9 @@
 }
 .mdi-alert-circle-outline::before {
   content: "\F05D6";
+}
+.mdi-alert-octagon-outline::before {
+  content: "\F0CE6";
 }
 .mdi-alert-outline::before {
   content: "\F002A";
@@ -76,11 +79,23 @@
 .mdi-auto-fix::before {
   content: "\F0068";
 }
+.mdi-backup-restore::before {
+  content: "\F006F";
+}
+.mdi-bell-alert-outline::before {
+  content: "\F0E81";
+}
+.mdi-book-open-outline::before {
+  content: "\F0B63";
+}
 .mdi-broadcast::before {
   content: "\F1720";
 }
 .mdi-broom::before {
   content: "\F00E2";
+}
+.mdi-bug-outline::before {
+  content: "\F0A30";
 }
 .mdi-cached::before {
   content: "\F00E8";
@@ -88,11 +103,23 @@
 .mdi-calendar::before {
   content: "\F00ED";
 }
+.mdi-certificate-outline::before {
+  content: "\F1188";
+}
+.mdi-chart-areaspline::before {
+  content: "\F0127";
+}
 .mdi-chart-bar::before {
   content: "\F0128";
 }
 .mdi-chart-line::before {
   content: "\F012A";
+}
+.mdi-chart-line-variant::before {
+  content: "\F07B1";
+}
+.mdi-chart-scatter-plot::before {
+  content: "\F0E92";
 }
 .mdi-chart-timeline-variant::before {
   content: "\F0E93";
@@ -136,6 +163,15 @@
 .mdi-circle::before {
   content: "\F0765";
 }
+.mdi-circle-small::before {
+  content: "\F09DF";
+}
+.mdi-clipboard-alert-outline::before {
+  content: "\F0CF7";
+}
+.mdi-clipboard-check-outline::before {
+  content: "\F08A8";
+}
 .mdi-clipboard-text-outline::before {
   content: "\F0A38";
 }
@@ -166,11 +202,17 @@
 .mdi-code-parentheses::before {
   content: "\F0172";
 }
+.mdi-code-tags::before {
+  content: "\F0174";
+}
 .mdi-cog-outline::before {
   content: "\F08BB";
 }
 .mdi-cog-play-outline::before {
   content: "\F1936";
+}
+.mdi-collapse-all::before {
+  content: "\F0AA6";
 }
 .mdi-comment-flash-outline::before {
   content: "\F15B1";
@@ -220,11 +262,17 @@
 .mdi-crosshairs-gps::before {
   content: "\F01A4";
 }
+.mdi-crystal-ball::before {
+  content: "\F0B2F";
+}
 .mdi-cube-outline::before {
   content: "\F01A7";
 }
 .mdi-database::before {
   content: "\F01BC";
+}
+.mdi-database-alert-outline::before {
+  content: "\F1624";
 }
 .mdi-database-cog::before {
   content: "\F164B";
@@ -289,6 +337,9 @@
 .mdi-earth::before {
   content: "\F01E7";
 }
+.mdi-electric-switch::before {
+  content: "\F0E9F";
+}
 .mdi-elephant::before {
   content: "\F07C6";
 }
@@ -318,6 +369,9 @@
 }
 .mdi-feather::before {
   content: "\F06D3";
+}
+.mdi-file-chart-outline::before {
+  content: "\F1029";
 }
 .mdi-file-check-outline::before {
   content: "\F0E29";
@@ -361,11 +415,11 @@
 .mdi-file-upload-outline::before {
   content: "\F0A4E";
 }
+.mdi-filter::before {
+  content: "\F0232";
+}
 .mdi-filter-outline::before {
   content: "\F0233";
-}
-.mdi-filter-settings-outline::before {
-  content: "\F1AA6";
 }
 .mdi-find-replace::before {
   content: "\F06D4";
@@ -384,6 +438,9 @@
 }
 .mdi-folder-move-outline::before {
   content: "\F1246";
+}
+.mdi-folder-multiple-outline::before {
+  content: "\F0255";
 }
 .mdi-folder-network::before {
   content: "\F0870";
@@ -426,10 +483,4 @@
 }
 .mdi-format-font-size-increase::before {
   content: "\F09F4";
-}
-.mdi-format-list-bulleted::before {
-  content: "\F0279";
-}
-.mdi-format-list-bulleted-square::before {
-  content: "\F0DD0";
 }

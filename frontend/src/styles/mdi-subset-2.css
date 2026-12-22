@@ -1,4 +1,10 @@
 /* 由 scripts/gen-mdi-subset.mjs 生成（第 2 片），勿手改。 */
+.mdi-format-list-bulleted::before {
+  content: "\F0279";
+}
+.mdi-format-list-bulleted-square::before {
+  content: "\F0DD0";
+}
 .mdi-format-list-checks::before {
   content: "\F0756";
 }
@@ -23,6 +29,9 @@
 .mdi-google-chrome::before {
   content: "\F02AF";
 }
+.mdi-graph-outline::before {
+  content: "\F104A";
+}
 .mdi-harddisk::before {
   content: "\F02CA";
 }
@@ -35,6 +44,9 @@
 .mdi-heart-outline::before {
   content: "\F02D5";
 }
+.mdi-heart-pulse::before {
+  content: "\F05F6";
+}
 .mdi-help-circle-outline::before {
   content: "\F0625";
 }
@@ -46,9 +58,6 @@
 }
 .mdi-home-outline::before {
   content: "\F06A1";
-}
-.mdi-identifier::before {
-  content: "\F0EFE";
 }
 .mdi-image-outline::before {
   content: "\F0976";
@@ -64,6 +73,9 @@
 }
 .mdi-key-outline::before {
   content: "\F0DD6";
+}
+.mdi-key-variant::before {
+  content: "\F030B";
 }
 .mdi-keyboard-return::before {
   content: "\F0311";
@@ -146,9 +158,6 @@
 .mdi-menu-up::before {
   content: "\F0360";
 }
-.mdi-message-off-outline::before {
-  content: "\F164E";
-}
 .mdi-minus::before {
   content: "\F0374";
 }
@@ -158,11 +167,14 @@
 .mdi-monitor-dashboard::before {
   content: "\F0A07";
 }
+.mdi-moon-waning-crescent::before {
+  content: "\F0F65";
+}
 .mdi-open-in-new::before {
   content: "\F03CC";
 }
-.mdi-package-variant::before {
-  content: "\F03D6";
+.mdi-package-up::before {
+  content: "\F03D5";
 }
 .mdi-package-variant-closed::before {
   content: "\F03D7";
@@ -242,11 +254,17 @@
 .mdi-restore::before {
   content: "\F099B";
 }
+.mdi-script-text-outline::before {
+  content: "\F0BC3";
+}
 .mdi-search-web::before {
   content: "\F070F";
 }
 .mdi-select-all::before {
   content: "\F0486";
+}
+.mdi-send-outline::before {
+  content: "\F1165";
 }
 .mdi-serial-port::before {
   content: "\F065C";
@@ -256,9 +274,6 @@
 }
 .mdi-server-network::before {
   content: "\F048D";
-}
-.mdi-shield-account-outline::before {
-  content: "\F0A12";
 }
 .mdi-shield-alert-outline::before {
   content: "\F0ECD";
@@ -275,6 +290,9 @@
 .mdi-shield-outline::before {
   content: "\F0499";
 }
+.mdi-sine-wave::before {
+  content: "\F095B";
+}
 .mdi-sitemap-outline::before {
   content: "\F199C";
 }
@@ -283,6 +301,9 @@
 }
 .mdi-sort-variant::before {
   content: "\F04BF";
+}
+.mdi-speedometer-slow::before {
+  content: "\F0F86";
 }
 .mdi-stack-overflow::before {
   content: "\F04CC";
@@ -295,6 +316,9 @@
 }
 .mdi-star-outline::before {
   content: "\F04D2";
+}
+.mdi-stethoscope::before {
+  content: "\F04D9";
 }
 .mdi-stop::before {
   content: "\F04DB";
@@ -316,6 +340,9 @@
 }
 .mdi-table::before {
   content: "\F04EB";
+}
+.mdi-table-arrow-up::before {
+  content: "\F13BE";
 }
 .mdi-table-cog::before {
   content: "\F13C2";
@@ -341,6 +368,9 @@
 .mdi-tag-outline::before {
   content: "\F04FC";
 }
+.mdi-target::before {
+  content: "\F04FE";
+}
 .mdi-text-box-outline::before {
   content: "\F09ED";
 }
@@ -350,8 +380,14 @@
 .mdi-thermometer::before {
   content: "\F050F";
 }
+.mdi-timeline-clock-outline::before {
+  content: "\F11FC";
+}
 .mdi-timer-alert-outline::before {
   content: "\F1ACD";
+}
+.mdi-timer-outline::before {
+  content: "\F051B";
 }
 .mdi-timer-play-outline::before {
   content: "\F1AE1";
@@ -364,6 +400,15 @@
 }
 .mdi-trash-can-outline::before {
   content: "\F0A7A";
+}
+.mdi-tray-full::before {
+  content: "\F1296";
+}
+.mdi-trending-up::before {
+  content: "\F0535";
+}
+.mdi-turtle::before {
+  content: "\F0CD7";
 }
 .mdi-undo::before {
   content: "\F054C";
@@ -385,6 +430,9 @@
 }
 .mdi-upload-outline::before {
   content: "\F0E07";
+}
+.mdi-view-agenda-outline::before {
+  content: "\F11D8";
 }
 .mdi-view-column-outline::before {
   content: "\F1487";

@@ -47,6 +47,7 @@ mod conn;
 pub use conn::*;
 mod value;
 pub use value::*;
+mod bigkeys;
 mod ops;
 pub(crate) use ops::*;
 mod export;

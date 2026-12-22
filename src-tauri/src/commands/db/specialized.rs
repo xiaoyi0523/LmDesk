@@ -205,3 +205,10 @@ pub(crate) async fn redis_export_progress(app: tauri::AppHandle, state: State<'_
     if let Ok(mut map) = state.docker_task_cancels.lock() { map.remove(&task_id); }
     result.map_err(friendly)
 }
+
+/// 大 key 分析分批扫描：一次一批，前端循环调用并可随时取消。
+#[tauri::command]
+pub(crate) async fn redis_big_keys_chunk(state: State<'_, AppState>, asset: Asset, pattern: String, cursor: u64, count: usize) -> Result<serde_json::Value, String> {
+    let params = resolve_db_params(state.inner(), &asset).await?;
+    lm_driver_redis::RedisDriver.big_keys_chunk(&params, &pattern, cursor, count).await.map_err(friendly)
+}
