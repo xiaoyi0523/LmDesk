@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../vendor/duckdb/linux-x64/libduckdb.so": "libduckdb.so"
+    }
+  }
+}

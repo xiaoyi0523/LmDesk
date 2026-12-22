@@ -5,6 +5,16 @@ GitHub Actions 打包后会自动把该段落用作 Release 说明。
 
 ## [未发布]
 
+## [0.1.2] - 2026-12-23
+
+### 修复
+
+- **macOS 启动崩溃**：DuckDB 动态库未打进 app 的 Resources 根目录
+  （资源路径带 `../` 被 Tauri 放进 `_up_` 子目录，dyld 找不到
+  libduckdb.dylib）。四平台资源改为映射形式平铺到预期位置，
+  CI 打包后校验产物内含 DuckDB 库，缺库直接失败不发布
+- 真服务补测修复：RedisJSON 分词、ClickHouse 原生协议、Docker 远端联调
+
 ## [0.1.1] - 2026-12-22
 
 半成品审计清单 115 条全量修复版：四模块（数据源 / 远程与容器 /

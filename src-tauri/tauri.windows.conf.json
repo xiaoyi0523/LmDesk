@@ -1,1 +1,7 @@
-{"bundle":{"resources":["../vendor/duckdb/windows-x64/duckdb.dll"]}}
+{
+  "bundle": {
+    "resources": {
+      "../vendor/duckdb/windows-x64/duckdb.dll": "duckdb.dll"
+    }
+  }
+}

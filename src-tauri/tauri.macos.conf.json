@@ -1,1 +1,7 @@
-{"bundle":{"resources":["../vendor/duckdb/macos-arm64/libduckdb.dylib"]}}
+{
+  "bundle": {
+    "resources": {
+      "../vendor/duckdb/macos-arm64/libduckdb.dylib": "libduckdb.dylib"
+    }
+  }
+}
