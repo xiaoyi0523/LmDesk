@@ -57,9 +57,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macos-14 比 macos-latest（当前常为 macos-26）更容易抢到 runner
+          # macos-15 为 arm64 标准标签（上一代 macOS 14 镜像已于 2026-11-02 退役，
+          # 再用会报 configuration is not supported、job 拿不到 runner）
           - label: macOS arm64
-            os: macos-14
+            os: macos-15
             target: aarch64-apple-darwin
             duckdb_asset: duckdb-shared-libs-osx-universal.tar.gz
             duckdb_dir: vendor/duckdb/macos-arm64
@@ -69,7 +70,7 @@ jobs:
           # DuckDB macOS 官方包是 universal，一份库两个架构通用
           # resources 覆盖 tauri.macos.conf.json 里默认的 macos-arm64 路径
           - label: macOS x64
-            os: macos-14
+            os: macos-15
             target: x86_64-apple-darwin
             duckdb_asset: duckdb-shared-libs-osx-universal.tar.gz
             duckdb_dir: vendor/duckdb/macos-x64
