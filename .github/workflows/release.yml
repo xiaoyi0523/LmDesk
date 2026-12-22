@@ -77,7 +77,7 @@ jobs:
             bundles: dmg,app
             tauri_args: >-
               --target x86_64-apple-darwin
-              --config '{"bundle":{"resources":["../vendor/duckdb/macos-x64/libduckdb.dylib"]}}'
+              --config '{"bundle":{"resources":{"../vendor/duckdb/macos-x64/libduckdb.dylib":"libduckdb.dylib"}}}'
           - label: Windows x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -268,6 +268,32 @@ jobs:
           projectPath: .
           tauriScript: npx --yes @tauri-apps/cli@2
           args: ${{ matrix.tauri_args }} --bundles ${{ matrix.bundles }} --verbose
+
+      - name: 校验 DuckDB 库已打进产物（防 0.1.1 Mac 缺库崩溃复发）
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bundle="target/$TARGET/release/bundle"
+          case "$RUNNER_OS" in
+            macOS)
+              app=$(find "$bundle" -maxdepth 2 -name '*.app' -type d | head -n 1)
+              test -n "$app" && test -f "$app/Contents/Resources/libduckdb.dylib" || { echo "::error::app 内缺 Contents/Resources/libduckdb.dylib"; find "$bundle" -name '*duckdb*' ; exit 1; }
+              otool -L "$app/Contents/MacOS/lmdesk-app" | grep -q libduckdb || { echo "::error::二进制未链接 libduckdb"; exit 1; }
+              echo "OK macOS: $app/Contents/Resources/libduckdb.dylib" ;;
+            Windows)
+              exe=$(find "$bundle" -name '*-setup.exe' -type f | head -n 1)
+              test -n "$exe"
+              # NSIS 安装包为压缩格式，用 7z 列目录查 duckdb.dll（runner 预装 7z）
+              7z l "$exe" | grep -qi 'duckdb\.dll' || { echo "::error::NSIS 包内缺 duckdb.dll"; exit 1; }
+              echo "OK Windows: duckdb.dll in $exe" ;;
+            Linux)
+              deb=$(find "$bundle" -name '*.deb' -type f | head -n 1)
+              test -n "$deb"
+              dpkg-deb -c "$deb" | grep -q 'libduckdb\.so' || { echo "::error::deb 内缺 libduckdb.so"; dpkg-deb -c "$deb" | head -50; exit 1; }
+              echo "OK Linux: libduckdb.so in $deb" ;;
+          esac
 
       # Tauri 的 macOS updater 产物固定叫 LmDesk.app.tar.gz，两个架构同名，
       # 上传到同一个 Release 时后者会覆盖前者，latest.json 两架构指向同一文件、
