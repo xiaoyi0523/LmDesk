@@ -33,6 +33,7 @@ fn params(port: u16, user: &str, pw: &str, db: &str) -> ConnectionParams {
         password: Some(pw.into()),
         database: Some(db.into()),
         extra: serde_json::Value::Null,
+        pool_size: None,
     }
 }
 async fn exec(driver: &dyn DbDriver, p: &ConnectionParams, sql: &str) -> Result<String, String> {

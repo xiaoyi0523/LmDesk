@@ -122,6 +122,22 @@
           <label class="td-f">{{ $t('表类型') }}<select v-model="design.tdengine_mode" class="lm-input">
             <option value="super">{{ $t('超级表') }}</option><option value="normal">{{ $t('普通表') }}</option></select></label>
         </template>
+        <template v-if="kind === 'cassandra'">
+          <label class="td-f">{{ $t('复制策略') }}<select v-model="design.options.replication_class" class="lm-input">
+            <option value="SimpleStrategy">SimpleStrategy</option>
+            <option value="NetworkTopologyStrategy">NetworkTopologyStrategy</option></select></label>
+          <label class="td-f">{{ $t('复制因子') }}<input v-model="design.options.replication_factor" type="number" min="1" class="lm-input mono"></label>
+          <label class="td-f">{{ $t('压缩') }}<input v-model="design.options.compression" class="lm-input mono" placeholder="{'class':'LZ4Compressor'}"></label>
+          <label class="td-f">{{ $t('默认 TTL（秒）') }}<input v-model="design.options.default_time_to_live" type="number" min="0" class="lm-input mono"></label>
+          <label class="td-f" style="grid-column:1/-1">{{ $t('表选项（key=value，逗号分隔）') }}
+            <input v-model="cassOptionsText" class="lm-input mono" placeholder="gc_grace_seconds=864000, bloom_filter_fp_chance=0.01"></label>
+          <p class="small-note" style="grid-column:1/-1">{{ $t('主键列即分区键；字段页「聚簇排序」填 ASC/DESC 的列为聚簇键；静态列勾选「静态」。主键结构变更走迁移计划（建新表+迁移+校验，旧表保留）。') }}</p>
+        </template>
+        <template v-if="kind === 'mongo' || kind === 'elasticsearch'">
+          <p class="small-note" style="grid-column:1/-1">{{ kind==='mongo'
+            ? $t('Mongo 设计生成 createCollection + $jsonSchema validator；字段类型映射为 BSON 类型。')
+            : $t('ES 设计生成 PUT 索引 + mappings；字段类型映射为 ES 字段类型。') }}</p>
+        </template>
       </div>
       <p v-if="kind === 'sqlite'" class="small-note">{{ $t('SQLite 复杂结构变更（改类型、删字段、增删外键等）需要重建表：新建表 → 拷贝数据 → 删除旧表 → 改名，执行前请先看 SQL 预览。') }}</p>
       <p v-if="kind === 'clickhouse' && !isNew" class="small-note">{{ $t('ClickHouse 修改引擎 / ORDER BY / PARTITION BY 一般不能直接 ALTER，通常需要新建表迁移数据。') }}</p>
@@ -142,6 +158,14 @@
       <div v-else-if="!errors.length" class="empty-box">{{ isNew ? $t('填写表名与字段后这里会生成建表 SQL') : $t('暂无变更，修改字段 / 索引 / 外键 / 表选项后这里会生成变更 SQL') }}</div>
     </div>
 
+    <div v-if="applyReport.length" style="margin-top:10px">
+      <div v-for="r in applyReport" :key="r.index" class="lm-msg" :class="{ ok: r.status==='success', warn: r.status!=='success' }" style="margin-bottom:6px">
+        {{ r.index }}. {{ r.status==='success' ? $t('成功') : r.status==='failed' ? $t('失败') : r.status==='rolled_back' ? $t('已回滚') : $t('未执行') }}：{{ r.statement.slice(0,120) }}
+        <span v-if="r.error"> — {{ r.error }}</span>
+      </div>
+      <button v-if="applyReport.some(r=>r.status!=='success')" class="lm-btn" @click="retryRemaining">{{ $t('重试剩余语句') }}</button>
+      <button v-if="applyReport.some(r=>r.status==='success')" class="lm-btn" @click="rollbackApplied">{{ $t('回滚已执行') }}</button>
+    </div>
     <div v-if="applyErr" class="lm-msg warn" style="margin-top:10px">{{ $t('执行失败：{0}', [applyErr]) }}</div>
     <div v-else-if="notice" class="lm-msg" style="margin-top:10px">{{ notice }}</div>
     <template #footer>
@@ -181,21 +205,27 @@ const kind = computed(() => props.kind || rawOf(props.asset)?.kind || typeKind[p
 const real = computed(() => inTauriEnv() && !!(props.asset?.raw || props.asset?.kind))
 const isNew = computed(() => !props.table)
 const KIND_LABEL = { mysql: 'MySQL', postgres: 'PostgreSQL', sqlite: 'SQLite', duckdb: 'DuckDB',
-  sql_server: 'SQL Server', clickhouse: 'ClickHouse', doris: 'Doris', starrocks: 'StarRocks', tdengine: 'TDengine' }
+  sql_server: 'SQL Server', clickhouse: 'ClickHouse', doris: 'Doris', starrocks: 'StarRocks', tdengine: 'TDengine',
+  cassandra: 'Cassandra', mongo: 'MongoDB', elasticsearch: 'Elasticsearch' }
 const kindLabel = computed(() => KIND_LABEL[kind.value] || kind.value)
-const noFk = computed(() => ['clickhouse', 'doris', 'starrocks', 'tdengine'].includes(kind.value))
+const noFk = computed(() => ['clickhouse', 'doris', 'starrocks', 'tdengine', 'cassandra', 'mongo', 'elasticsearch'].includes(kind.value))
 const noPk = computed(() => ['clickhouse', 'tdengine'].includes(kind.value))
-const noAutoInc = computed(() => ['clickhouse', 'doris', 'starrocks', 'tdengine', 'duckdb'].includes(kind.value))
+const noAutoInc = computed(() => ['clickhouse', 'doris', 'starrocks', 'tdengine', 'duckdb', 'cassandra', 'mongo', 'elasticsearch'].includes(kind.value))
 const fkActions = ['RESTRICT', 'CASCADE', 'SET NULL', 'SET DEFAULT', 'NO ACTION']
 const tabs = [$t('字段'), $t('索引'), $t('外键'), $t('表选项'), $t('SQL 预览')]
 const tab = ref($t('字段'))
 
 let uid = 0
 const blankColumn = (patch = {}) => ({ _id: ++uid, original_name: '', name: '', data_type: '', length: '',
-  nullable: true, default: '', comment: '', primary_key: false, auto_increment: false, ...patch })
+  nullable: true, default: '', comment: '', primary_key: false, auto_increment: false,
+  aggregate: '', clustering_order: '', static_column: false, ...patch })
 const blankDesign = () => ({ name: '', schema: props.schema || '', comment: '', engine: '', charset: '',
   collation: '', order_by: '', partition_by: '', model: '', distributed_by: [], buckets: null,
-  replication: null, tdengine_mode: '', columns: [], tags: [], indexes: [], foreign_keys: [] })
+  replication: null, tdengine_mode: '', columns: [], tags: [], indexes: [], foreign_keys: [],
+  options: { replication_class: 'SimpleStrategy', replication_factor: '1' } })
+const cassOptionsText = ref('')
+const applyReport = ref([])
+const applyRollback = ref([])
 const design = reactive(blankDesign())
 const original = ref(null)
 const loading = ref(false), loadErr = ref(''), applying = ref(false), applyErr = ref(''), notice = ref('')
@@ -243,6 +273,14 @@ const BUILTIN_TYPES = {
     T('datetime'), T('boolean'), T('json')],
   tdengine: [T('TIMESTAMP'), T('INT'), T('BIGINT'), T('SMALLINT'), T('TINYINT'), T('FLOAT'), T('DOUBLE'),
     T('BOOL'), T('BINARY', '64', '64'), T('NCHAR', '64', '64'), T('VARCHAR', '255', '255'), T('JSON')],
+  cassandra: [T('text'), T('varchar'), T('ascii'), T('int'), T('bigint'), T('smallint'), T('tinyint'),
+    T('varint'), T('float'), T('double'), T('decimal'), T('boolean'), T('date'), T('time'), T('timestamp'),
+    T('uuid'), T('timeuuid'), T('blob'), T('inet'), T('list', 'text'), T('set', 'text'), T('map', 'text,text'),
+    T('tuple'), T('frozen')],
+  mongo: [T('string'), T('int'), T('long'), T('double'), T('decimal'), T('bool'), T('date'), T('objectId'),
+    T('array'), T('object'), T('binData')],
+  elasticsearch: [T('keyword'), T('text'), T('long'), T('integer'), T('double'), T('float'), T('boolean'),
+    T('date'), T('object'), T('nested'), T('ip'), T('geo_point')],
 }
 const typeList = ref(BUILTIN_TYPES[kind.value] || BUILTIN_TYPES.mysql)
 const typeOf = name => typeList.value.find(t => t.name.toLowerCase() === String(name || '').trim().toLowerCase())
@@ -291,6 +329,16 @@ function designerCols(secKey) {
       format: c => checkSpec(c.primary_key, isTags || noPk.value) },
     { key: 'auto_increment', title: $t('自增'), width: 52, align: 'center', editable: false,
       format: c => checkSpec(c.auto_increment, isTags || noAutoInc.value) },
+    ...(kind.value === 'cassandra' && !isTags ? [
+      { key: 'clustering_order', title: $t('聚簇排序'), width: 84, mono: true,
+        format: c => textSpec(c.clustering_order, 'ASC/DESC') },
+      { key: 'static_column', title: $t('静态'), width: 52, align: 'center', editable: false,
+        format: c => checkSpec(c.static_column, false) },
+    ] : []),
+    ...((kind.value === 'doris' || kind.value === 'starrocks') && !isTags ? [
+      { key: 'aggregate', title: $t('聚合函数'), width: 110, mono: true,
+        format: c => textSpec(c.aggregate, 'REPLACE') },
+    ] : []),
     { key: '_ops', title: $t('操作'), width: 118, editable: false, sortable: false,
       format: (c, i) => ({ text: '', icons: [
         { name: 'mdi-arrow-up', size: 16, color: i === 0 ? 'var(--input-disabled)' : 'var(--muted)' },
@@ -341,8 +389,10 @@ function addFk() {
     columns: [], ref_table: '', ref_columns: [], _refText: '', on_delete: 'RESTRICT', on_update: 'CASCADE' })
 }
 const defaultType = () => ({ mysql: 'varchar', postgres: 'varchar', sqlite: 'TEXT', duckdb: 'VARCHAR',
-  sql_server: 'nvarchar', clickhouse: 'String', doris: 'varchar', starrocks: 'varchar', tdengine: 'FLOAT' })[kind.value] || 'varchar'
-const idType = () => ({ sqlite: 'INTEGER', duckdb: 'BIGINT', clickhouse: 'Int64', tdengine: 'TIMESTAMP' })[kind.value] || 'bigint'
+  sql_server: 'nvarchar', clickhouse: 'String', doris: 'varchar', starrocks: 'varchar', tdengine: 'FLOAT',
+  cassandra: 'text', mongo: 'string', elasticsearch: 'keyword' })[kind.value] || 'varchar'
+const idType = () => ({ sqlite: 'INTEGER', duckdb: 'BIGINT', clickhouse: 'Int64', tdengine: 'TIMESTAMP',
+  cassandra: 'uuid', mongo: 'objectId', elasticsearch: 'keyword' })[kind.value] || 'bigint'
 
 function defaultsForNew() {
   Object.assign(design, blankDesign(), { name: '', schema: props.schema || '' })
@@ -376,6 +426,7 @@ function normalize(d) {
     ref_columns: [...(fk.ref_columns || [])], _refText: (fk.ref_columns || []).join(', '),
     on_delete: fk.on_delete || 'RESTRICT', on_update: fk.on_update || 'CASCADE' }))
   out.distributed_by = [...(out.distributed_by || [])]
+  out.options = { replication_class: 'SimpleStrategy', replication_factor: '1', ...(out.options || {}) }
   for (const k of ['name', 'schema', 'comment', 'engine', 'charset', 'collation', 'order_by', 'partition_by', 'model', 'tdengine_mode'])
     out[k] = out[k] ?? ''
   if (kind.value === 'tdengine' && !out.tdengine_mode) out.tdengine_mode = out.tags.length ? 'super' : 'normal'
@@ -458,7 +509,9 @@ const errors = computed(() => {
 })
 const stripCol = c => ({ original_name: c.original_name || '', name: c.name.trim(), data_type: c.data_type.trim(),
   length: String(c.length ?? '').trim(), nullable: !!c.nullable, default: String(c.default ?? '').trim(),
-  comment: String(c.comment ?? '').trim(), primary_key: !!c.primary_key, auto_increment: !!c.auto_increment })
+  comment: String(c.comment ?? '').trim(), primary_key: !!c.primary_key, auto_increment: !!c.auto_increment,
+  aggregate: String(c.aggregate || '').trim(), clustering_order: String(c.clustering_order || '').trim().toUpperCase(),
+  static_column: !!c.static_column })
 const toIntOrNull = v => v === '' || v === null || v === undefined || isNaN(Number(v)) ? null : Math.trunc(Number(v))
 function payload() {
   return { name: design.name.trim(), schema: design.schema.trim(), comment: design.comment.trim(),
@@ -472,7 +525,13 @@ function payload() {
       columns: [...ix.columns], unique: !!ix.unique })),
     foreign_keys: noFk.value ? [] : design.foreign_keys.map(fk => ({ original_name: fk.original_name || '',
       name: fk.name.trim(), columns: [...fk.columns], ref_table: fk.ref_table.trim(),
-      ref_columns: [...fk.ref_columns], on_delete: fk.on_delete, on_update: fk.on_update })) }
+      ref_columns: [...fk.ref_columns], on_delete: fk.on_delete, on_update: fk.on_update })),
+    options: (() => { const o = { ...(design.options || {}) }
+      for (const pair of cassOptionsText.value.split(',')) {
+        const [k, ...rest] = pair.split('='); if (k?.trim() && rest.length) o[k.trim()] = rest.join('=').trim()
+      }
+      return Object.fromEntries(Object.entries(o).filter(([, v]) => String(v ?? '').trim() !== '')
+        .map(([k, v]) => [k, String(v)])) })() }
 }
 
 /* ---- SQL 预览 ---- */
@@ -507,19 +566,108 @@ async function apply() {
   }
   if (!real.value) { emit('done', { simulated: true, count: preview.value.statements.length, name: design.name.trim() }); dlg.value?.close(); return }
   applying.value = true
+  applyReport.value = preview.value.statements.map((statement, i) =>
+    ({ index: i + 1, statement, status: 'not_run', error: '' }))
   try {
-    const n = await dbDesignApply(rawOf(props.asset), preview.value.statements)
-    emit('done', { count: n ?? preview.value.statements.length, name: design.name.trim() })
+    // 整批走 lm-db apply 执行器：事务库整批事务（失败自动回滚），
+    // 非事务库逐条执行停在出错语句；逆向 DDL 预生成随批下传，
+    // 报告逐条回填（success/failed/not_run/rolled_back）
+    let rollbackStatements = null
+    if (!isNew.value && original.value) {
+      try {
+        const inv = await dbDesignPreview(kind.value, payload(), original.value)
+        rollbackStatements = inv?.statements || null
+      } catch { rollbackStatements = null }
+    }
+    const report = await dbDesignApply(rawOf(props.asset), preview.value.statements, { rollbackStatements })
+    applyRollback.value = report?.rollback_statements || []
+    if (Array.isArray(report?.outcomes) && report.outcomes.length) {
+      applyReport.value = report.outcomes.map(o =>
+        ({ index: o.index, statement: o.statement, status: o.status, error: o.error || '' }))
+    }
+    if (report?.failed_index) {
+      const failed = applyReport.value.find(r => r.index === report.failed_index)
+      applyErr.value = $t('第 {0} 条语句失败：{1}', [report.failed_index, failed?.error || ''])
+        + (report.rolled_back ? $t('（整批已自动回滚）') : '')
+      tab.value = $t('SQL 预览')
+      return
+    }
+    emit('done', { count: applyReport.value.length, name: design.name.trim() })
     dlg.value?.close()
-  } catch (e) { applyErr.value = errText(e) }
-  finally { applying.value = false }
+  } catch (e) {
+    applyErr.value = errText(e)
+    tab.value = $t('SQL 预览')
+  } finally { applying.value = false }
 }
 
+async function retryRemaining() {
+  applyErr.value = ''
+  applying.value = true
+  try {
+    const remaining = applyReport.value.filter(r => r.status !== 'success')
+    const report = await dbDesignApply(rawOf(props.asset), remaining.map(r => r.statement))
+    if (Array.isArray(report?.outcomes)) {
+      report.outcomes.forEach((o, i) => {
+        const item = remaining[i]
+        if (item) { item.status = o.status; item.error = o.error || '' }
+      })
+    }
+    if (report?.failed_index) {
+      const failed = remaining[report.failed_index - 1]
+      applyErr.value = $t('第 {0} 条语句失败：{1}', [failed?.index || report.failed_index, failed?.error || ''])
+      return
+    }
+    emit('done', { count: applyReport.value.length, name: design.name.trim() })
+    dlg.value?.close()
+  } catch (e) { applyErr.value = errText(e) } finally { applying.value = false }
+}
+async function rollbackApplied() {
+  // 迁移计划回滚：旧表保留为 <表>__lmdesk_old，改名交换恢复；
+  // 普通 DDL 无通用逆语句，明确提示人工处理，不假装回滚。
+  if (applyRollback.value.length) {
+    if (!confirm($t('将执行 {0} 条逆向语句恢复到执行前结构，继续？', [applyRollback.value.length]))) return
+    applying.value = true
+    try {
+      const report = await dbDesignApply(rawOf(props.asset), applyRollback.value)
+      if (report?.failed_index) {
+        const failed = report.outcomes?.[report.failed_index - 1]
+        applyErr.value = $t('回滚失败：') + $t('第 {0} 条语句失败：{1}', [report.failed_index, failed?.error || ''])
+        return
+      }
+      notice.value = $t('已回滚到执行前结构')
+      applyReport.value = []
+      applyRollback.value = []
+    } catch (e) { applyErr.value = $t('回滚失败：') + errText(e) }
+    finally { applying.value = false }
+    return
+  }
+  const joined = applyReport.value.filter(r => r.status === 'success').map(r => r.statement).join('\n')
+  const m = joined.match(/([\w".`]+__lmdesk_old)/)
+  if (!m) { applyErr.value = $t('已执行语句无保留的旧表备份，无法自动回滚，请按执行报告人工逆操作'); return }
+  const backup = m[1]
+  const current = backup.replace(/__lmdesk_old([\"`]?)$/, '$1')
+  const failed = current + '__lmdesk_failed'
+  if (!confirm($t('将当前表改名为 {0} 并恢复旧表 {1}，继续？', [failed, backup]))) return
+  const k = kind.value
+  const stmts = k === 'clickhouse'
+    ? [`RENAME TABLE ${current} TO ${failed}, ${backup} TO ${current}`]
+    : (k === 'doris' || k === 'starrocks')
+      ? [`ALTER TABLE ${current} RENAME ${failed.split('.').pop()}`, `ALTER TABLE ${backup} RENAME ${current.split('.').pop()}`]
+      : [`ALTER TABLE ${current} RENAME TO ${failed.split('.').pop()}`, `ALTER TABLE ${backup} RENAME TO ${current.split('.').pop()}`]
+  applying.value = true
+  try {
+    const report = await dbDesignApply(rawOf(props.asset), stmts)
+    if (report?.failed_index) throw new Error(report.outcomes?.[report.failed_index - 1]?.error || $t('回滚失败：'))
+    notice.value = $t('已回滚到旧表，失败版本保留为 {0}', [failed])
+    applyReport.value = []
+  } catch (e) { applyErr.value = $t('回滚失败：') + errText(e) }
+  finally { applying.value = false }
+}
 onMounted(async () => {
   await load()
   if (real.value) {
     try { const t = await dbDesignTypes(kind.value); if (Array.isArray(t) && t.length) typeList.value = t }
-    catch { /* 类型列表拉取失败保留内置列表，不阻断设计 */ }
+    catch (e) { notice.value = $t('类型列表拉取失败，已用内置列表：') + errText(e) }
   }
   refreshPreview()
 })

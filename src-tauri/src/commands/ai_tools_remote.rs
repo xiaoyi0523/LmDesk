@@ -9,15 +9,16 @@ use lm_ai::{AgentEvent, ToolOutcome};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-/// 远端后台 Shell 登记：shell_id -> (asset_id, pid, 日志路径, 命令)。
-type RemoteShells = Mutex<HashMap<String, (String, String, String, String)>>;
+/// 远端后台 Shell 登记：shell_id -> (asset_id, pid, 日志路径, 命令, 进程启动时间指纹)。
+type RemoteShells = Mutex<HashMap<String, (String, String, String, String, String)>>;
 
 fn remote_shells() -> &'static RemoteShells {
     static REGISTRY: OnceLock<RemoteShells> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn remote_entry(shell_id: &str) -> Result<(String, String, String, String), String> {
+fn remote_entry(shell_id: &str)
+    -> Result<(String, String, String, String, String), String> {
     remote_shells()
         .lock()
         .ok()
@@ -34,6 +35,164 @@ fn temp_local_path(tag: &str) -> PathBuf {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ))
+}
+
+async fn ftp_read_text(client: &mut lm_transfer::FtpClient, path: &str)
+    -> Result<String, String> {
+    if let Ok(size) = client.size_of(path).await {
+        if size > 8 * 1024 * 1024 {
+            return Err(format!("远端文件 {path} 为 {size} 字节，超过读取上限 8MiB"));
+        }
+    }
+    let local = temp_local_path("ftp-read");
+    let r = client.download(path, &local).await.map_err(friendly);
+    let out = r.and_then(|_| {
+        let bytes = std::fs::read(&local).map_err(friendly)?;
+        if bytes.contains(&0) {
+            Err(format!("远端 {path} 是二进制文件，只读文本"))
+        } else { Ok(String::from_utf8_lossy(&bytes).into_owned()) }
+    });
+    let _ = std::fs::remove_file(&local);
+    out
+}
+async fn ftp_write_text(client: &mut lm_transfer::FtpClient, path: &str,
+    content: &str) -> Result<(), String> {
+    if content.len() > 8 * 1024 * 1024 {
+        return Err("写入内容超过 8MiB 上限".into());
+    }
+    let local = temp_local_path("ftp-write");
+    std::fs::write(&local, content).map_err(friendly)?;
+    let r = client.upload(&local, path).await.map_err(friendly).map(|_| ());
+    let _ = std::fs::remove_file(&local);
+    r
+}
+fn ftp_sensitive_name(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".env", ".ssh", ".gnupg", ".aws", ".kube", "id_rsa", "id_ed25519",
+     "credentials", ".netrc", ".npmrc"].iter().any(|k| lower.contains(k))
+}
+async fn ftp_file_inner(client: &mut lm_transfer::FtpClient, name: &str,
+    args: &serde_json::Value) -> Result<ToolOutcome, String> {
+    let path = ai_arg_str(args, "path").trim().to_string();
+    match name {
+        "ls" => {
+            let list = client.list(if path.is_empty() { None } else { Some(&path) })
+                .await.map_err(friendly)?;
+            Ok(ToolOutcome::ok(ai_cap_text(
+                serde_json::to_string_pretty(&list).unwrap_or_default())))
+        }
+        "read" => {
+            if path.is_empty() { return Err("read 缺少 path".into()); }
+            let text = ftp_read_text(client, &path).await?;
+            Ok(ToolOutcome::ok(ai_cap_text(text)))
+        }
+        "write" => {
+            if path.is_empty() { return Err("write 缺少 path".into()); }
+            let content = ai_arg_str(args, "content");
+            let old = ftp_read_text(client, &path).await.ok();
+            ftp_write_text(client, &path, content).await?;
+            let mut out = ToolOutcome::ok(format!(
+                "已{} FTP 文件 {path}（{} 字节）",
+                if old.is_some() { "覆盖写入" } else { "新建" }, content.len()))
+                .with_event(AgentEvent::FileChanges { changes: serde_json::json!([{
+                    "path": path, "action": if old.is_some() { "modified" } else { "created" },
+                    "bytes": content.len(), "remote": true }]) });
+            if let Some(old_text) = old {
+                out = out.with_event(AgentEvent::Diff {
+                    path: path.clone(),
+                    diff: lm_ai::tools::unified_diff(&path, &old_text, content) });
+            }
+            Ok(out)
+        }
+        "edit" => {
+            let old_text = ai_arg_str(args, "old_text");
+            let new_text = ai_arg_str(args, "new_text");
+            if path.is_empty() || old_text.is_empty() {
+                return Err("edit 缺少 path 或 old_text".into());
+            }
+            let content = ftp_read_text(client, &path).await?;
+            if content.matches(old_text).count() != 1 {
+                return Err(format!("old_text 在 FTP {path} 中出现 {} 次，要求唯一匹配",
+                    content.matches(old_text).count()));
+            }
+            let updated = content.replacen(old_text, new_text, 1);
+            ftp_write_text(client, &path, &updated).await?;
+            Ok(ToolOutcome::ok(format!("已修改 FTP 文件 {path}"))
+                .with_event(AgentEvent::Diff { path: path.clone(),
+                    diff: lm_ai::tools::unified_diff(&path, &content, &updated) }))
+        }
+        "delete" => {
+            if path.is_empty() || matches!(path.as_str(), "/" | "." | "..") {
+                return Err(format!("拒绝删除 FTP 路径：{path}"));
+            }
+            client.remove(&path, ai_arg_bool(args, "is_dir"),
+                ai_arg_bool(args, "recursive")).await.map_err(friendly)?;
+            Ok(ToolOutcome::ok(format!("已删除 FTP {path}")))
+        }
+        "mkdir" => {
+            if path.is_empty() { return Err("mkdir 缺少 path".into()); }
+            client.mkdir_p(&path).await.map_err(friendly)?;
+            Ok(ToolOutcome::ok(format!("已新建 FTP 目录 {path}")))
+        }
+        "move" | "copy" => {
+            let from = ai_arg_str(args, "from").trim();
+            let to = ai_arg_str(args, "to").trim();
+            if from.is_empty() || to.is_empty() {
+                return Err(format!("{name} 缺少 from/to"));
+            }
+            if name == "move" {
+                client.rename(from, to).await.map_err(friendly)?;
+            } else {
+                client.copy(from, to, ai_arg_bool(args, "is_dir")).await
+                    .map_err(friendly)?;
+            }
+            Ok(ToolOutcome::ok(format!("已{} FTP {from} → {to}",
+                if name == "move" { "移动" } else { "复制" })))
+        }
+        "glob" | "grep" => {
+            let root = if path.is_empty() { ".".to_string() } else { path.clone() };
+            let mut files = Vec::new();
+            let mut stack = vec![root.clone()];
+            while let Some(dir) = stack.pop() {
+                if files.len() >= 2000 { break; }
+                let entries = client.list_entries(Some(&dir)).await
+                    .map_err(friendly)?;
+                for entry in entries {
+                    let full = format!("{}/{}", dir.trim_end_matches('/'), entry.name);
+                    if ftp_sensitive_name(&full) { continue; }
+                    if entry.is_dir { stack.push(full); }
+                    else { files.push(full); }
+                }
+            }
+            if name == "glob" {
+                let pattern = ai_arg_str(args, "pattern").trim();
+                if pattern.is_empty() { return Err("glob 缺少 pattern".into()); }
+                let hits: Vec<&String> = files.iter()
+                    .filter(|f| lm_ai::glob_match(pattern, f)).take(500).collect();
+                Ok(ToolOutcome::ok(ai_cap_text(format!(
+                    "匹配 {} 个 FTP 文件：\n{}", hits.len(),
+                    hits.iter().map(|h| h.as_str()).collect::<Vec<_>>().join("\n")))))
+            } else {
+                let pattern = ai_arg_str(args, "pattern");
+                if pattern.is_empty() { return Err("grep 缺少 pattern".into()); }
+                let mut hits = Vec::new();
+                for file in files.iter().take(200) {
+                    if let Ok(text) = ftp_read_text(client, file).await {
+                        for (i, line) in text.lines().enumerate() {
+                            if line.contains(pattern) {
+                                hits.push(format!("{file}:{}:{line}", i + 1));
+                                if hits.len() >= 200 { break; }
+                            }
+                        }
+                    }
+                    if hits.len() >= 200 { break; }
+                }
+                Ok(ToolOutcome::ok(ai_cap_text(format!(
+                    "找到 {} 处匹配：\n{}", hits.len(), hits.join("\n")))))
+            }
+        }
+        other => Err(format!("FTP 文件工具不支持：{other}")),
+    }
 }
 
 impl AiToolExecutor {
@@ -93,14 +252,22 @@ impl AiToolExecutor {
                     .unwrap_or(0),
                 std::process::id()
             );
-            let log = format!("/tmp/lmdesk-{shell_id}.log");
+            let rand: String = (0..16).map(|_| {
+                let n = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos()).unwrap_or(0);
+                char::from_digit(((n >> 8) % 16) as u32, 16).unwrap_or('0')
+            }).collect();
+            let log = format!("/tmp/.lmdesk-{shell_id}-{rand}.log");
             let script = format!(
-                "{prefix}nohup sh -c {} > {} 2>&1 & echo $!",
+                "{prefix}umask 077; setsid sh -c {} > {} 2>&1 < /dev/null & echo $!; sleep 0.2; ps -o lstart= -p $! 2>/dev/null || cat /proc/$!/stat 2>/dev/null | cut -d' ' -f22",
                 shell_quote(command),
                 shell_quote(&log)
             );
             let out = self.remote_exec(&conn, &script, 30).await?;
-            let pid = out.stdout.trim().lines().last().unwrap_or("").trim().to_string();
+            let mut lines = out.stdout.trim().lines();
+            let pid = lines.next().unwrap_or("").trim().to_string();
+            let started = lines.next().unwrap_or("").trim().to_string();
             if pid.is_empty() || pid.parse::<u64>().is_err() {
                 return Err(format!(
                     "远端后台启动失败：{}{}",
@@ -111,7 +278,7 @@ impl AiToolExecutor {
             if let Ok(mut guard) = remote_shells().lock() {
                 guard.insert(
                     shell_id.clone(),
-                    (asset.id.clone(), pid, log, command.to_string()),
+                    (asset.id.clone(), pid, log, command.to_string(), started),
                 );
             }
             return Ok(ToolOutcome::ok(format!(
@@ -157,7 +324,7 @@ impl AiToolExecutor {
         args: &serde_json::Value,
     ) -> Result<ToolOutcome, String> {
         let shell_id = ai_arg_str(args, "shell_id").trim();
-        let (asset_id, pid, log, command) = remote_entry(shell_id)?;
+        let (asset_id, pid, log, command, _started) = remote_entry(shell_id)?;
         let asset = self
             .assets
             .iter()
@@ -195,7 +362,7 @@ impl AiToolExecutor {
         args: &serde_json::Value,
     ) -> Result<ToolOutcome, String> {
         let shell_id = ai_arg_str(args, "shell_id").trim();
-        let (asset_id, pid, _log, _command) = remote_entry(shell_id)?;
+        let (asset_id, pid, _log, _command, started) = remote_entry(shell_id)?;
         let asset = self
             .assets
             .iter()
@@ -204,14 +371,15 @@ impl AiToolExecutor {
             .ok_or_else(|| format!("远端 Shell 所属连接不存在：{asset_id}"))?;
         let conn = ssh_conn_state(&self.state, &asset).await?;
         let script = format!(
-            "kill -TERM -{pid} 2>/dev/null; kill -TERM {pid} 2>/dev/null; sleep 1; kill -KILL -{pid} 2>/dev/null; kill -KILL {pid} 2>/dev/null; echo done",
+            "kill -TERM -- -{pid} 2>/dev/null; kill -TERM {pid} 2>/dev/null; sleep 1; kill -KILL -- -{pid} 2>/dev/null; kill -KILL {pid} 2>/dev/null; echo done",
             pid = shell_quote(&pid)
         );
         self.remote_exec(&conn, &script, 30).await?;
         Ok(ToolOutcome::ok(format!("已停止远端 Shell {shell_id}")))
     }
 
-    /// 远端文件工具分发（SSH 走 SFTP/exec，FTP 只支持 ls）。
+
+    /// 远端文件工具分发（SSH 走 SFTP/exec，FTP 全文件操作）。
     pub(crate) async fn remote_file(
         &self,
         name: &str,
@@ -219,27 +387,7 @@ impl AiToolExecutor {
     ) -> Result<ToolOutcome, String> {
         let asset = self.find_asset(args)?;
         if asset.kind == AssetKind::Ftp {
-            if name != "ls" {
-                return Err(format!(
-                    "FTP 连接的 {name} 暂不支持（仅 ls 可用），请改用 SSH 连接或本机文件"
-                ));
-            }
-            let params = ftp_params(&asset)?;
-            let path = ai_arg_str(args, "path").trim().to_string();
-            let list = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-                let mut client = lm_transfer::FtpClient::connect(&params).await?;
-                let list = client
-                    .list(if path.is_empty() { None } else { Some(path.as_str()) })
-                    .await;
-                let _ = client.quit().await;
-                list
-            })
-            .await
-            .map_err(|_| "FTP 列目录超时（30 秒）".to_string())?
-            .map_err(friendly)?;
-            return Ok(ToolOutcome::ok(ai_cap_text(
-                serde_json::to_string_pretty(&list).unwrap_or_default(),
-            )));
+            return self.ftp_file(name, &asset, args).await;
         }
         if asset.kind != AssetKind::Ssh {
             return Err(format!(
@@ -349,12 +497,36 @@ impl AiToolExecutor {
         }
     }
 
+
+    /// FTP 文件工具全集（10）：read/write/edit/delete/mkdir/move/copy/
+    /// glob/grep/ls，读取上限 8MiB，grep 排除敏感文件。
+    async fn ftp_file(&self, name: &str, asset: &Asset,
+        args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let params = ftp_params(asset)?;
+        let name_owned = name.to_string();
+        let args_owned = args.clone();
+        tokio::time::timeout(std::time::Duration::from_secs(120), async move {
+            let mut client = lm_transfer::FtpClient::connect(&params).await
+                .map_err(friendly)?;
+            let result = ftp_file_inner(&mut client, &name_owned, &args_owned).await;
+            let _ = client.quit().await;
+            result
+        }).await.map_err(|_| "FTP 操作超时（120 秒）".to_string())?
+    }
+
     /// 下载远端文件到本机临时文件并读为文本（read/edit/write 取旧内容共用）。
     async fn remote_download_text(
         &self,
         conn: &Arc<lm_ssh::SshConnection>,
         remote_path: &str,
     ) -> Result<String, String> {
+        if let Ok(stat) = conn.sftp_stat(remote_path).await {
+            if stat.size.unwrap_or(0) > 8 * 1024 * 1024 {
+                return Err(format!(
+                    "远端文件 {remote_path} 为 {} 字节，超过读取上限 8MiB",
+                    stat.size.unwrap_or(0)));
+            }
+        }
         let local = temp_local_path("read");
         let downloaded = tokio::time::timeout(
             std::time::Duration::from_secs(60),
@@ -550,7 +722,7 @@ impl AiToolExecutor {
         };
         // -F 字面匹配与本机 grep 口径一致；排除敏感目录/文件
         let script = format!(
-            "grep -rnI{insensitive}F --exclude-dir=.git --exclude-dir=.ssh --exclude-dir=.gnupg --exclude-dir=.aws --exclude-dir=.kube --exclude='.env*' -- {} {} 2>/dev/null | head -n 200; true",
+            "grep -rnI{insensitive}F --exclude-dir=.git --exclude-dir=.ssh --exclude-dir=.gnupg --exclude-dir=.aws --exclude-dir=.kube --exclude='.env*' --exclude='id_rsa*' --exclude='id_ed25519*' --exclude='credentials*' --exclude='.netrc' --exclude='.npmrc' --exclude='*.pem' --exclude='*.key' -- {} {} 2>/dev/null | head -n 200; true",
             shell_quote(pattern),
             shell_quote(path)
         );

@@ -59,6 +59,16 @@ pub struct AppState {
     pub(crate) db_transports: Arc<Mutex<HashMap<String, DbTransportEntry>>>,
     /// 资源监控状态（本机采集器/历史库/采样器/远程差分缓存）。
     pub(crate) monitor: MonitorState,
+    /// Telnet 长连接会话：session_id -> 会话。
+    pub(crate) telnet_sessions: Arc<Mutex<HashMap<String, Arc<lm_remote::sessions::TelnetSession>>>>,
+    /// 串口长连接会话：session_id -> 会话。
+    pub(crate) serial_sessions: Arc<Mutex<HashMap<String, Arc<lm_remote::sessions::SerialSession>>>>,
+    /// Docker 长任务/日志 follow 取消标志：task_id -> 标志。
+    pub(crate) docker_task_cancels: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
+    /// 隧道监督任务取消标志：tunnel_id -> 标志（手动停止置位防拉起）。
+    pub(crate) tunnel_supervisors: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
+    /// 传输任务持久化队列（唯一任务存储，重启恢复 interrupted）。
+    pub(crate) transfer_queue: Arc<Mutex<lm_transfer::TransferQueue>>,
 }
 
 /// 一条数据库本地转发（SSH 隧道和/或代理，链式时两者都有）。
@@ -90,13 +100,17 @@ impl AppState {
             db_transports: Arc::new(Mutex::new(HashMap::new())),
             metadata_cache: Arc::new(lm_db::MetadataCache::new()),
             monitor: MonitorState::new(),
+            telnet_sessions: Arc::new(Mutex::new(HashMap::new())),
+            serial_sessions: Arc::new(Mutex::new(HashMap::new())),
+            docker_task_cancels: Arc::new(Mutex::new(HashMap::new())),
+            tunnel_supervisors: Arc::new(Mutex::new(HashMap::new())),
+            transfer_queue: Arc::new(Mutex::new(load_transfer_queue())),
         }
     }
 }
 
 pub(crate) fn store_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".lmdesk").join("assets.db")
+    crate::settings_backend::lmdesk_home().join("assets.db")
 }
 
 pub(crate) fn with_store<T>(
@@ -127,8 +141,27 @@ pub(crate) fn error_bilingual(e: impl std::fmt::Display) -> lm_core::BilingualEr
     lm_core::translate_message(&friendly(e))
 }
 
+/// 传输队列持久化路径与加载（running/verifying -> interrupted 可续传）。
+pub(crate) fn transfer_queue_path() -> PathBuf {
+    crate::settings_backend::lmdesk_home().join("transfers.json")
+}
+pub(crate) fn load_transfer_queue() -> lm_transfer::TransferQueue {
+    lm_transfer::TransferQueue::load(&transfer_queue_path())
+}
+pub(crate) fn save_transfer_queue(state: &AppState) {
+    if let Ok(queue) = state.transfer_queue.lock() {
+        if let Err(e) = queue.save(&transfer_queue_path()) {
+            eprintln!("[LmDesk] 传输队列保存失败: {e}");
+        }
+    }
+}
+
 pub(crate) fn friendly(e: impl std::fmt::Display) -> String {
     let msg = e.to_string();
+    // 主机密钥结构化错误原样透传，前端解析弹窗（不改写）
+    if msg.starts_with("HOST_KEY_UNKNOWN:") || msg.starts_with("HOST_KEY_CHANGED:") {
+        return msg;
+    }
     let lower = msg.to_lowercase();
     let hint = if lower.contains("connection refused") {
         "连接被拒绝（目标服务未启动或端口不对）"
@@ -197,7 +230,7 @@ pub(crate) fn ssh_fingerprint(asset: &Asset) -> String {
             .unwrap_or_default()
     };
     format!(
-        "{}|{}|{}|{:016x}|{}|{:016x}|{}|{}|{}|{:016x}",
+        "{}|{}|{}|{:016x}|{}|{:016x}|{}|{}|{}|{}|{:016x}",
         asset.host.as_deref().unwrap_or_default(),
         asset.port.unwrap_or(22),
         asset.username.as_deref().unwrap_or_default(),
@@ -218,6 +251,7 @@ pub(crate) fn ssh_fingerprint(asset: &Asset) -> String {
         cfg_str("authMode"),
         cfg_str("credentialId"),
         cfg_str("agentSocket"),
+        format!("{:016x}", fnv1a(format!("{:?}{:?}", asset.extra.get("config").and_then(|c| c.get("jumpHosts")), asset.extra.get("config").and_then(|c| c.get("proxyJump"))).as_bytes())),
         fnv1a(cfg_str("mfaCode").as_bytes()),
     )
 }
@@ -275,7 +309,7 @@ pub(crate) async fn ssh_conn_state(
 /// 取缓存的 Docker 客户端（含 SSH 跳板隧道）：指纹一致且 ping 通才复用，
 /// ping 不通（隧道断/daemon 重启）淘汰重连一次。
 pub(crate) async fn docker_client_cached(
-    state: &State<'_, AppState>,
+    state: &AppState,
     asset: &Asset,
 ) -> Result<Arc<lm_docker::DockerClient>, String> {
     let fingerprint = docker_fingerprint(asset);
@@ -448,6 +482,12 @@ pub(crate) fn db_default_port(kind: AssetKind) -> Option<u16> {
 /// 完整连接串、Cassandra 多接触点）明确报错，绝不静默直连。
 pub(crate) async fn resolve_db_params(state: &AppState, asset: &Asset) -> Result<ConnectionParams, String> {
     let mut params = ConnectionParams::from(asset);
+    // 连接池大小设置真下发驱动池（审计四-24），不再只是并发信号量
+    params.pool_size = parse_setting_u64(
+        read_global_setting(state, "setting:database/连接/连接池大小").as_deref(),
+    )
+    .and_then(|n| u32::try_from(n).ok())
+    .filter(|n| *n > 0);
     let ssh_id = params.ssh_tunnel_id().map_err(friendly)?;
     let proxy = params.proxy_config().map_err(friendly)?;
     if ssh_id.is_none() && proxy.is_none() {

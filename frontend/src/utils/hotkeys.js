@@ -32,6 +32,7 @@ export const ACTIONS = [
   { id: 'prevTab', get label() { return $t('上一个标签') }, group: 'basic', default: 'Mod+Shift+Tab' },
   { id: 'toggleAgent', get label() { return $t('Agent 面板') }, group: 'basic', default: 'Ctrl+Shift+A' },
   { id: 'toggleTree', get label() { return $t('显示/隐藏连接树') }, group: 'basic', default: 'Ctrl+Shift+B' },
+  { id: 'togglePin', get label() { return $t('窗口置顶') }, group: 'basic', default: 'Ctrl+Shift+P' },
   // 编辑器
   { id: 'save', get label() { return $t('保存') }, group: 'editor', default: 'Mod+S' },
   { id: 'find', get label() { return $t('查找') }, group: 'editor', default: 'Mod+F' },

@@ -228,7 +228,7 @@ if (init) {
 if (!init) {
   if (props.kind === 'ssh') {
     const auth = appSettings['ssh/SSH/默认认证方式']
-    form.authMode = { '密码': 'password', '私钥': 'key', '键盘交互': 'mfa' }[auth] || 'password'
+    form.authMode = ['password','key','mfa'].includes(auth) ? auth : 'password'
     if (form.authMode === 'key')
       form.privateKey = String(appSettings['ssh/SSH/默认私钥路径'] || '')
   }

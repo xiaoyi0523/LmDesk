@@ -61,25 +61,60 @@ pub(crate) fn parse_setting_string(raw: Option<&str>) -> Option<String> {
 }
 
 /// 默认事务隔离级别 -> 前置 SET 语句（与用户 SQL 同一次 execute、同连接顺序执行）。
-/// 仅 MySQL/PostgreSQL 支持；其余类型返回 None 跳过。设置缺失/解析失败用默认
-/// 「可重复读」（与 app-settings 默认值一致）；英文级别名同样接受。
+/// MySQL/PostgreSQL/SQLServer 支持（审计四-24）；其余类型无此概念返回 None，
+/// 界面在设置页明示适用范围，不静默假装生效。设置值接受稳定 id
+/// （read-committed 等）、中文与英文级别名；缺失/无法识别用默认可重复读。
 pub(crate) fn isolation_level_sql(kind: AssetKind, raw: Option<&str>) -> Option<String> {
     let level = match parse_setting_string(raw).as_deref() {
-        Some("读未提交") | Some("READ UNCOMMITTED") => "READ UNCOMMITTED",
-        Some("读已提交") | Some("READ COMMITTED") => "READ COMMITTED",
-        Some("串行化") | Some("SERIALIZABLE") => "SERIALIZABLE",
+        Some("读未提交") | Some("READ UNCOMMITTED") | Some("read-uncommitted") => {
+            "READ UNCOMMITTED"
+        }
+        Some("读已提交") | Some("READ COMMITTED") | Some("read-committed") => "READ COMMITTED",
+        Some("串行化") | Some("SERIALIZABLE") | Some("serializable") => "SERIALIZABLE",
         // 可重复读，及缺失/无法识别时的默认值
         _ => "REPEATABLE READ",
     };
     match kind {
-        AssetKind::Mysql => Some(format!(
+        AssetKind::Mysql | AssetKind::Doris | AssetKind::Starrocks => Some(format!(
             "SET SESSION TRANSACTION ISOLATION LEVEL {level}"
         )),
         AssetKind::Postgres => Some(format!(
             "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL {level}"
         )),
+        AssetKind::SqlServer => Some(format!("SET TRANSACTION ISOLATION LEVEL {level}")),
         _ => None,
     }
+}
+
+/// 连接池状态（审计四-24）：MySQL/PostgreSQL 报真实池读数，其余种类明示
+/// 无连接池概念/单连接模型；并发信号量读数一并给出并与池区分标注。
+#[tauri::command]
+pub(crate) async fn db_pool_status(
+    state: State<'_, AppState>,
+    asset: Asset,
+) -> Result<serde_json::Value, String> {
+    let params = resolve_db_params(state.inner(), &asset).await?;
+    let pool_size = params.pool_size_or_default();
+    let stats = match asset.kind {
+        AssetKind::Mysql => lm_driver_mysql::pool_stats(&params),
+        AssetKind::Postgres => lm_driver_postgres::pool_stats(&params),
+        _ => None,
+    };
+    let sem = db_semaphore(&state, &asset, pool_size as usize);
+    let available = sem.available_permits();
+    Ok(serde_json::json!({
+        "kind": asset.kind.as_str(),
+        "pool_supported": matches!(asset.kind, AssetKind::Mysql | AssetKind::Postgres | AssetKind::Doris | AssetKind::Starrocks),
+        "pool_max": pool_size,
+        "pool_total": stats.map(|s| s.0),
+        "pool_idle": stats.map(|s| s.1),
+        "pool_active": stats.map(|s| s.0.saturating_sub(s.1 as u32)),
+        "concurrency_limit": pool_size,
+        "concurrency_in_use": (pool_size as usize).saturating_sub(available),
+        "note": if stats.is_some() { "驱动连接池真实读数" }
+            else if matches!(asset.kind, AssetKind::Mysql | AssetKind::Postgres) { "该连接尚未建池（首次查询后生成）" }
+            else { "该种类无连接池概念，连接池大小仅作并发上限" },
+    }))
 }
 
 /// 取（或按当前池大小重建）某连接的 db_execute 并发信号量。

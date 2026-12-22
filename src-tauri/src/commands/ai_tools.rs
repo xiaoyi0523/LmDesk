@@ -44,6 +44,8 @@ pub(crate) struct AiToolExecutor {
     pub(crate) assets: Vec<Asset>,
     pub(crate) row_limit: usize,
     pub(crate) local: lm_ai::LocalTools,
+    /// 本轮 @ 引用的资产 id（静默权限仅对引用资产生效，3）
+    pub(crate) mentioned_asset_ids: Vec<String>,
 }
 
 impl AiToolExecutor {
@@ -53,6 +55,7 @@ impl AiToolExecutor {
             assets,
             row_limit,
             local: lm_ai::LocalTools::new(ai_local_shells()),
+            mentioned_asset_ids: Vec::new(),
         }
     }
 
@@ -162,14 +165,14 @@ impl AiToolExecutor {
         }
         let driver = driver_for(asset.kind)?;
         let params = resolve_db_params(&self.state, &asset).await?;
-        let mut results = tokio::time::timeout(
+        let results = tokio::time::timeout(
             std::time::Duration::from_secs(120),
-            driver.execute(&params, sql),
+            driver.execute_limited(&params, sql, self.row_limit),
         )
         .await
         .map_err(|_| "execute_sql 执行超时（120 秒），已中止等待".to_string())?
         .map_err(friendly)?;
-        let truncated = lm_db::truncate_results(&mut results, self.row_limit);
+        let truncated = results.iter().filter(|r| r.truncated).count();
         let mut text = serde_json::to_string_pretty(&results).unwrap_or_default();
         if truncated > 0 {
             text.push_str(&format!(
@@ -195,14 +198,13 @@ impl AiToolExecutor {
         }
         let params = resolve_db_params(&self.state, &asset).await?;
         let driver = lm_driver_redis::RedisDriver;
-        let mut results = tokio::time::timeout(
+        let results = tokio::time::timeout(
             std::time::Duration::from_secs(60),
-            driver.execute(&params, command),
+            driver.execute_limited(&params, command, self.row_limit),
         )
         .await
         .map_err(|_| "redis_command 执行超时（60 秒）".to_string())?
         .map_err(friendly)?;
-        lm_db::truncate_results(&mut results, self.row_limit);
         Ok(ToolOutcome::ok(ai_cap_text(
             serde_json::to_string_pretty(&results).unwrap_or_default(),
         )))
@@ -451,26 +453,213 @@ impl ToolExecutor for AiToolExecutor {
         Box::pin(async move { self.dispatch(name, args).await })
     }
 
-    /// 审批叠加连接只读模式：只读连接的写操作直接拦截（不给审批），
-    /// 其余按 lm-ai 分类（只读直行、危险审批）。
+    /// 后端统一审批裁决（2/3/4/33）：硬敏感 > forbidLocal/未引用拦截 >
+    /// 只读连接 > always 细粒度规则 > 静默权限 > 弹窗审批。
+    /// 前端静默/always 只是展示，裁决与审计都在后端，直接 invoke /
+    /// CLI / MCP 旁路同样走这里（executor 是唯一工具入口）。
     fn approval(&self, name: &str, args: &serde_json::Value) -> ApprovalDecision {
         let decision = lm_ai::classify_tool(name, args);
-        if matches!(decision, ApprovalDecision::Direct) {
+        if matches!(decision, ApprovalDecision::Block(_)) {
             return decision;
         }
-        // 写类工具 + 只读连接 → Block
-        let asset_id = ai_arg_str(args, "asset_id").trim();
-        if !asset_id.is_empty() {
-            if let Some(asset) = self.assets.iter().find(|a| a.id == asset_id) {
+        let asset_id = ai_arg_str(args, "asset_id").trim().to_string();
+        let asset = self.assets.iter()
+            .find(|a| lm_core::safety::normalize_id(&a.id)
+                == lm_core::safety::normalize_id(&asset_id))
+            .cloned();
+        let silent = self.guard_json("ai_silent_perms");
+        let flag = |key: &str, default: bool| silent.get(key)
+            .and_then(|v| v.as_bool()).unwrap_or(default);
+        let mentioned = !asset_id.is_empty() && self.mentioned_asset_ids.iter()
+            .any(|id| lm_core::safety::normalize_id(id)
+                == lm_core::safety::normalize_id(&asset_id));
+        let category = tool_category(name, args, &asset_id);
+        // forbidLocal 全通道（3）：本机文件/Shell/联网/隧道/传输本机侧
+        if flag("forbidLocal", false) && category.local {
+            audit_event(&self.state, "ai", "ai_block_forbid_local",
+                lm_core::AuditResult::Cancelled, name,
+                &format!("禁止本地执行已拦截 {name}"));
+            return ApprovalDecision::Block(format!(
+                "已开启「禁止本地执行」，{name} 被拦截（本机文件/命令/联网/隧道/下载均禁止）"));
+        }
+        if flag("blockUnmentioned", false) && !asset_id.is_empty() && !mentioned {
+            audit_event(&self.state, "ai", "ai_block_unmentioned",
+                lm_core::AuditResult::Cancelled, name,
+                &format!("未 @ 引用资产 {asset_id} 的 {name} 被拦截"));
+            return ApprovalDecision::Block(
+                "该连接未被 @ 引用，已按「拦截未引用资产」拒绝".into());
+        }
+        // 只读连接写拦截（即使分类 Direct 的写类也拦，4 解耦）
+        if category.write {
+            if let Some(asset) = &asset {
                 if ConnectionParams::from(asset).is_readonly() {
                     return ApprovalDecision::Block(format!(
                         "连接「{}」已开启只读模式，写操作被拦截（如需写入请先在连接配置中关闭只读模式）",
-                        asset.name
-                    ));
+                        asset.name));
                 }
             }
         }
-        decision
+        // 敏感硬规则：永不静默/always（3）
+        let hard = category.hard_sensitive
+            || asset.as_ref().map(|a| category.write
+                && lm_core::safety::env_of_extra(&a.extra).needs_protection()
+                && category.production_sensitive).unwrap_or(false);
+        if matches!(decision, ApprovalDecision::Direct) && !category.needs_approval {
+            return decision;
+        }
+        let reason = match &decision {
+            ApprovalDecision::Approve(r) => r.clone(),
+            _ => category.reason.clone(),
+        };
+        if !hard {
+            if let Some(rule) = self.match_always_rule(name, args, &asset_id) {
+                audit_event(&self.state, "ai", "ai_always_allow",
+                    lm_core::AuditResult::Completed, name,
+                    &format!("always 规则「{}」放行 {name}", rule));
+                return ApprovalDecision::Direct;
+            }
+            if mentioned && self.silent_allows(&category, &flag) {
+                audit_event(&self.state, "ai", "ai_silent_allow",
+                    lm_core::AuditResult::Completed, name,
+                    &format!("静默权限放行 {name}（资产 {asset_id}）"));
+                return ApprovalDecision::Direct;
+            }
+        }
+        ApprovalDecision::Approve(reason)
+    }
+}
+
+/// 工具类别（3/4）：读写/命令/SQL/本机/硬敏感，裁决与静默共用口径。
+pub(crate) struct ToolCategory {
+    pub write: bool,
+    pub local: bool,
+    pub hard_sensitive: bool,
+    pub production_sensitive: bool,
+    pub needs_approval: bool,
+    pub kind: &'static str, // read|write|sql_read|sql_write|command
+    pub reason: String,
+}
+pub(crate) fn tool_category(name: &str, args: &serde_json::Value, asset_id: &str)
+    -> ToolCategory {
+    let has_asset = !asset_id.trim().is_empty();
+    let path = ai_arg_str(args, "path");
+    let sensitive_path = (!path.is_empty() && lm_ai::tools::path_is_sensitive(path))
+        || ["from", "to", "local_path"].iter().any(|k| {
+            let p = ai_arg_str(args, k);
+            !p.is_empty() && lm_ai::tools::path_is_sensitive(p)
+        });
+    let base = |kind, write, local| ToolCategory {
+        write, local, hard_sensitive: sensitive_path,
+        production_sensitive: write, needs_approval: write || kind == "command",
+        kind, reason: format!("{name} 需要审批"),
+    };
+    match name {
+        "read" | "grep" | "ls" | "glob" => {
+            let mut c = base("read", false, !has_asset);
+            c.needs_approval = sensitive_path;
+            c.reason = format!("访问敏感路径 {path}");
+            c
+        }
+        "write" | "edit" | "delete" | "mkdir" | "move" | "copy" =>
+            base("write", true, !has_asset),
+        // scp_download 写本机（3）：归写 + 本机，不是只读
+        "scp_download" => base("write", true, true),
+        "scp_upload" => base("write", true, true),
+        "execute_sql" => {
+            let sql = ai_arg_str(args, "sql");
+            if lm_ai::tools::sql_is_write(sql) {
+                let mut c = base("sql_write", true, false);
+                c.hard_sensitive = lm_ai::is_dangerous_sql(sql);
+                c
+            } else { base("sql_read", false, false) }
+        }
+        "redis_command" => {
+            if lm_ai::tools::redis_is_write(ai_arg_str(args, "command")) {
+                base("sql_write", true, false)
+            } else { base("sql_read", false, false) }
+        }
+        "mongo_query" => {
+            let text = args.to_string();
+            let write = text.contains("\"$out\"") || text.contains("\"$merge\"");
+            base(if write { "sql_write" } else { "sql_read" }, write, false)
+        }
+        "bash" | "docker_exec" | "docker_action" => {
+            let mut c = base("command", true, !has_asset);
+            let cmd = ai_arg_str(args, "command");
+            c.hard_sensitive = lm_ai::is_dangerous_command(cmd);
+            c
+        }
+        "killShell" => {
+            let mut c = base("command", true, !has_asset);
+            c.hard_sensitive = args.get("pid").is_some();
+            c
+        }
+        "webfetch" | "webSearch" => {
+            let mut c = base("read", false, true);
+            c.hard_sensitive = matches!(
+                lm_ai::local_web::fetch_url_risk_resolved(ai_arg_str(args, "url")),
+                lm_ai::local_web::FetchRisk::Private(_));
+            c.needs_approval = c.hard_sensitive;
+            c
+        }
+        "ssh_tunnel_start" | "ssh_tunnel_stop" => base("command", true, true),
+        _ => base("read", false, false),
+    }
+}
+
+impl AiToolExecutor {
+    pub(crate) fn guard_json(&self, key: &str) -> serde_json::Value {
+        with_store_state(&self.state, |s| s.guard_state_get(key).map_err(friendly))
+            .ok().flatten().map(|g| g.value)
+            .unwrap_or(serde_json::json!({}))
+    }
+    fn silent_allows(&self, category: &ToolCategory,
+        flag: &dyn Fn(&str, bool) -> bool) -> bool {
+        match category.kind {
+            "read" => flag("silentRead", true),
+            "write" => flag("silentWrite", false),
+            "sql_read" => flag("silentSqlReadonly", true),
+            "command" => flag("silentCommand", false),
+            _ => false, // sql_write 永不静默
+        }
+    }
+    /// always 细粒度规则匹配（2）：工具+资产+路径前缀+命令前缀+过期。
+    fn match_always_rule(&self, name: &str, args: &serde_json::Value,
+        asset_id: &str) -> Option<String> {
+        let rules = self.guard_json("ai_always_allow");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64).unwrap_or(0);
+        for rule in rules.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            if rule.get("tool").and_then(|v| v.as_str()) != Some(name) { continue; }
+            if let Some(exp) = rule.get("expires_at").and_then(|v| v.as_i64()) {
+                if exp > 0 && now >= exp { continue; }
+            }
+            let rule_asset = rule.get("asset_id").and_then(|v| v.as_str())
+                .unwrap_or("").trim();
+            if !rule_asset.is_empty()
+                && lm_core::safety::normalize_id(rule_asset)
+                    != lm_core::safety::normalize_id(asset_id) { continue; }
+            if let Some(prefix) = rule.get("path_prefix").and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty()) {
+                let paths = ["path", "from", "to", "local_path", "remote_path"]
+                    .iter().map(|k| ai_arg_str(args, k))
+                    .filter(|p| !p.is_empty()).collect::<Vec<_>>();
+                if paths.is_empty() || !paths.iter().all(|p| p.starts_with(prefix)) {
+                    continue;
+                }
+            }
+            if let Some(prefix) = rule.get("command_prefix").and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty()) {
+                let cmd = [ai_arg_str(args, "command"), ai_arg_str(args, "sql")]
+                    .iter().find(|c| !c.trim().is_empty())
+                    .map(|c| c.trim().to_string()).unwrap_or_default();
+                if !cmd.starts_with(prefix.trim()) { continue; }
+            }
+            return Some(rule.get("id").and_then(|v| v.as_str())
+                .unwrap_or(name).to_string());
+        }
+        None
     }
 }
 

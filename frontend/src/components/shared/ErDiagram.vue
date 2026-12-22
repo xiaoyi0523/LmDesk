@@ -6,7 +6,12 @@
         <option v-for="s in schemas" :key="s" :value="s">{{ s }}</option>
       </select>
       <span v-else class="lm-tag">{{ curSchema || database || $t('默认库') }}</span>
-      <span class="muted">{{ $t('{0} 张表 · {1} 条外键关系', [tables.length, edgeCount]) }}</span>
+      <span class="muted">{{ $t('{0} 张表 · {1} 条外键关系', [tables.length, edgeCount]) }} · {{ $t('逻辑关系 {0} 条（虚线）', [logicalEdges.length]) }}</span>
+      <template v-if="tables.length > pageSize">
+        <button class="lm-btn ghost" :disabled="page<=0" @click="page--">{{ $t('上一页') }}</button>
+        <span class="muted">{{ page+1 }}/{{ pageCount }}</span>
+        <button class="lm-btn ghost" :disabled="page>=pageCount-1" @click="page++">{{ $t('下一页') }}</button>
+      </template>
       <span class="lm-vline"></span>
       <button class="lm-btn ghost" :disabled="loading" @click="load"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
       <button class="lm-btn ghost" @click="autoLayout(true)"><v-icon size="14">mdi-auto-fix</v-icon>{{ $t('自动布局') }}</button>
@@ -35,9 +40,9 @@
           <rect x="-100000" y="-100000" width="200000" height="200000" fill="url(#er-grid)" />
           <g :transform="`translate(${view.x},${view.y}) scale(${view.k})`">
             <path v-for="e in edges" :key="e.key" :d="e.d" class="er-edge"
-                  :class="{ hot: sel && (e.from === sel || e.to === sel) }" marker-end="url(#er-arrow)">
+                  :class="{ hot: sel && (e.from === sel || e.to === sel), logical: e.logical, confirmed: e.origin!=='inferred' }" marker-end="url(#er-arrow)">
               <title>{{ e.label }}</title></path>
-            <g v-for="t in tables" :key="t.name" :data-node="t.name"
+            <g v-for="t in visibleTables" :key="t.name" :data-node="t.name"
                :transform="`translate(${pos[t.name]?.x || 0},${pos[t.name]?.y || 0})`" class="er-node">
               <rect :width="W" :height="nodeH(t)" rx="8" class="er-box"
                     :class="{ sel: sel === t.name, hit: kw && t.name.toLowerCase().includes(kw.toLowerCase()) }" />
@@ -77,6 +82,23 @@
           </div>
           <div v-if="selTable.indexes?.length" class="er-note"> {{ $t('索引：') }}{{ selTable.indexes.map(i => `${i.name}(${i.columns.join(',')})${i.unique ? $t(' 唯一') : ''}`).join('；') }}</div>
           <div v-if="selTable.foreign_keys?.length" class="er-note"> {{ $t('外键：{0}', [selTable.foreign_keys.map(f => `${f.name}: ${f.columns.join(',')} → ${f.ref_table}(${f.ref_columns.join(',')})`).join('；')]) }}</div>
+          <div class="er-sec">{{ $t('逻辑关系（虚线）') }}</div>
+          <div v-for="r in selRelations" :key="r.key" class="er-note">
+            {{ r.from_table }}.{{ r.from_columns.join(',') }} → {{ r.to_table }}.{{ r.to_columns.join(',') }}
+            （{{ r.origin==='inferred' ? $t('推断') : r.origin==='confirmed' ? $t('已确认') : $t('手工') }}）
+            <button v-if="r.origin==='inferred'" class="lm-btn ghost" @click="confirmRelation(r)">{{ $t('确认') }}</button>
+            <button class="lm-btn ghost" @click="removeRelation(r)">{{ $t('删除') }}</button>
+          </div>
+          <div v-if="!selRelations.length" class="er-note">{{ $t('暂无逻辑关系，可手工连线：') }}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+            <select v-model="manualFrom" class="lm-input" style="width:auto"><option value="">{{ $t('本表字段') }}</option>
+              <option v-for="c in selTable.columns" :key="c.name" :value="c.name">{{ c.name }}</option></select>
+            <select v-model="manualToTable" class="lm-input" style="width:auto"><option value="">{{ $t('目标表') }}</option>
+              <option v-for="t in tables" :key="t.name" :value="t.name">{{ t.name }}</option></select>
+            <select v-model="manualTo" class="lm-input" style="width:auto"><option value="">{{ $t('目标字段') }}</option>
+              <option v-for="c in (tables.find(t=>t.name===manualToTable)?.columns||[])" :key="c.name" :value="c.name">{{ c.name }}</option></select>
+            <button class="lm-btn" :disabled="!manualFrom||!manualToTable||!manualTo" @click="addManualRelation">{{ $t('连线') }}</button>
+          </div>
           <p class="er-note">{{ $t('修改字段、索引、外键请点「设计表」，在表设计器里统一编辑并预览 SQL。') }}</p>
         </div>
         <div class="er-panel-foot">
@@ -110,6 +132,47 @@ const kind = computed(() => props.asset?.raw?.kind || typeKind[props.asset?.type
 const curSchema = ref(props.schema || '')
 watch(() => props.schema, v => { if (v && v !== curSchema.value) { curSchema.value = v; load() } })
 const tables = ref([]), database = ref(''), loading = ref(false), err = ref(''), msg = ref(''), msgOk = ref(true)
+const logicalRelations = ref([]), savedRelations = ref({ confirmed: [], manual: [], removed: [] })
+const manualFrom = ref(''), manualToTable = ref(''), manualTo = ref('')
+const page = ref(0), pageSize = 200
+const pageCount = computed(() => Math.max(1, Math.ceil(tables.value.length / pageSize)))
+const visibleTables = computed(() => {
+  const list = kw.value ? tables.value.filter(t => t.name.toLowerCase().includes(kw.value.toLowerCase())) : tables.value
+  return list.length > pageSize ? list.slice(page.value * pageSize, (page.value + 1) * pageSize) : list
+})
+const relKey = r => [r.from_table, r.from_columns.join(','), r.to_table, r.to_columns.join(',')].join('|')
+const allRelations = computed(() => {
+  const removed = new Set(savedRelations.value.removed || [])
+  const confirmed = new Set((savedRelations.value.confirmed || []).map(relKey))
+  const out = []
+  for (const r of logicalRelations.value) {
+    if (removed.has(relKey(r))) continue
+    out.push({ ...r, key: relKey(r), origin: confirmed.has(relKey(r)) ? 'confirmed' : (r.origin || 'inferred') })
+  }
+  for (const r of savedRelations.value.manual || []) out.push({ ...r, key: relKey(r), origin: 'manual' })
+  return out
+})
+const selRelations = computed(() => allRelations.value.filter(r => r.from_table === sel.value || r.to_table === sel.value))
+const relationsKey = () => 'er_relations_' + (props.asset?.raw?.id || props.asset?.id || props.asset?.name || 'asset') + '_' + (curSchema.value || database.value || 'default')
+async function persistRelations() {
+  try { await setSetting(relationsKey(), JSON.stringify(savedRelations.value)) }
+  catch (e) { showMsg($t('逻辑关系保存失败：') + errText(e), false) }
+}
+async function confirmRelation(r) {
+  savedRelations.value.confirmed = [...(savedRelations.value.confirmed || []), r]
+  await persistRelations(); showMsg($t('逻辑关系已确认'), true)
+}
+async function removeRelation(r) {
+  if (r.origin === 'manual') savedRelations.value.manual = (savedRelations.value.manual || []).filter(x => relKey(x) !== r.key)
+  else savedRelations.value.removed = [...(savedRelations.value.removed || []), r.key]
+  await persistRelations()
+}
+async function addManualRelation() {
+  savedRelations.value.manual = [...(savedRelations.value.manual || []),
+    { from_table: sel.value, from_columns: [manualFrom.value], to_table: manualToTable.value, to_columns: [manualTo.value], origin: 'manual' }]
+  manualFrom.value = manualTo.value = ''
+  await persistRelations(); showMsg($t('手工连线已保存'), true)
+}
 const pos = reactive({}), view = reactive({ x: 20, y: 20, k: 1 }), sel = ref(''), kw = ref('')
 const canvasEl = ref(null)
 const selTable = computed(() => tables.value.find(t => t.name === sel.value) || null)
@@ -137,9 +200,21 @@ const edges = computed(() => {
       label: `${fk.name}: ${t.name}.${fk.columns.join(',')} → ${ref.name}.${fk.ref_columns.join(',')}`,
       d: `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}` })
   }
+  for (const r of allRelations.value) {
+    const from = byName[r.from_table], to = byName[r.to_table]
+    if (!from || !to || !pos[from.name] || !pos[to.name]) continue
+    const fromRight = pos[to.name].x >= pos[from.name].x
+    const x1 = pos[from.name].x + (fromRight ? W : 0), y1 = pos[from.name].y + colY(from, r.from_columns[0])
+    const x2 = pos[to.name].x + (fromRight ? 0 : W), y2 = pos[to.name].y + colY(to, r.to_columns[0])
+    const dx = Math.max(50, Math.abs(x2 - x1) / 2) * (fromRight ? 1 : -1)
+    out.push({ key: 'logical:' + r.key, from: from.name, to: to.name, logical: true, origin: r.origin,
+      label: `${$t('逻辑关系')}（${r.origin}）: ${from.name}.${r.from_columns.join(',')} → ${to.name}.${r.to_columns.join(',')}`,
+      d: `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}` })
+  }
   return out
 })
-const edgeCount = computed(() => edges.value.length)
+const logicalEdges = computed(() => edges.value.filter(e => e.logical))
+const edgeCount = computed(() => edges.value.filter(e => !e.logical).length)
 
 async function load() {
   loading.value = true; err.value = ''
@@ -149,6 +224,10 @@ async function load() {
     database.value = res?.database || curSchema.value || ''
     tables.value = (res?.tables || []).map(t => ({ ...t, columns: t.columns || [],
       indexes: t.indexes || [], foreign_keys: t.foreign_keys || [] }))
+    logicalRelations.value = res?.logical_relations || []
+    try { savedRelations.value = { confirmed: [], manual: [], removed: [], ...JSON.parse(await getSetting(relationsKey()) || '{}') } }
+    catch { savedRelations.value = { confirmed: [], manual: [], removed: [] } }
+    page.value = 0
     if (sel.value && !tables.value.some(t => t.name === sel.value)) sel.value = ''
     await restoreLayout()
   } catch (e) { err.value = errText(e); tables.value = [] }
@@ -264,7 +343,7 @@ const sortedFields = computed(() => {
 })
 async function copyField(c) {
   if (!c) return
-  try { await navigator.clipboard.writeText(c.name); showMsg($t('已复制字段名 {0}', [c.name]), true) } catch {}
+  try { await navigator.clipboard.writeText(c.name); showMsg($t('已复制字段名 {0}', [c.name]), true) } catch { showMsg($t('复制失败'), false) }
 }
 const designerOpen = ref(false)
 function selectTable(name) { sel.value = name }
@@ -294,6 +373,8 @@ onMounted(load)
 .er-type{font-size:11px;fill:var(--muted);font-family:ui-monospace,Menlo,monospace}
 .er-edge{fill:none;stroke:var(--muted);stroke-width:1.5;opacity:.65}
 .er-edge.hot{stroke:var(--primary);opacity:1;stroke-width:2.2}
+.er-edge.logical{stroke-dasharray:6 4;stroke:var(--warning)}
+.er-edge.logical.confirmed{stroke:var(--success)}
 .er-state{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted)}
 .er-hint{position:absolute;left:10px;bottom:8px;font-size:11px;color:var(--muted);background:var(--surface);
   border:1px solid var(--border-soft);border-radius:6px;padding:3px 8px;pointer-events:none}

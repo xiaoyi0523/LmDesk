@@ -130,17 +130,17 @@ const mockStyle = computed(() => ({
 
 /* 远程文件列的展示顺序与可选值一一对应（值为「名称,大小」这样的逗号列表） */
 const COLUMN_DEFS = {
-  '名称': { key: 'name', label: $t('名称'), width: 'minmax(0, 1fr)' },
-  '大小': { key: 'size', label: $t('大小'), width: '64px' },
-  '修改时间': { key: 'mtime', label: $t('修改时间'), width: '126px' },
-  '权限': { key: 'mode', label: $t('权限'), width: '92px' },
-  '所有者': { key: 'owner', label: $t('所有者'), width: '90px' },
+  name: { key: 'name', label: $t('名称'), width: 'minmax(0, 1fr)' },
+  size: { key: 'size', label: $t('大小'), width: '64px' },
+  modified: { key: 'mtime', label: $t('修改时间'), width: '126px' },
+  permissions: { key: 'mode', label: $t('权限'), width: '92px' },
+  owner: { key: 'owner', label: $t('所有者'), width: '90px' },
 }
 const columns = computed(() => {
-  const picked = String(cfg.value.columns || $t('名称,大小')).split(/[,，]/).map(s => s.trim())
+  const picked = String(cfg.value.columns || 'name,size').split(',').map(s => s.trim())
     .map(name => COLUMN_DEFS[name]).filter(Boolean)
-  const list = picked.length ? picked : [COLUMN_DEFS['名称'], COLUMN_DEFS['大小']]
-  return list.some(c => c.key === 'name') ? list : [COLUMN_DEFS['名称'], ...list]
+  const list = picked.length ? picked : [COLUMN_DEFS.name, COLUMN_DEFS.size]
+  return list.some(c => c.key === 'name') ? list : [COLUMN_DEFS.name, ...list]
 })
 const dataColumns = computed(() => columns.value.filter(c => c.key !== 'name'))
 const gridStyle = computed(() => ({ gridTemplateColumns: columns.value.map(c => c.width).join(' ') }))

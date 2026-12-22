@@ -175,6 +175,8 @@ function defaultPort(kind){
 }
 
 async function importOne(s, i){
+  if (s.status !== 'running'
+    && !confirm($t('「{0}」已安装但未启动，导入后需先启动该服务才能连接。仍要导入吗？', [s.display_name]))) return
   importing.value = i; scanErr.value = ''
   try {
     if (inTauriEnv()) await assetCreate(buildAsset(s, i))
@@ -198,6 +200,8 @@ async function importAll(){
   }
   importingAll.value = false
   emit('imported')
+  const stopped = results.value.filter((s, i) => imported[i] && s.status !== 'running').map(s => s.display_name)
+  if (stopped.length) scanErr.value = $t('已导入但未启动的服务：{0}，启动后才能连接', [stopped.join('、')])
   if (fails.length) scanErr.value = $t('以下服务导入失败：{0}（连接库未解锁时请先解锁）', [fails.join('、')])
 }
 </script>

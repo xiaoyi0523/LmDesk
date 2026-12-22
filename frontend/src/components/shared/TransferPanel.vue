@@ -8,6 +8,9 @@
             {{ t.label }}<span v-if="count(t.key)" class="tp-count">{{ count(t.key) }}</span>
           </button>
           <span style="flex:1"></span>
+          <label class="tp-rate">{{ $t('全局限速 KB/s') }}
+            <input v-model.number="globalRateKb" type="number" min="0" class="lm-input tp-rate-in" @change="applyGlobalRate">
+          </label>
           <button class="tp-clear" :title="$t('清除已完成/失败/暂停')" @click="clearFinishedTransfers">{{ $t('清除') }}</button>
         </div>
         <div class="tp-head"><span class="c-name">{{ $t('名称') }}</span><span class="c-asset">{{ $t('连接') }}</span><span class="c-status">{{ $t('状态') }}</span><span class="c-info">{{ $t('信息') }}</span></div>
@@ -34,13 +37,16 @@
               <button v-if="t.status === 'running' || t.status === 'queued'" class="tp-act" :title="$t('暂停（可继续）')" @click="pauseTransfer(t)">
                 <v-icon size="14">mdi-pause</v-icon>
               </button>
-              <button v-if="t.status === 'paused' && t.control === 'paused'" class="tp-act" :title="$t('继续')" @click="resumeTransfer(t)">
+              <input v-if="t.status === 'running' || t.status === 'paused'" type="number" min="0"
+                class="lm-input tp-rate-in" :title="$t('单任务限速 KB/s（0 不限）')" :value="Math.round((t.rateBps||0)/1024)"
+                @change="e => applyRate(t, e.target.value)">
+              <button v-if="t.status === 'paused'" class="tp-act" :title="$t('继续（.part 续传）')" @click="resumeTransfer(t)">
                 <v-icon size="14">mdi-play</v-icon>
               </button>
               <button v-if="t.status === 'failed'" class="tp-act" :title="$t('手动重试')" @click="retryTransfer(t)">
                 <v-icon size="14">mdi-refresh</v-icon>
               </button>
-              <button v-if="t.status === 'running' || t.status === 'queued'" class="tp-act" :title="$t('取消')" @click="cancelTransfer(t)">
+              <button v-if="['running','queued','paused'].includes(t.status)" class="tp-act" :title="$t('取消（询问半成品去留）')" @click="cancelTransfer(t)">
                 <v-icon size="14">mdi-close</v-icon>
               </button>
             </span>
@@ -51,10 +57,18 @@
   </Transition>
 </template>
 <script setup>
-import { ref, computed } from 'vue'
-import { transferTasks, cancelTransfer, pauseTransfer, resumeTransfer, retryTransfer, clearFinishedTransfers, fmtSize } from '../../api/transfers.js'
+import { ref, computed, watch } from 'vue'
+import { transferTasks, cancelTransfer, pauseTransfer, resumeTransfer, retryTransfer, clearFinishedTransfers, fmtSize, restorePersistedTransfers, setTransferRate, setGlobalTransferRate } from '../../api/transfers.js'
 import { t as $t } from '../../locales/index.js'
-defineProps({ open: { type: Boolean, default: false } })
+const props = defineProps({ open: { type: Boolean, default: false } })
+const globalRateKb = ref(0)
+watch(() => props.open, (v) => { if (v) restorePersistedTransfers().catch(() => {}) }, { immediate: true })
+async function applyGlobalRate() {
+  try { await setGlobalTransferRate(Math.max(0, globalRateKb.value || 0) * 1024) } catch {}
+}
+async function applyRate(t, kb) {
+  try { await setTransferRate(t, Math.max(0, Number(kb) || 0) * 1024) } catch {}
+}
 const emit = defineEmits(['close'])
 const tabs = [
   { key: 'running', label: $t('进行中') }, { key: 'queued', label: $t('队列中') },
@@ -75,6 +89,8 @@ const statusText = (t) => ({ running: $t('传输中'), queued: $t('队列中'), 
 .tp-tab{border:0;background:transparent;padding:4px 12px;border-radius:6px;font-size:12px;color:var(--text-2);cursor:pointer}
 .tp-tab.on{background:var(--hover,rgba(0,0,0,.06));color:var(--text);font-weight:600}
 .tp-count{margin-left:4px;font-size:11px;opacity:.7}
+.tp-rate{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text-2)}
+.tp-rate-in{width:64px;padding:2px 4px;font-size:11px}
 .tp-clear{border:0;background:transparent;font-size:12px;color:var(--text-2);cursor:pointer}
 .tp-head,.tp-row{display:flex;align-items:center;gap:8px;padding:0 8px}
 .tp-head{height:30px;background:var(--surface-2,#f7f7f8);color:var(--text-2);border-radius:4px}

@@ -59,12 +59,12 @@ pub(crate) async fn mcp_call_tool<R: tauri::Runtime>(
             // 工具执行超时 + 结果按查询行数上限截断
             let executed = tokio::time::timeout(
                 std::time::Duration::from_secs(30),
-                driver.execute(&params, sql),
+                driver.execute_limited(&params, sql, ctx.row_limit),
             )
             .await;
             match executed {
-                Ok(Ok(mut results)) => {
-                    let truncated = lm_db::truncate_results(&mut results, ctx.row_limit);
+                Ok(Ok(results)) => {
+                    let truncated = results.iter().filter(|r| r.truncated).count();
                     let mut text =
                         serde_json::to_string_pretty(&results).unwrap_or_default();
                     if truncated > 0 {
@@ -390,9 +390,8 @@ pub(crate) async fn mcp_call_tool<R: tauri::Runtime>(
                 }
                 let driver = match driver_for(asset.kind) { Ok(d) => d, Err(e) => return (e, true) };
                 match tokio::time::timeout(std::time::Duration::from_secs(30),
-                    driver.execute(&params, &query.to_string())).await {
-                    Ok(Ok(mut results)) => {
-                        lm_db::truncate_results(&mut results, ctx.row_limit);
+                    driver.execute_limited(&params, &query.to_string(), ctx.row_limit)).await {
+                    Ok(Ok(results)) => {
                         (mcp_cap_text(serde_json::to_string_pretty(&results).unwrap_or_default()), false)
                     }
                     Ok(Err(e)) => (friendly(e), true),
@@ -426,7 +425,7 @@ pub(crate) async fn mcp_call_tool<R: tauri::Runtime>(
                     let dir = path
                         .map(PathBuf::from)
                         .unwrap_or_else(|| {
-                            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+                            crate::settings_backend::home_dir().unwrap_or_else(|| crate::settings_backend::lmdesk_home())
                         });
                     match lm_transfer::list_local_dir(&dir) {
                         Ok(entries) => (

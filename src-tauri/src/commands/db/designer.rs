@@ -37,29 +37,36 @@ pub(crate) async fn db_design_preview(
     .map_err(friendly)
 }
 
-/// 执行设计器预览的语句（整批一次 execute，保证同一连接上顺序执行，
-/// SQLite 重建表的 PRAGMA foreign_keys 才能生效）；返回执行条数。
+/// 执行设计器预览的语句（审计数据源第 9 条）：接 lm-db apply 执行器——
+/// 事务 DDL 库整批一个事务（失败自动回滚），非事务库逐条执行、失败
+/// 停在出错语句；逐条报告（success/failed/not_run/rolled_back）原样
+/// 回前端，不再只回条数。rollback_statements 为前端按原/新设计生成的
+/// 逆向 DDL（非事务库一键恢复用），随报告带回。
 #[tauri::command]
-pub(crate) async fn db_design_apply(state: State<'_, AppState>, asset: Asset, statements: Vec<String>) -> Result<usize, String> {
+pub(crate) async fn db_design_apply(
+    state: State<'_, AppState>,
+    asset: Asset,
+    statements: Vec<String>,
+    rollback_statements: Option<Vec<String>>,
+) -> Result<lm_db::designer::ApplyReport, String> {
     ensure_asset_writable(&asset, "表结构变更")?;
-    let statements: Vec<String> = statements
-        .into_iter()
-        .map(|s| s.trim().trim_end_matches(';').trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if statements.is_empty() {
-        return Ok(0);
-    }
     let driver = driver_for(asset.kind)?;
     let params = resolve_db_params(state.inner(), &asset).await?;
-    let count = statements.len();
-    driver
-        .execute(&params, &statements.join(";\n"))
-        .await
-        .map_err(friendly)?;
-    // C09: 结构变更后清理元数据缓存（成功才执行到此）
-    state.metadata_cache.invalidate(&params);
-    Ok(count)
+    let report = lm_db::designer::apply_design_statements(
+        driver.as_ref(),
+        &params,
+        asset.kind.as_str(),
+        &statements,
+        rollback_statements.as_deref().unwrap_or(&[]),
+        |_, _| {},
+    )
+    .await;
+    // C09: 有语句真生效（含部分成功）就清理元数据缓存；
+    // 事务库全回滚则结构未变，不清。
+    if report.succeeded > 0 {
+        state.metadata_cache.invalidate(&params);
+    }
+    Ok(report)
 }
 
 /// 方言常用类型列表（设计器类型下拉）。

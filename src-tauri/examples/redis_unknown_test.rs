@@ -13,6 +13,7 @@ async fn main() {
         password: if pw.is_empty() { None } else { Some(pw) },
         database: Some("15".into()),
         extra: serde_json::Value::Null,
+        pool_size: None,
     };
     let d = lm_driver_redis::RedisDriver;
     // 造 string + stream + hash 键

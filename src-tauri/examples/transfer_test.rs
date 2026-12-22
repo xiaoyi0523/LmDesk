@@ -42,6 +42,7 @@ fn params(port: u16, user: &str, pw: &str, db: &str) -> ConnectionParams {
         password: Some(pw.into()),
         database: Some(db.into()),
         extra: Value::Null,
+        pool_size: None,
     }
 }
 

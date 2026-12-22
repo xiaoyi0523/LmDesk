@@ -19,6 +19,8 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 rand = "0.8"
+hmac = "0.12"
+sha2 = "0.10"
 # 锁屏密码 argon2 哈希（settings_backend）；CLI 本体（--cli 入口）；
 # chrono 算自动备份的本地日期；reqwest 查 GitHub releases（与 lm-ai 同规格，
 # 已在依赖树内）。四者均已在 Cargo.lock 中，不引入新版本。

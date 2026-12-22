@@ -18,7 +18,13 @@
         </span></label>
     </div>
     <div v-if="kindWarn" class="lm-msg warn" style="margin-top:10px">{{ kindWarn }}</div>
-    <div v-else-if="source && target" class="lm-msg" style="margin-top:10px"> {{ $t('将把「{0}」{1} 同步到「{2}」，执行前请核对勾选项。', [source.name, schema ? ' / ' + schema : '', target.name]) }}</div>
+    <div v-else-if="source && target" class="lm-msg" style="margin-top:10px"> {{ $t('将把「{0}」{1} 同步到「{2}」，执行前请核对勾选项。', [source.name, schema ? ' / ' + schema : '', target.name]) }}
+      <span v-if="kindOf(source)!==kindOf(target)">{{ $t('跨类型同步：字段类型按映射矩阵转换，无精确对应时降级并在差异说明标注。') }}</span></div>
+    <div v-if="checkpoint" class="lm-msg warn" style="margin-top:10px">
+      {{ $t('有未完成的同步任务（已完成 {0}/{1} 项），可断点续传跳过已完成项。', [checkpoint.doneIds.length, checkpoint.total]) }}
+      <button class="lm-btn" @click="resumeCheckpoint">{{ $t('断点续传') }}</button>
+      <button class="lm-btn ghost" @click="clearCheckpoint">{{ $t('放弃任务') }}</button>
+    </div>
 
     <div style="display:flex;gap:10px;align-items:center;margin:14px 0 10px;flex-wrap:wrap">
       <span class="lm-seg">
@@ -118,7 +124,7 @@
       <div class="lm-progress"><i :style="{ width: (progress.total ? progress.done / progress.total * 100 : 0) + '%' }"></i></div>
     </div>
     <div v-if="report" class="lm-msg" :class="{ ok: !report.failed?.length, warn: report.failed?.length }" style="margin-top:12px">
-      <b>{{ $t('同步报告：') }}</b>{{ $t('共 {0} 项，成功 {1} 项，失败 {2} 项{3}', [report.total, report.success, report.failed?.length || 0, mockNote]) }} <div v-for="f in report.failed || []" :key="f.id" style="margin-top:6px">✕ {{ f.id }}：{{ f.error }}</div>
+      <b>{{ $t('同步报告：') }}</b>{{ $t('共 {0} 项，成功 {1} 项，失败 {2} 项，跳过 {3} 项{4}', [report.total, report.success, report.failed?.length || 0, report.skipped || 0, mockNote]) }} <div v-for="f in report.failed || []" :key="f.id" style="margin-top:6px">✕ {{ f.id }}：{{ f.error }}</div>
     </div>
     <template #footer>
       <span class="muted" style="margin-right:auto">{{ mode === 'schema' ? $t('已勾选 {0} 项结构变更', [checkedSchema.length]) : $t('已勾选 {0} 行数据变更', [checkedData.length]) }}</span>
@@ -135,8 +141,10 @@ import CanvasGrid from './CanvasGrid.vue'
 import { inTauriEnv, dbMetadata, dbSchema, dbSyncCompareSchema, dbSyncCompareData, dbSyncExecute, onEvent } from '../../api/tauri.js'
 import { flattenMeta } from '../../api/real.js'
 import { loadAssets, mockSchema, mockSyncSchema, mockSyncData } from '../../api/tools.js'
-/** C12: 与后端 sync_kind_check 一致，仅 MySQL/PostgreSQL/SQLite */
-const SYNC_KINDS = ['mysql', 'postgres', 'sqlite', 'mariadb', 'postgresql', 'sqlite3']
+// 全部已知种类可同步（跨类型走 lm-db 类型映射矩阵，命令层
+// sync_kind_check 放行 13 种数据源任意源→目标）
+const SYNC_KINDS = ['mysql','mariadb','postgres','postgresql','sqlite','sqlite3','duckdb','sql_server','sqlserver',
+  'clickhouse','doris','starrocks','tdengine','cassandra','mongo','mongodb','elasticsearch','redis']
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 
@@ -153,11 +161,9 @@ const kindOf = a => a?.kind || a?.raw?.kind
 const kindWarn = computed(() => {
   if (source.value && target.value && sourceId.value === targetId.value) return $t('源与目标不能是同一连接，请另选目标。')
   if (source.value && !SYNC_KINDS.includes(String(kindOf(source.value) || '').toLowerCase()))
-    return $t('源连接类型暂不支持同步（仅 MySQL / PostgreSQL / SQLite）。')
+    return $t('源连接类型暂不支持同步。')
   if (target.value && !SYNC_KINDS.includes(String(kindOf(target.value) || '').toLowerCase()))
-    return $t('目标连接类型暂不支持同步（仅 MySQL / PostgreSQL / SQLite）。')
-  if (source.value && target.value && kindOf(source.value) !== kindOf(target.value))
-    return $t('源（{0}）与目标（{1}）类型不一致，结构/数据同步仅支持同类型数据库。', [source.value.type, target.value.type])
+    return $t('目标连接类型暂不支持同步。')
   return ''
 })
 const canCompare = computed(() => source.value && target.value && !kindWarn.value)
@@ -167,6 +173,19 @@ const tableList = ref([]), pickedTables = ref([]), allowFullReplace = ref(false)
 const dataGroups = ref([]), comparedData = ref(false)
 const checkedIds = ref(new Set()), selItem = ref(null), progress = ref(null), report = ref(null)
 const loadingSchemas = ref(false)
+// 断点续传检查点（任务中心本地记录）：执行前落盘，成功后清除
+const checkpoint = ref(null)
+const checkpointKey = () => 'lmdesk-sync-checkpoint-' + (sourceId.value || '') + '-' + (targetId.value || '') + '-' + (schema.value || '') + '-' + mode.value
+function loadCheckpoint() {
+  try { checkpoint.value = JSON.parse(localStorage.getItem(checkpointKey()) || 'null') } catch { checkpoint.value = null }
+}
+function clearCheckpoint() { localStorage.removeItem(checkpointKey()); checkpoint.value = null }
+async function resumeCheckpoint() {
+  if (!checkpoint.value) return
+  const done = new Set(checkpoint.value.doneIds || [])
+  checkedIds.value = new Set([...checkedIds.value].filter(id => !done.has(id)))
+  err.value = $t('已跳过 {0} 项已完成，重新勾选后执行剩余项', [done.size])
+}
 const mockNote = computed(() => real ? '' : $t('（浏览器模拟，未真正写入目标库）'))
 const categories = computed(() => [...new Set(schemaItems.value.map(i => i.category))])
 const shownSchema = computed(() => catFilter.value ? schemaItems.value.filter(i => i.category === catFilter.value) : schemaItems.value)
@@ -239,7 +258,7 @@ onMounted(async () => {
   if (!schema.value) schema.value = source.value?.raw?.database || (real ? '' : 'order_db')
 })
 function swap() { [sourceId.value, targetId.value] = [targetId.value, sourceId.value]; resetCompare() }
-function resetCompare() {
+function resetCompare() { loadCheckpoint()
   schemaItems.value = []; dataGroups.value = []; tableList.value = []; pickedTables.value = []
   comparedSchema.value = comparedData.value = false; checkedIds.value = new Set(); selItem.value = null; report.value = null
 }
@@ -307,6 +326,8 @@ onUnmounted(() => offProgress?.())
 async function execute() {
   const items = mode.value === 'schema' ? checkedSchema.value : checkedData.value
   if (!items.length) return
+  localStorage.setItem(checkpointKey(), JSON.stringify({ total: items.length, doneIds: [], at: Date.now() }))
+  loadCheckpoint()
   // SAFE02/03：删除/整表覆盖默认不勾选（对比时已处理），执行前统一变更预览
   executing.value = true; err.value = ''; report.value = null
   progress.value = { done: 0, total: items.length }
@@ -326,6 +347,12 @@ async function execute() {
       }
       report.value = { success: items.length, failed: [], total: items.length }
     }
+    const failedIds = new Set((report.value.failed || []).map(f => f.id))
+    const doneList = items.filter(i => !failedIds.has(i.id)).map(i => i.id)
+    if (failedIds.size) {
+      localStorage.setItem(checkpointKey(), JSON.stringify({ total: items.length, doneIds: doneList, at: Date.now() }))
+      loadCheckpoint()
+    } else clearCheckpoint()
     const doneIds = new Set(items.map(i => i.id))
     if (mode.value === 'schema') schemaItems.value = schemaItems.value.filter(i => !doneIds.has(i.id) ||
       (report.value.failed || []).some(f => f.id === i.id))

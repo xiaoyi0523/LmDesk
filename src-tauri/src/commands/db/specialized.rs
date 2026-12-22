@@ -154,3 +154,54 @@ pub(crate) async fn es_rename_index(state: State<'_, AppState>, asset: Asset, in
 }
 
 
+
+// ---- Redis 扫描模式/集合分页/二进制/导出进度/探活 ----
+#[tauri::command]
+pub(crate) async fn redis_scan_mode(state: State<'_, AppState>, asset: Asset, pattern: String, cursor: u64, mode: String) -> Result<serde_json::Value, String> {
+    let params = resolve_db_params(state.inner(), &asset).await?;
+    let (next, keys, count) = lm_driver_redis::RedisDriver.scan_keys_mode(&params, &pattern, cursor, &mode).await.map_err(friendly)?;
+    Ok(serde_json::json!({"cursor": next, "keys": keys, "count": count, "mode": mode}))
+}
+#[tauri::command]
+pub(crate) async fn redis_ping(state: State<'_, AppState>, asset: Asset) -> Result<String, String> {
+    let params = resolve_db_params(state.inner(), &asset).await?;
+    lm_driver_redis::RedisDriver.ping(&params).await.map_err(friendly)
+}
+#[tauri::command]
+pub(crate) async fn redis_key_meta(state: State<'_, AppState>, asset: Asset, key: String) -> Result<serde_json::Value, String> {
+    let params = resolve_db_params(state.inner(), &asset).await?;
+    lm_driver_redis::RedisDriver.key_meta(&params, &key).await.map_err(friendly)
+}
+#[tauri::command]
+pub(crate) async fn redis_collection_page(state: State<'_, AppState>, asset: Asset, key: String, cursor: u64, count: usize, pattern: Option<String>) -> Result<serde_json::Value, String> {
+    let params = resolve_db_params(state.inner(), &asset).await?;
+    lm_driver_redis::RedisDriver.collection_page(&params, &key, cursor, count, pattern.as_deref().unwrap_or("*")).await.map_err(friendly)
+}
+#[tauri::command]
+pub(crate) async fn redis_get_bytes(state: State<'_, AppState>, asset: Asset, key: String) -> Result<serde_json::Value, String> {
+    let params = resolve_db_params(state.inner(), &asset).await?;
+    lm_driver_redis::RedisDriver.get_bytes(&params, &key).await.map_err(friendly)
+}
+#[tauri::command]
+pub(crate) async fn redis_set_bytes(state: State<'_, AppState>, asset: Asset, key: String, base64: String) -> Result<usize, String> {
+    ensure_asset_writable(&asset, "Redis 写入")?;
+    let params = resolve_db_params(state.inner(), &asset).await?;
+    lm_driver_redis::RedisDriver.set_bytes(&params, &key, &base64).await.map_err(friendly)
+}
+#[tauri::command]
+pub(crate) async fn redis_export_progress(app: tauri::AppHandle, state: State<'_, AppState>, asset: Asset, pattern: String, task_id: String) -> Result<String, String> {
+    let params = resolve_db_params(state.inner(), &asset).await?;
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    state.docker_task_cancels.lock().map_err(friendly)?.insert(task_id.clone(), flag.clone());
+    let app2 = app.clone();
+    let task2 = task_id.clone();
+    let on_progress: Arc<dyn Fn(u64, u64) + Send + Sync> = Arc::new(move |done, total| {
+        let _ = app2.emit("redis-export-progress", serde_json::json!({
+            "task_id": task2, "done": done, "total": total,
+        }));
+    });
+    let result = lm_driver_redis::RedisDriver
+        .export_keys_progress(&params, &pattern, Some(flag), Some(on_progress)).await;
+    if let Ok(mut map) = state.docker_task_cancels.lock() { map.remove(&task_id); }
+    result.map_err(friendly)
+}

@@ -16,7 +16,7 @@ use lm_monitor::check::{
     abnormal_summary, diff_reports, evaluate, export_markdown, CheckItem, CheckObservation,
     CheckReport,
 };
-use lm_monitor::diag::{diag_queries, kill_plan, DiagEngine, KillMode};
+use lm_monitor::diag::{diag_queries_versioned, kill_plan, redact_diag_text, DiagEngine, KillMode};
 use lm_monitor::space::{AssetSummary, SpaceStore};
 
 fn now_ms() -> i64 {
@@ -80,36 +80,94 @@ pub(crate) async fn roadmap_diag_collect(
             asset.kind.as_str()
         )
     })?;
-    let queries = diag_queries(engine, &section);
+    let driver = driver_for(asset.kind)?;
+    let params = resolve_db_params(state.inner(), &asset).await?;
+    // 版本探测（26）：失败按现代版并在 note 标注，不猜
+    let version_sql = match engine {
+        DiagEngine::Mysql => "SELECT VERSION() AS version",
+        DiagEngine::Postgres => "SELECT version() AS version",
+    };
+    let version = match tokio::time::timeout(
+        std::time::Duration::from_secs(10), driver.execute(&params, version_sql)).await {
+        Ok(Ok(rows)) => rows.first().and_then(|r| r.rows.first())
+            .and_then(|r| r.first()).and_then(|v| v.as_str())
+            .unwrap_or("").to_string(),
+        _ => String::new(),
+    };
+    let queries = diag_queries_versioned(engine, &section, &version);
     if queries.is_empty() {
         return Err(format!("未知诊断分区：{section}（可选 slow/sessions/metrics/space/replication/config/all）"));
     }
-    let driver = driver_for(asset.kind)?;
-    let params = resolve_db_params(state.inner(), &asset).await?;
-    let mut out = Vec::new();
-    for query in queries {
-        match driver.execute(&params, &query.sql).await {
-            Ok(result) => out.push(DiagQueryResult {
-                name: query.name,
-                note: query.note,
-                required_privilege: query.required_privilege,
-                status: "ok".into(),
-                result: Some(result),
-                error: None,
-            }),
-            Err(e) => {
-                let msg = friendly(e);
-                out.push(DiagQueryResult {
-                    name: query.name,
-                    note: query.note,
+    // 并发限流 4 + 单项超时 30 秒 + 行数上限 500（26）
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut join_set = tokio::task::JoinSet::new();
+    for (idx, query) in queries.into_iter().enumerate() {
+        let driver = driver_for(asset.kind)?;
+        let params = params.clone();
+        let semaphore = semaphore.clone();
+        join_set.spawn(async move {
+            let _permit = semaphore.acquire().await;
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                driver.execute(&params, &query.sql)).await;
+            let entry = match result {
+                Ok(Ok(mut rows)) => {
+                    for result in &mut rows {
+                        let sensitive_cols: Vec<usize> = result.columns.iter()
+                            .enumerate()
+                            .filter(|(_, c)| matches!(c.to_ascii_lowercase().as_str(),
+                                "query_text" | "sample_sql" | "waiting_query"))
+                            .map(|(i, _)| i).collect();
+                        if result.rows.len() > 500 {
+                            result.rows.truncate(500);
+                            result.truncated = true;
+                        }
+                        for row in &mut result.rows {
+                            for col in &sensitive_cols {
+                                if let Some(cell) = row.get_mut(*col) {
+                                    if let Some(text) = cell.as_str() {
+                                        *cell = serde_json::Value::String(
+                                            redact_diag_text(text));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    DiagQueryResult {
+                        name: query.name, note: query.note,
+                        required_privilege: query.required_privilege,
+                        status: "ok".into(), result: Some(rows), error: None,
+                    }
+                }
+                Ok(Err(e)) => {
+                    let msg = redact_diag_text(&friendly(e));
+                    DiagQueryResult {
+                        name: query.name, note: query.note,
+                        required_privilege: query.required_privilege,
+                        status: classify_error(&msg).into(),
+                        result: None, error: Some(msg),
+                    }
+                }
+                Err(_) => DiagQueryResult {
+                    name: query.name, note: query.note,
                     required_privilege: query.required_privilege,
-                    status: classify_error(&msg).into(),
-                    result: None,
-                    error: Some(msg),
-                });
-            }
-        }
+                    status: "timeout".into(), result: None,
+                    error: Some("诊断查询超时（30 秒），已中止等待".into()),
+                },
+            };
+            (idx, entry)
+        });
     }
+    let mut collected: Vec<(usize, DiagQueryResult)> = Vec::new();
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok(pair) = joined { collected.push(pair); }
+    }
+    collected.sort_by_key(|(idx, _)| *idx);
+    let out: Vec<DiagQueryResult> = collected.into_iter().map(|(_, e)| e).collect();
+    audit_event(state.inner(), "diag", "diag_collect",
+        lm_core::AuditResult::Completed, &asset.id,
+        &format!("诊断采集 {} 分区（版本 {}）", section,
+            if version.is_empty() { "未知" } else { &version }));
     Ok(DiagCollectResult {
         engine: asset.kind.as_str().into(),
         section,
@@ -129,6 +187,11 @@ pub(crate) async fn roadmap_diag_kill(
     expected_user: Option<String>,
     expected_host: Option<String>,
 ) -> Result<String, String> {
+    // 强复核（26）：user/host 必填，缺一拒绝（防 PID 复用误杀）
+    if expected_user.as_deref().map(str::trim).unwrap_or("").is_empty()
+        || expected_host.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        return Err("终止会话须提供预期用户与主机做身份复核，未执行".into());
+    }
     let engine = DiagEngine::from_kind(asset.kind.as_str())
         .ok_or_else(|| "终止会话仅支持 MySQL/PostgreSQL 连接".to_string())?;
     let kill_mode = match mode.as_str() {
@@ -174,6 +237,9 @@ pub(crate) async fn roadmap_diag_kill(
         }
     }
     driver.execute(&params, &plan.kill_sql).await.map_err(friendly)?;
+    audit_event(state.inner(), "diag", "diag_kill",
+        lm_core::AuditResult::Completed, &asset.id,
+        &format!("终止会话 {}（{}）", plan.session_id, plan.warning));
     Ok(format!(
         "已{}会话 {}（{}）",
         if kill_mode == KillMode::Query { "终止查询" } else { "断开连接" },
@@ -262,6 +328,11 @@ pub(crate) fn roadmap_space_apply(
         "add_relation" => {
             let rel = serde_json::from_value(payload).map_err(|e| e.to_string())?;
             store.add_relation(rel);
+        }
+        "delete_relation" => {
+            let rel: lm_monitor::space::Relation =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            store.relations.retain(|r| r != &rel);
         }
         "jump" => {
             extra = serde_json::to_value(store.jump_from_slow_query(
@@ -373,4 +444,23 @@ pub(crate) fn roadmap_ai_doc(
     title: String,
 ) -> serde_json::Value {
     serde_json::json!({ "markdown": kb.generate_doc(&title), "sources": kb.sources() })
+}
+
+/// 告警 ack/silence 审计 + Webhook 通知（22）。
+#[tauri::command]
+pub(crate) async fn roadmap_alert_action(state: State<'_, AppState>,
+    incident: Incident, action: String) -> Result<serde_json::Value, String> {
+    if !matches!(action.as_str(), "ack" | "silence" | "resolve" | "notify") {
+        return Err(format!("未知告警操作：{action}"));
+    }
+    audit_event(state.inner(), "alert", &format!("alert_{action}"),
+        lm_core::AuditResult::Completed, &incident.id,
+        &format!("告警「{}」{}", incident.title, action));
+    let webhook = if action == "notify" {
+        Some(webhook_notify(state.inner(), &serde_json::json!({
+            "event": "alert", "title": incident.title,
+            "detail": lm_core::guard::redact_str(&incident.detail),
+            "incident_id": incident.id, "at": now_ms() / 1000 })).await?)
+    } else { None };
+    Ok(serde_json::json!({ "ok": true, "webhook": webhook }))
 }

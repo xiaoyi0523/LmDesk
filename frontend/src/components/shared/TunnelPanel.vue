@@ -50,8 +50,10 @@
             <td>{{ sshName(t.ssh_asset_id) }}</td>
             <td>
               <span class="tm-status" :class="statusOf(t).running ? 'on' : 'off'">
-                <i class="dot"></i>{{ statusOf(t).running ? $t('运行中') : $t('已停止') }}
+                <i class="dot"></i>{{ stateLabel(statusOf(t)) }}
               </span>
+              <div v-if="statusOf(t).reconnects" class="muted">{{ $t('重连 {0} 次', [statusOf(t).reconnects]) }}</div>
+              <div v-if="statusOf(t).last_error" class="tm-err">{{ statusOf(t).last_error }}</div>
             </td>
             <td class="mono">{{ fmtBytes(statusOf(t).stats?.bytes_up) }} / {{ fmtBytes(statusOf(t).stats?.bytes_down) }}</td>
             <td>{{ statusOf(t).stats?.connections ?? 0 }}</td>
@@ -157,6 +159,10 @@ const statusOf = t => statuses.value[t.id] || { running: false, stats: { bytes_u
 const bindText = t => `${t.bind_host || '127.0.0.1'}:${t.bind_port}`
 const targetText = t => t.kind === 'dynamic' ? $t('SOCKS5 动态代理') : `${t.target_host}:${t.target_port}`
 const runningCount = computed(() => tunnels.value.filter(t => statusOf(t).running).length)
+const stateLabel = (st) => ({
+  starting: $t('启动中'), running: $t('运行中'), degraded: $t('降级（转发异常）'),
+  reconnecting: $t('重连中'), failed: $t('失败'), stopped: $t('已停止'),
+}[st.state] || (st.running ? $t('运行中') : $t('已停止')))
 
 async function load() {
   loading.value = true
@@ -186,9 +192,17 @@ async function refreshStatus() {
   }
 }
 
-let timer = null
-onMounted(() => { load(); timer = setInterval(refreshStatus, 3000) })
-onUnmounted(() => clearInterval(timer))
+let timer = null, unlistenStatus = null
+onMounted(async () => {
+  load(); timer = setInterval(refreshStatus, 3000)
+  if (real) {
+    const { onTunnelStatus } = await import('../../api/remote-ext.js')
+    unlistenStatus = await onTunnelStatus((st) => {
+      if (st?.id) statuses.value = { ...statuses.value, [st.id]: st }
+    }).catch(() => null)
+  }
+})
+onUnmounted(() => { clearInterval(timer); unlistenStatus?.() })
 
 function openForm(t) {
   formErr.value = ''

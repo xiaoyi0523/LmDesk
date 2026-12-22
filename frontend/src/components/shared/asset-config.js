@@ -91,7 +91,8 @@ export function createAssetConfigDefs({ sshAssets, getForm }) {
           columns: [{ key: 'name', label: $t('名称') }, { key: 'value', label: $t('值') }] }] },
         { name: $t('自动化'), fields: [
           { key: 'reuseSsh', type: 'button', label: $t('从SSH资产复用'), span: 2, hint: $t('选择已有 SSH 连接，复用其主机/用户/端口') },
-          F('autoCommands', $t('登录后自动执行命令'), 'textarea', { span: 2, ph: $t('每行一条（保存配置，暂未自动执行）') })] },
+          F('proxyJump', $t('跳板机链 ProxyJump'), 'text', { span: 2, ph: $t('逗号分隔 user@host[:port] 或已有 SSH 连接名/ID，逐跳校验主机密钥') }),
+          F('autoCommands', $t('登录后自动执行命令'), 'textarea', { span: 2, ph: $t('每行一条，登录后逐行自动执行（危险命令仍确认）') })] },
         { name: $t('高级'), fields: [
           { key: 'checks', type: 'checkgroup', items: [
             { key: 'advSftp', label: 'SFTP' }, { key: 'advLrzsz', label: 'lrzsz' }, { key: 'advTrzsz', label: 'trzsz', dim: true },
@@ -107,7 +108,7 @@ export function createAssetConfigDefs({ sshAssets, getForm }) {
           F('timeout', $t('连接超时(秒)'), 'number'),
           F('initCommands', $t('初始执行命令'), 'textarea', { span: 2 })] },
       ] }
-      case 'docker': return { title: $t('Docker配置编辑'), width: 600, unusedNote: $t('颜色标签、环境与代理页字段会保存到连接配置；代理暂未参与 Docker 连接。TLS 页签用于 TCP 2376 双向 TLS（CA/客户端证书/私钥路径，verify 控制是否校验服务端证书），保存后后端真消费。'), tabs: [
+      case 'docker': return { title: $t('Docker配置编辑'), width: 600, unusedNote: $t('代理页真参与连接：TCP/TLS 直连经 SOCKS5/HTTP 代理转发（Unix/命名管道/SSH 组合明确报错），并作为 registry 代理注入 Compose/构建环境（daemon 拉取仍受 daemon 自身代理配置）。TLS 页签用于 TCP 2376 双向 TLS。'), tabs: [
         { name: $t('常规'), fields: [...head,
           F('name', $t('名称'), 'text', { required: req($t('名称')) }),
           F('protocol', $t('协议'), 'select', { options: ['Unix Socket', 'TCP'] }),
@@ -125,7 +126,13 @@ export function createAssetConfigDefs({ sshAssets, getForm }) {
           F('sslKey', $t('客户端私钥路径'), 'text', { ph: '~/.docker/key.pem', span: 2 }),
           { key: 'dockerTlsNote', type: 'note', text: $t('启用后协议选 TCP、端口填 2376；证书留空时后端按 ~/.docker（或 DOCKER_CERT_PATH）下的 ca.pem/cert.pem/key.pem 查找，缺件连接时明确报错，不降级明文。') },
         ] },
-        proxyTab($t('主机'), $t('超时时间(秒)')),
+        { name: $t('代理'), fields: [
+          F('proxyMode', $t('代理方式'), 'select', { options: ['关闭', 'HTTP', 'SOCKS5'] }),
+          F('proxyHost', $t('主机')), F('proxyPort', $t('端口'), 'number'),
+          F('proxyUser', $t('账号')), F('proxyPassword', $t('密码'), 'password'),
+          F('proxyNoProxy', 'NO_PROXY', 'text', { span: 2, ph: 'localhost,127.0.0.1,.local' }),
+          { key: 'dockerProxyNote', type: 'note', text: $t('daemon 连接代理与 registry 代理共用此配置：TCP/TLS 直连经代理转发，Compose/构建注入 HTTP(S)_PROXY。') },
+        ] },
       ] }
       case 'redis': return { title: $t('Redis配置编辑'), width: 600, readonly: true, unusedNote: $t('哨兵/集群模式主机端口填任一哨兵/集群节点；哨兵常规账号为哨兵认证、主节点用户/密码为数据节点认证。SSH隧道/代理仅单机模式（哨兵/集群节点发现会绕过转发，组合会明确报错）。SSL证书路径与连接超时真参与连接。只读模式已生效。'), tabs: [
         { name: $t('常规'), fields: [...head,
@@ -231,7 +238,7 @@ export function createAssetConfigDefs({ sshAssets, getForm }) {
           F('expireAt', $t('到期时间'), 'text', { ph: $t('留空表示永不过期') })] }),
         paramsTab(), sslTab(),
       ] }
-      case 'telnet': return { title: $t('Telnet配置编辑'), width: 600, unusedNote: $t('颜色标签与高级页字段会保存到连接配置；自动登录/会话日志暂未参与连接。'), tabs: [
+      case 'telnet': return { title: $t('Telnet配置编辑'), width: 600, unusedNote: $t('长连接会话：IAC 协商自动应答；高级页自动登录按匹配文本真执行，会话日志真落盘（敏感值脱敏、大小轮转）。'), tabs: [
         { name: $t('常规'), fields: [{ key: 'color', type: 'color' },
           F('name', $t('名称'), 'text', { required: req($t('名称')) }),
           F('host', $t('主机地址')), F('port', $t('端口'), 'number'),
@@ -243,25 +250,34 @@ export function createAssetConfigDefs({ sshAssets, getForm }) {
           F('autoLoginUserSend', $t('发送内容（用户）')),
           F('autoLoginPassMatch', $t('匹配文本（密码）'), 'text', { ph: $t('匹配文本') }),
           F('autoLoginPassSend', $t('发送内容（密码）'), 'password'),
+          F('termType', $t('终端类型 TTYPE'), 'text', { ph: 'xterm-256color' }),
+          F('localEcho', $t('本地回显'), 'checkbox'),
+          F('lineEnding', $t('行尾'), 'select', { options: ['CRLF', 'CR', 'LF', '无'] }),
+          F('keepAlive', $t('保活间隔(秒)'), 'number'),
           F('backspaceH', $t('退格 = ^H'), 'checkbox'),
-          F('sessionLog', $t('会话日志'), 'checkbox'),
+          F('sessionLog', $t('会话日志'), 'checkbox', { checkLabel: $t('记录到数据目录 session-logs（脱敏轮转）') }),
           remark] },
       ] }
-      case 'serial': return { title: $t('串口配置编辑'), width: 600, unusedNote: $t('波特率、数据位、停止位、校验位与字符编码保存后真下发串口驱动并按所选编码转码收发；自动登录/会话日志暂未参与连接。'), tabs: [
+      case 'serial': return { title: $t('串口配置编辑'), width: 600, unusedNote: $t('长连接会话持续接收；波特率/数据位/停止位（含 1.5）/校验（含 Mark/Space）/流控真下发驱动；自动登录与会话日志真参与连接。'), tabs: [
         { name: $t('常规'), fields: [{ key: 'color', type: 'color' },
           F('name', $t('名称'), 'text', { required: req($t('名称')) }),
           F('host', $t('串口'), 'text', { ph: 'COM3 / /dev/ttyUSB0' }),
           F('baudRate', $t('波特率'), 'select', { options: ['9600', '19200', '38400', '57600', '115200', '230400', '460800', '921600'] }),
           F('dataBits', $t('数据位'), 'select', { options: ['5', '6', '7', '8'] }),
-          F('stopBits', $t('停止位'), 'select', { options: ['1', '2'] }),
-          F('parity', $t('校验位'), 'select', { options: ['无校验(None)', '奇校验(Odd)', '偶校验(Even)'] }),
+          F('stopBits', $t('停止位'), 'select', { options: ['1', '1.5', '2'] }),
+          F('parity', $t('校验位'), 'select', { options: ['无校验(None)', '奇校验(Odd)', '偶校验(Even)', '标记(Mark)', '空格(Space)'] }),
+          F('flowControl', $t('流控'), 'select', { options: ['无', '硬件 RTS/CTS', '软件 XON/XOFF'] }),
           F('encoding', $t('字符编码'), 'select', { options: ['UTF-8', 'GBK', 'GB2312', 'GB18030', 'ISO-8859-1', 'ASCII'] }),
           F('initCommands', $t('初始执行命令'), 'textarea', { span: 2 })] },
         { name: $t('高级'), fields: [
           F('autoLoginUserMatch', $t('自动登录（匹配文本）'), 'text', { ph: $t('匹配文本') }),
           F('autoLoginUserSend', $t('发送内容（用户）')),
+          F('autoLoginPassMatch', $t('匹配文本（密码）'), 'text', { ph: $t('匹配文本') }),
+          F('autoLoginPassSend', $t('发送内容（密码）'), 'password'),
+          F('dtr', 'DTR 初始电平', 'checkbox', { checkLabel: $t('打开时拉高 DTR') }),
+          F('rts', 'RTS 初始电平', 'checkbox', { checkLabel: $t('打开时拉高 RTS') }),
           F('backspaceH', $t('退格 = ^H'), 'checkbox'),
-          F('sessionLog', $t('会话日志'), 'checkbox'),
+          F('sessionLog', $t('会话日志'), 'checkbox', { checkLabel: $t('记录到数据目录 session-logs（脱敏轮转）') }),
           remark] },
       ] }
       case 'local_terminal': return { title: $t('终端配置编辑'), width: 535,
@@ -273,11 +289,25 @@ export function createAssetConfigDefs({ sshAssets, getForm }) {
           F('initCommands', $t('初始执行命令'), 'textarea', { span: 2 }),
           remark] },
       ] }
-      case 'ftp': return { title: $t('{0}配置编辑', [label]), width: 600, unusedNote: $t('颜色标签、环境与备注会保存到连接配置。'), tabs: [
+      case 'ftp': return { title: $t('{0}配置编辑', [label]), width: 600, unusedNote: $t('传输真暂停/续传（.part + REST/APPE）；超时、主动/被动、代理、编码均真参与连接。'), tabs: [
         { name: $t('常规'), fields: [...head,
           F('name', $t('名称'), 'text', { required: req($t('名称')) }),
           F('host', $t('主机')), F('username', $t('用户')), F('port', $t('端口'), 'number'),
           F('password', $t('密码'), 'password'), remark] },
+        { name: $t('高级'), fields: [
+          F('ftpTlsMode', 'TLS', 'select', { options: [
+            { v: 'none', label: $t('明文 FTP') }, { v: 'explicit', label: $t('显式 FTPS (AUTH TLS)') },
+            { v: 'implicit', label: $t('隐式 FTPS (990)') }] }),
+          F('ftpMode', $t('数据连接'), 'select', { options: [
+            { v: 'auto', label: $t('自动（EPSV→PASV）') }, { v: 'passive', label: $t('被动') },
+            { v: 'active', label: $t('主动 EPRT/PORT') }] }),
+          F('encoding', $t('文件名编码'), 'select', { options: [
+            { v: 'auto', label: $t('自动（UTF8 协商）') }, 'UTF-8', 'GBK', 'GB18030', 'ISO-8859-1'] }),
+          F('connectTimeout', $t('连接超时(秒)'), 'number'),
+          F('readTimeout', $t('读超时(秒)'), 'number'),
+          F('writeTimeout', $t('写超时(秒)'), 'number'),
+        ] },
+        proxyTab(),
       ] }
       default: { // mysql/mariadb/clickhouse/doris/starrocks/tdengine/cassandra
         const noSsl = ['clickhouse', 'tdengine', 'cassandra'].includes(kind)

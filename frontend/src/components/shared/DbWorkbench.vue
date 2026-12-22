@@ -40,9 +40,11 @@
         <button class="lm-btn" :disabled="active.tx.in_transaction" @click="txAction({ action: 'begin' })">{{ $t('开启事务') }}</button>
         <button class="lm-btn" :disabled="!active.tx.in_transaction" @click="txAction({ action: 'commit' })">{{ $t('提交') }}</button>
         <button class="lm-btn" :disabled="!active.tx.in_transaction" @click="txAction({ action: 'rollback' })">{{ $t('回滚') }}</button>
-        <button class="lm-btn ghost" :disabled="!active.tx.in_transaction" @click="savepoint">{{ $t('保存点') }}</button>
+        <button class="lm-btn ghost" :disabled="!active.tx.in_transaction || !txSemantics.savepoint"
+          :title="txSemantics.savepoint ? '' : $t('当前数据源为批处理语义，不支持保存点')" @click="savepoint">{{ $t('保存点') }}</button>
+        <span class="lm-tag" :title="txSemantics.note">{{ txSemantics.label }}</span>
         <span v-if="active.tx.in_transaction" class="wb-tx-warn">
-          {{ $t('事务中 · {0} 条未提交', [active.tx.pending_statements]) }}
+          {{ txSemantics.inTxLabel }} · {{ $t('{0} 条未提交', [active.tx.pending_statements]) }}
           <template v-if="active.tx.savepoints.length"> · {{ active.tx.savepoints.join(', ') }}</template>
         </span>
         <span style="flex:1"></span>
@@ -173,6 +175,19 @@ const fmtCell = (v, col) => {
   return maskCell(col, text, 'screen', policy)
 }
 const toast = (msg) => dispatchEvent(new CustomEvent('lmdesk:toast', { detail: msg }))
+// 事务语义按 kind 渲染（第 1 条）：真事务/实验事务/批处理/补偿批
+const txSemantics = computed(() => {
+  const kind = String(props.asset?.kind || props.asset?.raw?.kind || '').toLowerCase()
+  if (['mysql','postgres','sqlite','duckdb','sql_server','doris','starrocks','mongo','redis'].includes(kind))
+    return { label: $t('真事务'), inTxLabel: $t('事务中'), savepoint: !['mongo','redis'].includes(kind),
+      note: kind==='mongo' ? $t('Mongo 多文档事务（单机退补偿批并标注）') : kind==='redis' ? $t('Redis MULTI/EXEC') : $t('固定会话真事务') }
+  if (kind === 'clickhouse')
+    return { label: $t('实验事务'), inTxLabel: $t('实验事务中'), savepoint: false, note: $t('ClickHouse 实验事务，需服务端开启') }
+  if (kind === 'cassandra')
+    return { label: $t('BATCH 批'), inTxLabel: $t('BATCH 缓冲中'), savepoint: false, note: $t('Cassandra BATCH 原子批，非隔离事务') }
+  return { label: $t('补偿批'), inTxLabel: $t('补偿批缓冲中'), savepoint: false,
+    note: $t('无原生事务：写缓冲，提交逐条执行，失败报第几条且已生效不可回滚') }
+})
 
 const PlanNodeView = defineComponent({
   props: { node: Object, depth: Number },
@@ -224,7 +239,7 @@ async function refreshParams() {
     for (const p of paramDefs.value) {
       if (paramValues.value[p.name] === undefined) paramValues.value[p.name] = p.default || ''
     }
-  } catch { paramDefs.value = [] }
+  } catch (e) { paramDefs.value = []; toast($t('模板参数解析失败：') + errText(e)) }
 }
 
 async function run() {
@@ -281,7 +296,10 @@ async function stop() {
   try {
     const snap = await wbQueryStop(tab.taskId)
     tab.taskState = snap.state
-    tab.message = snap.message
+    // 中止三态：服务端已终止 / 本地放弃等待 / 状态未知，如实区分
+    tab.message = snap.state === 'server_terminated' ? $t('服务端已终止查询')
+      : snap.state === 'unknown' ? $t('中止结果未知：服务端可能仍在执行，请勿重复提交写语句')
+      : (snap.message || $t('已请求停止'))
   } catch (e) { toast(errText(e)) }
 }
 async function abandon() {
@@ -298,7 +316,7 @@ async function refreshTx(tab) {
   try {
     const { wbTxState } = await import('../../api/db-workbench.js')
     tab.tx = await wbTxState(tab.id)
-  } catch { /* 保持本地状态 */ }
+  } catch (e) { toast($t('事务状态刷新失败（显示本地状态）：') + errText(e)) }
 }
 async function txAction(action) {
   const tab = active.value
@@ -387,14 +405,14 @@ async function discardDrafts() {
 }
 
 onMounted(async () => {
-  try { drafts.value = (await wbDraftsList()).filter((d) => d.sql?.trim()) } catch { drafts.value = [] }
-  try { snippets.value = await wbSnippetsList() } catch { snippets.value = [] }
+  try { drafts.value = (await wbDraftsList()).filter((d) => d.sql?.trim()) } catch (e) { drafts.value = []; toast($t('草稿加载失败：') + errText(e)) }
+  try { snippets.value = await wbSnippetsList() } catch (e) { snippets.value = []; toast($t('模板加载失败：') + errText(e)) }
   // 到期备份计划顺手执行（DB07 计划任务）
   try {
     const { wbBackupRunDue } = await import('../../api/db-workbench.js')
     const messages = await wbBackupRunDue()
     for (const m of messages) toast(m)
-  } catch { /* 未解锁等情况静默 */ }
+  } catch (e) { toast($t('到期备份计划执行失败：') + errText(e)) }
 })
 onUnmounted(() => {
   for (const id of [...pollers.keys()]) stopPolling(id)

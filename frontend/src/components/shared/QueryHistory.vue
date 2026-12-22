@@ -9,9 +9,16 @@
         <option v-for="a in assets" :key="a.id" :value="String(a.id)">{{ a.name }}</option>
       </select>
       <label class="qh-check"><input v-model="onlyFavorite" type="checkbox" @change="load">{{ $t('只看收藏') }}</label>
+      <input v-model="fromDate" type="date" class="lm-input" style="width:auto" :title="$t('起始日期')" @change="load">
+      <span class="muted">~</span>
+      <input v-model="toDate" type="date" class="lm-input" style="width:auto" :title="$t('结束日期')" @change="load">
       <button class="lm-icon-btn" :title="$t('刷新')" :disabled="loading" @click="load"><v-icon size="16">mdi-refresh</v-icon></button>
       <span class="sp"></span>
-      <span class="muted">{{ $t('共 {0} 条', [rows.length]) }}</span>
+      <span class="muted">{{ $t('已加载 {0} / 共 {1} 条', [rows.length, total]) }}</span>
+      <button class="lm-btn ghost" :disabled="!total" @click="exportHistory">
+        <v-icon size="14">mdi-download-outline</v-icon>{{ $t('导出') }}</button>
+      <button v-if="selected.size" class="lm-btn ghost" style="color:var(--danger)" @click="deleteSelected">
+        {{ $t('删除所选 {0} 条', [selected.size]) }}</button>
       <button class="lm-btn ghost" @click="retentionOpen = !retentionOpen">
         <v-icon size="14">mdi-clock-outline</v-icon>{{ $t('保留设置') }}</button>
       <button class="lm-btn ghost" style="color:var(--danger)" :disabled="!rows.length" @click="clearOpen = true">
@@ -33,11 +40,12 @@
     </div>
     <div v-if="err" class="lm-msg warn" style="margin:10px 0">{{ err }}</div>
     <div v-if="msg" class="lm-msg ok" style="margin:10px 0">{{ msg }}</div>
-    <div class="qh-list">
+    <div class="qh-list" @scroll.passive="onListScroll">
       <div v-if="loading" class="qh-state">{{ $t('加载中…') }}</div>
       <div v-else-if="!rows.length" class="qh-state">{{ $t('暂无查询历史') }}{{ search || onlyFavorite || assetFilter ? $t('（当前筛选下）') : '' }}</div>
       <div v-for="r in rows" :key="r.id" class="qh-item" :class="{ open: expandedId === r.id }">
         <div class="qh-row" @click="expandedId = expandedId === r.id ? '' : r.id">
+          <input type="checkbox" :checked="selected.has(r.id)" @click.stop="toggleSelect(r)">
           <button class="lm-icon-btn" :title="r.favorite ? $t('取消收藏') : $t('收藏')" @click.stop="toggleFavorite(r)">
             <v-icon size="16" :color="r.favorite ? '#E8B93C' : undefined">{{ r.favorite ? 'mdi-star' : 'mdi-star-outline' }}</v-icon></button>
           <span class="lm-tag">{{ r.kind || 'query' }}</span>
@@ -77,6 +85,8 @@
           </div>
         </div>
       </div>
+      <div v-if="loadingMore" class="qh-state">{{ $t('正在加载更多…') }}</div>
+      <div v-else-if="rows.length && rows.length >= total" class="qh-state">{{ $t('已加载全部 {0} 条', [total]) }}</div>
     </div>
     <LmDialog v-if="clearOpen" :title="$t('清空查询历史')" :width="420" preview @close="clearOpen = false">
       <p class="muted" style="line-height:1.7">{{ $t('确定清空查询历史吗？此操作不可恢复。') }}</p>
@@ -92,7 +102,7 @@
 import { ref, reactive, onMounted } from 'vue'
 import LmDialog from './LmDialog.vue'
 import CanvasGrid from './CanvasGrid.vue'
-import { inTauriEnv, dbExecute, historyList, historyDelete, historyClear, historySetFavorite, historyCleanup } from '../../api/tauri.js'
+import { inTauriEnv, invoke, dbExecute, historyDelete, historyClear, historySetFavorite, historyCleanup } from '../../api/tauri.js'
 import { copyMasked } from '../safety/safety-runtime.js'
 import { fmtCell } from '../../api/real.js'
 import { loadAssets, DB_KINDS, mockHistory, getSetting, setSetting, fmtTime } from '../../api/tools.js'
@@ -104,6 +114,9 @@ const props = defineProps({ asset: { type: Object, default: null },
 const emit = defineEmits(['fill-sql'])
 const real = inTauriEnv()
 const rows = ref([]), assets = ref([]), loading = ref(false), err = ref(''), msg = ref('')
+const total = ref(0), loadingMore = ref(false), fromDate = ref(''), toDate = ref('')
+const selected = ref(new Set())
+const PAGE = 100
 const search = ref(''), assetFilter = ref(props.asset ? String(props.asset.raw?.id ?? props.asset.id) : '')
 const onlyFavorite = ref(false), expandedId = ref(''), runningId = ref('')
 const runResult = reactive({})
@@ -112,16 +125,86 @@ const retentionOpen = ref(false), retention = ref(''), customDays = ref(''), ret
 const oneLine = s => String(s || '').replace(/\s+/g, ' ').trim()
 let mockRows = mockHistory
 
+function dateRange(){
+  const from = fromDate.value ? Math.floor(new Date(fromDate.value + 'T00:00:00').getTime() / 1000) : null
+  const to = toDate.value ? Math.floor(new Date(toDate.value + 'T23:59:59').getTime() / 1000) : null
+  return { from, to }
+}
+function mockFiltered(){
+  const { from, to } = dateRange()
+  return mockRows.filter(r =>
+    (!search.value.trim() || r.sql.toLowerCase().includes(search.value.trim().toLowerCase())) &&
+    (!assetFilter.value || String(r.asset_id) === assetFilter.value) &&
+    (!onlyFavorite.value || r.favorite) &&
+    (!from || r.created_at >= from) && (!to || r.created_at <= to))
+}
+async function loadPage(offset){
+  if (real) {
+    const { from, to } = dateRange()
+    const res = await invoke('history_page', {
+      search: search.value.trim() || null, assetId: assetFilter.value || null,
+      onlyFavorite: onlyFavorite.value, fromTs: from, toTs: to, offset, limit: PAGE })
+    return { rows: res?.rows || [], total: res?.total ?? (res?.rows?.length || 0) }
+  }
+  const all = mockFiltered()
+  return { rows: all.slice(offset, offset + PAGE), total: all.length }
+}
 async function load() {
-  loading.value = true; err.value = ''
+  loading.value = true; err.value = ''; selected.value = new Set()
   try {
-    if (real) rows.value = await historyList(search.value.trim() || null, assetFilter.value || null, onlyFavorite.value, 200) || []
-    else rows.value = mockRows.filter(r =>
-      (!search.value.trim() || r.sql.toLowerCase().includes(search.value.trim().toLowerCase())) &&
-      (!assetFilter.value || String(r.asset_id) === assetFilter.value) &&
-      (!onlyFavorite.value || r.favorite))
-  } catch (e) { err.value = $t('加载查询历史失败：') + errText(e); rows.value = [] }
+    const page = await loadPage(0)
+    rows.value = page.rows; total.value = page.total
+  } catch (e) { err.value = $t('加载查询历史失败：') + errText(e); rows.value = []; total.value = 0 }
   finally { loading.value = false }
+}
+async function loadMore(){
+  if (loadingMore.value || loading.value || rows.value.length >= total.value) return
+  loadingMore.value = true
+  try {
+    const page = await loadPage(rows.value.length)
+    rows.value = [...rows.value, ...page.rows]; total.value = page.total
+  } catch (e) { err.value = $t('加载更多失败：') + errText(e) }
+  finally { loadingMore.value = false }
+}
+function onListScroll(e){
+  const el = e.target
+  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) loadMore()
+}
+function toggleSelect(r){
+  const next = new Set(selected.value)
+  if (next.has(r.id)) next.delete(r.id); else next.add(r.id)
+  selected.value = next
+}
+async function deleteSelected(){
+  const ids = [...selected.value]
+  if (!ids.length || !confirm($t('删除所选 {0} 条查询历史？', [ids.length]))) return
+  try {
+    if (real) await invoke('history_delete_many', { ids })
+    else mockRows = mockRows.filter(x => !selected.value.has(x.id))
+    msg.value = $t('已删除 {0} 条', [ids.length])
+    await load()
+  } catch (e) { err.value = $t('批量删除失败：') + errText(e) }
+}
+async function exportHistory(){
+  try {
+    if (real) {
+      const { save } = await import('@tauri-apps/plugin-dialog')
+      const dest = await save({ defaultPath: 'lmdesk-query-history.sql',
+        filters: [{ name: 'SQL', extensions: ['sql', 'txt'] }] })
+      if (!dest) return
+      const { from, to } = dateRange()
+      await invoke('history_export', {
+        search: search.value.trim() || null, assetId: assetFilter.value || null,
+        onlyFavorite: onlyFavorite.value, fromTs: from, toTs: to, dest })
+      msg.value = $t('已导出 {0} 条到 {1}', [total.value, dest])
+    } else {
+      const text = mockFiltered().map(r => `-- ${r.asset_name}\n${r.sql};`).join('\n\n')
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }))
+      const a = document.createElement('a'); a.href = url; a.download = 'lmdesk-query-history.sql'; a.click()
+      URL.revokeObjectURL(url)
+      msg.value = $t('已导出（浏览器模拟下载）')
+    }
+  } catch (e) { err.value = $t('导出失败：') + errText(e) }
 }
 let searchTimer = null
 function debouncedLoad() { clearTimeout(searchTimer); searchTimer = setTimeout(load, 300) }

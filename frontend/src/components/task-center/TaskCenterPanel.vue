@@ -1,5 +1,5 @@
 <template>
-  <!-- TASK01-04 任务中心：详情/暂停/取消/重试（只展示真支持的操作）+ 定时任务 -->
+  <!-- 任务中心（29-32）：定时任务真执行表单 + 详情 + 后端暂停/取消/重试 -->
   <div class="rh-panel">
     <div class="rh-toolbar">
       <input v-model="project" class="lm-input mid" :placeholder="$t('按项目过滤')">
@@ -33,9 +33,12 @@
               <template v-else>—</template></td>
             <td>{{ fmtTime(task.startedAt || task.started_at) }}<div class="rh-sub">{{ durationText(task) }}</div></td>
             <td class="rh-row">
-              <button v-if="acts(task).includes('pause')" class="lm-btn ghost" @click="doPause(task)">{{ $t('暂停') }}</button>
-              <button v-if="acts(task).includes('cancel')" class="lm-btn ghost" @click="doCancel(task)">{{ $t('取消') }}</button>
-              <button v-if="acts(task).includes('retry')" class="lm-btn ghost" @click="emit('retry', task)">{{ $t('重试') }}</button>
+              <button class="lm-btn ghost" @click="showDetail(task)">{{ $t('详情') }}</button>
+              <button v-if="task.status === 'running'" class="lm-btn ghost" @click="act(task, 'pause')">{{ $t('暂停') }}</button>
+              <button v-if="task.status === 'paused'" class="lm-btn ghost" @click="act(task, 'resume')">{{ $t('继续') }}</button>
+              <button v-if="['running', 'paused', 'queued'].includes(task.status)"
+                class="lm-btn ghost" @click="act(task, 'cancel')">{{ $t('取消') }}</button>
+              <button v-if="canRetry(task)" class="lm-btn ghost" @click="act(task, 'retry')">{{ $t('重试') }}</button>
               <span v-else-if="retryBlockReason(task) && task.status === 'unknown'" class="rh-sub">
                 {{ retryBlockReason(task) }}</span>
             </td>
@@ -44,17 +47,52 @@
         </tbody>
       </table>
     </div>
+    <div v-if="detail" class="rh-sec">
+      <div class="rh-sec-h">{{ $t('任务详情') }}：{{ detail.title || detail.kind }}
+        <span class="sp"></span>
+        <button class="lm-btn ghost" @click="detail = null">{{ $t('关闭') }}</button>
+      </div>
+      <div class="rh-kv"><span class="k">ID</span><span class="v rh-mono">{{ detail.id }}</span></div>
+      <div class="rh-kv"><span class="k">{{ $t('状态/尝试') }}</span>
+        <span class="v">{{ detail.status }} · #{{ detail.attempt ?? 1 }}
+          <template v-if="detail.parent_id"> · {{ $t('重试自') }} {{ detail.parent_id }}</template>
+          <template v-if="detail.schedule_id"> · {{ $t('定时') }} {{ detail.schedule_id }}</template>
+        </span></div>
+      <div v-if="detail.error" class="rh-warn">{{ detail.error }}</div>
+      <div class="rh-sub">{{ $t('载荷') }}</div>
+      <pre class="rh-pre">{{ JSON.stringify(detail.payload ?? null, null, 2) }}</pre>
+      <div class="rh-sub">{{ $t('日志') }}</div>
+      <pre class="rh-pre rh-scroll">{{ detail.log || $t('（无日志）') }}</pre>
+    </div>
     <div class="rh-sec">
       <div class="rh-sec-h">{{ $t('定时任务') }}<span class="sp"></span><span class="rh-sub">{{ $t(SCHEDULE_EXIT_NOTE) }}</span></div>
       <div v-for="s in schedules" :key="s.id" class="rh-kv">
-        <span class="k">{{ s.name }} · {{ s.kind }} · {{ s.enabled ? $t('已启用') : $t('已停用') }}</span>
+        <span class="k">{{ s.name }} · {{ s.kind }} · {{ s.payload?.action || '' }} ·
+          {{ s.enabled ? $t('已启用') : $t('已停用') }}</span>
         <span class="v">
-          <span class="rh-sub">{{ $t('下次执行') }}：{{ nextText(s) }}</span>
+          <span class="rh-sub">{{ $t('下次执行') }}：{{ nextText(s) }}
+            <template v-if="s.last_run_at"> · {{ $t('上次') }} {{ fmtTime(s.last_run_at) }}</template></span>
+          <button class="lm-btn ghost" @click="runNow(s)">{{ $t('立即执行') }}</button>
+          <button class="lm-btn ghost" @click="toggleSchedule(s)">{{ s.enabled ? $t('停用') : $t('启用') }}</button>
           <button class="lm-btn ghost" @click="removeSchedule(s)">{{ $t('删除') }}</button>
         </span>
       </div>
       <div class="rh-toolbar" style="margin-top:8px">
         <input v-model="form.name" class="lm-input mid" :placeholder="$t('名称')">
+        <select v-model="form.action" class="lm-input">
+          <option value="remind">{{ $t('提醒') }}</option>
+          <option value="sql">SQL</option>
+          <option value="script">{{ $t('本机脚本') }}</option>
+          <option value="transfer">{{ $t('文件传输') }}</option>
+          <option value="check">{{ $t('巡检') }}</option>
+          <option value="backup">{{ $t('备份连接库') }}</option>
+          <option value="sync">{{ $t('数据同步') }}</option>
+        </select>
+        <select v-if="['sql', 'transfer', 'check', 'sync'].includes(form.action)"
+          v-model="form.target_asset_id" class="lm-input">
+          <option value="">{{ $t('目标连接') }}</option>
+          <option v-for="a in assets" :key="a.id" :value="String(a.id)">{{ a.name }}</option>
+        </select>
         <select v-model="form.kind" class="lm-input">
           <option value="interval">{{ $t('每 N 分钟') }}</option>
           <option value="daily">{{ $t('每天') }}</option>
@@ -68,6 +106,7 @@
           <input v-model.number="form.hour" type="number" min="0" max="23" class="lm-input narrow">
           <input v-model.number="form.minute" type="number" min="0" max="59" class="lm-input narrow">
         </template>
+        <input v-model="form.tz_name" class="lm-input mid" :placeholder="$t('时区（如 Asia/Shanghai，空=系统）')">
         <select v-model="form.missed" class="lm-input">
           <option value="skip">{{ $t('错过跳过') }}</option>
           <option value="run_once">{{ $t('错过补跑一次') }}</option>
@@ -78,8 +117,39 @@
           <option value="queue">{{ $t('排队') }}</option>
           <option value="allow_parallel">{{ $t('允许并发') }}</option>
         </select>
+        <label class="rh-label">{{ $t('超时秒') }}
+          <input v-model.number="form.timeout_secs" type="number" min="1" class="lm-input narrow"></label>
+        <select v-model="form.failure_policy" class="lm-input">
+          <option value="stop">{{ $t('失败停止') }}</option>
+          <option value="retry_once">{{ $t('失败重试一次') }}</option>
+        </select>
         <label class="rh-label"><input type="checkbox" v-model="form.notify_on_failure"> {{ $t('失败通知') }}</label>
-        <button class="lm-btn primary" @click="addSchedule">{{ $t('添加') }}</button>
+      </div>
+      <textarea v-if="['sql', 'script'].includes(form.action)" v-model="form.body"
+        class="lm-input" rows="3" style="width:100%;margin-top:8px"
+        :placeholder="form.action === 'sql' ? $t('要执行的 SQL') : $t('本机脚本（sh/cmd）')"></textarea>
+      <div v-if="form.action === 'transfer'" class="rh-toolbar" style="margin-top:8px">
+        <select v-model="form.direction" class="lm-input">
+          <option value="upload">{{ $t('上传') }}</option>
+          <option value="download">{{ $t('下载') }}</option>
+        </select>
+        <input v-model="form.local_path" class="lm-input wide" :placeholder="$t('本机路径')">
+        <input v-model="form.remote_path" class="lm-input wide" :placeholder="$t('远端路径')">
+      </div>
+      <div v-if="form.action === 'backup'" class="rh-toolbar" style="margin-top:8px">
+        <input v-model="form.dir" class="lm-input wide" :placeholder="$t('备份目录')">
+      </div>
+      <div v-if="form.action === 'check'" class="rh-toolbar" style="margin-top:8px">
+        <label class="rh-label">CPU% <input v-model.number="form.cpu" type="number" class="lm-input narrow"></label>
+        <label class="rh-label">{{ $t('内存%') }} <input v-model.number="form.memory" type="number" class="lm-input narrow"></label>
+        <label class="rh-label">{{ $t('磁盘%') }} <input v-model.number="form.disk" type="number" class="lm-input narrow"></label>
+      </div>
+      <label v-if="['sql', 'sync'].includes(form.action)" class="rh-label" style="margin-top:8px">
+        <input type="checkbox" v-model="form.preauthorized">
+        {{ $t('预授权生产/未标记环境写入（定时执行时不再弹窗）') }}
+      </label>
+      <div class="rh-toolbar" style="margin-top:8px">
+        <button class="lm-btn primary" @click="addSchedule">{{ $t('添加定时任务') }}</button>
       </div>
     </div>
   </div>
@@ -88,27 +158,28 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { t as $t } from '../../locales/index.js'
 import { TASK_STATUS, SCHEDULE_EXIT_NOTE, taskRegistry, filterTasks, clearFinished,
-  cancelTask, pauseTask, availableActions, retryBlockReason, nextRun } from './task-center.js'
-import { taskList, taskClearFinished, taskReconcile, scheduleList, scheduleUpsert,
-  scheduleDelete } from '../../api/safety-tasks.js'
+  retryBlockReason } from './task-center.js'
+import { taskList, taskClearFinished, taskReconcile, taskGet, taskAction,
+  scheduleList, scheduleUpsert, scheduleDelete, scheduleRunNow } from '../../api/safety-tasks.js'
 import '../roadmap-d/roadmap-d.css'
+const props = defineProps({ assets: { type: Array, default: () => [] } })
 const emit = defineEmits(['retry'])
 const project = ref(''); const status = ref(''); const error = ref('')
-const persisted = ref([]); const schedules = ref([])
-const form = reactive({ name: '', kind: 'daily', interval_minutes: 60, hour: 2, minute: 30,
-  weekday: 1, tz_offset_minutes: 480, missed: 'run_once',
-  concurrency: 'skip_if_running', notify_on_failure: true, enabled: true, payload: null })
+const persisted = ref([]); const schedules = ref([]); const detail = ref(null)
+const form = reactive({ name: '', action: 'remind', target_asset_id: '', body: '',
+  direction: 'upload', local_path: '', remote_path: '', dir: '',
+  cpu: 95, memory: 95, disk: 95, preauthorized: false,
+  kind: 'daily', interval_minutes: 60, hour: 2, minute: 30, weekday: 1,
+  tz_name: '', missed: 'run_once', concurrency: 'skip_if_running',
+  timeout_secs: 600, failure_policy: 'stop', notify_on_failure: true })
 const all = computed(() => {
   const ids = new Set(taskRegistry.map(t => t.id))
   return [...taskRegistry, ...persisted.value.filter(t => !ids.has(t.id))]
 })
 const rows = computed(() => filterTasks(all.value, { project: project.value, status: status.value }))
 const unknownWrites = computed(() => all.value.filter(t => t.status === 'unknown' && (t.isWrite || t.is_write)))
-const acts = (task) => availableActions({ ...task,
-  supportsPause: task.supportsPause ?? task.supports_pause,
-  supportsCancel: task.supportsCancel ?? task.supports_cancel,
-  supportsRetry: task.supportsRetry ?? task.supports_retry,
-  isWrite: task.isWrite ?? task.is_write })
+const canRetry = (task) => ['failed', 'cancelled'].includes(task.status)
+  && !!(task.payload?.action || task.supportsRetry || task.supports_retry)
 const fmtTime = (v) => !v ? '' : new Date(v > 1e12 ? v : v * 1000).toLocaleString()
 function durationText(task) {
   const start = task.startedAt || (task.started_at ? task.started_at * 1000 : 0)
@@ -116,28 +187,72 @@ function durationText(task) {
   const end = task.finishedAt || (task.finished_at ? task.finished_at * 1000 : Date.now())
   return `${Math.max(0, Math.round((end - start) / 1000))}s`
 }
-const nextText = (s) => {
-  const t = nextRun({ ...s, intervalMinutes: s.interval_minutes, tzOffsetMinutes: s.tz_offset_minutes },
-    Math.floor(Date.now() / 1000))
-  return t ? new Date(t * 1000).toLocaleString() : '—'
-}
+const nextText = (s) => s.next_run_at ? fmtTime(s.next_run_at) : '—'
 async function refresh() {
   error.value = ''
   try {
-    await taskReconcile() // TASK03 启动/打开时先核对未完成任务
+    await taskReconcile()
     persisted.value = await taskList(project.value, status.value, 200) || []
     schedules.value = await scheduleList() || []
   } catch (e) { error.value = String(e?.message || e) }
 }
 async function clearHistory() {
-  clearFinished(); await taskClearFinished().catch(() => {}); refresh()
+  clearFinished()
+  try { await taskClearFinished() } catch (e) { error.value = String(e?.message || e) }
+  refresh()
 }
-function doPause(task) { pauseTask(task) }
-function doCancel(task) { cancelTask(task) }
+async function showDetail(task) {
+  try { detail.value = await taskGet(task.id) || task }
+  catch (e) { error.value = String(e?.message || e); detail.value = task }
+}
+async function act(task, action) {
+  error.value = ''
+  try {
+    await taskAction(task.id, action)
+    if (action === 'retry') emit('retry', task)
+    refresh()
+  } catch (e) { error.value = String(e?.message || e) }
+}
+function buildPayload() {
+  const p = { action: form.action, timeout_secs: form.timeout_secs }
+  if (form.target_asset_id) p.target_asset_id = form.target_asset_id
+  if (['sql', 'script'].includes(form.action)) p.body = form.body
+  if (form.action === 'transfer') {
+    p.direction = form.direction; p.local_path = form.local_path; p.remote_path = form.remote_path
+  }
+  if (form.action === 'backup') p.dir = form.dir
+  if (form.action === 'check') p.thresholds = { cpu: form.cpu, memory: form.memory, disk: form.disk }
+  if (form.preauthorized) p.preauthorized = true
+  return p
+}
 async function addSchedule() {
-  try { await scheduleUpsert({ ...form }); refresh() }
+  error.value = ''
+  try {
+    await scheduleUpsert({
+      id: `schedule-${Date.now().toString(36)}`, name: form.name || $t('定时任务'),
+      kind: form.kind, interval_minutes: form.interval_minutes, hour: form.hour,
+      minute: form.minute, weekday: form.weekday,
+      tz_offset_minutes: -new Date().getTimezoneOffset(), tz_name: form.tz_name || null,
+      missed: form.missed, concurrency: form.concurrency,
+      notify_on_failure: form.notify_on_failure, enabled: true,
+      timeout_secs: form.timeout_secs, failure_policy: form.failure_policy,
+      payload: buildPayload(),
+    })
+    refresh()
+  } catch (e) { error.value = String(e?.message || e) }
+}
+async function runNow(s) {
+  error.value = ''
+  try { await scheduleRunNow(s.id); refresh() }
   catch (e) { error.value = String(e?.message || e) }
 }
-async function removeSchedule(s) { await scheduleDelete(s.id).catch(() => {}); refresh() }
+async function toggleSchedule(s) {
+  try { await scheduleUpsert({ ...s, enabled: !s.enabled }); refresh() }
+  catch (e) { error.value = String(e?.message || e) }
+}
+async function removeSchedule(s) {
+  try { await scheduleDelete(s.id) } catch (e) { error.value = String(e?.message || e) }
+  refresh()
+}
 onMounted(refresh)
 </script>

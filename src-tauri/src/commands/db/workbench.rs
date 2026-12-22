@@ -11,7 +11,7 @@ pub(crate) fn workbench_dir() -> PathBuf {
     store_path()
         .parent()
         .map(|p| p.join("db-workbench"))
-        .unwrap_or_else(|| PathBuf::from(".lmdesk/db-workbench"))
+        .unwrap_or_else(|| crate::settings_backend::lmdesk_home().join("db-workbench"))
 }
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -245,7 +245,7 @@ pub(crate) async fn wb_query_start(
                 }
             }
             let result = session
-                .execute(&sql_run)
+                .execute_limited(&sql_run, row_limit)
                 .await
                 .map_err(|e| e.to_string());
             if result.is_ok() {
@@ -685,11 +685,12 @@ pub(crate) async fn wb_explain(
         .execute(&params, &explain_sql)
         .await
         .map_err(friendly)?;
-    let result = results
-        .into_iter()
-        .next()
-        .ok_or_else(|| "执行计划无结果".to_string())?;
-    wb::parse_explain_result(asset.kind.as_str(), &sql, analyze, &result).map_err(friendly)
+    if results.is_empty() {
+        return Err("执行计划无结果".to_string());
+    }
+    // 多结果集合并（SQLServer SHOWPLAN 三段、Cassandra TRACING 三段：
+    // 计划在中间段，只取首段会拿到空结果）
+    wb::parse_explain_results(asset.kind.as_str(), &sql, analyze, &results).map_err(friendly)
 }
 
 #[derive(Serialize)]

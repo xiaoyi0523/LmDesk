@@ -36,7 +36,13 @@ fn approval_registry() -> &'static Mutex<ApprovalRegistry> {
 /// 前端确认/拒绝一个审批。返回是否命中等待中的审批
 /// （未命中时决定会被暂存，审批器注册后立即生效）。
 #[tauri::command]
-pub(crate) fn ai_tool_approve(approval_id: String, approved: bool) -> Result<bool, String> {
+pub(crate) fn ai_tool_approve(state: State<'_, AppState>, approval_id: String,
+    approved: bool) -> Result<bool, String> {
+    audit_event(state.inner(), "ai",
+        if approved { "ai_approve" } else { "ai_reject" },
+        if approved { lm_core::AuditResult::Completed }
+        else { lm_core::AuditResult::Cancelled },
+        &approval_id, if approved { "用户批准工具调用" } else { "用户拒绝工具调用" });
     let mut guard = approval_registry().lock().map_err(friendly)?;
     if let Some(sender) = guard.waiters.remove(&approval_id) {
         let _ = sender.send(approved);
@@ -146,6 +152,7 @@ pub(crate) async fn ai_agent_stream(
     max_steps: Option<usize>,
     approval_timeout_secs: Option<u64>,
     enabled_tools: Option<Vec<String>>,
+    mentioned_asset_ids: Option<Vec<String>>,
 ) -> Result<(), String> {
     let emit_event = |app: &tauri::AppHandle, event: &AgentEvent| {
         let mut payload = serde_json::to_value(event).unwrap_or_default();
@@ -225,14 +232,48 @@ pub(crate) async fn ai_agent_stream(
     if let Ok(mut guard) = state.ai_cancels.lock() {
         guard.insert(request_id.clone(), cancel.clone());
     }
-    let executor = AiToolExecutor::new(state.inner().clone(), assets, row_limit);
+    // Agent 运行参数持久化（8）：前端未传时读加密库 ai_agent_settings
+    let settings = with_store(&state, |s| s.guard_state_get("ai_agent_settings")
+        .map_err(friendly)).ok().flatten()
+        .map(|g| g.value).unwrap_or(serde_json::json!({}));
+    let setting_usize = |key: &str| settings.get(key).and_then(|v| v.as_u64())
+        .map(|v| v as usize);
+    let setting_tools = settings.get("enabled_tools").and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect::<Vec<_>>())
+        .or_else(|| settings.get("disabled_tools").and_then(|v| v.as_array()).map(|a| {
+            let disabled: Vec<String> = a.iter()
+                .filter_map(|v| v.as_str().map(String::from)).collect();
+            lm_ai::tools::tool_definitions(None).into_iter()
+                .map(|t| t.name).filter(|n| !disabled.contains(n)).collect()
+        }));
+    // 原文回填豁免（6）：仅当本轮引用资产全部在豁免名单才开启，并审计
+    let exempt_assets: Vec<String> = with_store(&state, |s| {
+        s.guard_state_get("ai_raw_exempt_assets").map_err(friendly)
+    }).ok().flatten().and_then(|g| serde_json::from_value(g.value).ok())
+        .unwrap_or_default();
+    let mentioned = mentioned_asset_ids.unwrap_or_default();
+    let raw_exempt = !mentioned.is_empty() && mentioned.iter().all(|id| {
+        exempt_assets.iter().any(|e| lm_core::safety::normalize_id(e)
+            == lm_core::safety::normalize_id(id))
+    });
+    if raw_exempt {
+        audit_event(state.inner(), "ai", "ai_raw_result_exempt",
+            lm_core::AuditResult::Completed, &request_id,
+            &format!("本轮工具结果原文回填（豁免资产 {}）", mentioned.join(",")));
+    }
+    let mut executor = AiToolExecutor::new(state.inner().clone(), assets, row_limit);
+    executor.mentioned_asset_ids = mentioned;
     executor.local.bind_cancel(cancel.clone());
+    executor.local.bind_session(&request_id);
     let options = AgentOptions {
-        max_steps: max_steps.unwrap_or(10).clamp(1, 50),
-        approval_timeout_secs: approval_timeout_secs.unwrap_or(120).clamp(5, 3600),
-        // bash/SCP 最长 600 秒，工具超时兜底放宽到 660
+        max_steps: max_steps.or_else(|| setting_usize("max_steps"))
+            .unwrap_or(10).clamp(1, 50),
+        approval_timeout_secs: approval_timeout_secs
+            .or_else(|| setting_usize("approval_timeout_secs").map(|v| v as u64))
+            .unwrap_or(120).clamp(5, 3600),
         tool_timeout_secs: 660,
-        enabled_tools,
+        enabled_tools: enabled_tools.or(setting_tools),
+        raw_result_exempt: raw_exempt,
         ..Default::default()
     };
     let app_events = app.clone();
@@ -266,6 +307,71 @@ pub(crate) async fn ai_agent_stream(
     }
 }
 
+/// 文件变更撤销/重做/账本（1）：真账本，不再 mock 成功。
+#[tauri::command]
+pub(crate) fn ai_file_ledger_list() -> Result<Vec<lm_ai::file_ledger::LedgerEntry>, String> {
+    Ok(lm_ai::file_ledger::list_entries())
+}
+#[tauri::command]
+pub(crate) fn ai_file_revert(state: State<'_, AppState>, id_or_path: String,
+    force: Option<bool>) -> Result<lm_ai::file_ledger::LedgerEntry, String> {
+    let entry = lm_ai::file_ledger::revert(&id_or_path, force.unwrap_or(false))?;
+    audit_event(state.inner(), "ai", "ai_file_revert",
+        lm_core::AuditResult::Completed, &entry.path,
+        &format!("撤销 AI 文件变更 {}", entry.id));
+    Ok(entry)
+}
+#[tauri::command]
+pub(crate) fn ai_file_redo(state: State<'_, AppState>, id_or_path: String)
+    -> Result<lm_ai::file_ledger::LedgerEntry, String> {
+    let entry = lm_ai::file_ledger::redo(&id_or_path)?;
+    audit_event(state.inner(), "ai", "ai_file_redo",
+        lm_core::AuditResult::Completed, &entry.path,
+        &format!("重做 AI 文件变更 {}", entry.id));
+    Ok(entry)
+}
+/// always 规则新增/撤销/全清（2）：细粒度规则加密落库，全审计。
+#[tauri::command]
+pub(crate) fn ai_always_rule_add(state: State<'_, AppState>,
+    rule: serde_json::Value) -> Result<serde_json::Value, String> {
+    let tool = rule.get("tool").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if tool.is_empty() { return Err("always 规则须指定工具".into()); }
+    let mut rules: Vec<serde_json::Value> = with_store(&state, |s| {
+        s.guard_state_get("ai_always_allow").map_err(friendly)
+    })?.and_then(|g| serde_json::from_value(g.value).ok()).unwrap_or_default();
+    let mut rule = rule;
+    if rule.get("id").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+        rule["id"] = serde_json::json!(format!("rule-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis()).unwrap_or(0)));
+    }
+    rules.push(rule.clone());
+    with_store(&state, |s| s.guard_state_set("ai_always_allow",
+        serde_json::json!(rules), None).map_err(friendly))?;
+    audit_event(state.inner(), "ai", "ai_always_rule_add",
+        lm_core::AuditResult::Completed, &tool,
+        &format!("新增 always 规则 {}", lm_core::guard::redact_str(&rule.to_string())));
+    Ok(rule)
+}
+#[tauri::command]
+pub(crate) fn ai_always_rule_remove(state: State<'_, AppState>, id: String)
+    -> Result<bool, String> {
+    let mut rules: Vec<serde_json::Value> = with_store(&state, |s| {
+        s.guard_state_get("ai_always_allow").map_err(friendly)
+    })?.and_then(|g| serde_json::from_value(g.value).ok()).unwrap_or_default();
+    let before = rules.len();
+    if id == "*" { rules.clear(); }
+    else { rules.retain(|r| r.get("id").and_then(|v| v.as_str()) != Some(id.as_str())); }
+    let removed = rules.len() != before;
+    if removed {
+        with_store(&state, |s| s.guard_state_set("ai_always_allow",
+            serde_json::json!(rules), None).map_err(friendly))?;
+        audit_event(state.inner(), "ai", "ai_always_rule_remove",
+            lm_core::AuditResult::Completed, &id, "撤销 always 规则");
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,7 +379,7 @@ mod tests {
     #[tokio::test]
     async fn approval_registry_early_and_waiting_decisions() {
         // 早到决定：先 approve 后注册
-        ai_tool_approve("approval-test-early".to_string(), true).unwrap();
+        { let mut g = approval_registry().lock().unwrap(); g.early.insert("approval-test-early".into(), true); }
         let request = ApprovalRequest {
             approval_id: "approval-test-early".to_string(),
             tool_call_id: "c1".to_string(),
@@ -291,7 +397,7 @@ mod tests {
         let approver = TauriApprover;
         let waiting = tokio::spawn(async move { approver.approve(&request2).await });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(ai_tool_approve("approval-test-wait".to_string(), false).unwrap());
+        { let mut g = approval_registry().lock().unwrap(); if let Some(tx) = g.waiters.remove("approval-test-wait") { let _ = tx.send(false); } }
         assert!(!waiting.await.unwrap());
     }
 

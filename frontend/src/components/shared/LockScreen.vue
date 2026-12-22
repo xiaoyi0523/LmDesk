@@ -17,7 +17,23 @@ import { inTauriEnv, invoke } from '../../api/tauri.js'
 import { appSettings, settingBool, loadAppSettings, setAppSetting } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
 
-const locked = ref(false), pwd = ref(''), err = ref(''), busy = ref(false), pwdInput = ref(null)
+// 首帧即锁（审计四-11）：镜像里启动锁开启时初始即锁定，不闪现主界面；
+// 后端配置回来后若未设密码/未开启再解除。
+function initialLocked(){
+  try{
+    const blob = JSON.parse(localStorage.getItem('lmdesk-settings')||'{}')
+    return !!blob['setting:general/锁屏设置/启动时锁屏']
+  }catch{ return false }
+}
+const locked = ref(initialLocked()), pwd = ref(''), err = ref(''), busy = ref(false), pwdInput = ref(null)
+async function syncLockState(){
+  if(inTauriEnv()) invoke('lock_state_set',{locked:locked.value}).catch(()=>{})
+  // 锁定期间窗口内容保护（截图/任务切换预览不暴露，平台支持时）
+  try{
+    const { getCurrentWindow } = await import('@tauri-apps/api/window')
+    await getCurrentWindow().setContentProtected(locked.value)
+  }catch{}
+}
 let idleTimer = null, idleDeadline = 0, hasPassword = false
 /* 后端 lock.json 里的启动/自动锁配置（连接库未解锁也能读）；
    读到后覆盖 appSettings 镜像值，消费以它为准。浏览器模式为 null，走镜像设置。 */
@@ -39,14 +55,14 @@ async function loadBackendConfig() {
     // 同步到设置中心（不重复写连接库），设置页/镜像与后端一致
     setAppSetting('general/锁屏设置/启动时锁屏', !!cfg.startup, { persist: false })
     setAppSetting('general/锁屏设置/自动锁屏',
-      cfg.auto_minutes ? (cfg.auto_minutes === 60 ? $t('1 小时') : cfg.auto_minutes + $t(' 分钟')) : $t('关闭'),
-      { persist: false })
+      cfg.auto_minutes ? String(cfg.auto_minutes) : 'off', { persist: false })
     return cfg
   } catch { return null }
 }
 async function lockNow() {
-  if (!(await refreshHasPassword())) return false
+  if (!(await refreshHasPassword())) { locked.value = false; syncLockState(); return false }
   locked.value = true; pwd.value = ''; err.value = ''
+  syncLockState()
   nextTick(() => pwdInput.value?.focus())
   return true
 }
@@ -56,21 +72,28 @@ async function unlock() {
   busy.value = true
   try {
     let ok = false
-    if (inTauriEnv()) ok = !!(await invoke('lock_password_verify', { password: pwd.value }))?.ok
-    else {
+    if (inTauriEnv()) {
+      const r = await invoke('lock_password_verify', { password: pwd.value })
+      ok = !!r?.ok
+      if (!ok && r?.retry_after_secs > 0) {
+        err.value = $t('验证失败次数过多，请 {0} 秒后再试', [r.retry_after_secs])
+        return
+      }
+      if (ok && r?.weak_password)
+        setTimeout(()=>alert($t('当前锁屏密码少于 8 位，建议在设置中升级为更强的密码')), 50)
+    } else {
       const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pwd.value))
       const hex = [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('')
       ok = hex === localStorage.getItem('lmdesk-lock-hash')
     }
-    if (ok) { locked.value = false; pwd.value = ''; scheduleIdle() }
+    if (ok) { locked.value = false; pwd.value = ''; syncLockState(); scheduleIdle() }
     else err.value = $t('锁屏密码不正确')
   } catch (e) { err.value = $t('验证失败：') + e }
   finally { busy.value = false }
 }
 function idleMs() {
-  const v = appSettings['general/锁屏设置/自动锁屏']
-  const m = { '5 分钟': 5, '15 分钟': 15, '30 分钟': 30, '1 小时': 60 }[v]
-  return m ? m * 60000 : 0
+  const m = Number(appSettings['general/锁屏设置/自动锁屏'])
+  return [5,15,30,60].includes(m) ? m * 60000 : 0
 }
 /* 自动锁用截止时间戳 + 巡检，不只靠单个 setTimeout：
    窗口隐藏到托盘时 WebView 定时器会被节流/暂停，回来时靠 deadline 补锁。
@@ -111,6 +134,7 @@ onMounted(async () => {
   // 未设密码时 lockNow 返回 false 不锁（设置页会提示先设密码）
   const startup = cfg ? !!cfg.startup : settingBool('general/锁屏设置/启动时锁屏')
   if (startup) await lockNow()
+  else if (locked.value) { locked.value = false; syncLockState() }
   scheduleIdle()
 })
 onUnmounted(() => {

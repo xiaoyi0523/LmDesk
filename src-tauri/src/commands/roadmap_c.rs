@@ -13,7 +13,7 @@ fn data_dir() -> PathBuf {
     store_path()
         .parent()
         .map(|p| p.join("roadmap-c"))
-        .unwrap_or_else(|| PathBuf::from(".lmdesk/roadmap-c"))
+        .unwrap_or_else(|| crate::settings_backend::lmdesk_home().join("roadmap-c"))
 }
 
 fn str_of(payload: &serde_json::Value, key: &str) -> String {
@@ -83,7 +83,20 @@ pub(crate) async fn ssh_admin(
         // SSH01 概览汇总
         "overview" => {
             let out = ssh_run(&state, &asset, sa::OVERVIEW_COMMAND).await?;
-            to_value(sa::parse_overview(&out.stdout))
+            let probe = ssh_run(&state, &asset, sa::PLATFORM_PROBE_COMMAND).await?;
+            let platform = sa::parse_platform(&probe.stdout);
+            let mut value = to_value(sa::parse_overview(&out.stdout))?;
+            value["platform"] = serde_json::json!(format!("{:?}", platform));
+            value["platform_label"] = serde_json::json!(platform.label());
+            Ok(value)
+        }
+        "platform" => {
+            let probe = ssh_run(&state, &asset, sa::PLATFORM_PROBE_COMMAND).await?;
+            let platform = sa::parse_platform(&probe.stdout);
+            Ok(serde_json::json!({
+                "platform": format!("{:?}", platform),
+                "label": platform.label(),
+            }))
         }
         // SSH01 SSH Config 导入预览（本地解析，不连远端）
         "ssh_config_preview" => {
@@ -91,25 +104,35 @@ pub(crate) async fn ssh_admin(
             to_value(sa::parse_ssh_config(&str_of(&payload, "text"), &existing))
         }
         // SSH02 systemd 列表 / 操作后重读 / 关联日志
-        "systemd_list" => {
-            let out = ssh_run(&state, &asset, sa::SYSTEMD_LIST_COMMAND).await?;
-            if out.stdout.contains("systemctl: command not found")
-                || out.stdout.contains("System has not been booted with systemd")
+        "systemd_list" | "service_list" => {
+            let probe = ssh_run(&state, &asset, sa::PLATFORM_PROBE_COMMAND).await?;
+            let platform = sa::parse_platform(&probe.stdout);
+            let out = ssh_run(&state, &asset, sa::service_list_command(platform)).await?;
+            if platform == sa::RemotePlatform::LinuxSystemd
+                && (out.stdout.contains("systemctl: command not found")
+                    || out.stdout.contains("System has not been booted with systemd"))
             {
                 return Err("目标机未使用 systemd（systemctl 不可用），无法管理服务".into());
             }
-            to_value(sa::parse_systemd_units(&out.stdout))
+            let units = sa::parse_service_list(platform, &out.stdout);
+            Ok(serde_json::json!({
+                "platform": format!("{:?}", platform),
+                "platform_label": platform.label(),
+                "units": units,
+            }))
         }
-        "systemd_action" => {
+        "systemd_action" | "service_action" => {
             let unit = str_of(&payload, "unit");
             let op = str_of(&payload, "op");
-            let cmd = sa::systemd_action_command(&unit, &op).map_err(friendly)?;
-            ssh_run_ok(&state, &asset, &cmd, &format!("systemd {op} {unit}")).await?;
-            // 操作后重新读取状态
-            let out = ssh_run(&state, &asset, sa::SYSTEMD_LIST_COMMAND).await?;
-            let units = sa::parse_systemd_units(&out.stdout);
+            let probe = ssh_run(&state, &asset, sa::PLATFORM_PROBE_COMMAND).await?;
+            let platform = sa::parse_platform(&probe.stdout);
+            let cmd = sa::service_action_command(platform, &unit, &op).map_err(friendly)?;
+            ssh_run_ok(&state, &asset, &cmd, &format!("服务 {op} {unit}")).await?;
+            let out = ssh_run(&state, &asset, sa::service_list_command(platform)).await?;
+            let units = sa::parse_service_list(platform, &out.stdout);
             let current = units.iter().find(|u| u.name == unit).cloned();
-            Ok(serde_json::json!({"ok": true, "unit": current, "units": units}))
+            Ok(serde_json::json!({"ok": true, "unit": current, "units": units,
+                "platform_label": platform.label()}))
         }
         "systemd_logs" => {
             let cmd = sa::systemd_logs_command(&str_of(&payload, "unit"), u64_of(&payload, "lines", 200) as u32)
@@ -916,6 +939,8 @@ pub(crate) async fn docker_roadmap(
                 .map_err(friendly)?;
             to_value(lines)
         }
+        "cleanup_helpers" => client.cleanup_volume_helpers().await
+            .map(|n| serde_json::json!(n)).map_err(friendly),
         "volume_backup" => client
             .volume_backup(
                 &str_of(&payload, "volume"),

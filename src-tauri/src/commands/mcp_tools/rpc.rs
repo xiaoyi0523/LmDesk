@@ -196,6 +196,9 @@ async fn mcp_handle_rpc_single<R: tauri::Runtime>(body: &str, ctx: &McpContext<R
             }
             Err(e) => err(-32602, e),
         },
+        "tools/call" if crate::settings_backend::app_locked() => {
+            err(-32000, "LmDesk 已锁定，MCP 工具调用暂停；请先在应用中解锁".to_string())
+        }
         "tools/call" => {
             let name = params
                 .get("name")
@@ -236,6 +239,9 @@ async fn mcp_handle_rpc_single<R: tauri::Runtime>(body: &str, ctx: &McpContext<R
                 {"uriTemplate": "lmdesk://assets/{asset_id}/schema", "name": "数据库表结构（需允许数据读取）", "mimeType": "application/json"},
             ]
         })),
+        "resources/read" if crate::settings_backend::app_locked() => {
+            err(-32000, "LmDesk 已锁定，MCP 资源读取暂停；请先在应用中解锁".to_string())
+        }
         "resources/read" => {
             let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
             match mcp_read_resource(uri, ctx).await {

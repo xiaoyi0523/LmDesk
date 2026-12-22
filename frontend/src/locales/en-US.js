@@ -6,5 +6,8 @@ import part04 from './en-US/part-04.js'
 import part05 from './en-US/part-05.js'
 import part06 from './en-US/part-06.js'
 import part07 from './en-US/part-07.js'
+import part08 from './en-US/part-08.js'
+import part09 from './en-US/part-09.js'
+import part10 from './en-US/part-10.js'
 
-export default { ...part01, ...part02, ...part03, ...part04, ...part05, ...part06, ...part07 }
+export default { ...part01, ...part02, ...part03, ...part04, ...part05, ...part06, ...part07, ...part08, ...part09, ...part10 }

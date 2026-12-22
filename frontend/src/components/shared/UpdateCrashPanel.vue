@@ -7,12 +7,13 @@
         <div class="uc-row">
           <div class="uc-main">
             <div class="uc-name">LmDesk <span class="mono">v{{ currentVersion || '—' }}</span></div>
-            <div class="uc-tip">{{ $t('自动更新走 GitHub Releases 稳定通道，下载包经签名校验后才安装') }}</div>
+            <div class="uc-tip">{{ $t('当前通道：{0}。下载包经签名校验后才安装', [channelLabel]) }}</div>
           </div>
           <button class="lm-btn" :disabled="checking || downloading" @click="onCheck">
             {{ checking ? $t('正在检查…') : $t('检查更新') }}
           </button>
         </div>
+        <div v-if="postUpdateNote" class="uc-status">{{ postUpdateNote }}</div>
         <div v-if="updateStatus" class="uc-status" :class="{ err: updateError }">{{ updateStatus }}</div>
         <template v-if="update">
           <div class="uc-row">
@@ -20,11 +21,16 @@
               <div class="uc-name">{{ $t('发现新版本') }} <span class="mono">v{{ update.version }}</span>
                 <span v-if="update.date" class="uc-date">{{ update.date.slice(0, 10) }}</span></div>
             </div>
-            <button v-if="!installed" class="lm-btn primary" :disabled="downloading" @click="onDownload">
-              {{ downloading ? $t('下载中…') : $t('下载并安装') }}
+            <button v-if="downloading" class="lm-btn" @click="onCancelDownload">{{ $t('取消下载') }}</button>
+            <button v-else-if="!installed && info?.install_kind === 'deb'" class="lm-btn primary" @click="onDownloadDeb">
+              {{ $t('下载 .deb 安装包') }}
+            </button>
+            <button v-else-if="!installed" class="lm-btn primary" @click="onDownload">
+              {{ updateError ? $t('重试下载并安装') : $t('下载并安装') }}
             </button>
             <button v-else class="lm-btn primary" @click="onRelaunch">{{ $t('立即重启') }}</button>
           </div>
+          <div v-if="info?.install_kind === 'deb'" class="uc-tip">{{ $t('当前为 deb 安装形态：下载后执行 sudo apt install ./文件名.deb 升级，不用 AppImage 覆盖') }}</div>
           <pre v-if="update.notes" class="uc-notes">{{ update.notes }}</pre>
           <div v-if="downloading || installed" class="uc-progress">
             <div class="uc-bar"><div class="uc-fill" :style="{ width: (progress.percent ?? 0) + '%' }"></div></div>
@@ -64,9 +70,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { inTauriEnv, invoke } from '../../api/invoke.js'
-import { checkForUpdate, downloadAndInstall, closeUpdate, relaunchApp, formatBytes } from '../../api/updater.js'
+import { relaunchApp, formatBytes, progressPercent } from '../../api/updater.js'
+import { appSettings } from '../../api/app-settings.js'
+import { onEvent } from '../../api/tauri.js'
 import { friendlyError } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 
@@ -79,6 +87,12 @@ const update = ref(null)
 const updateStatus = ref('')
 const updateError = ref(false)
 const progress = ref({ downloaded: 0, total: 0, percent: null })
+const info = ref(null)
+const postUpdateNote = ref('')
+const channel = computed(() => appSettings['general/基本/更新通道'] || 'stable')
+const channelLabel = computed(() => channel.value === 'beta' ? $t('测试版 (beta)') : $t('稳定版 (stable)'))
+// 通道切换立即按新通道重查（审计四-5）
+watch(channel, () => { if (realEnv) onCheck() })
 const progressText = computed(() => {
   const p = progress.value
   if (installed.value) return $t('安装完成，重启后生效')
@@ -92,19 +106,18 @@ async function onCheck() {
   updateStatus.value = $t('正在检查更新…')
   installed.value = false
   try {
-    const r = await checkForUpdate()
-    if (r.status === 'preview') {
-      update.value = null
+    if (!realEnv) {
+      update.value = null; info.value = null
       updateStatus.value = $t('浏览器预览不检查更新，桌面版按 GitHub Releases 拉取')
-    } else if (r.status === 'latest') {
-      update.value = null
-      updateStatus.value = $t('已是最新版本')
-    } else {
-      if (update.value) await closeUpdate(update.value)
-      update.value = r.update
-      if (r.update.currentVersion) currentVersion.value = r.update.currentVersion
-      updateStatus.value = ''
+      return
     }
+    const r = await invoke('check_update', { channel: channel.value })
+    info.value = r
+    if (r.current_version) currentVersion.value = r.current_version
+    updateStatus.value = r.message || ''
+    update.value = r.has_update
+      ? { version: r.latest_version, notes: r.notes || '', tag: r.tag || '' }
+      : null
   } catch (e) {
     update.value = null
     updateError.value = true
@@ -114,21 +127,48 @@ async function onCheck() {
   }
 }
 
+let offProgress = null, offDone = null
 async function onDownload() {
   if (!update.value) return
   downloading.value = true
   updateError.value = false
   progress.value = { downloaded: 0, total: 0, percent: null }
   try {
-    await downloadAndInstall(update.value, (p) => { progress.value = p })
-    installed.value = true
-    updateStatus.value = $t('新版本已安装，重启后生效')
+    offProgress?.(); offDone?.()
+    offProgress = await onEvent('update-progress', (p) => {
+      progress.value = { downloaded: p.downloaded || 0, total: p.total || 0,
+        percent: progressPercent(p.downloaded || 0, p.total || 0) }
+    })
+    offDone = await onEvent('update-install-done', (r) => {
+      downloading.value = false
+      if (r?.ok) {
+        installed.value = true
+        updateStatus.value = $t('新版本已安装，重启后生效')
+        try { localStorage.setItem('lmdesk-pending-update-notes',
+          JSON.stringify({ version: update.value?.version || r.version || '', notes: update.value?.notes || '' })) } catch {}
+      } else {
+        updateError.value = true
+        updateStatus.value = $t('下载或安装失败：') + (r?.error || '')
+      }
+    })
+    await invoke('update_install_channel', { channel: channel.value, tag: update.value.tag || '' })
   } catch (e) {
+    downloading.value = false
     updateError.value = true
     updateStatus.value = $t('下载或安装失败：') + friendlyError(e)
-  } finally {
-    downloading.value = false
   }
+}
+async function onCancelDownload() {
+  try { await invoke('update_install_cancel') } catch {}
+  downloading.value = false
+  updateStatus.value = $t('已取消下载')
+}
+async function onDownloadDeb() {
+  const url = info.value?.asset_url
+  if (!url) { updateStatus.value = $t('该发布没有 .deb 资产，请到 GitHub Releases 手动下载'); updateError.value = true; return }
+  try { await invoke('open_external_url', { url }) }
+  catch { window.open(url, '_blank', 'noopener') }
+  updateStatus.value = $t('已打开下载，完成后执行 sudo apt install ./文件名.deb')
 }
 
 async function onRelaunch() {
@@ -256,8 +296,25 @@ onMounted(async () => {
   } else {
     currentVersion.value = '0.1.0'
   }
+  // 更新后首启：变更摘要 + 数据自检（审计四-14）
+  try {
+    const last = localStorage.getItem('lmdesk-last-version') || ''
+    if (currentVersion.value && last && last !== currentVersion.value) {
+      let notes = ''
+      try { notes = JSON.parse(localStorage.getItem('lmdesk-pending-update-notes') || '{}').notes || '' } catch {}
+      let selfCheck = ''
+      if (realEnv) {
+        try { const st = await invoke('data_dir_status'); selfCheck = st?.current ? $t('数据目录正常') : $t('数据目录异常') } catch { selfCheck = $t('数据自检未完成') }
+      }
+      postUpdateNote.value = $t('已更新到 v{0}（{1}）', [currentVersion.value, selfCheck])
+        + (notes ? '\n' + notes.slice(0, 600) : '')
+      localStorage.removeItem('lmdesk-pending-update-notes')
+    }
+    if (currentVersion.value) localStorage.setItem('lmdesk-last-version', currentVersion.value)
+  } catch {}
   loadLogs()
 })
+onUnmounted(() => { offProgress?.(); offDone?.() })
 </script>
 
 <style scoped>

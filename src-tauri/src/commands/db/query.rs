@@ -100,8 +100,8 @@ pub(crate) async fn db_execute(
     let driver = driver_for(asset.kind)?;
     let params = resolve_db_params(state.inner(), &asset).await?;
     let started = std::time::Instant::now();
-    // 只读拦截在各驱动 execute 内执行；结果行数按设置上限截断后再进
-    // 历史与 IPC，避免大结果集打爆 WebView（truncated 标记供前端提示）。
+    // 只读拦截在各驱动 execute 内执行；行数上限下传 execute_limited，
+    // 驱动按 limit+1 探行停拉（truncated 标记供前端提示）。
     let limit = query_row_limit(&state);
     // 设置消费：查询超时 / 连接池大小 / 默认事务隔离级别（解析失败用默认）。
     // 超时 0 = 不限制；池大小夹在 1..=128 防误填把并发打爆或卡死。
@@ -134,8 +134,10 @@ pub(crate) async fn db_execute(
             .acquire_owned()
             .await
             .map_err(|_| "连接池已关闭，查询未执行".to_string())?;
+        // 行数上限下传驱动层 execute_limited（limit+1 探行、流式停拉），
+        // 不再全量拉回后端内存再截断（审计数据源第 7 条）
         driver
-            .execute(&params, &effective_sql)
+            .execute_limited(&params, &effective_sql, limit)
             .await
             .map_err(|e| e.to_string())
     };

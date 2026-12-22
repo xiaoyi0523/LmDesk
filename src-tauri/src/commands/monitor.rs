@@ -29,14 +29,14 @@ pub(crate) struct SamplerConfig {
     pub history_interval_ms: u64,
     /// 历史保留天数（默认 7；0=不清理天数，仅受行数上限约束）
     #[serde(default = "default_retention_days")]
-    pub retention_days: u32,
+    pub retention_days: i64,
     #[serde(default)]
     pub tray_enabled: bool,
 }
 
 fn default_interval_ms() -> u64 { 1000 }
 fn default_history_interval_ms() -> u64 { 5000 }
-fn default_retention_days() -> u32 { 7 }
+fn default_retention_days() -> i64 { 7 }
 fn default_process_limit() -> usize { 100 }
 fn default_true() -> bool { true }
 
@@ -58,8 +58,14 @@ impl SamplerConfig {
     fn normalized(mut self) -> Self {
         self.interval_ms = self.interval_ms.clamp(500, 60_000);
         self.history_interval_ms = self.history_interval_ms.clamp(1000, 3_600_000);
-        self.retention_days = self.retention_days.min(365);
+        self.retention_days = self.retention_days.min(3650);
         self
+    }
+    fn validate(&self) -> Result<(), String> {
+        if self.retention_days < 0 {
+            return Err("历史保留天数不能为负数（0 表示永久保留）".into());
+        }
+        Ok(())
     }
 }
 
@@ -70,6 +76,8 @@ pub(crate) struct SamplerStatus {
     pub last_sampled_at_ms: i64,
     pub samples_emitted: u64,
     pub history_rows_written: u64,
+    #[serde(default)]
+    pub subscribers: Vec<String>,
 }
 
 pub(crate) struct SamplerHandle {
@@ -93,6 +101,10 @@ pub(crate) struct MonitorState {
     retention_days: Arc<AtomicU64>,
     last_history_write_ms: Arc<Mutex<HashMap<String, i64>>>,
     last_prune_ms: Arc<Mutex<i64>>,
+    /// 采样订阅者（15）：panel/tray/alert 等引用计数，任一在订不关停
+    subscribers: Arc<Mutex<HashMap<String, SamplerConfig>>>,
+    /// Docker 容器累计计数差分：container_id -> (rx,tx,blk_r,blk_w,ts_ms)
+    docker_prev: Arc<Mutex<HashMap<String, (u64, u64, u64, u64, i64)>>>,
 }
 
 impl MonitorState {
@@ -107,6 +119,8 @@ impl MonitorState {
             retention_days: Arc::new(AtomicU64::new(7)),
             last_history_write_ms: Arc::new(Mutex::new(HashMap::new())),
             last_prune_ms: Arc::new(Mutex::new(0)),
+            subscribers: Arc::new(Mutex::new(HashMap::new())),
+            docker_prev: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -146,7 +160,7 @@ impl MonitorState {
                 }
             }
         }
-        let retention = self.retention_days.load(Ordering::SeqCst) as u32;
+        let retention = self.retention_days.load(Ordering::SeqCst) as i64;
         // 清理每小时最多跑一次，避免每次落盘都全表扫
         let should_prune = {
             let mut last = match self.last_prune_ms.lock() {
@@ -269,9 +283,26 @@ pub(crate) fn monitor_process_kill(
     state: State<'_, AppState>,
     pid: u32,
     force: Option<bool>,
+    expected_start_secs: Option<u64>,
 ) -> Result<(), String> {
     let mut collector = state.monitor.collector.lock().map_err(friendly)?;
-    collector.kill_process(pid, force.unwrap_or(false))
+    collector.kill_process_verified(pid, force.unwrap_or(false), expected_start_secs)
+}
+
+/// 进程分页（19）：返回总数 + 截断标记，搜索在截断前全量过滤。
+#[tauri::command]
+pub(crate) async fn monitor_processes_page(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+    sort_by: Option<String>,
+    search: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let all = monitor_processes(state, None, sort_by, search).await?;
+    let total = all.len();
+    let limit = limit.filter(|l| *l > 0).unwrap_or(100);
+    let truncated = total > limit;
+    Ok(serde_json::json!({ "total": total, "truncated": truncated,
+        "processes": all.into_iter().take(limit).collect::<Vec<_>>() }))
 }
 
 #[tauri::command]
@@ -335,6 +366,8 @@ pub(crate) async fn remote_sample_inner(
         net_rx_bytes_per_sec: rates.net_rx_bytes_per_sec,
         net_tx_bytes_per_sec: rates.net_tx_bytes_per_sec,
         load1: metrics.load1,
+        gpu_percent: metrics.gpus.iter()
+            .filter_map(|g| g.usage_percent).reduce(f64::max),
         top_processes: metrics
             .processes
             .iter()
@@ -407,8 +440,208 @@ pub(crate) async fn monitor_connections() -> Result<lm_monitor::ConnectionReport
         .map_err(friendly)
 }
 
-/// 多机总览：本机 + 传入的 SSH 连接（并发采集，单台 8 秒超时）；
-/// Docker 主机指标未接入（容器指标走 docker_stats），条目明确标注。
+
+/// Docker 容器指标（13）：list + 逐容器 stats 聚合，速率靠累计差分，
+/// 历史按 source=连接 id 落盘；失败带原因不假在线。
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct DockerContainerMetric {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub status: String,
+    pub cpu_percent: Option<f64>,
+    pub memory_used_bytes: u64,
+    pub memory_limit_bytes: u64,
+    pub memory_percent: Option<f64>,
+    pub net_rx_bytes_per_sec: Option<f64>,
+    pub net_tx_bytes_per_sec: Option<f64>,
+    pub blk_read_bytes_per_sec: Option<f64>,
+    pub blk_write_bytes_per_sec: Option<f64>,
+    pub error: Option<String>,
+}
+fn json_u64(v: &serde_json::Value, path: &[&str]) -> u64 {
+    let mut cur = v;
+    for key in path {
+        match cur.get(key) { Some(next) => cur = next, None => return 0 }
+    }
+    cur.as_u64().unwrap_or(0)
+}
+pub(crate) async fn docker_containers_inner(state: &AppState, asset: &Asset)
+    -> Result<Vec<DockerContainerMetric>, String> {
+    let client = docker_client_cached(state, asset).await?;
+    let list = tokio::time::timeout(std::time::Duration::from_secs(10),
+        client.list_containers(true)).await
+        .map_err(|_| "Docker 容器列表超时（10 秒）".to_string())?
+        .map_err(friendly)?;
+    let containers = list.as_array().cloned().unwrap_or_default();
+    let now = lm_monitor::now_ms();
+    let mut out = Vec::new();
+    // 并发上限 8（20）：分批采集 stats
+    for chunk in containers.chunks(8) {
+        let mut join_set = tokio::task::JoinSet::new();
+        for c in chunk {
+            let client = client.clone();
+            let c = c.clone();
+            join_set.spawn(async move {
+                let id = c.get("Id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let name = c.get("Names").and_then(|v| v.as_array())
+                    .and_then(|a| a.first()).and_then(|v| v.as_str())
+                    .unwrap_or("").trim_start_matches('/').to_string();
+                let state_str = c.get("State").and_then(|v| v.as_str())
+                    .unwrap_or("").to_string();
+                let mut metric = DockerContainerMetric {
+                    id: id.clone(), name,
+                    image: c.get("Image").and_then(|v| v.as_str())
+                        .unwrap_or("").to_string(),
+                    state: state_str.clone(),
+                    status: c.get("Status").and_then(|v| v.as_str())
+                        .unwrap_or("").to_string(),
+                    cpu_percent: None, memory_used_bytes: 0,
+                    memory_limit_bytes: 0, memory_percent: None,
+                    net_rx_bytes_per_sec: None, net_tx_bytes_per_sec: None,
+                    blk_read_bytes_per_sec: None,
+                    blk_write_bytes_per_sec: None, error: None,
+                };
+                if state_str != "running" {
+                    return (metric, None);
+                }
+                match tokio::time::timeout(std::time::Duration::from_secs(8),
+                    client.container_stats(&id)).await {
+                    Ok(Ok(stats)) => {
+                        let cpu_delta = json_u64(&stats,
+                            &["cpu_stats", "cpu_usage", "total_usage"])
+                            .saturating_sub(json_u64(&stats,
+                                &["precpu_stats", "cpu_usage", "total_usage"]));
+                        let sys_delta = json_u64(&stats,
+                            &["cpu_stats", "system_cpu_usage"])
+                            .saturating_sub(json_u64(&stats,
+                                &["precpu_stats", "system_cpu_usage"]));
+                        let online = json_u64(&stats, &["cpu_stats", "online_cpus"])
+                            .max(1);
+                        if sys_delta > 0 {
+                            metric.cpu_percent = Some(
+                                cpu_delta as f64 / sys_delta as f64
+                                    * online as f64 * 100.0);
+                        }
+                        metric.memory_used_bytes =
+                            json_u64(&stats, &["memory_stats", "usage"]);
+                        metric.memory_limit_bytes =
+                            json_u64(&stats, &["memory_stats", "limit"]);
+                        if metric.memory_limit_bytes > 0 {
+                            metric.memory_percent = Some(
+                                metric.memory_used_bytes as f64
+                                    / metric.memory_limit_bytes as f64 * 100.0);
+                        }
+                        let (mut rx, mut tx) = (0u64, 0u64);
+                        if let Some(nets) = stats.get("networks")
+                            .and_then(|v| v.as_object()) {
+                            for net in nets.values() {
+                                rx += net.get("rx_bytes").and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                tx += net.get("tx_bytes").and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                            }
+                        }
+                        let (mut blk_r, mut blk_w) = (0u64, 0u64);
+                        if let Some(entries) = stats.get("blkio_stats")
+                            .and_then(|v| v.get("io_service_bytes_recursive"))
+                            .and_then(|v| v.as_array()) {
+                            for e in entries {
+                                let value = e.get("value")
+                                    .and_then(|v| v.as_u64()).unwrap_or(0);
+                                match e.get("op").and_then(|v| v.as_str())
+                                    .unwrap_or("").to_ascii_lowercase().as_str() {
+                                    "read" => blk_r += value,
+                                    "write" => blk_w += value,
+                                    _ => {}
+                                }
+                            }
+                        }
+                        (metric, Some((rx, tx, blk_r, blk_w)))
+                    }
+                    Ok(Err(e)) => {
+                        metric.error = Some(friendly(e));
+                        (metric, None)
+                    }
+                    Err(_) => {
+                        metric.error = Some("容器 stats 超时（8 秒）".into());
+                        (metric, None)
+                    }
+                }
+            });
+        }
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok((mut metric, counters)) = joined {
+                if let Some((rx, tx, blk_r, blk_w)) = counters {
+                    if let Ok(mut prev) = state.monitor.docker_prev.lock() {
+                        if let Some((prx, ptx, pbr, pbw, pts)) =
+                            prev.insert(metric.id.clone(), (rx, tx, blk_r, blk_w, now)) {
+                            let dt = ((now - pts) as f64 / 1000.0).max(0.001);
+                            metric.net_rx_bytes_per_sec =
+                                Some(rx.saturating_sub(prx) as f64 / dt);
+                            metric.net_tx_bytes_per_sec =
+                                Some(tx.saturating_sub(ptx) as f64 / dt);
+                            metric.blk_read_bytes_per_sec =
+                                Some(blk_r.saturating_sub(pbr) as f64 / dt);
+                            metric.blk_write_bytes_per_sec =
+                                Some(blk_w.saturating_sub(pbw) as f64 / dt);
+                        }
+                    }
+                }
+                out.push(metric);
+            }
+        }
+    }
+    out.sort_by(|a, b| b.cpu_percent.unwrap_or(0.0)
+        .partial_cmp(&a.cpu_percent.unwrap_or(0.0))
+        .unwrap_or(std::cmp::Ordering::Equal));
+    // 历史落盘（13）：聚合帧 source=连接 id
+    let running: Vec<&DockerContainerMetric> = out.iter()
+        .filter(|c| c.state == "running").collect();
+    if !running.is_empty() {
+        let cpu = running.iter().filter_map(|c| c.cpu_percent).sum::<f64>()
+            / running.len() as f64;
+        let mem_used: u64 = running.iter().map(|c| c.memory_used_bytes).sum();
+        let mem_limit: u64 = running.iter().map(|c| c.memory_limit_bytes).sum();
+        let point = lm_monitor::HistoryPoint {
+            source: remote_source(asset),
+            ts_ms: now,
+            cpu_percent: cpu,
+            memory_percent: if mem_limit > 0 {
+                mem_used as f64 / mem_limit as f64 * 100.0
+            } else { 0.0 },
+            memory_used_bytes: mem_used,
+            disk_read_bytes_per_sec: running.iter()
+                .filter_map(|c| c.blk_read_bytes_per_sec).sum(),
+            disk_write_bytes_per_sec: running.iter()
+                .filter_map(|c| c.blk_write_bytes_per_sec).sum(),
+            net_rx_bytes_per_sec: running.iter()
+                .filter_map(|c| c.net_rx_bytes_per_sec).sum(),
+            net_tx_bytes_per_sec: running.iter()
+                .filter_map(|c| c.net_tx_bytes_per_sec).sum(),
+            load1: 0.0,
+            gpu_percent: None,
+            top_processes: running.iter().take(8).map(|c| lm_monitor::TopProcess {
+                pid: 0, name: c.name.clone(),
+                cpu_percent: c.cpu_percent.unwrap_or(0.0),
+                memory_bytes: c.memory_used_bytes,
+            }).collect(),
+        };
+        state.monitor.record_history(&point, 5000);
+    }
+    Ok(out)
+}
+#[tauri::command]
+pub(crate) async fn monitor_docker_containers(
+    state: State<'_, AppState>,
+    asset: Asset,
+) -> Result<Vec<DockerContainerMetric>, String> {
+    docker_containers_inner(state.inner(), &asset).await
+}
+
+/// 多机总览：本机 + SSH/Docker 连接（并发上限 8，单台超时）；
+
 #[tauri::command]
 pub(crate) async fn monitor_overview(
     state: State<'_, AppState>,
@@ -444,9 +677,12 @@ pub(crate) async fn monitor_overview(
     }];
 
     let mut join_set = tokio::task::JoinSet::new();
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(8));
     for asset in assets {
+        let semaphore = semaphore.clone();
         let state = state.inner().clone();
         join_set.spawn(async move {
+            let _permit = semaphore.acquire().await;
             let entry = match asset.kind {
                 AssetKind::Ssh => {
                     match tokio::time::timeout(
@@ -478,11 +714,48 @@ pub(crate) async fn monitor_overview(
                         Err(_) => offline_entry(&asset, "ssh", "采集超时（8 秒）".into()),
                     }
                 }
-                AssetKind::Docker => offline_entry(
-                    &asset,
-                    "docker",
-                    "Docker 主机指标未接入（容器指标见 docker_stats）".into(),
-                ),
+                AssetKind::Docker => {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(20),
+                        docker_containers_inner(&state, &asset),
+                    ).await {
+                        Ok(Ok(containers)) => {
+                            let running: Vec<&DockerContainerMetric> = containers
+                                .iter().filter(|c| c.state == "running").collect();
+                            let mem_used: u64 = running.iter()
+                                .map(|c| c.memory_used_bytes).sum();
+                            let mem_limit: u64 = running.iter()
+                                .map(|c| c.memory_limit_bytes).sum();
+                            lm_monitor::OverviewEntry {
+                                source_id: remote_source(&asset),
+                                name: asset.name.clone(),
+                                kind: "docker".into(),
+                                online: true,
+                                cpu_percent: if running.is_empty() { Some(0.0) }
+                                    else { Some(running.iter()
+                                        .filter_map(|c| c.cpu_percent).sum::<f64>()
+                                        / running.len() as f64) },
+                                memory_percent: if mem_limit > 0 {
+                                    Some(mem_used as f64 / mem_limit as f64 * 100.0)
+                                } else { None },
+                                disk_percent: None,
+                                net_rx_bytes_per_sec: Some(running.iter()
+                                    .filter_map(|c| c.net_rx_bytes_per_sec).sum()),
+                                net_tx_bytes_per_sec: Some(running.iter()
+                                    .filter_map(|c| c.net_tx_bytes_per_sec).sum()),
+                                load1: None,
+                                uptime_secs: None,
+                                updated_at_ms: lm_monitor::now_ms(),
+                                error: Some(format!(
+                                    "{} 个容器（{} 运行中）；磁盘为宿主机口径未透传",
+                                    containers.len(), running.len())),
+                            }
+                        }
+                        Ok(Err(e)) => offline_entry(&asset, "docker", e),
+                        Err(_) => offline_entry(&asset, "docker",
+                            "Docker 采集超时（20 秒）".into()),
+                    }
+                }
                 other => offline_entry(
                     &asset,
                     other.as_str(),
@@ -557,37 +830,73 @@ pub(crate) fn monitor_tray_set_enabled(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     enabled: bool,
+    interval_ms: Option<u64>,
 ) -> Result<SamplerStatus, String> {
+    let interval_ms = interval_ms.unwrap_or(2000).clamp(500, 60_000);
     if enabled {
-        let running = state
-            .monitor
-            .sampler
-            .lock()
-            .map_err(friendly)?
-            .is_some();
-        if running {
-            if let Some(handle) = state.monitor.sampler.lock().map_err(friendly)?.as_ref() {
-                handle.config.lock().map_err(friendly)?.tray_enabled = true;
-            }
-        } else {
-            start_sampler(
-                app,
-                state.inner(),
-                SamplerConfig {
-                    interval_ms: 2000,
-                    include_processes: false,
-                    tray_enabled: true,
-                    ..Default::default()
-                },
-            )?;
-        }
+        let mut cfg = restore_sampler_config(state.inner()).unwrap_or_default();
+        cfg.interval_ms = interval_ms;
+        cfg.include_processes = false;
+        cfg.tray_enabled = true;
+        start_sampler_sub(app, state.inner(), cfg, "tray")
     } else {
-        if let Some(handle) = state.monitor.sampler.lock().map_err(friendly)?.as_ref() {
-            handle.config.lock().map_err(friendly)?.tray_enabled = false;
+        if let Ok(mut subs) = state.monitor.subscribers.lock() {
+            subs.remove("tray");
         }
         apply_tray_metrics(&app, None);
+        persist_sampler_config(state.inner(), None);
+        stop_sampler_if_no_subscribers(&app, state.inner())
     }
-    sampler_status(state.inner())
+}
+
+/// 订阅者配置合并（15）：间隔取最小、进程任一需要就采、历史任一开启、
+/// 托盘任一开启；关面板不误关托盘/告警采样。
+fn effective_sampler_config(state: &AppState) -> SamplerConfig {
+    let guard = match state.monitor.subscribers.lock() {
+        Ok(g) => g,
+        Err(_) => return SamplerConfig::default(),
+    };
+    let mut iter = guard.values();
+    let Some(first) = iter.next() else { return SamplerConfig::default() };
+    let mut eff = first.clone();
+    for cfg in iter {
+        eff.interval_ms = eff.interval_ms.min(cfg.interval_ms);
+        eff.include_processes |= cfg.include_processes;
+        eff.process_limit = if eff.process_limit == 0 || cfg.process_limit == 0 {
+            0
+        } else { eff.process_limit.max(cfg.process_limit) };
+        eff.history_enabled |= cfg.history_enabled;
+        eff.history_interval_ms = eff.history_interval_ms.min(cfg.history_interval_ms);
+        eff.tray_enabled |= cfg.tray_enabled;
+    }
+    eff.normalized()
+}
+/// 采样配置持久化（15）：加密库 monitor_sampler_config，重启恢复。
+pub(crate) fn persist_sampler_config(state: &AppState, config: Option<&SamplerConfig>) {
+    let cfg = config.cloned().unwrap_or_else(|| effective_sampler_config(state));
+    let _ = with_store_state(state, |s| {
+        s.guard_state_set("monitor_sampler_config",
+            serde_json::to_value(&cfg).unwrap_or_default(), None).map_err(friendly)
+    });
+}
+fn restore_sampler_config(state: &AppState) -> Option<SamplerConfig> {
+    with_store_state(state, |s| s.guard_state_get("monitor_sampler_config")
+        .map_err(friendly)).ok().flatten()
+        .and_then(|g| serde_json::from_value(g.value).ok())
+}
+fn stop_sampler_if_no_subscribers(app: &tauri::AppHandle, state: &AppState)
+    -> Result<SamplerStatus, String> {
+    let empty = state.monitor.subscribers.lock()
+        .map(|g| g.is_empty()).unwrap_or(true);
+    if empty {
+        if let Some(handle) = state.monitor.sampler.lock().map_err(friendly)?.take() {
+            handle.stop.store(true, Ordering::SeqCst);
+        }
+        apply_tray_metrics(app, None);
+    } else if let Some(handle) = state.monitor.sampler.lock().map_err(friendly)?.as_ref() {
+        *handle.config.lock().map_err(friendly)? = effective_sampler_config(state);
+    }
+    sampler_status(state)
 }
 
 // ---------- 采样器（事件推送） ----------
@@ -601,6 +910,8 @@ fn sampler_status(state: &AppState) -> Result<SamplerStatus, String> {
             last_sampled_at_ms: handle.last_sampled_at_ms.load(Ordering::SeqCst),
             samples_emitted: handle.samples_emitted.load(Ordering::SeqCst),
             history_rows_written: handle.history_rows_written.load(Ordering::SeqCst),
+            subscribers: state.monitor.subscribers.lock()
+                .map(|g| g.keys().cloned().collect()).unwrap_or_default(),
         },
         None => SamplerStatus::default(),
     })
@@ -611,7 +922,20 @@ fn start_sampler(
     state: &AppState,
     config: SamplerConfig,
 ) -> Result<SamplerStatus, String> {
-    let config = config.normalized();
+    start_sampler_sub(app, state, config, "panel")
+}
+fn start_sampler_sub(
+    app: tauri::AppHandle,
+    state: &AppState,
+    config: SamplerConfig,
+    subscriber: &str,
+) -> Result<SamplerStatus, String> {
+    config.validate()?;
+    if let Ok(mut subs) = state.monitor.subscribers.lock() {
+        subs.insert(subscriber.to_string(), config.normalized());
+    }
+    let config = effective_sampler_config(state);
+    persist_sampler_config(state, Some(&config));
     state
         .monitor
         .history_enabled
@@ -619,7 +943,7 @@ fn start_sampler(
     state
         .monitor
         .retention_days
-        .store(config.retention_days as u64, Ordering::SeqCst);
+        .store(config.retention_days.max(0) as u64, Ordering::SeqCst);
     // 已在跑：只更新配置（间隔/开关下一帧生效），不重启线程
     {
         let guard = state.monitor.sampler.lock().map_err(friendly)?;
@@ -710,20 +1034,25 @@ pub(crate) fn monitor_sampler_start(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     config: Option<SamplerConfig>,
+    subscriber: Option<String>,
 ) -> Result<SamplerStatus, String> {
-    start_sampler(app, state.inner(), config.unwrap_or_default())
+    let config = config
+        .or_else(|| restore_sampler_config(state.inner()))
+        .unwrap_or_default();
+    start_sampler_sub(app, state.inner(), config,
+        subscriber.as_deref().unwrap_or("panel"))
 }
 
 #[tauri::command]
 pub(crate) fn monitor_sampler_stop(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    subscriber: Option<String>,
 ) -> Result<SamplerStatus, String> {
-    if let Some(handle) = state.monitor.sampler.lock().map_err(friendly)?.take() {
-        handle.stop.store(true, Ordering::SeqCst);
+    if let Ok(mut subs) = state.monitor.subscribers.lock() {
+        subs.remove(subscriber.as_deref().unwrap_or("panel"));
     }
-    apply_tray_metrics(&app, None);
-    sampler_status(state.inner())
+    stop_sampler_if_no_subscribers(&app, state.inner())
 }
 
 #[tauri::command]
@@ -738,15 +1067,18 @@ pub(crate) fn monitor_sampler_status(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct HistoryConfig {
     pub enabled: bool,
-    pub retention_days: u32,
+    pub retention_days: i64,
 }
 
 #[tauri::command]
 pub(crate) fn monitor_history_config(
     state: State<'_, AppState>,
     enabled: Option<bool>,
-    retention_days: Option<u32>,
-) -> HistoryConfig {
+    retention_days: Option<i64>,
+) -> Result<HistoryConfig, String> {
+    if let Some(days) = retention_days {
+        if days < 0 { return Err("历史保留天数不能为负数（0 表示永久保留）".into()); }
+    }
     if let Some(enabled) = enabled {
         state.monitor.history_enabled.store(enabled, Ordering::SeqCst);
     }
@@ -754,12 +1086,14 @@ pub(crate) fn monitor_history_config(
         state
             .monitor
             .retention_days
-            .store(days.min(365) as u64, Ordering::SeqCst);
+            .store(days.min(3650) as u64, Ordering::SeqCst);
     }
-    HistoryConfig {
+    let config = HistoryConfig {
         enabled: state.monitor.history_enabled.load(Ordering::SeqCst),
-        retention_days: state.monitor.retention_days.load(Ordering::SeqCst) as u32,
-    }
+        retention_days: state.monitor.retention_days.load(Ordering::SeqCst) as i64,
+    };
+    persist_sampler_config(state.inner(), None);
+    Ok(config)
 }
 
 /// 历史区间查询（超 max_points 自动降采样）；source 缺省本机。
@@ -820,10 +1154,11 @@ pub(crate) fn monitor_history_stats(
 #[tauri::command]
 pub(crate) fn monitor_history_prune(
     state: State<'_, AppState>,
-    retention_days: Option<u32>,
+    retention_days: Option<i64>,
 ) -> Result<usize, String> {
     let days = retention_days
-        .unwrap_or_else(|| state.monitor.retention_days.load(Ordering::SeqCst) as u32);
+        .unwrap_or_else(|| state.monitor.retention_days.load(Ordering::SeqCst) as i64);
+    if days < 0 { return Err("历史保留天数不能为负数（0 表示永久保留）".into()); }
     state.monitor.with_history(|store| {
         store.prune(days, 500_000, lm_monitor::now_ms())
     })
@@ -843,6 +1178,27 @@ pub(crate) async fn monitor_smart() -> Result<lm_monitor::SmartReport, String> {
     tokio::task::spawn_blocking(lm_monitor::collect_smart)
         .await
         .map_err(friendly)
+}
+
+/// SMART 手动刷新（18）：绕过缓存/退避立即重采。
+#[tauri::command]
+pub(crate) async fn monitor_smart_refresh() -> Result<lm_monitor::SmartReport, String> {
+    tokio::task::spawn_blocking(lm_monitor::collect_smart_refresh)
+        .await
+        .map_err(friendly)
+}
+
+/// 手动清理预计删除量（14）。
+#[tauri::command]
+pub(crate) fn monitor_history_prune_preview(
+    state: State<'_, AppState>,
+    retention_days: Option<i64>,
+) -> Result<usize, String> {
+    let days = retention_days
+        .unwrap_or_else(|| state.monitor.retention_days.load(Ordering::SeqCst) as i64);
+    state.monitor.with_history(|store| {
+        store.prune_preview(days, lm_monitor::now_ms())
+    })
 }
 
 #[tauri::command]
@@ -869,7 +1225,7 @@ mod tests {
         .normalized();
         assert_eq!(config.interval_ms, 500);
         assert_eq!(config.history_interval_ms, 1000);
-        assert_eq!(config.retention_days, 365);
+        assert_eq!(config.retention_days, 3650);
         // 前端只传部分字段也能反序列化
         let partial: SamplerConfig =
             serde_json::from_str(r#"{"interval_ms":2000}"#).unwrap();

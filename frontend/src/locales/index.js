@@ -6,11 +6,12 @@ import zhCN from './zh-CN.js'
 import enUS from './en-US.js'
 
 export const LOCALES = [
-  { value: '简体中文', code: 'zh-CN', label: '简体中文' },
-  { value: 'English', code: 'en-US', label: 'English' },
+  { value: 'zh-CN', code: 'zh-CN', label: '简体中文' },
+  { value: 'en-US', code: 'en-US', label: 'English' },
 ]
-export const codeOf = (value) => (value === 'English' ? 'en-US' : 'zh-CN')
-export const valueOf = (code) => (code === 'en-US' ? 'English' : '简体中文')
+// 设置值存稳定 id（zh-CN/en-US）；存量中文/英文名一并识别迁移
+export const codeOf = (value) => (value === 'en-US' || value === 'English' ? 'en-US' : 'zh-CN')
+export const valueOf = (code) => (code === 'en-US' ? 'en-US' : 'zh-CN')
 
 function initialCode() {
   try {
@@ -34,8 +35,9 @@ export const i18n = createI18n({
   legacy: false,
   locale: initialCode(),
   fallbackLocale: 'zh-CN',
-  missingWarn: false,
-  fallbackWarn: false,
+  // 开发模式缺键显著报错；生产回退中文并记日志，不静默显示键名
+  missingWarn: import.meta.env?.DEV ?? false,
+  fallbackWarn: import.meta.env?.DEV ?? false,
   messages: { 'zh-CN': scrubMessages(zhCN), 'en-US': scrubMessages(enUS) },
   // 缺失 key 时返回已去掉 {{ }} 的串，避免 fallback 再进 message compiler 报错
   missing: (_locale, key) => {

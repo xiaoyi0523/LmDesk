@@ -177,8 +177,7 @@ pub(crate) fn sanitize_log_name(name: &str) -> String {
 #[tauri::command]
 pub(crate) fn terminal_log_append(file_name: String, content: String) -> Result<String, String> {
     use std::io::Write;
-    let home = std::env::var("HOME").map_err(|_| "无法确定用户目录".to_string())?;
-    let dir = PathBuf::from(home).join(".lmdesk").join("logs");
+    let dir = crate::settings_backend::lmdesk_home().join("logs");
     std::fs::create_dir_all(&dir).map_err(friendly)?;
     let path = dir.join(sanitize_log_name(&file_name));
     let mut f = std::fs::OpenOptions::new()
@@ -383,11 +382,8 @@ pub(crate) async fn telnet_exec(asset: Asset, command: String, charset: Option<S
         .and_then(|c| c.get("timeout"))
         .and_then(|v| v.as_u64())
         .unwrap_or(10);
-    let params = lm_remote::TelnetParams {
-        host: asset.host.clone().ok_or("Telnet 连接缺少主机")?,
-        port: asset.port.unwrap_or(23),
-        connect_timeout_secs: timeout.max(1),
-    };
+    let params = telnet_params(&asset)?;
+    let _ = timeout;
     let mut conn = lm_remote::TelnetConnection::connect(&params)
         .await
         .map_err(friendly)?;
@@ -421,6 +417,17 @@ pub(crate) async fn ftp_list(asset: Asset, path: Option<String>) -> Result<Vec<S
         .await
         .map_err(friendly)?;
     let list = client.list(path.as_deref()).await.map_err(friendly)?;
+    let _ = client.quit().await;
+    Ok(list)
+}
+
+#[tauri::command]
+pub(crate) async fn ftp_list_entries(asset: Asset, path: Option<String>)
+    -> Result<Vec<lm_transfer::FtpListEntry>, String> {
+    let mut client = lm_transfer::FtpClient::connect(&ftp_params(&asset)?)
+        .await
+        .map_err(friendly)?;
+    let list = client.list_entries(path.as_deref()).await.map_err(friendly)?;
     let _ = client.quit().await;
     Ok(list)
 }

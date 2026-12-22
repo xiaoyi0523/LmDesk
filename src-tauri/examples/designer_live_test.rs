@@ -39,6 +39,7 @@ fn params(port: u16, user: &str, password: &str, database: &str) -> ConnectionPa
         password: Some(password.into()),
         database: Some(database.into()),
         extra: serde_json::Value::Null,
+        pool_size: None,
     }
 }
 

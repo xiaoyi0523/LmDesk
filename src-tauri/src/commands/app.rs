@@ -60,8 +60,7 @@ pub(crate) async fn local_service_scan(
 pub(crate) const CLOSE_BEHAVIOR_DEFAULT: &str = "tray";
 
 pub(crate) fn close_behavior_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".lmdesk").join("close-behavior")
+    crate::settings_backend::lmdesk_home().join("close-behavior")
 }
 
 pub(crate) fn normalize_close_behavior(value: &str) -> Option<&'static str> {

@@ -6,24 +6,33 @@ use crate::*;
 /// （转发远端 docker.sock 或 Docker TCP），否则按 host 直连 socket/TCP。
 /// 约定细节见 lm_docker::DockerParams::from_asset_parts。
 pub(crate) fn docker_params(asset: &Asset) -> lm_docker::DockerParams {
-    lm_docker::DockerParams::from_asset_parts(asset.host.as_deref(), asset.port, &asset.extra)
+    let mut params = lm_docker::DockerParams::from_asset_parts(asset.host.as_deref(), asset.port, &asset.extra);
+    // SSH 跳板主机密钥真校验（信任库策略注入）
+    if let Some(ssh) = &mut params.ssh {
+        let store = load_host_key_store();
+        ssh.host_key_policy = match store.find(&ssh.host, ssh.port) {
+            Some(record) => lm_ssh::HostKeyPolicy::Strict { expected_fingerprint: record.fingerprint.clone() },
+            None => lm_ssh::HostKeyPolicy::RejectAll,
+        };
+    }
+    params
 }
 
 #[tauri::command]
 pub(crate) async fn docker_containers(state: State<'_, AppState>, asset: Asset) -> Result<serde_json::Value, String> {
-    let client = docker_client_cached(&state, &asset).await?;
+    let client = docker_client_cached(state.inner(), &asset).await?;
     client.list_containers(true).await.map_err(friendly)
 }
 
 #[tauri::command]
 pub(crate) async fn docker_images(state: State<'_, AppState>, asset: Asset) -> Result<serde_json::Value, String> {
-    let client = docker_client_cached(&state, &asset).await?;
+    let client = docker_client_cached(state.inner(), &asset).await?;
     client.list_images(true).await.map_err(friendly)
 }
 
 #[tauri::command]
 pub(crate) async fn docker_container_action(state: State<'_, AppState>, asset: Asset, id: String, action: String) -> Result<(), String> {
-    let client = docker_client_cached(&state, &asset).await?;
+    let client = docker_client_cached(state.inner(), &asset).await?;
     match action.as_str() {
         "start" => client.start_container(&id).await,
         "stop" => client.stop_container(&id, 10).await,
@@ -38,38 +47,38 @@ pub(crate) async fn docker_container_action(state: State<'_, AppState>, asset: A
 
 #[tauri::command]
 pub(crate) async fn docker_container_logs(state: State<'_, AppState>, asset: Asset, id: String, tail: String) -> Result<String, String> {
-    let client = docker_client_cached(&state, &asset).await?;
+    let client = docker_client_cached(state.inner(), &asset).await?;
     client.container_logs(&id, &tail).await.map_err(friendly)
 }
 
 #[tauri::command]
 pub(crate) async fn docker_rename_container(state: State<'_, AppState>, asset: Asset, id: String, new_name: String) -> Result<(), String> {
-    let client = docker_client_cached(&state, &asset).await?;
+    let client = docker_client_cached(state.inner(), &asset).await?;
     client.rename_container(&id, &new_name).await.map_err(friendly)
 }
 
 
 #[tauri::command]
 pub(crate) async fn docker_networks(state: State<'_, AppState>, asset: Asset) -> Result<serde_json::Value, String> {
-    let client = docker_client_cached(&state, &asset).await?;
+    let client = docker_client_cached(state.inner(), &asset).await?;
     client.list_networks().await.map_err(friendly)
 }
 
 #[tauri::command]
 pub(crate) async fn docker_volumes(state: State<'_, AppState>, asset: Asset) -> Result<serde_json::Value, String> {
-    let client = docker_client_cached(&state, &asset).await?;
+    let client = docker_client_cached(state.inner(), &asset).await?;
     client.list_volumes().await.map_err(friendly)
 }
 
 #[tauri::command]
 pub(crate) async fn docker_image_pull(state: State<'_, AppState>, asset: Asset, image: String) -> Result<serde_json::Value, String> {
-    let client = docker_client_cached(&state, &asset).await?;
+    let client = docker_client_cached(state.inner(), &asset).await?;
     client.pull_image(&image).await.map_err(friendly)
 }
 
 #[tauri::command]
 pub(crate) async fn docker_image_remove(state: State<'_, AppState>, asset: Asset, image: String) -> Result<serde_json::Value, String> {
-    let client = docker_client_cached(&state, &asset).await?;
+    let client = docker_client_cached(state.inner(), &asset).await?;
     client.remove_image(&image, false).await.map_err(friendly)
 }
 
@@ -79,7 +88,7 @@ pub(crate) async fn docker_client(
     state: &State<'_, AppState>,
     asset: &Asset,
 ) -> Result<Arc<lm_docker::DockerClient>, String> {
-    docker_client_cached(state, asset).await
+    docker_client_cached(state.inner(), asset).await
 }
 #[tauri::command]
 pub(crate) async fn docker_stats(state: State<'_, AppState>, asset: Asset, id: String) -> Result<serde_json::Value, String> {
@@ -186,20 +195,73 @@ pub(crate) async fn docker_exec_close(state: State<'_, AppState>, session_id: St
 pub(crate) fn compose_read(path: String) -> Result<String, String> { lm_docker::read_compose_file(&path).map_err(friendly) }
 #[tauri::command]
 pub(crate) fn compose_write(path: String, content: String) -> Result<(), String> { lm_docker::write_compose_file(&path, &content).map_err(friendly) }
-/// B16: Compose 仅操作本机 Docker CLI 上下文；取消键用独立 task id，避免同路径并发互踩。
+/// Compose 执行：支持完整参数（项目名/多文件/profile/env/服务/策略/
+/// 删卷删镜像/context/docker_host 远程目标），流式行事件 compose-output，
+/// 取消回滚本次新建资源（up）。options 为 ComposeParams 的部分字段 JSON，
+/// compose_file 以 path 为准；asset 可选（绑定 Docker 连接时自动推导
+/// context/docker_host 与 registry 代理环境）。
 #[tauri::command]
-pub(crate) async fn compose_action(state: State<'_, AppState>, path: String, action: String) -> Result<String, String> {
+pub(crate) async fn compose_action<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    path: String,
+    action: String,
+    options: Option<serde_json::Value>,
+    asset: Option<Asset>,
+) -> Result<String, String> {
     let act = match action.as_str() {
         "up" => lm_docker::ComposeAction::Up,
         "down" => lm_docker::ComposeAction::Down,
         "restart" => lm_docker::ComposeAction::Restart,
         "stop" => lm_docker::ComposeAction::Stop,
+        "start" => lm_docker::ComposeAction::Start,
         "pull" => lm_docker::ComposeAction::Pull,
+        "build" => lm_docker::ComposeAction::Build,
         "ps" => lm_docker::ComposeAction::Ps,
         "logs" => lm_docker::ComposeAction::Logs,
+        "config" => lm_docker::ComposeAction::Config,
         other => return Err(format!("未知 Compose 操作 {other}")),
     };
-    let params = lm_docker::ComposeParams { compose_file: path.clone(), project_name: None, detach: true, remove_volumes: false, services: vec![] };
+    let mut params = lm_docker::ComposeParams {
+        compose_file: path.clone(),
+        ..Default::default()
+    };
+    if let Some(opts) = options {
+        let mut value = serde_json::to_value(&params).unwrap_or_default();
+        if let (Some(dst), Some(src)) = (value.as_object_mut(), opts.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        params = serde_json::from_value(value).map_err(|e| format!("Compose 参数无效: {e}"))?;
+        params.compose_file = path.clone();
+    }
+    // 绑定 Docker 连接：推导远程目标与 registry 代理
+    if let Some(asset) = &asset {
+        let dp = docker_params(asset);
+        if params.docker_host.is_none() && params.context.is_none() {
+            match &dp.endpoint {
+                lm_docker::DockerEndpoint::Tcp { addr } => {
+                    params.docker_host = Some(format!("tcp://{addr}"));
+                }
+                lm_docker::DockerEndpoint::Ssh { addr } => {
+                    params.docker_host = Some(addr.clone());
+                }
+                lm_docker::DockerEndpoint::UnixSocket { path: sock } if sock != "/var/run/docker.sock" => {
+                    params.docker_host = Some(format!("unix://{sock}"));
+                }
+                _ => {}
+            }
+            if let Some(ssh) = &dp.ssh {
+                params.docker_host = Some(format!("ssh://{}@{}:{}", ssh.username, ssh.host, ssh.port));
+            }
+        }
+        if let Some(proxy) = &dp.registry_proxy {
+            for (k, v) in proxy.env_vars() {
+                params.env.entry(k).or_insert(v);
+            }
+        }
+    }
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     static COMPOSE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let task_id = format!(
@@ -208,18 +270,20 @@ pub(crate) async fn compose_action(state: State<'_, AppState>, path: String, act
         COMPOSE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     state.compose_cancels.lock().map_err(friendly)?.insert(task_id.clone(), flag.clone());
-    // 兼容旧前端按 path 取消：同时登记 path → 最新任务
     state.compose_cancels.lock().map_err(friendly)?.insert(path.clone(), flag.clone());
-    let result = lm_docker::run_compose_cancellable(&params, act, Some(flag)).await;
+    let app2 = app.clone();
+    let task2 = task_id.clone();
+    let on_line: lm_docker::ComposeLineCallback = std::sync::Arc::new(move |kind, line| {
+        let _ = app2.emit("compose-output", serde_json::json!({
+            "task_id": task2, "kind": kind, "line": line,
+        }));
+    });
+    let result = lm_docker::run_compose_streaming(&params, act, Some(flag), Some(on_line)).await;
     if let Ok(mut map) = state.compose_cancels.lock() {
         map.remove(&task_id);
         map.remove(&path);
     }
-    let out = result.map_err(|e| {
-        format!(
-            "Compose 操作失败（本机 Docker CLI 上下文，与界面所选远程 Docker 连接无关）：{e}"
-        )
-    })?;
+    let out = result.map_err(friendly)?;
     Ok(format!("{}{}", out.stdout, out.stderr))
 }
 #[tauri::command]
