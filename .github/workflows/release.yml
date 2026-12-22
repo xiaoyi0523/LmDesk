@@ -287,18 +287,18 @@ jobs:
             macOS)
               app=$(find "$bundle" -maxdepth 2 -name '*.app' -type d | head -n 1)
               test -n "$app" && test -f "$app/Contents/Resources/libduckdb.dylib" || { echo "::error::app 内缺 Contents/Resources/libduckdb.dylib"; find "$bundle" -name '*duckdb*' ; exit 1; }
-              otool -L "$app/Contents/MacOS/lmdesk-app" | grep -q libduckdb || { echo "::error::二进制未链接 libduckdb"; exit 1; }
+              otool -L "$app/Contents/MacOS/lmdesk-app" > /tmp/otool.txt && grep -q libduckdb /tmp/otool.txt || { echo "::error::二进制未链接 libduckdb"; exit 1; }
               echo "OK macOS: $app/Contents/Resources/libduckdb.dylib" ;;
             Windows)
               exe=$(find "$bundle" -name '*-setup.exe' -type f | head -n 1)
               test -n "$exe"
               # NSIS 安装包为压缩格式，用 7z 列目录查 duckdb.dll（runner 预装 7z）
-              7z l "$exe" | grep -qi 'duckdb\.dll' || { echo "::error::NSIS 包内缺 duckdb.dll"; exit 1; }
+              7z l "$exe" > /tmp/nsis-list.txt && grep -qi 'duckdb\.dll' /tmp/nsis-list.txt || { echo "::error::NSIS 包内缺 duckdb.dll"; exit 1; }
               echo "OK Windows: duckdb.dll in $exe" ;;
             Linux)
               deb=$(find "$bundle" -name '*.deb' -type f | head -n 1)
               test -n "$deb"
-              dpkg-deb -c "$deb" | grep -q 'libduckdb\.so' || { echo "::error::deb 内缺 libduckdb.so"; dpkg-deb -c "$deb" | head -50; exit 1; }
+              dpkg-deb -c "$deb" > /tmp/deb-list.txt && grep -q 'libduckdb\.so' /tmp/deb-list.txt || { echo "::error::deb 内缺 libduckdb.so"; dpkg-deb -c "$deb" | head -50; exit 1; }
               echo "OK Linux: libduckdb.so in $deb" ;;
           esac
 
