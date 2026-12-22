@@ -60,3 +60,50 @@ jobs:
       - name: 前端单测
         working-directory: frontend
         run: npm test
+
+  # 防复发：cfg(windows)/cfg(macos) 代码（含 src-tauri 应用层）在打包前
+  # 就在对应平台 cargo check，禁止等到发布打包才暴露类型错误
+  platform-app-check:
+    name: 全应用平台检查 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            duckdb_asset: duckdb-shared-libs-windows-amd64.tar.gz
+            duckdb_dir: vendor/duckdb/windows-x64
+          - os: macos-15
+            duckdb_asset: duckdb-shared-libs-osx-universal.tar.gz
+            duckdb_dir: vendor/duckdb/macos-arm64
+    env:
+      DUCKDB_VERSION: v2.0.1
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+      - name: 打包防复发守卫
+        shell: bash
+        run: node tools/check-packaging-guards.mjs
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: 缓存 Rust 构建
+        uses: swatinem/rust-cache@v2
+        with:
+          key: platform-check-${{ matrix.os }}
+      - name: 下载 DuckDB 动态库
+        shell: bash
+        env:
+          DUCKDB_ASSET: ${{ matrix.duckdb_asset }}
+          DUCKDB_DIR: ${{ matrix.duckdb_dir }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$DUCKDB_DIR"
+          curl -fL --retry 3 -o /tmp/duckdb.tar.gz \
+            "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/${DUCKDB_ASSET}"
+          tar -xzf /tmp/duckdb.tar.gz -C "$DUCKDB_DIR"
+      - name: cargo check（全 workspace，含应用层 cfg 代码）
+        shell: bash
+        env:
+          DUCKDB_LIB_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
+          DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
+        run: cargo check --workspace --all-targets

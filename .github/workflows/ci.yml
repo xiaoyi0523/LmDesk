@@ -31,6 +31,8 @@ jobs:
       - name: 安装前端依赖
         working-directory: frontend
         run: npm ci
+      - name: 打包防复发守卫（引用文件入库/空证书/跨平台路径）
+        run: node tools/check-packaging-guards.mjs
       - name: 版本号同步守卫
         run: node tools/check-version.mjs
       - name: i18n 守卫（中英键集/占位符/$t 全收录）
