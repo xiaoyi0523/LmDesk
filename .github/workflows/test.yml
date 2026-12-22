@@ -101,6 +101,12 @@ jobs:
           curl -fL --retry 3 -o /tmp/duckdb.tar.gz \
             "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/${DUCKDB_ASSET}"
           tar -xzf /tmp/duckdb.tar.gz -C "$DUCKDB_DIR"
+      # 同 ci.yml：generate_context! 需要 frontend/dist 存在，本 job 不构建前端
+      - name: 建前端占位 dist（generate_context 需要）
+        shell: bash
+        run: |
+          mkdir -p frontend/dist
+          printf '<!doctype html><html><head><meta charset="utf-8"><title>LmDesk CI</title></head><body></body></html>\n' > frontend/dist/index.html
       - name: cargo check（全 workspace，含应用层 cfg 代码）
         shell: bash
         env:
