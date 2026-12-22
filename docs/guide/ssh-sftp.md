@@ -1,3 +1,7 @@
+---
+description: LmDesk SSH 和文件传输：终端、SFTP 文件管理、传输面板、端口隧道、FTP Telnet 串口。
+---
+
 # SSH 终端与文件管理
 
 SSH 连接打开后有两块：终端和文件管理。终端用来敲命令，文件管理是图形化的 SFTP，传文件不用再记 scp 命令。

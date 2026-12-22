@@ -1,3 +1,7 @@
+---
+description: LmDesk Docker 管理：容器、镜像、Compose、日志、终端，本地和远程 Docker 都能管。
+---
+
 # Docker 管理
 
 LmDesk 里能管 Docker：看容器、镜像，启停、删、看日志、进终端，还有 Compose 项目。本地装了 Docker 的话直接连本地的，服务器上的 Docker 通过 SSH 连接过去管。

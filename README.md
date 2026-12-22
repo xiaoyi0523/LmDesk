@@ -4,7 +4,7 @@
 
 # LmDesk
 
-数据库、SSH、Docker，还有一堆平时要开好几个工具才能干完的活，都在这一个窗口里。
+免费开源的数据库与服务器客户端。MySQL、PostgreSQL、Redis、MongoDB、SSH、Docker、定时任务、磁盘分析，都在这一个窗口里。
 
 [![Release](https://img.shields.io/github/v/release/xiaoyi0523/LmDesk?label=最新版&color=2f7fc4)](https://github.com/xiaoyi0523/LmDesk/releases)
 [![Downloads](https://img.shields.io/github/downloads/xiaoyi0523/LmDesk/total?label=下载量&color=2ea36b)](https://github.com/xiaoyi0523/LmDesk/releases)
@@ -16,7 +16,7 @@
 
 不用注册，没有会员。连接信息只存在你自己的电脑上。
 
-[下载](#下载) · [长什么样](#长什么样) · [能干什么](#能干什么) · [自己编译](#自己编译) · [更新日志](CHANGELOG.md)
+[文档站](https://xiaoyi0523.github.io/LmDesk/) · [下载](#下载) · [长什么样](#长什么样) · [能干什么](#能干什么) · [自己编译](#自己编译) · [更新日志](CHANGELOG.md)
 
 ![智能动态首页](docs/images/home.jpg)
 

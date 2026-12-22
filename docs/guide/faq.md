@@ -1,3 +1,7 @@
+---
+description: LmDesk 常见问题：Mac 已损坏、连不上数据库、主密码忘了、数据存哪、自动更新。
+---
+
 # 常见问题
 
 ![LmDesk 主界面](/images/guide/main.jpg)

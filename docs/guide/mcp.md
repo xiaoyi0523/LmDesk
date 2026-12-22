@@ -1,3 +1,7 @@
+---
+description: LmDesk MCP 服务端：让 Claude Code、Cursor 等 AI 工具通过 MCP 操作你的数据库和服务器。
+---
+
 # MCP 服务端
 
 LmDesk 内置了一个 MCP 服务端。开启后，Claude Code、Cursor、VS Code 这类支持 MCP 的工具就能连进来，借用你已经保存的连接查库、跑查询、看终端。先说清楚，LmDesk 只做服务端，它自己不去连接别人的 MCP 服务。

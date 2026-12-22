@@ -1,3 +1,7 @@
+---
+description: LmDesk 安装教程：Mac Windows Linux 下载安装，Mac 提示已损坏的解决办法，自动更新。
+---
+
 # 安装 LmDesk
 
 LmDesk 是免费开源的桌面工具，基于 Tauri 2、Rust 和 Vue 开发。Windows、macOS、Linux 都有安装包，去 GitHub Releases 页面下对应系统的那一份就行，不用注册账号，也没有会员功能要开。

@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://xiaoyi0523.github.io/LmDesk/sitemap.xml
