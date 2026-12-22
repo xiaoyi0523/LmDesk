@@ -32,6 +32,7 @@ fn sample_table() -> TableSchema {
             on_delete: Some("CASCADE".into()),
             on_update: None,
         }],
+        ..Default::default()
     }
 }
 
@@ -249,6 +250,26 @@ fn explain_guards_writes_and_parses_plans() {
     assert_eq!(plan2.mode, "estimate");
     assert_eq!(plan2.roots[0].scan_type, "seq_scan");
     assert_eq!(plan2.roots[1].index.as_deref(), Some("idx_id"));
+
+    // 多结果集：SQLServer SHOWPLAN 三段（计划在中间段）合并解析
+    let xml = "<ShowPlanXML><RelOp PhysicalOp=\"Table Scan\" LogicalOp=\"Table Scan\" EstimateRows=\"42\" EstimatedTotalSubtreeCost=\"1.5\"></RelOp></ShowPlanXML>";
+    let segments = vec![
+        QueryResult::new(vec![], vec![]),
+        QueryResult::new(vec!["Microsoft SQL Server 2005 XML Showplan".into()], vec![vec![json!(xml)]]),
+        QueryResult::new(vec![], vec![]),
+    ];
+    let plan3 = parse_explain_results("sql_server", "SELECT * FROM t", false, &segments).unwrap();
+    assert_eq!(plan3.roots.len(), 1);
+    assert_eq!(plan3.roots[0].label, "Table Scan");
+    assert_eq!(plan3.roots[0].estimated_rows, Some(42.0));
+    assert!(parse_explain_results("sql_server", "SELECT 1", false, &[]).is_err());
+    assert!(parse_explain_results(
+        "sql_server",
+        "SELECT 1",
+        false,
+        &[QueryResult::new(vec![], vec![])]
+    )
+    .is_err());
 
     let cmp = compare_plans(&plan, &plan2);
     assert_eq!(cmp.before_seq_scans, 1);

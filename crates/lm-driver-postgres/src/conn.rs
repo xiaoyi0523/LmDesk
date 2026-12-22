@@ -190,6 +190,11 @@ pub fn clear_connection_cache() {
     POOL_CACHE.clear()
 }
 
+/// 连接池状态（审计四-24 可观测）：(总连接, 空闲, 上限)；无缓存池返回 None。
+pub fn pool_stats(p: &ConnectionParams) -> Option<(u32, usize, u32)> {
+    POOL_CACHE.get(p).map(|pool| (pool.size(), pool.num_idle(), p.pool_size_or_default()))
+}
+
 pub(crate) fn query_err(e: sqlx::Error) -> DbError {
 match e {
 sqlx::Error::Io(_)
@@ -211,7 +216,7 @@ pub(crate) async fn connect(p: &ConnectionParams) -> Result<PoolConnection<Postg
         });
     }
     let pool = PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(p.pool_size_or_default())
         .idle_timeout(Duration::from_secs(300))
         .max_lifetime(Duration::from_secs(1800))
         .acquire_timeout(p.connect_timeout(5))

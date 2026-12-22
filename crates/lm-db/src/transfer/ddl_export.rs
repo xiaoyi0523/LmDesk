@@ -270,6 +270,16 @@ pub(crate) async fn ddl_for_table(
                 &columns,
             )))
         }
+        "mongo" => mongo_ddl(driver, params, schema, table)
+            .await
+            .map(DdlParts::simple),
+        "elasticsearch" => es_ddl(driver, params, table).await.map(DdlParts::simple),
+        "redis" => redis_ddl(driver, params, schema, table)
+            .await
+            .map(DdlParts::simple),
+        "tdengine" => td_ddl(driver, params, schema, table)
+            .await
+            .map(DdlParts::simple),
         _ => unreachable!("ensure_ddl_supported 已过滤"),
     }
 }
@@ -285,7 +295,10 @@ pub(crate) async fn ddl_for_table(
 ///   触发器统一 deferred 到所有建表之后，整库文件可顺序执行恢复；
 ///   某段查询失败时以注释行如实标注，不假装完整
 /// - Cassandra：`DESCRIBE TABLE`，失败时 system_schema 自拼兜底
-/// - Mongo/Redis/ES/TDengine：[`DbError::Unsupported`] 明确错误
+/// - Mongo：createCollection（validator/options）+ createIndex 脚本
+/// - ES：settings/mappings/aliases 的 PUT 索引脚本
+/// - Redis：逐键 TYPE/TTL/值生成的恢复命令脚本（上限 1000 键）
+/// - TDengine：SHOW CREATE TABLE，失败时 ins_columns 自拼超级表/表
 pub async fn export_ddl<W: Write + Send>(
     driver: &dyn DbDriver,
     params: &ConnectionParams,
@@ -320,10 +333,21 @@ pub async fn export_ddl<W: Write + Send>(
     let mut deferred: Vec<String> = Vec::new();
     for (target_schema, target_table) in &targets {
         let ddl = ddl_for_table(driver, params, target_schema.as_deref(), target_table).await?;
-        writer
-            .write_all(ddl.main.trim_end().trim_end_matches(';').as_bytes())
-            .and_then(|_| writer.write_all(b";\n\n"))
-            .map_err(io_err)?;
+        let sql_kind = !matches!(
+            canonical_kind(driver.kind()),
+            Some("mongo" | "redis" | "elasticsearch")
+        );
+        if sql_kind {
+            writer
+                .write_all(ddl.main.trim_end().trim_end_matches(';').as_bytes())
+                .and_then(|_| writer.write_all(b";\n\n"))
+                .map_err(io_err)?;
+        } else {
+            writer
+                .write_all(ddl.main.trim_end().as_bytes())
+                .and_then(|_| writer.write_all(b"\n\n"))
+                .map_err(io_err)?;
+        }
         deferred.extend(ddl.deferred);
         count += 1;
     }

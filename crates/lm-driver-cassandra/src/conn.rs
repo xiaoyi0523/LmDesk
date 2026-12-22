@@ -99,11 +99,16 @@ pub(crate) fn string_literal(s: &str) -> String {
 /// 构造 SessionBuilder（与建连分离，便于单测参数构建）。
 pub(crate) fn session_builder(p: &ConnectionParams) -> Result<SessionBuilder> {
     p.ensure_transport_resolved("Cassandra")?;
-    // 编辑器无 SSL 页；配置里启用了 SSL 明确报错，不静默明文连接
     let ssl = p.ssl_config(false);
-    if ssl.enabled {
+    ssl.check_cert_files("Cassandra")?;
+    if ssl.enabled && ssl.key_password.is_some() {
         return Err(DbError::Unsupported(
-            "Cassandra 驱动暂不支持 SSL/TLS 连接（scylla rustls 未启用），请关闭 SSL 或改用 SSH 隧道加密传输".into(),
+            "Cassandra 驱动（rustls）不支持加密的 Client Key 口令，请先解密私钥文件后使用".into(),
+        ));
+    }
+    if ssl.enabled && ssl.cert.is_some() != ssl.key.is_some() {
+        return Err(DbError::Connection(
+            "Cassandra Client Cert 与 Client Key 必须成对填写".into(),
         ));
     }
     if p.transport_resolved()
@@ -113,13 +118,7 @@ pub(crate) fn session_builder(p: &ConnectionParams) -> Result<SessionBuilder> {
             "Cassandra extra.contact_points 多接触点与 SSH 隧道/代理转发不能组合（接触点会绕过转发直连），请只用主机/端口单接触点经转发".into(),
         ));
     }
-    if let Some(encoding) = p.config_encoding() {
-        if encoding != "UTF-8" {
-            return Err(DbError::Unsupported(format!(
-                "Cassandra 只支持 UTF-8 编码，不支持 {encoding}"
-            )));
-        }
-    }
+    if let Some(encoding) = p.config_encoding() { lm_db::validate_encoding(&encoding)?; }
     // 参数表：datacenter / keyspace / tcp_nodelay 真下发，其余报错
     let params = p.validated_params(
         "Cassandra",
@@ -157,6 +156,9 @@ pub(crate) fn session_builder(p: &ConnectionParams) -> Result<SessionBuilder> {
     }
     if let Some(v) = param("tcp_nodelay") {
         builder = builder.tcp_nodelay(matches!(v.as_str(), "true" | "1"));
+    }
+    if ssl.enabled {
+        builder = builder.tls_context(Some(tls_context(&ssl)?));
     }
     if let Some(v) = param("keepalive_interval_secs") {
         let secs: u64 = v.parse().map_err(|_| {
@@ -239,3 +241,104 @@ pub(crate) async fn run_cql(session: &Session, cql: &str) -> Result<QueryResult>
     scylla_result_to_query(result)
 }
 
+
+/// rustls TLS 上下文：CA 校验（或系统根）/ 客户端证书 / 跳过校验
+/// （RequiredNoVerify 时用危险校验器，主机名校验随之关闭）。
+pub(crate) fn tls_context(
+    ssl: &lm_db::SslConfig,
+) -> Result<scylla::client::session::TlsContext> {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let mut roots = rustls::RootCertStore::empty();
+    match &ssl.ca {
+        Some(ca) => {
+            let pem = std::fs::read(ca).map_err(|e| {
+                DbError::Connection(format!("Cassandra 读取 CA 证书失败 {ca}: {e}"))
+            })?;
+            for cert in rustls_pemfile::certs(&mut pem.as_slice()) {
+                let cert = cert.map_err(|e| {
+                    DbError::Connection(format!("Cassandra CA 证书解析失败 {ca}: {e}"))
+                })?;
+                roots.add(cert).map_err(|e| {
+                    DbError::Connection(format!("Cassandra CA 证书不合法 {ca}: {e}"))
+                })?;
+            }
+        }
+        None => {
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        }
+    }
+    let builder = rustls::ClientConfig::builder().with_root_certificates(roots);
+    let config = match (&ssl.cert, &ssl.key) {
+        (Some(cert_path), Some(key_path)) => {
+            let cert_pem = std::fs::read(cert_path).map_err(|e| {
+                DbError::Connection(format!("Cassandra 读取 Client Cert 失败 {cert_path}: {e}"))
+            })?;
+            let certs: Vec<CertificateDer<'static>> =
+                rustls_pemfile::certs(&mut cert_pem.as_slice())
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(|e| {
+                        DbError::Connection(format!("Cassandra Client Cert 解析失败: {e}"))
+                    })?;
+            let key_pem = std::fs::read(key_path).map_err(|e| {
+                DbError::Connection(format!("Cassandra 读取 Client Key 失败 {key_path}: {e}"))
+            })?;
+            let key: PrivateKeyDer<'static> =
+                rustls_pemfile::private_key(&mut key_pem.as_slice())
+                    .map_err(|e| {
+                        DbError::Connection(format!("Cassandra Client Key 解析失败: {e}"))
+                    })?
+                    .ok_or_else(|| {
+                        DbError::Connection("Cassandra Client Key 文件无私钥".into())
+                    })?;
+            builder.with_client_auth_cert(certs, key).map_err(|e| {
+                DbError::Connection(format!("Cassandra Client Cert/Key 不匹配: {e}"))
+            })?
+        }
+        _ => builder.with_no_client_auth(),
+    };
+    let mut config = config;
+    if ssl.verify == lm_db::SslVerify::RequiredNoVerify {
+        config
+            .dangerous()
+            .set_certificate_verifier(std::sync::Arc::new(NoVerify));
+    }
+    Ok(scylla::client::session::TlsContext::from(std::sync::Arc::new(config)))
+}
+
+/// 跳过证书校验的校验器（仅 RequiredNoVerify 显式选择时）。
+#[derive(Debug)]
+struct NoVerify;
+
+impl rustls::client::danger::ServerCertVerifier for NoVerify {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}

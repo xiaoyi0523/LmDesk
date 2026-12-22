@@ -52,6 +52,7 @@ pub(crate) use ops::*;
 mod export;
 pub use export::*;
 mod driver_impl;
+mod session;
 #[cfg(test)]
 pub(crate) use driver_impl::*;
 #[cfg(test)]
@@ -67,6 +68,7 @@ username: Some("default".to_string()),
 password: Some("p@ss".to_string()),
 database: Some("2".to_string()),
 extra: json!({}),
+pool_size: None,
 }
 }
 

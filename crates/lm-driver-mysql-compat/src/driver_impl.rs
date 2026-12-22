@@ -89,6 +89,128 @@ impl<C: MysqlCompatConfig> DbDriver for MysqlCompatDriver<C> {
             .collect())
     }
 
+    async fn list_databases(&self, p: &ConnectionParams) -> Result<Vec<TreeNode>> {
+        let mut conn = connect::<C>(p).await?;
+        let rows = fetch_all(
+            &mut conn,
+            &format!(
+                "SELECT CAST(SCHEMA_NAME AS CHAR) FROM information_schema.SCHEMATA \
+                 WHERE SCHEMA_NAME NOT IN {} ORDER BY SCHEMA_NAME",
+                C::SYSTEM_SCHEMAS
+            ),
+        )
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let mut node = TreeNode::new(text_cell(r, 0), "database");
+                node.has_children = true;
+                node
+            })
+            .collect())
+    }
+
+    async fn list_tables(
+        &self,
+        p: &ConnectionParams,
+        database: Option<&str>,
+        _schema: Option<&str>,
+    ) -> Result<Vec<TreeNode>> {
+        let database = database
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| p.database.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .ok_or_else(|| DbError::Query("未指定数据库".to_string()))?;
+        validate_ident(database)?;
+        let mut conn = connect::<C>(p).await?;
+        // information_schema 分页语义：只查该库表与列数聚合，不拉列名
+        let rows = fetch_all(
+            &mut conn,
+            &format!(
+                "SELECT CAST(t.TABLE_NAME AS CHAR), CAST(t.TABLE_TYPE AS CHAR), \
+                        (SELECT COUNT(*) FROM information_schema.COLUMNS c \
+                         WHERE c.TABLE_SCHEMA = t.TABLE_SCHEMA \
+                           AND c.TABLE_NAME = t.TABLE_NAME) \
+                 FROM information_schema.TABLES t \
+                 WHERE t.TABLE_SCHEMA = {} ORDER BY t.TABLE_NAME",
+                string_literal(database)
+            ),
+        )
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let kind = if text_cell(r, 1).eq_ignore_ascii_case("VIEW") {
+                    "view"
+                } else {
+                    "table"
+                };
+                let mut node = TreeNode::new(text_cell(r, 0), kind);
+                node.has_children = true;
+                node.column_count = r.try_get::<Option<i64>, _>(2).ok().flatten().map(|v| v as u64);
+                node
+            })
+            .collect())
+    }
+
+    async fn list_columns(
+        &self,
+        p: &ConnectionParams,
+        database: Option<&str>,
+        _schema: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<TreeNode>> {
+        let database = database
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| p.database.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .ok_or_else(|| DbError::Query("未指定数据库".to_string()))?;
+        validate_ident(database)?;
+        validate_ident(table)?;
+        let mut conn = connect::<C>(p).await?;
+        let rows = fetch_all(
+            &mut conn,
+            &format!(
+                "SELECT CAST(COLUMN_NAME AS CHAR), CAST(COLUMN_TYPE AS CHAR) \
+                 FROM information_schema.COLUMNS \
+                 WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} \
+                 ORDER BY ORDINAL_POSITION",
+                string_literal(database),
+                string_literal(table)
+            ),
+        )
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let mut node = TreeNode::new(text_cell(r, 0), "column");
+                let ty = text_cell(r, 1);
+                if !ty.is_empty() {
+                    node.comment = Some(ty);
+                }
+                node
+            })
+            .collect())
+    }
+
+    async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
+        super::session::open::<C>(p).await
+    }
+
+    async fn cancel_server_query(&self, p: &ConnectionParams, server_id: &str) -> Result<bool> {
+        super::session::cancel::<C>(p, server_id).await
+    }
+
+    async fn execute_limited(
+        &self,
+        p: &ConnectionParams,
+        sql: &str,
+        limit: usize,
+    ) -> Result<Vec<QueryResult>> {
+        let mut conn = connect::<C>(p).await?;
+        super::session::execute_limited_on(&mut conn, p, sql, limit).await
+    }
+
     async fn table_page(
         &self,
         p: &ConnectionParams,

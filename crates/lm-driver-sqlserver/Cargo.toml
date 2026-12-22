@@ -10,7 +10,7 @@ lm-db = { path = "../lm-db" }
 async-trait = "0.1"
 serde_json.workspace = true
 tokio.workspace = true
-tiberius = { version = "0.12", default-features = false, features = ["rustls", "tds73", "chrono"] }
+tiberius = { version = "0.12", default-features = false, features = ["rustls", "tds73", "chrono", "winauth"] }
 chrono.workspace = true
 tokio-util = { version = "0.7", features = ["compat"] }
 futures-util = "0.3"

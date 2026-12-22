@@ -10,3 +10,6 @@ lm-db = { path = "../lm-db" }
 lm-driver-mysql-compat = { path = "../lm-driver-mysql-compat" }
 async-trait = "0.1"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "mysql"] }
+
+[dev-dependencies]
+tokio.workspace = true

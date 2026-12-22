@@ -300,20 +300,32 @@ pub fn clear_connection_cache() {
 }
 
 pub(crate) async fn connect(p: &ConnectionParams) -> Result<RedisConn> {
+    connect_inner(p, true).await
+}
+
+/// 独立新连接（会话用，不进缓存共享）。
+pub(crate) async fn connect_fresh(p: &ConnectionParams) -> Result<RedisConn> {
+    connect_inner(p, false).await
+}
+
+async fn connect_inner(p: &ConnectionParams, use_cache: bool) -> Result<RedisConn> {
     p.ensure_transport_resolved("Redis")?;
     // 参数表：仅 db 可下发，其余明确报错
     p.validated_params("Redis", &["db"])?;
-    if let Some(encoding) = p.config_encoding() {
-        if encoding != "UTF-8" {
-            return Err(DbError::Unsupported(format!(
-                "Redis 只支持 UTF-8 编码，不支持 {encoding}"
-            )));
-        }
-    }
+    if let Some(encoding) = p.config_encoding() { lm_db::validate_encoding(&encoding)?; }
     let mode = redis_mode(p)?;
-    if mode != RedisMode::Single && p.transport_needed()? {
+    if mode != RedisMode::Single && p.transport_needed()? && !p.transport_resolved() {
         return Err(DbError::Unsupported(
-            "Redis 哨兵/集群模式与 SSH 隧道/代理不能组合：节点发现返回真实节点地址会绕过转发；请直连哨兵/集群，或用单机模式经隧道连主节点".into(),
+            "Redis 哨兵/集群模式与 SSH 隧道/代理组合需要应用层先建动态隧道并给出节点地址改写表（extra.transport_node_map）".into(),
+        ));
+    }
+    if mode == RedisMode::Sentinel && p.transport_resolved() {
+        // 哨兵经转发查询主节点，地址经改写表映射后直连转发口
+        return connect_sentinel_via_map(p).await;
+    }
+    if mode == RedisMode::Cluster && p.transport_resolved() && node_map(p).is_empty() {
+        return Err(DbError::Unsupported(
+            "Redis 集群经隧道需要 extra.transport_node_map 给出全部主节点改写地址（CLUSTER SLOTS/MOVED 返回真实地址，无改写表会绕过转发）".into(),
         ));
     }
     if mode == RedisMode::Cluster && db_index(p) != 0 {
@@ -321,8 +333,10 @@ pub(crate) async fn connect(p: &ConnectionParams) -> Result<RedisConn> {
             "Redis 集群模式只能使用 db0，请把数据库编号改为 0".into(),
         ));
     }
-    if let Some(conn) = CONN_CACHE.get(p) {
-        return Ok(conn);
+    if use_cache {
+        if let Some(conn) = CONN_CACHE.get(p) {
+            return Ok(conn);
+        }
     }
     let timeout = timeout_of(p);
     let config = redis::AsyncConnectionConfig::new()
@@ -435,6 +449,7 @@ pub(crate) async fn connect(p: &ConnectionParams) -> Result<RedisConn> {
         RedisMode::Cluster => {
             let nodes: Vec<String> = seed_nodes(p)?
                 .into_iter()
+                .map(|(host, port)| rewrite_node(p, &host, port))
                 .map(|(host, port)| {
                     node_url(
                         p,
@@ -470,6 +485,128 @@ pub(crate) async fn connect(p: &ConnectionParams) -> Result<RedisConn> {
             })?)
         }
     };
-    Ok(CONN_CACHE.insert(p, conn))
+    if use_cache {
+        Ok(CONN_CACHE.insert(p, conn))
+    } else {
+        Ok(conn)
+    }
 }
 
+
+/// 节点地址改写表：extra.transport_node_map = {"真实host:port": "转发host:port"}。
+pub(crate) fn node_map(p: &ConnectionParams) -> std::collections::HashMap<String, (String, u16)> {
+    let mut out = std::collections::HashMap::new();
+    if let Some(map) = p.extra.get("transport_node_map").and_then(Value::as_object) {
+        for (real, forwarded) in map {
+            if let Some(text) = forwarded.as_str() {
+                if let Some((host, port)) = text.rsplit_once(':') {
+                    if let Ok(port) = port.trim().parse::<u16>() {
+                        out.insert(real.clone(), (host.trim().to_string(), port));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn rewrite_node(
+    p: &ConnectionParams,
+    host: &str,
+    port: u16,
+) -> (String, u16) {
+    node_map(p)
+        .get(&format!("{host}:{port}"))
+        .cloned()
+        .unwrap_or_else(|| (host.to_string(), port))
+}
+
+/// 哨兵 + 隧道：经转发口问哨兵主节点地址，改写后连主节点转发口。
+async fn connect_sentinel_via_map(p: &ConnectionParams) -> Result<RedisConn> {
+    let service_name = cfg_str(p, "sentinelName")
+        .or_else(|| p.extra_str("sentinel_master").map(str::to_string))
+        .ok_or_else(|| {
+            DbError::Connection("Redis 哨兵模式未填主节点名称".into())
+        })?;
+    let timeout = timeout_of(p);
+    let config = redis::AsyncConnectionConfig::new()
+        .set_connection_timeout(timeout)
+        .set_response_timeout(timeout);
+    let mut last_err: Option<DbError> = None;
+    for (host, port) in seed_nodes(p)? {
+        let (host, port) = rewrite_node(p, &host, port);
+        let url = node_url(p, &host, port, p.username.as_deref(), p.password.as_deref(), None, true);
+        let sentinel_client = match redis::Client::open(url.as_str()) {
+            Ok(client) => client,
+            Err(e) => {
+                last_err = Some(DbError::Connection(e.to_string()));
+                continue;
+            }
+        };
+        let mut sentinel_conn = match sentinel_client
+            .get_multiplexed_async_connection_with_config(&config)
+            .await
+        {
+            Ok(conn) => conn,
+            Err(e) => {
+                last_err = Some(DbError::Connection(format!("连接哨兵失败: {e}")));
+                continue;
+            }
+        };
+        let master: std::result::Result<Vec<String>, _> = redis::cmd("SENTINEL")
+            .arg("get-master-addr-by-name")
+            .arg(&service_name)
+            .query_async(&mut sentinel_conn)
+            .await;
+        let master = match master {
+            Ok(master) if master.len() == 2 => master,
+            Ok(_) => {
+                last_err = Some(DbError::Connection(format!(
+                    "哨兵未找到主节点 {service_name}"
+                )));
+                continue;
+            }
+            Err(e) => {
+                last_err = Some(DbError::Connection(format!("哨兵查询主节点失败: {e}")));
+                continue;
+            }
+        };
+        let master_port: u16 = master[1].parse().unwrap_or(DEFAULT_PORT);
+        let (master_host, master_port) = rewrite_node(p, &master[0], master_port);
+        if master_host == master[0] && master_port == master[1].parse().unwrap_or(DEFAULT_PORT)
+            && !node_map(p).contains_key(&format!("{}:{}", master[0], master[1]))
+        {
+            return Err(DbError::Unsupported(format!(
+                "哨兵主节点 {}:{} 不在 transport_node_map 改写表中，无法经隧道连接",
+                master[0], master[1]
+            )));
+        }
+        let master_user = cfg_str(p, "sentinelUser").or_else(|| {
+            p.username.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_string)
+        });
+        let master_pass = p
+            .config()
+            .get("sentinelPassword")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+            .or_else(|| p.password.clone());
+        let url = node_url(
+            p,
+            &master_host,
+            master_port,
+            master_user.as_deref(),
+            master_pass.as_deref(),
+            Some(db_index(p)),
+            true,
+        );
+        let client = redis::Client::open(url.as_str())
+            .map_err(|e| DbError::Connection(format!("解析 Redis URL 失败: {e}")))?;
+        let conn = client
+            .get_multiplexed_async_connection_with_config(&config)
+            .await
+            .map_err(|e| DbError::Connection(format!("经隧道连接 Redis 主节点失败: {e}")))?;
+        return Ok(RedisConn::Single(conn));
+    }
+    Err(last_err.unwrap_or_else(|| DbError::Connection("哨兵节点不可达".into())))
+}

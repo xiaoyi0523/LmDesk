@@ -121,20 +121,74 @@ fn export_ddl_mysql_and_unsupported() {
     let text = String::from_utf8(buf).unwrap();
     assert!(text.contains("CREATE TABLE `users` (`id` int PRIMARY KEY);\n"), "{text}");
 
-    for kind in ["mongo", "redis", "elasticsearch", "tdengine"] {
-        let driver = FakeDriver::new(kind);
-        let mut buf: Vec<u8> = Vec::new();
-        let err = block_on(export_ddl(
-            &driver,
-            &params(),
-            None,
-            Some("t"),
-            &mut buf,
-        ))
-        .unwrap_err();
-        assert!(matches!(err, DbError::Unsupported(_)), "{kind}: {err}");
-        assert!(driver.calls().is_empty(), "{kind} 不应调用驱动");
+    // 未知种类仍明确 Unsupported 且不调用驱动
+    let driver = FakeDriver::new("unknown_kind");
+    let mut buf: Vec<u8> = Vec::new();
+    let err = block_on(export_ddl(&driver, &params(), None, Some("t"), &mut buf)).unwrap_err();
+    assert!(matches!(err, DbError::Unsupported(_)), "{err}");
+    assert!(driver.calls().is_empty());
+}
+
+#[test]
+fn export_ddl_nosql_scripts() {
+    // Mongo：validator/options + 索引（跳过 _id_）
+    let driver = FakeDriver::new("mongo");
+    driver.answers.lock().unwrap().push_back(Ok(vec![QueryResult::new(
+        vec!["result".into()],
+        vec![vec![json!({"cursor":{"firstBatch":[{"name":"users","options":{"validator":{"$jsonSchema":{"bsonType":"object"}}}}]}} )]],
+    )]));
+    driver.answers.lock().unwrap().push_back(Ok(vec![QueryResult::new(
+        vec!["result".into()],
+        vec![vec![json!([{"key":{"_id":1},"name":"_id_"},{"key":{"email":1},"name":"email_1","unique":true}])]],
+    )]));
+    let mut buf: Vec<u8> = Vec::new();
+    block_on(export_ddl(&driver, &params(), Some("app"), Some("users"), &mut buf)).unwrap();
+    let text = String::from_utf8(buf).unwrap();
+    assert!(text.contains("db.createCollection(\"users\""), "{text}");
+    assert!(text.contains("validator"), "{text}");
+    assert!(text.contains("createIndex({\"email\":1}"), "{text}");
+    assert!(!text.contains("_id_"), "{text}");
+
+    // ES：PUT 索引脚本，内部字段剔除
+    let driver = FakeDriver::new("elasticsearch");
+    driver.answers.lock().unwrap().push_back(Ok(vec![QueryResult::new(
+        vec!["result".into()],
+        vec![vec![json!({"idx":{"settings":{"index":{"number_of_shards":"1","uuid":"abc","creation_date":"1"}},"mappings":{"properties":{"name":{"type":"keyword"}}},"aliases":{"idx_alias":{}}}})]],
+    )]));
+    let mut buf: Vec<u8> = Vec::new();
+    block_on(export_ddl(&driver, &params(), None, Some("idx"), &mut buf)).unwrap();
+    let text = String::from_utf8(buf).unwrap();
+    assert!(text.contains("PUT /idx"), "{text}");
+    assert!(text.contains("number_of_shards"), "{text}");
+    assert!(!text.contains("uuid"), "{text}");
+    assert!(text.contains("idx_alias"), "{text}");
+
+    // Redis：SCAN + TYPE/TTL/值 → 恢复命令
+    let driver = FakeDriver::new("redis");
+    for answer in [
+        QueryResult::new(vec!["result".into()], vec![vec![json!("0")], vec![json!(["user:1"])]]),
+        QueryResult::new(vec!["result".into()], vec![vec![json!("hash")]]),
+        QueryResult::new(vec!["result".into()], vec![vec![json!(3600)]]),
+        QueryResult::new(vec!["result".into()], vec![vec![json!(["name", "甲"])]]),
+    ] {
+        driver.answers.lock().unwrap().push_back(Ok(vec![answer]));
     }
+    let mut buf: Vec<u8> = Vec::new();
+    block_on(export_ddl(&driver, &params(), Some("db0"), Some("user:"), &mut buf)).unwrap();
+    let text = String::from_utf8(buf).unwrap();
+    assert!(text.contains("HSET user:1 name"), "{text}");
+    assert!(text.contains("EXPIRE user:1 3600"), "{text}");
+
+    // TDengine：SHOW CREATE TABLE
+    let driver = FakeDriver::new("tdengine");
+    driver.answers.lock().unwrap().push_back(Ok(vec![QueryResult::new(
+        vec!["Table".into(), "Create Table".into()],
+        vec![vec![json!("meters"), json!("CREATE STABLE `meters` (`ts` TIMESTAMP, `v` FLOAT) TAGS (`loc` BINARY(16))")]],
+    )]));
+    let mut buf: Vec<u8> = Vec::new();
+    block_on(export_ddl(&driver, &params(), Some("power"), Some("meters"), &mut buf)).unwrap();
+    let text = String::from_utf8(buf).unwrap();
+    assert!(text.contains("CREATE STABLE `meters`"), "{text}");
 }
 
 #[test]
@@ -274,17 +328,36 @@ fn import_csv_no_header_and_bad_rows() {
     assert!(
         block_on(import_csv(&driver, &params(), None, "t", "a,a\n1,2", true)).is_err()
     );
-    // mongo 不支持
+    // mongo CSV 走文档导入（insertMany）
     let driver = FakeDriver::new("mongo");
-    assert!(matches!(
-        block_on(import_csv(&driver, &params(), None, "t", "a\n1", true)),
-        Err(DbError::Unsupported(_))
-    ));
+    driver.answers.lock().unwrap().push_back(Ok(vec![QueryResult::affected(2)]));
+    let report = block_on(import_csv(&driver, &params(), Some("app"), "users", "id,name\n1,甲\n2,乙\n", true)).unwrap();
+    assert_eq!(report.inserted, 2);
+    assert!(driver.calls()[0].contains("insertMany"), "{:?}", driver.calls());
+
+    // ES CSV 走 mapping 推断 + _bulk
+    let driver = FakeDriver::new("elasticsearch");
+    driver.answers.lock().unwrap().push_back(Ok(vec![QueryResult::affected(0)]));
+    driver.answers.lock().unwrap().push_back(Ok(vec![QueryResult::new(
+        vec!["result".into()],
+        vec![vec![json!({"status":201})], vec![json!({"status":400,"error":{"type":"mapper_parsing_exception"}})]],
+    )]));
+    let report = block_on(import_csv(&driver, &params(), None, "idx", "id,name\n1,甲\n2,乙\n", true)).unwrap();
+    assert_eq!(report.inserted, 1);
+    assert_eq!(report.failed, 1);
+    assert!(driver.calls()[0].contains("PUT /idx"), "{:?}", driver.calls());
+    assert!(driver.calls()[1].contains("_bulk"), "{:?}", driver.calls());
+
+    // Redis CSV 走 HSET（key 列作键后缀）
+    let driver = FakeDriver::new("redis");
+    let report = block_on(import_csv(&driver, &params(), Some("db0"), "user", "key,name\n1,甲\n", true)).unwrap();
+    assert_eq!(report.inserted, 1);
+    assert!(driver.calls()[0].contains("HSET user:1"), "{:?}", driver.calls());
 }
 
 #[test]
 fn import_sql_collects_errors_and_progress() {
-    // B09: 整脚本一次 execute；含 BAD 时整批失败并尝试 ROLLBACK
+    // 逐条执行：含 BAD 时只失败该条，其余继续，错误带序号
     let mut driver = FakeDriver::new("postgres");
     driver.fail_contains = Some("BAD");
     let mut progress: Vec<(usize, usize)> = Vec::new();
@@ -296,15 +369,13 @@ fn import_sql_collects_errors_and_progress() {
     ))
     .unwrap();
     assert_eq!(report.total, 3);
-    assert_eq!(report.succeeded, 0);
+    assert_eq!(report.succeeded, 2);
     assert_eq!(report.failed, 1);
-    assert!(!report.errors.is_empty());
+    assert_eq!(report.errors[0].index, 2);
     assert!(report.errors[0].sql.contains("BAD STATEMENT"));
-    assert_eq!(progress, vec![(0, 3), (3, 3)]);
-    // 失败后会追加一次 ROLLBACK
+    assert_eq!(progress, vec![(0, 3), (1, 3), (2, 3), (3, 3)]);
     let executed = driver.executed.lock().unwrap().clone();
     assert!(executed.iter().any(|s| s.contains("BAD STATEMENT")));
-    assert!(executed.iter().any(|s| s.trim().eq_ignore_ascii_case("ROLLBACK")));
 
     // 空内容零报告
     let driver = FakeDriver::new("postgres");

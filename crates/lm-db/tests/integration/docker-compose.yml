@@ -1,0 +1,57 @@
+# LmDesk 数据源真实例集成矩阵（审计数据源第 6/22 条）
+# 一条命令：bash crates/lm-db/tests/integration/run.sh
+# 固定版本，勿用 latest。端口均为本地映射，密码仅本地测试用。
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-CU14-ubuntu-22.04
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "LmDesk-Test-2026!"
+    ports: ["11433:1433"]
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8.4.13
+    ports: ["18123:8123", "19000:9000", "19440:9440"]
+    ulimits: { nofile: { soft: 262144, hard: 262144 } }
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports: ["19200:9200"]
+  cassandra:
+    image: cassandra:4.1.5
+    ports: ["19042:9042"]
+  doris-fe:
+    image: apache/doris:fe-2.1.7
+    environment: { FE_SERVERS: "fe1:127.0.0.1:9010", FE_ID: "1" }
+    ports: ["18030:8030", "19030:9030", "19010:9010"]
+  doris-be:
+    image: apache/doris:be-2.1.7
+    environment: { FE_SERVERS: "fe1:doris-fe:9010", BE_ADDR: "127.0.0.1:9050" }
+    depends_on: [doris-fe]
+    ports: ["18040:8040", "19050:9050"]
+  starrocks-fe:
+    image: starrocks/fe-ubuntu:3.3.5
+    ports: ["18033:8030", "19033:9030"]
+  starrocks-be:
+    image: starrocks/be-ubuntu:3.3.5
+    depends_on: [starrocks-fe]
+    ports: ["18044:8040"]
+  tdengine:
+    image: tdengine/tdengine:3.3.5.0
+    ports: ["16030:6030", "16041:6041"]
+  redis:
+    image: redis/redis-stack-server:7.4.0-v0
+    ports: ["16379:6379"]
+  mongo:
+    image: mongo:7.0.14
+    ports: ["17017:27017"]
+  mysql:
+    image: mysql:8.4.3
+    environment: { MYSQL_ROOT_PASSWORD: "lmdesk-test" }
+    ports: ["13306:3306"]
+  postgres:
+    image: postgres:16.4
+    environment: { POSTGRES_PASSWORD: "lmdesk-test" }
+    ports: ["15432:5432"]

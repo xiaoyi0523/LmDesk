@@ -211,6 +211,11 @@ pub fn clear_connection_cache() {
     POOL_CACHE.clear()
 }
 
+/// 连接池状态（审计四-24 可观测）：(总连接, 空闲, 上限)；无缓存池返回 None。
+pub fn pool_stats(p: &ConnectionParams) -> Option<(u32, usize, u32)> {
+    POOL_CACHE.get(p).map(|pool| (pool.size(), pool.num_idle(), p.pool_size_or_default()))
+}
+
 pub(crate) fn query_err(e: sqlx::Error) -> DbError {
 match e {
 sqlx::Error::Io(_)
@@ -233,7 +238,7 @@ pub(crate) async fn connect(p: &ConnectionParams) -> Result<PoolConnection<MySql
     }
     let (options, session_vars) = connect_options(p)?;
     let mut pool_options = MySqlPoolOptions::new()
-        .max_connections(5)
+        .max_connections(p.pool_size_or_default())
         .idle_timeout(Duration::from_secs(300))
         .max_lifetime(Duration::from_secs(1800))
         // 连接超时（高级页，默认 5 秒）真下发为连接池获取/建连超时
@@ -599,7 +604,48 @@ session::open(p).await
 async fn cancel_server_query(&self, p: &ConnectionParams, server_id: &str) -> Result<bool> {
 session::cancel(p, server_id).await
 }
+
+async fn execute_limited(&self, p: &ConnectionParams, sql: &str, limit: usize) -> Result<Vec<QueryResult>> {
+    use futures_util::TryStreamExt;
+    lm_db::ensure_readonly_sql(p, sql)?;
+    let statements = split_sql_statements(sql);
+    if statements.is_empty() {
+        return Err(DbError::Query("SQL 为空".to_string()));
+    }
+    let mut conn = connect(p).await?;
+    let mut results = Vec::with_capacity(statements.len());
+    for stmt in &statements {
+        if is_read_query(stmt) {
+            let mut stream = sqlx::query(stmt).fetch(&mut *conn);
+            let mut rows = Vec::new();
+            let mut truncated = false;
+            while let Some(row) = stream.try_next().await.map_err(query_err)? {
+                if rows.len() > limit {
+                    truncated = true;
+                    break;
+                }
+                rows.push(row);
+            }
+            drop(stream);
+            if rows.len() > limit {
+                rows.truncate(limit);
+                truncated = true;
+            }
+            let mut result = rows_to_result(&rows);
+            result.truncated = truncated;
+            if truncated {
+                result.row_limit = Some(limit);
+            }
+            results.push(result);
+        } else {
+            let done = sqlx::query(stmt).execute(&mut *conn).await.map_err(query_err)?;
+            results.push(QueryResult::affected(done.rows_affected()));
+        }
+    }
+    Ok(results)
 }
+}
+
 
 #[cfg(test)]
 mod tests {

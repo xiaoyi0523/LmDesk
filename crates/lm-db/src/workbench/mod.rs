@@ -54,11 +54,8 @@ pub fn workbench_kind(kind: &str) -> Result<&'static str> {
 
 /// 方言标识符引用风格。
 pub(crate) fn quote_style(canonical: &str) -> IdentQuote {
-    match canonical {
-        "mysql" | "doris" | "starrocks" => IdentQuote::Backtick,
-        "sql_server" => IdentQuote::Bracket,
-        _ => IdentQuote::DoubleQuote,
-    }
+    // 完整方言表（审计第 11 条）：CH/TD 反引号、Cassandra 双引号保大小写
+    crate::quote_style_for(canonical)
 }
 
 /// 按方言引用字符串字面量（MySQL 反斜杠双写，其余单引号双写）。

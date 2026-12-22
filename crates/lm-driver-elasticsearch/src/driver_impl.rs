@@ -134,42 +134,24 @@ impl DbDriver for ElasticsearchDriver {
     }
 
     async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {
-        if sql.trim().is_empty() {
-            return Err(DbError::Query("SQL/DSL 为空".to_string()));
-        }
-        let client = client(p)?;
-        match classify_execute(sql) {
-            ExecuteKind::Dsl => {
-                let body: Json = serde_json::from_str(sql.trim())
-                    .map_err(|e| DbError::Query(format!("DSL JSON 解析失败: {e}")))?;
-                let index = index_filter(p).unwrap_or("_all");
-                let v = request_json(p,
-                    client.post(url(p, &search_path(index))?).json(&body),
-                )
-                .await?;
-                let (columns, rows, _total) = parse_search_response(&v);
-                Ok(vec![QueryResult::new(columns, rows)])
-            }
-            ExecuteKind::Sql => {
-                // 只读模式：SQL 写语句拦截（DSL 走 _search 本身只读）
-                lm_db::ensure_readonly_sql(p, sql)?;
-                let statements = split_sql_statements(sql);
-                if statements.is_empty() {
-                    return Err(DbError::Query("SQL 为空".to_string()));
-                }
-                let mut results = Vec::with_capacity(statements.len());
-                for stmt in &statements {
-                    let v = request_json(p,
-                        client
-                            .post(url(p, "/_sql?format=json")?)
-                            .json(&sql_body(stmt)),
-                    )
-                    .await?;
-                    results.push(parse_sql_response(&v));
-                }
-                Ok(results)
-            }
-        }
+        self.execute_input(p, sql, None).await
+    }
+
+    async fn execute_limited(
+        &self,
+        p: &ConnectionParams,
+        sql: &str,
+        limit: usize,
+    ) -> Result<Vec<QueryResult>> {
+        self.execute_input(p, sql, Some(limit)).await
+    }
+
+    async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
+        crate::session::open(p).await
+    }
+
+    async fn cancel_server_query(&self, p: &ConnectionParams, server_id: &str) -> Result<bool> {
+        crate::session::cancel(p, server_id).await
     }
 
     /// 全局搜索：索引名子串匹配，走 `_cat/indices/*kw*` 服务端通配，
@@ -212,3 +194,102 @@ impl DbDriver for ElasticsearchDriver {
     }
 }
 
+
+impl ElasticsearchDriver {
+    /// SQL/DSL/REST 自动识别执行；limit 为行数上限（DSL size /
+    /// SQL LIMIT 服务端探行）。
+    pub(crate) async fn execute_input(
+        &self,
+        p: &ConnectionParams,
+        sql: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<QueryResult>> {
+        use crate::rest::{classify_input, execute_rest_block, split_rest_blocks, InputKind};
+        if sql.trim().is_empty() {
+            return Err(DbError::Query("SQL/DSL/REST 为空".to_string()));
+        }
+        let client = client(p)?;
+        match classify_input(sql) {
+            InputKind::Rest => {
+                let blocks = split_rest_blocks(sql);
+                let mut results = Vec::with_capacity(blocks.len());
+                for block in &blocks {
+                    let mut result = execute_rest_block(p, &client, block, None).await?;
+                    if let Some(cap) = limit {
+                        if result.rows.len() > cap {
+                            result.rows.truncate(cap);
+                            result.truncated = true;
+                            result.row_limit = Some(cap);
+                        }
+                    }
+                    results.push(result);
+                }
+                Ok(results)
+            }
+            InputKind::Dsl => {
+                let mut body: Json = serde_json::from_str(sql.trim())
+                    .map_err(|e| DbError::Query(format!("DSL JSON 解析失败: {e}")))?;
+                if let Some(cap) = limit {
+                    let size = body.get("size").and_then(Json::as_u64);
+                    body["size"] = json!(match size {
+                        Some(existing) => existing.min((cap + 1) as u64),
+                        None => (cap + 1) as u64,
+                    });
+                }
+                let index = index_filter(p).unwrap_or("_all");
+                let v = request_json(
+                    p,
+                    client.post(url(p, &search_path(index))?).json(&body),
+                )
+                .await?;
+                let (columns, mut rows, _total) = parse_search_response(&v);
+                let mut result = QueryResult::new(columns, std::mem::take(&mut rows));
+                if let Some(cap) = limit {
+                    if result.rows.len() > cap {
+                        result.rows.truncate(cap);
+                        result.truncated = true;
+                        result.row_limit = Some(cap);
+                    }
+                }
+                Ok(vec![result])
+            }
+            InputKind::Sql => {
+                lm_db::ensure_readonly_sql(p, sql)?;
+                let statements = split_sql_statements(sql);
+                if statements.is_empty() {
+                    return Err(DbError::Query("SQL 为空".to_string()));
+                }
+                let mut results = Vec::with_capacity(statements.len());
+                for stmt in &statements {
+                    let effective;
+                    let stmt_ref = match limit {
+                        Some(cap)
+                            if !stmt.to_ascii_uppercase().contains(" LIMIT ") =>
+                        {
+                            effective = format!("{stmt} LIMIT {}", cap + 1);
+                            &effective
+                        }
+                        _ => stmt,
+                    };
+                    let v = request_json(
+                        p,
+                        client
+                            .post(url(p, "/_sql?format=json")?)
+                            .json(&sql_body(stmt_ref)),
+                    )
+                    .await?;
+                    let mut result = parse_sql_response(&v);
+                    if let Some(cap) = limit {
+                        if result.rows.len() > cap {
+                            result.rows.truncate(cap);
+                            result.truncated = true;
+                            result.row_limit = Some(cap);
+                        }
+                    }
+                    results.push(result);
+                }
+                Ok(results)
+            }
+        }
+    }
+}

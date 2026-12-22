@@ -7,7 +7,8 @@ use super::*;
 /// 原生协议会话（一条 TCP 连接可顺序跑多条查询）。
 pub struct NativeSession {
     pub(crate) reader: Reader,
-    pub(crate) writer: tokio::net::tcp::OwnedWriteHalf,
+    pub(crate) writer: std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send>>,
+    pub(crate) compression: Compression,
     pub hello: ServerHello,
     pub(crate) negotiated: u64,
     pub(crate) settings: Vec<(String, String)>,
@@ -33,10 +34,35 @@ impl NativeSession {
                 params.host, params.port
             ))
         })?;
-        let (read_half, writer) = stream.into_split();
+        let (reader, writer): (
+            std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+            std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send>>,
+        ) = if let Some(tls) = &params.tls {
+            let connector = tls_connector(tls)?;
+            let server_name = tls
+                .server_name
+                .clone()
+                .unwrap_or_else(|| params.host.clone());
+            let name = rustls::pki_types::ServerName::try_from(server_name.as_str())
+                .map_err(|e| DbError::Connection(format!("TLS server name 不合法 {server_name}: {e}")))?
+                .to_owned();
+            let tls_stream = tokio::time::timeout(
+                params.connect_timeout,
+                connector.connect(name, stream),
+            )
+            .await
+            .map_err(|_| DbError::Connection("ClickHouse 原生 TLS 握手超时".into()))?
+            .map_err(|e| DbError::Connection(format!("ClickHouse 原生 TLS 握手失败: {e}")))?;
+            let (read_half, write_half) = tokio::io::split(tls_stream);
+            (Box::pin(read_half), Box::pin(write_half))
+        } else {
+            let (read_half, write_half) = stream.into_split();
+            (Box::pin(read_half), Box::pin(write_half))
+        };
         let mut session = NativeSession {
-            reader: Reader::new(read_half),
+            reader: Reader::new(reader),
             writer,
+            compression: params.compression,
             hello: ServerHello {
                 name: String::new(),
                 version_major: 0,
@@ -194,7 +220,7 @@ impl NativeSession {
             write_string(&mut out, "");
         }
         write_varuint(&mut out, 2); // stage = Complete
-        write_varuint(&mut out, 0); // compression = none
+        write_varuint(&mut out, u64::from(self.compression.enabled())); // compression
         write_string(&mut out, sql);
         out
     }
@@ -203,15 +229,35 @@ impl NativeSession {
         let mut out = Vec::new();
         write_varuint(&mut out, CLIENT_DATA);
         write_string(&mut out, ""); // 外部表名（空 = 主数据）
-        write_block(&mut out, block)?;
+        if self.compression.enabled() {
+            let mut payload = Vec::new();
+            write_block(&mut payload, block)?;
+            out.extend_from_slice(&compress_frame(self.compression, &payload)?);
+        } else {
+            write_block(&mut out, block)?;
+        }
         Ok(out)
+    }
+
+    async fn read_data_block(&mut self) -> Result<Block> {
+        if self.compression.enabled() {
+            let payload = read_compressed_frame(&mut self.reader).await?;
+            let mut mem = Reader::from_bytes(payload);
+            read_block(&mut mem).await
+        } else {
+            read_block(&mut self.reader).await
+        }
     }
 
     /// 执行一条 SQL。INSERT ... VALUES 会拆出 VALUES 行，
     /// 等服务端 sample block 后按列类型回送数据块。
     pub async fn query(&mut self, sql: &str) -> Result<QueryResult> {
+        self.query_with_id(sql, "").await
+    }
+
+    pub async fn query_with_id(&mut self, sql: &str, query_id: &str) -> Result<QueryResult> {
         let timeout = self.query_timeout;
-        tokio::time::timeout(timeout, self.query_inner(sql))
+        tokio::time::timeout(timeout, self.query_inner(sql, query_id, None))
             .await
             .map_err(|_| {
                 DbError::Connection(format!(
@@ -221,19 +267,42 @@ impl NativeSession {
             })?
     }
 
-    async fn query_inner(&mut self, sql: &str) -> Result<QueryResult> {
+    /// 限行执行：行数超过 limit 后发 Cancel 包并排空到 EndOfStream，
+    /// 不物化全结果集，连接保持可用。
+    pub async fn query_limited(&mut self, sql: &str, limit: usize) -> Result<QueryResult> {
+        let timeout = self.query_timeout;
+        tokio::time::timeout(timeout, self.query_inner(sql, "", Some(limit)))
+            .await
+            .map_err(|_| {
+                DbError::Connection(format!(
+                    "ClickHouse 原生协议查询超时（{} 秒）",
+                    timeout.as_secs()
+                ))
+            })?
+    }
+
+    async fn query_inner(
+        &mut self,
+        sql: &str,
+        query_id: &str,
+        limit: Option<usize>,
+    ) -> Result<QueryResult> {
         let insert = parse_insert_values(sql);
         let (effective_sql, insert_rows) = match &insert {
             Some((head, rows)) => (head.clone(), Some(rows.clone())),
             None => (sql.to_string(), None),
         };
-        let query_id = format!(
-            "lmdesk-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        );
+        let query_id = if query_id.is_empty() {
+            format!(
+                "lmdesk-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            )
+        } else {
+            query_id.to_string()
+        };
         let packet = self.build_query_packet(&query_id, &effective_sql);
         self.send(&packet).await?;
         if insert_rows.is_none() {
@@ -246,12 +315,14 @@ impl NativeSession {
         let mut rows: Vec<Vec<Json>> = Vec::new();
         let mut written_rows: u64 = 0;
         let mut sample_sent = insert_rows.is_none();
+        let mut truncated = false;
+        let mut cancel_sent = false;
         loop {
             let packet = self.reader.read_varuint().await?;
             match packet {
                 SERVER_DATA => {
                     let _table_name = self.reader.read_string().await?;
-                    let block = read_block(&mut self.reader).await?;
+                    let block = self.read_data_block().await?;
                     if !sample_sent {
                         // INSERT sample block：按其列定义回送 VALUES 行 + 空块
                         let data_rows = insert_rows.clone().unwrap_or_default();
@@ -269,11 +340,25 @@ impl NativeSession {
                     if columns.is_empty() && !block.columns.is_empty() {
                         columns = block.columns.iter().map(|(n, _)| n.clone()).collect();
                     }
-                    rows.extend(block.rows);
+                    if let Some(limit) = limit {
+                        if rows.len() + block.rows.len() > limit && !cancel_sent {
+                            let take = (limit + 1).saturating_sub(rows.len());
+                            rows.extend(block.rows.into_iter().take(take));
+                            truncated = true;
+                            cancel_sent = true;
+                            let mut out = Vec::new();
+                            write_varuint(&mut out, CLIENT_CANCEL);
+                            self.send(&out).await?;
+                            continue;
+                        }
+                    }
+                    if !cancel_sent {
+                        rows.extend(block.rows);
+                    }
                 }
                 SERVER_TOTALS | SERVER_EXTREMES | SERVER_LOG | SERVER_PROFILE_EVENTS => {
                     let _table_name = self.reader.read_string().await?;
-                    let _block = read_block(&mut self.reader).await?;
+                    let _block = self.read_data_block().await?;
                 }
                 SERVER_TABLE_COLUMNS => {
                     let _table_name = self.reader.read_string().await?;
@@ -308,7 +393,12 @@ impl NativeSession {
                     ));
                 }
                 SERVER_EXCEPTION => {
-                    return Err(self.read_exception().await?);
+                    let err = self.read_exception().await?;
+                    if cancel_sent {
+                        // 主动取消的异常（QUERY_WAS_CANCELLED）视为正常结束
+                        break;
+                    }
+                    return Err(err);
                 }
                 SERVER_END_OF_STREAM => break,
                 other => {
@@ -327,9 +417,111 @@ impl NativeSession {
             };
             return Ok(QueryResult::affected(affected));
         }
+        if let Some(limit) = limit {
+            if rows.len() > limit {
+                rows.truncate(limit);
+                truncated = true;
+            }
+        }
         let mut result = QueryResult::new(columns, rows);
         result.affected = written_rows;
+        result.truncated = truncated;
+        if truncated {
+            result.row_limit = limit;
+        }
         Ok(result)
     }
 }
 
+
+#[derive(Debug)]
+struct NoVerify;
+impl rustls::client::danger::ServerCertVerifier for NoVerify {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+fn tls_connector(tls: &NativeTls) -> Result<tokio_rustls::TlsConnector> {
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| DbError::Connection(format!("TLS 配置失败: {e}")))?;
+    let builder = if tls.skip_verify {
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(std::sync::Arc::new(NoVerify))
+    } else {
+        let mut roots = rustls::RootCertStore::empty();
+        if let Some(ca) = &tls.ca {
+            let pem = std::fs::read(ca)
+                .map_err(|e| DbError::Connection(format!("读取 CA 证书失败 {ca}: {e}")))?;
+            let certs: Vec<_> = rustls_pemfile::certs(&mut pem.as_slice())
+                .collect::<std::result::Result<_, _>>()
+                .map_err(|e| DbError::Connection(format!("CA 证书解析失败 {ca}: {e}")))?;
+            if certs.is_empty() {
+                return Err(DbError::Connection(format!("CA 证书为空: {ca}")));
+            }
+            for cert in certs {
+                roots
+                    .add(cert)
+                    .map_err(|e| DbError::Connection(format!("CA 证书加入信任库失败: {e}")))?;
+            }
+        } else {
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        }
+        builder.with_root_certificates(roots)
+    };
+    let config = match (&tls.cert, &tls.key) {
+        (Some(cert_path), Some(key_path)) => {
+            let cert_pem = std::fs::read(cert_path)
+                .map_err(|e| DbError::Connection(format!("读取 Client Cert 失败: {e}")))?;
+            let certs: Vec<_> = rustls_pemfile::certs(&mut cert_pem.as_slice())
+                .collect::<std::result::Result<_, _>>()
+                .map_err(|e| DbError::Connection(format!("Client Cert 解析失败: {e}")))?;
+            let key_pem = std::fs::read(key_path)
+                .map_err(|e| DbError::Connection(format!("读取 Client Key 失败: {e}")))?;
+            let key = rustls_pemfile::private_key(&mut key_pem.as_slice())
+                .map_err(|e| DbError::Connection(format!("Client Key 解析失败: {e}")))?
+                .ok_or_else(|| DbError::Connection("Client Key 为空或加密私钥不支持".into()))?;
+            builder
+                .with_client_auth_cert(certs, key)
+                .map_err(|e| DbError::Connection(format!("Client Cert/Key 不匹配: {e}")))?
+        }
+        (None, None) => builder.with_no_client_auth(),
+        _ => {
+            return Err(DbError::Connection(
+                "Client Cert 与 Client Key 必须成对填写".into(),
+            ))
+        }
+    };
+    Ok(tokio_rustls::TlsConnector::from(std::sync::Arc::new(config)))
+}

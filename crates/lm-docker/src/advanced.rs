@@ -617,6 +617,18 @@ impl DockerClient {
         extra_files: &[(String, Vec<u8>)],
         auth: Option<&RegistryAuth>,
     ) -> Result<serde_json::Value> {
+        self.build_image_progress(dockerfile, tag, extra_files, auth, None, None).await
+    }
+
+    pub async fn build_image_progress(
+        &self,
+        dockerfile: &str,
+        tag: &str,
+        extra_files: &[(String, Vec<u8>)],
+        auth: Option<&RegistryAuth>,
+        cancel: Option<CancelFlag>,
+        on_progress: Option<ProgressCallback>,
+    ) -> Result<serde_json::Value> {
         if dockerfile.trim().is_empty() {
             return Err(DockerError::InvalidParams("Dockerfile 内容不能为空".into()));
         }
@@ -651,9 +663,20 @@ impl DockerClient {
         let mut log = String::new();
         let mut image_id = String::new();
         while let Some(item) = stream.next().await {
+            if cancelled(&cancel) {
+                return Err(cancel_error("构建镜像"));
+            }
             let info = api(item)?;
             if let Some(stream_text) = &info.stream {
                 log.push_str(stream_text);
+                if let Some(cb) = &on_progress {
+                    cb(TaskProgress {
+                        phase: "build".into(),
+                        status: stream_text.trim().lines().last().unwrap_or("").to_string(),
+                        percent: -1.0,
+                        ..Default::default()
+                    });
+                }
             }
             if let Some(error) = &info.error {
                 return Err(DockerError::Api(format!("镜像构建失败: {error}\n{log}")));
@@ -722,6 +745,37 @@ impl DockerClient {
             data.extend_from_slice(&api(chunk)?);
         }
         Ok(data)
+    }
+
+    async fn download_archive_to_file(
+        &self,
+        id: &str,
+        path: &str,
+        dest: &str,
+        cancel: &Option<CancelFlag>,
+        on_progress: &Option<ProgressCallback>,
+        phase: &str,
+    ) -> Result<u64> {
+        let options = bollard::container::DownloadFromContainerOptions::<String> {
+            path: path.to_string(),
+        };
+        let mut stream = self.docker.download_from_container(id, Some(options));
+        let mut file = tokio::fs::File::create(dest).await?;
+        let mut total: u64 = 0;
+        while let Some(chunk) = stream.next().await {
+            if cancelled(cancel) {
+                return Err(cancel_error("卷备份"));
+            }
+            let bytes = api(chunk)?;
+            total += bytes.len() as u64;
+            file.write_all(&bytes).await?;
+            if let Some(cb) = on_progress {
+                cb(TaskProgress { phase: phase.into(), status: "下载中".into(),
+                    current: total, total: 0, percent: -1.0, ..Default::default() });
+            }
+        }
+        file.flush().await?;
+        Ok(total)
     }
 
     async fn upload_archive(&self, id: &str, dir: &str, tar: Vec<u8>) -> Result<()> {
@@ -798,14 +852,34 @@ impl DockerClient {
         local_tar: &str,
         helper_image: &str,
     ) -> Result<serde_json::Value> {
+        self.volume_backup_progress(volume, local_tar, helper_image, None, None).await
+    }
+
+    pub async fn volume_backup_progress(
+        &self,
+        volume: &str,
+        local_tar: &str,
+        helper_image: &str,
+        cancel: Option<CancelFlag>,
+        on_progress: Option<ProgressCallback>,
+    ) -> Result<serde_json::Value> {
         check_resource_name(volume, "卷")?;
         let in_use = self.volume_in_use(volume).await?;
-        let helper = self.create_volume_helper(volume, helper_image).await?;
-        let result = self.download_archive(&helper, "/lm-volume").await;
+        let helper = self.create_volume_helper_opts(volume, helper_image, true).await?;
+        let part = format!("{local_tar}.part");
+        let result = self.download_archive_to_file(&helper, "/lm-volume", &part, &cancel, &on_progress, "volume_backup").await;
         let _ = self.remove_container(&helper, true, false).await;
-        let data = result?;
-        tokio::fs::write(local_tar, &data).await?;
+        let bytes = match result {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(e);
+            }
+        };
+        tokio::fs::rename(&part, local_tar).await?;
+        let data = tokio::fs::read(local_tar).await?;
         let entries = tar_list(&data).len();
+        let _ = bytes;
         Ok(serde_json::json!({
             "volume": volume,
             "file": local_tar,
@@ -827,6 +901,17 @@ impl DockerClient {
         new_volume: &str,
         helper_image: &str,
     ) -> Result<serde_json::Value> {
+        self.volume_restore_progress(local_tar, new_volume, helper_image, None, None).await
+    }
+
+    pub async fn volume_restore_progress(
+        &self,
+        local_tar: &str,
+        new_volume: &str,
+        helper_image: &str,
+        cancel: Option<CancelFlag>,
+        on_progress: Option<ProgressCallback>,
+    ) -> Result<serde_json::Value> {
         check_resource_name(new_volume, "卷")?;
         let data = tokio::fs::read(local_tar).await?;
         let expected = tar_list(&data);
@@ -840,8 +925,21 @@ impl DockerClient {
         }
         self.create_volume(new_volume).await?;
         let helper = self.create_volume_helper(new_volume, helper_image).await?;
+        if let Some(cb) = &on_progress {
+            cb(TaskProgress { phase: "volume_restore".into(), status: "上传中".into(),
+                current: 0, total: data.len() as u64, percent: 0.0, ..Default::default() });
+        }
+        if cancelled(&cancel) {
+            let _ = self.remove_container(&helper, true, false).await;
+            let _ = self.remove_volume(new_volume, true).await;
+            return Err(cancel_error("恢复数据卷（新卷已清理）"));
+        }
         // 备份 tar 内顶层为 lm-volume/，解到 / 即还原到挂载点
-        let upload = self.upload_archive(&helper, "/", data).await;
+        let upload = self.upload_archive(&helper, "/", data.clone()).await;
+        if let Some(cb) = &on_progress {
+            cb(TaskProgress { phase: "volume_restore".into(), status: "校验中".into(),
+                current: data.len() as u64, total: data.len() as u64, percent: 100.0, ..Default::default() });
+        }
         let verify = if upload.is_ok() {
             self.download_archive(&helper, "/lm-volume").await
         } else {
@@ -884,13 +982,23 @@ impl DockerClient {
     }
 
     async fn create_volume_helper(&self, volume: &str, image: &str) -> Result<String> {
+        self.create_volume_helper_opts(volume, image, false).await
+    }
+
+    /// 卷 helper：只读可选、无网络、带标签（遗留回收）、最小权限。
+    pub async fn create_volume_helper_opts(&self, volume: &str, image: &str, read_only: bool) -> Result<String> {
         let image = if image.trim().is_empty() { "busybox:latest" } else { image.trim() };
         check_image_ref(image)?;
+        let mut labels = HashMap::new();
+        labels.insert("lmdesk.helper".to_string(), "volume".to_string());
+        labels.insert("lmdesk.volume".to_string(), volume.to_string());
         let config = bollard::container::Config::<String> {
             image: Some(image.to_string()),
-            cmd: Some(vec!["true".into()]),
+            cmd: Some(vec!["sleep".into(), "3600".into()]),
+            labels: Some(labels),
             host_config: Some(bollard::models::HostConfig {
-                binds: Some(vec![format!("{volume}:/lm-volume")]),
+                binds: Some(vec![format!("{volume}:/lm-volume{}", if read_only { ":ro" } else { "" })]),
+                network_mode: Some("none".into()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -900,7 +1008,26 @@ impl DockerClient {
                 "创建卷辅助容器失败（辅助镜像 {image} 须已存在于 daemon，可先拉取）: {e}"
             ))
         })?;
+        // 启动 helper 供 exec 列目录（archive API 不要求运行，启动失败不阻断备份路径）
+        let _ = self.start_container(&created.id).await;
         Ok(created.id)
+    }
+
+    /// 回收遗留 helper 容器（崩溃/断线残留，按标签清理）。
+    pub async fn cleanup_volume_helpers(&self) -> Result<u32> {
+        let mut filters: HashMap<String, Vec<String>> = HashMap::new();
+        filters.insert("label".into(), vec!["lmdesk.helper=volume".into()]);
+        let opts = ListContainersOptions::<String> { all: true, filters, ..Default::default() };
+        let list = api(self.docker.list_containers(Some(opts)).await)?;
+        let mut removed = 0;
+        for c in list {
+            if let Some(id) = c.id {
+                if self.remove_container(&id, true, false).await.is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
     }
 
     /// DOCKER07：拓扑图（容器/端口/网络/卷/Compose 服务关系）。

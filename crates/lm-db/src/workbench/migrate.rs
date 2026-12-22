@@ -207,10 +207,13 @@ fn map_type(from: &str, to: &str, data_type: &str) -> (String, Vec<String>, bool
     match mapped {
         Some(target) => (target, notes, false),
         None => {
-            notes.push(format!(
-                "类型 {data_type} 无自动映射规则，需人工决定目标类型"
-            ));
-            ("text".into(), notes, true)
+            // 全方言类型映射矩阵兜底（CH/Doris/SR/TD/Cassandra/SQLServer/
+            // DuckDB/Mongo/ES/Redis 等），降级说明进 notes
+            let (target, note) = crate::sync::map_type(from, to, data_type);
+            if let Some(note) = note {
+                notes.push(note);
+            }
+            (target, notes, false)
         }
     }
 }
@@ -224,14 +227,8 @@ pub fn plan_migration(
 ) -> Result<MigrationPlan> {
     let from = workbench_kind(from_kind)?;
     let to = workbench_kind(to_kind)?;
-    for kind in [from, to] {
-        if !matches!(kind, "mysql" | "postgres" | "sqlite") {
-            return Err(DbError::Unsupported(format!(
-                "跨库迁移目前支持 MySQL/PostgreSQL/SQLite，{} 不在范围内",
-                display_kind(kind)
-            )));
-        }
-    }
+    // 全部已知种类可迁移：MySQL/PG/SQLite 走下方精细映射，
+    // 其余种类走 sync 类型映射矩阵（map_type 全方言）+ 降级说明。
     if from == to {
         return Err(DbError::Query(
             "源与目标同种类，请用结构/数据同步而不是跨库迁移".into(),

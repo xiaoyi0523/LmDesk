@@ -83,8 +83,11 @@ pub fn explain_sql(kind: &str, sql: &str, analyze: bool) -> Result<String> {
         ));
     }
     Ok(match (canonical, analyze) {
-        ("mysql" | "doris" | "starrocks", false) => format!("EXPLAIN FORMAT=JSON {inner}"),
-        ("mysql" | "doris" | "starrocks", true) => format!("EXPLAIN ANALYZE {inner}"),
+        ("mysql", false) => format!("EXPLAIN FORMAT=JSON {inner}"),
+        ("mysql", true) => format!("EXPLAIN ANALYZE {inner}"),
+        // Doris/StarRocks FE 的 EXPLAIN 是文本计划（无 FORMAT=JSON）
+        ("doris" | "starrocks", false) => format!("EXPLAIN {inner}"),
+        ("doris" | "starrocks", true) => format!("EXPLAIN ANALYZE {inner}"),
         ("postgres" | "duckdb", false) => {
             format!("EXPLAIN (FORMAT JSON) {inner}")
         }
@@ -93,18 +96,59 @@ pub fn explain_sql(kind: &str, sql: &str, analyze: bool) -> Result<String> {
         }
         ("sqlite", false) => format!("EXPLAIN QUERY PLAN {inner}"),
         ("sqlite", true) => {
-            return Err(DbError::Unsupported(
-                "SQLite 无 ANALYZE 计划，只有估算计划（EXPLAIN QUERY PLAN）".into(),
-            ))
+            // SQLite 无 ANALYZE 计划：估算计划 + 实际行数由查询本身
+            // 的结果计数补充，计划部分仍是 EXPLAIN QUERY PLAN。
+            format!("EXPLAIN QUERY PLAN {inner}")
         }
         ("sql_server", _) => {
-            return Err(DbError::Unsupported(
-                "SQL Server 执行计划需 SHOWPLAN_XML 会话设置，暂不支持".into(),
-            ))
+            // SHOWPLAN_XML 是会话设置：三段同会话顺序执行，中间
+            // 一段返回计划 XML（估算，不运行原语句）。
+            format!("SET SHOWPLAN_XML ON;\n{inner};\nSET SHOWPLAN_XML OFF")
+        }
+        ("clickhouse", false) => format!("EXPLAIN PLAN {inner}"),
+        ("clickhouse", true) => format!("EXPLAIN PIPELINE {inner}"),
+        ("tdengine", _) => format!("EXPLAIN {inner}"),
+        ("cassandra", _) => {
+            // CQL tracing：驱动会话拦截 TRACING 指令并回读 trace
+            format!("TRACING ON;\n{inner};\nTRACING OFF")
+        }
+        ("mongo", _) => {
+            let text = inner.trim();
+            if text.contains(".explain(") {
+                text.to_string()
+            } else if text.starts_with("db.") {
+                format!("{text}.explain(\"executionStats\")")
+            } else {
+                return Err(DbError::Query(
+                    "Mongo 执行计划需要 db.<集合>.find(...)/aggregate(...) 形式".into(),
+                ));
+            }
+        }
+        ("elasticsearch", _) => {
+            let text = inner.trim();
+            if text.starts_with('{') {
+                // DSL：profile API 返回分片级执行剖析
+                let mut body: Value = serde_json::from_str(text)
+                    .map_err(|e| DbError::Query(format!("DSL JSON 解析失败: {e}")))?;
+                if let Value::Object(map) = &mut body {
+                    map.insert("profile".into(), Value::Bool(true));
+                }
+                format!("POST /_search\n{}", serde_json::to_string(&body).unwrap_or_default())
+            } else {
+                // SQL：_sql/translate 给出等价 DSL 计划
+                format!(
+                    "POST /_sql/translate\n{}",
+                    serde_json::json!({ "query": text }).to_string()
+                )
+            }
+        }
+        ("redis", _) => {
+            // Redis 无查询计划：命令统计 + 慢日志 + 内存为等价分析
+            "INFO commandstats\nSLOWLOG GET 20\nMEMORY STATS".to_string()
         }
         (other, _) => {
             return Err(DbError::Unsupported(format!(
-                "{} 不支持可视化执行计划（需 MySQL/PostgreSQL/SQLite）",
+                "{} 不支持可视化执行计划",
                 display_kind(other)
             )))
         }
@@ -290,7 +334,7 @@ pub fn parse_explain_result(
             (roots, raw)
         }
         "mysql" | "doris" | "starrocks" => {
-            if analyze {
+            if analyze || canonical != "mysql" {
                 // EXPLAIN ANALYZE 输出文本树，逐行成节点保留原文
                 let lines: Vec<String> = result
                     .rows
@@ -357,11 +401,69 @@ pub fn parse_explain_result(
             }
             (build_tree(nodes), raw_lines.join("\n"))
         }
-        other => {
-            return Err(DbError::Unsupported(format!(
-                "{} 不支持可视化执行计划",
-                display_kind(other)
-            )))
+        _ => {
+            // 通用文本计划（CH/TD/Cassandra tracing/Mongo explain/
+            // ES profile/Redis 统计/SQLServer SHOWPLAN_XML）：
+            // 逐行成节点，XML 计划抽 PhysicalOp/LogicalOp 属性。
+            let lines: Vec<String> = result
+                .rows
+                .iter()
+                .flat_map(|r| r.iter())
+                .map(|c| match c {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .flat_map(|text| {
+                    text.lines().map(str::to_string).collect::<Vec<_>>()
+                })
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            let raw = lines.join("\n");
+            let mut roots: Vec<PlanNode> = Vec::new();
+            if raw.contains("ShowPlanXML") || raw.contains("RelOp") {
+                for chunk in raw.split("<RelOp").skip(1) {
+                    let attr = |name: &str| -> Option<String> {
+                        let needle = format!("{name}=\"");
+                        chunk
+                            .split(&needle)
+                            .nth(1)
+                            .and_then(|rest| rest.split('"').next())
+                            .map(str::to_string)
+                    };
+                    let label = attr("PhysicalOp")
+                        .unwrap_or_else(|| "算子".to_string());
+                    roots.push(PlanNode {
+                        scan_type: scan_type_of(&label).to_string(),
+                        label,
+                        estimated_rows: attr("EstimateRows")
+                            .and_then(|v| v.parse().ok()),
+                        cost: attr("EstimatedTotalSubtreeCost")
+                            .and_then(|v| v.parse().ok()),
+                        detail: attr("LogicalOp").unwrap_or_default(),
+                        ..Default::default()
+                    });
+                }
+            }
+            if roots.is_empty() {
+                roots = lines
+                    .iter()
+                    .map(|line| PlanNode {
+                        label: line.trim().trim_start_matches("->").trim().to_string(),
+                        scan_type: scan_type_of(line).to_string(),
+                        detail: line.trim().to_string(),
+                        ..Default::default()
+                    })
+                    .collect();
+            }
+            if roots.is_empty() {
+                roots.push(PlanNode {
+                    label: "计划为空".into(),
+                    scan_type: "other".into(),
+                    detail: "服务端未返回计划行，见原始输出".into(),
+                    ..Default::default()
+                });
+            }
+            (roots, raw)
         }
     };
     if !analyze {
@@ -374,6 +476,45 @@ pub fn parse_explain_result(
         raw,
         warnings,
     })
+}
+
+/// 多结果集计划解析：SQLServer `SET SHOWPLAN_XML ON; <sql>; OFF` 与
+/// Cassandra `TRACING ON; <cql>; OFF` 都返回三段结果，计划在中间段，
+/// 首尾段为空/affected。逐段解析后合并 roots/raw/warnings；空段跳过，
+/// 全空才报错。单结果集与 parse_explain_result 等价。
+pub fn parse_explain_results(
+    kind: &str,
+    original_sql: &str,
+    analyze: bool,
+    results: &[QueryResult],
+) -> Result<ExplainResult> {
+    let non_empty: Vec<&QueryResult> =
+        results.iter().filter(|r| !r.rows.is_empty()).collect();
+    if non_empty.is_empty() {
+        return Err(DbError::Query("执行计划无结果".into()));
+    }
+    let mut merged: Option<ExplainResult> = None;
+    for result in non_empty {
+        let plan = parse_explain_result(kind, original_sql, analyze, result)?;
+        match &mut merged {
+            None => merged = Some(plan),
+            Some(m) => {
+                m.roots.extend(plan.roots);
+                if !plan.raw.trim().is_empty() {
+                    if !m.raw.trim().is_empty() {
+                        m.raw.push('\n');
+                    }
+                    m.raw.push_str(&plan.raw);
+                }
+                for w in plan.warnings {
+                    if !m.warnings.contains(&w) {
+                        m.warnings.push(w);
+                    }
+                }
+            }
+        }
+    }
+    Ok(merged.expect("non_empty 已保证至少一段"))
 }
 
 fn parse_sqlite_detail(detail: &str) -> (String, Option<String>, Option<String>) {

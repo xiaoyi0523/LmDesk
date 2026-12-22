@@ -6,6 +6,7 @@ license.workspace = true
 description = "PostgreSQL 驱动（sqlx）【第一批】"
 
 [dependencies]
+futures-util = "0.3"
 lm-core = { path = "../lm-core" }
 lm-db = { path = "../lm-db" }
 tokio.workspace = true
@@ -16,3 +17,6 @@ async-trait = "0.1"
 rust_decimal = "1"
 ipnet = "2"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "json", "rust_decimal", "ipnet"] }
+
+[dev-dependencies]
+tokio.workspace = true

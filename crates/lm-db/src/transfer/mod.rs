@@ -45,6 +45,7 @@ mod ddl_build;
 mod ddl_fetch;
 mod ddl_export;
 mod import;
+mod nosql;
 
 pub use format::*;
 pub use csv::*;
@@ -53,6 +54,8 @@ pub use ddl_build::*;
 pub(crate) use ddl_fetch::*;
 pub use ddl_export::*;
 pub use import::*;
+pub use nosql::import_json_documents;
+pub(crate) use nosql::*;
 
 #[cfg(test)]
 mod tests_common;

@@ -152,6 +152,100 @@ total,
 ))
 }
 
+async fn list_databases(&self, p: &ConnectionParams) -> Result<Vec<TreeNode>> {
+// DB 层：db0..dbN（键数来自 INFO keyspace），节点懒加载
+let tree = self.metadata_tree(p).await?;
+Ok(tree.into_iter().map(|mut node| {
+node.has_children = true;
+node
+}).collect())
+}
+
+async fn list_tables(&self, p: &ConnectionParams, database: Option<&str>, _schema: Option<&str>) -> Result<Vec<TreeNode>> {
+// 前缀层：SCAN 该 DB 键按首段前缀分组（上限扫描，超出标注）
+let db = database.and_then(|s| s.trim().trim_start_matches("db").split(' ').next().and_then(|v| v.parse::<u8>().ok()))
+.unwrap_or_else(|| db_index(p));
+let mut conn = connect_fresh(p).await?;
+if redis_mode(p)? != RedisMode::Cluster && db != 0 {
+let _: () = redis::cmd("SELECT").arg(db).query_async(&mut conn).await.map_err(query_err)?;
+}
+let mut cursor = 0u64;
+let mut prefixes: std::collections::BTreeMap<String, u64> = Default::default();
+let mut scanned = 0usize;
+loop {
+let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN").arg(cursor).arg("COUNT").arg(500)
+.query_async(&mut conn).await.map_err(query_err)?;
+for key in &batch {
+let prefix = key.split([':', '/', '_', '-']).next().unwrap_or(key).to_string();
+*prefixes.entry(prefix).or_default() += 1;
+}
+scanned += batch.len();
+cursor = next;
+if cursor == 0 || scanned >= MAX_SCAN_KEYS { break; }
+}
+Ok(prefixes.into_iter().map(|(prefix, count)| {
+let mut node = TreeNode::new(prefix, "prefix").lazy();
+node.column_count = Some(count);
+node
+}).collect())
+}
+
+async fn list_columns(&self, p: &ConnectionParams, database: Option<&str>, schema: Option<&str>, table: &str) -> Result<Vec<TreeNode>> {
+// key 层：SCAN MATCH 前缀* 分页取键（table 为前缀，schema 可带 db）
+let db = database.or(schema).and_then(|s| s.trim().trim_start_matches("db").split(' ').next().and_then(|v| v.parse::<u8>().ok()))
+.unwrap_or_else(|| db_index(p));
+let mut conn = connect_fresh(p).await?;
+if redis_mode(p)? != RedisMode::Cluster && db != 0 {
+let _: () = redis::cmd("SELECT").arg(db).query_async(&mut conn).await.map_err(query_err)?;
+}
+let pattern = if table.trim().is_empty() || table == "*" { "*".to_string() }
+else if table.contains('*') { table.to_string() }
+else { format!("{table}*") };
+let mut cursor = 0u64;
+let mut keys: Vec<String> = Vec::new();
+loop {
+let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN").arg(cursor)
+.arg("MATCH").arg(&pattern).arg("COUNT").arg(500)
+.query_async(&mut conn).await.map_err(query_err)?;
+keys.extend(batch);
+cursor = next;
+if cursor == 0 || keys.len() >= 1000 { break; }
+}
+keys.sort();
+keys.truncate(1000);
+Ok(keys.into_iter().map(|k| TreeNode::new(k, "key")).collect())
+}
+
+async fn search_objects(&self, p: &ConnectionParams, keyword: &str, limit: usize) -> Result<Vec<lm_db::SearchObject>> {
+let kw = keyword.trim();
+if kw.is_empty() {
+return Err(DbError::Query("搜索关键词为空".into()));
+}
+let pattern = format!("*{}*", kw.replace('*', "\\*").replace('?', "\\?"));
+let keys = scan_all_keys(p, &pattern, limit.saturating_mul(4).max(limit)).await?;
+let hits = keys.into_iter().map(|name| lm_db::SearchObject {
+database: Some(format!("db{}", db_index(p))),
+schema: None,
+name,
+kind: "key".to_string(),
+}).collect();
+Ok(lm_db::sort_search_objects(hits, keyword, limit))
+}
+
+async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
+crate::session::open(p).await
+}
+
+async fn cancel_server_query(&self, p: &ConnectionParams, server_id: &str) -> Result<bool> {
+crate::session::cancel(p, server_id).await
+}
+
+async fn execute_limited(&self, p: &ConnectionParams, sql: &str, limit: usize) -> Result<Vec<QueryResult>> {
+let mut results = self.execute(p, sql).await?;
+lm_db::truncate_results(&mut results, limit);
+Ok(results)
+}
+
 async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {
 // 只读模式：连接前先解析并校验全部命令，写命令整批拦截
 let parsed: Vec<Vec<String>> = sql

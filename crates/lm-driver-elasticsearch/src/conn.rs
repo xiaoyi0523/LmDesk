@@ -96,13 +96,7 @@ pub(crate) fn url(p: &ConnectionParams, path: &str) -> Result<String> {
                 .join("&"),
         );
     }
-    if let Some(encoding) = p.config_encoding() {
-        if encoding != "UTF-8" {
-            return Err(DbError::Unsupported(format!(
-                "Elasticsearch 只支持 UTF-8 编码，不支持 {encoding}"
-            )));
-        }
-    }
+    if let Some(encoding) = p.config_encoding() { lm_db::validate_encoding(&encoding)?; }
     Ok(out)
 }
 

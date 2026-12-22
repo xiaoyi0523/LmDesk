@@ -622,3 +622,245 @@ Ok(())
 }
 
 
+
+impl RedisDriver {
+    /// 扫描模式：fast=COUNT 1000 无节流；safe=COUNT 100 + 每批 50ms 节流。
+    /// 返回 (下一游标, 本批键, 实际 COUNT)。
+    pub async fn scan_keys_mode(
+        &self,
+        p: &ConnectionParams,
+        pattern: &str,
+        cursor: u64,
+        mode: &str,
+    ) -> Result<(u64, Vec<String>, usize)> {
+        let (count, throttle_ms) = match mode.trim().to_ascii_lowercase().as_str() {
+            "fast" | "快速" => (1000usize, 0u64),
+            "safe" | "安全" | "" => (100usize, 50u64),
+            other => return Err(DbError::Query(format!("未知扫描模式: {other}（应为 fast/safe）"))),
+        };
+        if throttle_ms > 0 && cursor != 0 {
+            tokio::time::sleep(Duration::from_millis(throttle_ms)).await;
+        }
+        let (next, batch) = self.scan_keys(p, pattern, cursor, count).await?;
+        Ok((next, batch, count))
+    }
+
+    /// PING 探活（断开/重连按钮真状态）。
+    pub async fn ping(&self, p: &ConnectionParams) -> Result<String> {
+        let mut conn = connect(p).await?;
+        let pong: String = redis::cmd("PING").query_async(&mut conn).await.map_err(query_err)?;
+        Ok(pong)
+    }
+
+    /// 键元信息：类型/TTL/内存/编码/长度；失败字段为 null 不假装。
+    pub async fn key_meta(&self, p: &ConnectionParams, key: &str) -> Result<Value> {
+        let mut conn = connect(p).await?;
+        let kind: String = redis::cmd("TYPE").arg(key).query_async(&mut conn).await.map_err(query_err)?;
+        if kind == "none" {
+            return Ok(json!({"key": key, "exists": false, "type": null, "ttl": -2,
+                "memory_usage": null, "encoding": null, "length": null}));
+        }
+        let ttl: i64 = redis::cmd("TTL").arg(key).query_async(&mut conn).await.map_err(query_err)?;
+        let memory: Option<i64> = redis::cmd("MEMORY").arg("USAGE").arg(key)
+            .query_async(&mut conn).await.ok();
+        let encoding: Option<String> = redis::cmd("OBJECT").arg("ENCODING").arg(key)
+            .query_async(&mut conn).await.ok();
+        let len_cmd = match kind.as_str() {
+            "string" => Some("STRLEN"),
+            "hash" => Some("HLEN"),
+            "list" => Some("LLEN"),
+            "set" => Some("SCARD"),
+            "zset" => Some("ZCARD"),
+            "stream" => Some("XLEN"),
+            _ => None,
+        };
+        let length: Option<i64> = match len_cmd {
+            Some(cmd) => redis::cmd(cmd).arg(key).query_async(&mut conn).await.ok(),
+            None => None,
+        };
+        Ok(json!({"key": key, "exists": true, "type": kind, "ttl": ttl,
+            "memory_usage": memory, "encoding": encoding, "length": length}))
+    }
+
+    /// 集合分页：hash/set/zset 走 HSCAN/SSCAN/ZSCAN 游标，
+    /// list 走 LRANGE offset 分页。返回 {cursor, items:[[k,v]...], total}。
+    pub async fn collection_page(
+        &self,
+        p: &ConnectionParams,
+        key: &str,
+        cursor: u64,
+        count: usize,
+        pattern: &str,
+    ) -> Result<Value> {
+        let mut conn = connect(p).await?;
+        let kind: String = redis::cmd("TYPE").arg(key).query_async(&mut conn).await.map_err(query_err)?;
+        let count = count.clamp(1, 1000);
+        let pattern = if pattern.trim().is_empty() { "*" } else { pattern };
+        match kind.as_str() {
+            "hash" => {
+                let (next, items): (u64, Vec<(String, String)>) = redis::cmd("HSCAN")
+                    .arg(key).arg(cursor).arg("MATCH").arg(pattern).arg("COUNT").arg(count)
+                    .query_async(&mut conn).await.map_err(query_err)?;
+                let total: i64 = redis::cmd("HLEN").arg(key).query_async(&mut conn).await.unwrap_or(-1);
+                Ok(json!({"cursor": next, "total": total,
+                    "items": items.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()}))
+            }
+            "set" => {
+                let (next, items): (u64, Vec<String>) = redis::cmd("SSCAN")
+                    .arg(key).arg(cursor).arg("MATCH").arg(pattern).arg("COUNT").arg(count)
+                    .query_async(&mut conn).await.map_err(query_err)?;
+                let total: i64 = redis::cmd("SCARD").arg(key).query_async(&mut conn).await.unwrap_or(-1);
+                Ok(json!({"cursor": next, "total": total,
+                    "items": items.iter().map(|m| json!([m, null])).collect::<Vec<_>>()}))
+            }
+            "zset" => {
+                let (next, items): (u64, Vec<(String, f64)>) = redis::cmd("ZSCAN")
+                    .arg(key).arg(cursor).arg("MATCH").arg(pattern).arg("COUNT").arg(count)
+                    .query_async(&mut conn).await.map_err(query_err)?;
+                let total: i64 = redis::cmd("ZCARD").arg(key).query_async(&mut conn).await.unwrap_or(-1);
+                Ok(json!({"cursor": next, "total": total,
+                    "items": items.iter().map(|(m, s)| json!([m, s])).collect::<Vec<_>>()}))
+            }
+            "list" => {
+                let start = cursor as i64;
+                let stop = start + count as i64 - 1;
+                let items: Vec<String> = conn.lrange(key, start as isize, stop as isize)
+                    .await.map_err(query_err)?;
+                let total: i64 = redis::cmd("LLEN").arg(key).query_async(&mut conn).await.unwrap_or(-1);
+                let next = if total >= 0 && stop + 1 >= total { 0 } else { (stop + 1) as u64 };
+                Ok(json!({"cursor": next, "total": total,
+                    "items": items.iter().enumerate()
+                        .map(|(i, v)| json!([start + i as i64, v])).collect::<Vec<_>>()}))
+            }
+            "none" => Err(DbError::Query(format!("键 {key} 不存在"))),
+            other => Err(DbError::Query(format!("类型 {other} 不支持集合分页"))),
+        }
+    }
+
+    /// 二进制安全读 string：返回 {exists, size, base64, hex, text(可打印时)}。
+    pub async fn get_bytes(&self, p: &ConnectionParams, key: &str) -> Result<Value> {
+        let mut conn = connect(p).await?;
+        let bytes: Option<Vec<u8>> = conn.get(key).await.map_err(query_err)?;
+        Ok(match bytes {
+            None => json!({"exists": false, "size": 0, "base64": null, "hex": null, "text": null}),
+            Some(bytes) => json!({
+                "exists": true,
+                "size": bytes.len(),
+                "base64": base64_encode(&bytes),
+                "hex": bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "),
+                "text": String::from_utf8(bytes.clone()).ok(),
+            }),
+        })
+    }
+
+    /// 二进制安全写 string（base64 入参，保留 TTL）。
+    pub async fn set_bytes(&self, p: &ConnectionParams, key: &str, base64: &str) -> Result<usize> {
+        let bytes = base64_decode(base64).map_err(DbError::Query)?;
+        let mut conn = connect(p).await?;
+        let ttl: i64 = redis::cmd("TTL").arg(key).query_async(&mut conn).await.unwrap_or(-1);
+        let _: () = conn.set(key, bytes.as_slice()).await.map_err(query_err)?;
+        if ttl > 0 {
+            let _: bool = conn.expire(key, ttl).await.map_err(query_err)?;
+        }
+        Ok(bytes.len())
+    }
+
+    /// 导出（pipeline 批量取 type/ttl，进度回调 + 取消）。
+    /// on_progress(done, total)；cancel 置位返回已取消错误。
+    pub async fn export_keys_progress(
+        &self,
+        p: &ConnectionParams,
+        pattern: &str,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        on_progress: Option<std::sync::Arc<dyn Fn(u64, u64) + Send + Sync>>,
+    ) -> Result<String> {
+        let pattern = if pattern.trim().is_empty() { "*" } else { pattern };
+        let mut keys = scan_all_keys(p, pattern, MAX_SCAN_KEYS + 1).await?;
+        if keys.len() > MAX_SCAN_KEYS {
+            return Err(DbError::Query(format!(
+                "匹配键数超过导出上限 {MAX_SCAN_KEYS}，请缩小 pattern")));
+        }
+        keys.sort();
+        keys.dedup();
+        let total = keys.len() as u64;
+        let mut conn = connect(p).await?;
+        let mut exported = Vec::with_capacity(keys.len());
+        for (idx, chunk) in keys.chunks(100).enumerate() {
+            if cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
+                return Err(DbError::Query("导出已取消".into()));
+            }
+            // pipeline 批量 TYPE+TTL
+            let mut pipe = redis::pipe();
+            for key in chunk {
+                pipe.cmd("TYPE").arg(key);
+                pipe.cmd("TTL").arg(key);
+            }
+            let replies: Vec<RedisValue> = pipe.query_async(&mut conn).await.map_err(query_err)?;
+            for (i, key) in chunk.iter().enumerate() {
+                let kind = match replies.get(i * 2) {
+                    Some(RedisValue::BulkString(b)) => String::from_utf8_lossy(b).into_owned(),
+                    Some(RedisValue::SimpleString(s)) => s.clone(),
+                    _ => continue,
+                };
+                if kind == "none" {
+                    continue;
+                }
+                let ttl = match replies.get(i * 2 + 1) {
+                    Some(RedisValue::Int(n)) => *n,
+                    _ => -1,
+                };
+                let value = match kind.as_str() {
+                    "string" => match conn.get::<_, Option<String>>(key).await.map_err(query_err)? {
+                        Some(v) => ExportedValue::String(v),
+                        None => continue,
+                    },
+                    "hash" => {
+                        let map: HashMap<String, String> = conn.hgetall(key).await.map_err(query_err)?;
+                        let mut pairs: Vec<_> = map.into_iter().collect();
+                        pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                        if pairs.is_empty() { continue; }
+                        ExportedValue::Hash(pairs)
+                    }
+                    "list" => {
+                        let items: Vec<String> = conn.lrange(key, 0, -1).await.map_err(query_err)?;
+                        if items.is_empty() { continue; }
+                        ExportedValue::List(items)
+                    }
+                    "set" => {
+                        let mut members: Vec<String> = conn.smembers(key).await.map_err(query_err)?;
+                        members.sort();
+                        if members.is_empty() { continue; }
+                        ExportedValue::Set(members)
+                    }
+                    "zset" => {
+                        let pairs: Vec<(String, f64)> =
+                            conn.zrange_withscores(key, 0, -1).await.map_err(query_err)?;
+                        if pairs.is_empty() { continue; }
+                        ExportedValue::ZSet(pairs)
+                    }
+                    "stream" => {
+                        let entries = Self::stream_range_conn(&mut conn, key, 0).await?;
+                        if entries.is_empty() { continue; }
+                        ExportedValue::Stream(entries)
+                    }
+                    other => {
+                        let dump: Option<Vec<u8>> = redis::cmd("DUMP").arg(key)
+                            .query_async(&mut conn).await.map_err(query_err)?;
+                        match dump {
+                            Some(bytes) => ExportedValue::Dump {
+                                type_name: other.to_string(),
+                                dump_b64: base64_encode(&bytes),
+                            },
+                            None => continue,
+                        }
+                    }
+                };
+                exported.push(ExportedKey { key: key.clone(), ttl, value });
+            }
+            if let Some(cb) = &on_progress {
+                cb(((idx + 1) * 100).min(total as usize) as u64, total);
+            }
+        }
+        exported_keys_to_json(&exported)
+    }
+}

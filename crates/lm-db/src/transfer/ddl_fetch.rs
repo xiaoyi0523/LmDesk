@@ -7,20 +7,9 @@ pub(crate) fn ensure_ddl_supported(kind: &str) -> Result<&'static str> {
     match canonical_kind(kind) {
         Some(
             canonical @ ("mysql" | "doris" | "starrocks" | "clickhouse" | "sqlite" | "duckdb"
-            | "postgres" | "sql_server" | "cassandra"),
+            | "postgres" | "sql_server" | "cassandra" | "mongo" | "redis"
+            | "elasticsearch" | "tdengine"),
         ) => Ok(canonical),
-        Some("mongo") => Err(DbError::Unsupported(
-            "mongo 不支持 DDL 导出（文档型数据库无表结构定义）".to_string(),
-        )),
-        Some("redis") => Err(DbError::Unsupported(
-            "redis 不支持 DDL 导出（键值型数据库无表结构定义）".to_string(),
-        )),
-        Some("elasticsearch") => Err(DbError::Unsupported(
-            "elasticsearch 不支持 DDL 导出（请用索引 mapping 接口查看结构）".to_string(),
-        )),
-        Some("tdengine") => Err(DbError::Unsupported(
-            "tdengine 不支持 DDL 导出".to_string(),
-        )),
         _ => Err(DbError::Unsupported(format!(
             "{} 不支持 DDL 导出",
             display_kind(kind)

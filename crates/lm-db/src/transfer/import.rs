@@ -44,17 +44,14 @@ pub struct ImportSqlReport {
 /// 无 SQL 语义的种类不做 INSERT/SQL 导入，提前明确报错，
 /// 而不是逐行收集一堆驱动层错误。
 pub(crate) fn ensure_import_supported(kind: &str) -> Result<()> {
+    // Mongo/ES/Redis 走原生通道（mongosh/REST/命令脚本与文档导入），
+    // 其余已知种类走 SQL；未知种类明确报错。
     match canonical_kind(kind) {
-        Some("mongo") => Err(DbError::Unsupported(
-            "mongo 不支持 SQL 导入；CSV/JSON 请走文档导入（db_import_documents）".to_string(),
-        )),
-        Some("redis") => Err(DbError::Unsupported(
-            "redis 不支持 CSV/SQL 导入（请用键导出/导入）".to_string(),
-        )),
-        Some("elasticsearch") => Err(DbError::Unsupported(
-            "elasticsearch 不支持 CSV/SQL 导入".to_string(),
-        )),
-        _ => Ok(()),
+        Some(_) => Ok(()),
+        None => Err(DbError::Unsupported(format!(
+            "{} 不支持导入",
+            display_kind(kind)
+        ))),
     }
 }
 
@@ -76,6 +73,12 @@ pub async fn import_csv(
     has_header: bool,
 ) -> Result<ImportCsvReport> {
     ensure_import_supported(driver.kind())?;
+    if matches!(
+        canonical_kind(driver.kind()),
+        Some("mongo" | "elasticsearch" | "redis")
+    ) {
+        return import_csv_documents(driver, params, schema, table, content, has_header).await;
+    }
     let records = parse_csv_records(content);
     if records.is_empty() {
         return Err(DbError::Other("CSV 内容为空，没有可导入的数据".to_string()));
@@ -126,6 +129,59 @@ pub async fn import_csv(
             row_number,
             record.iter().map(infer_csv_field).collect(),
         ));
+    }
+
+    // Cassandra：prepared 批量（只 prepare 一次），失败降级逐行普通 INSERT
+    if canonical_kind(driver.kind()) == Some("cassandra") {
+        if let Ok(mut session) = driver.open_session(params).await {
+            let placeholders = vec!["?"; columns.len()].join(", ");
+            let qualified = crate::qualified_table_name(
+                "cassandra",
+                schema.or(params.database.as_deref()),
+                None,
+                table,
+            )?;
+            let cql = format!(
+                "INSERT INTO {qualified} ({}) VALUES ({placeholders})",
+                columns
+                    .iter()
+                    .map(|c| crate::quote_ident(c, crate::quote_style_for("cassandra")))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            for batch in pending.chunks(CSV_IMPORT_BATCH) {
+                let rows: Vec<Vec<Value>> =
+                    batch.iter().map(|(_, values)| values.clone()).collect();
+                match session.execute_prepared_batch(&cql, rows).await {
+                    Ok(done) => report.inserted += done,
+                    Err(_) => {
+                        for (row_number, values) in batch {
+                            let single = build_insert(
+                                driver.kind(),
+                                schema,
+                                table,
+                                &columns,
+                                std::slice::from_ref(values),
+                            );
+                            match session.execute(&single).await {
+                                Ok(_) => report.inserted += 1,
+                                Err(e) => {
+                                    report.failed += 1;
+                                    if report.errors.len() < MAX_REPORT_ERRORS {
+                                        report.errors.push(CsvImportError {
+                                            row: *row_number,
+                                            error: e.to_string(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = session.close().await;
+            return Ok(report);
+        }
     }
 
     for batch in pending.chunks(CSV_IMPORT_BATCH) {
@@ -309,9 +365,9 @@ pub fn csv_to_documents(
     Ok((docs, errors))
 }
 
-/// SQL 文件导入：整份脚本一次 `execute`，保证事务/临时表/会话设置
-/// 落在同一连接（B09）。失败时尝试 `ROLLBACK` 并停止。
-/// `progress(done, total)` 在开始与结束时回调。
+/// SQL 文件导入：固定会话逐条执行（事务/临时表/会话设置落在同一
+/// 连接），单条失败收集错误不中断后续语句，进度逐条回调。
+/// 会话打不开时退回逐条 driver.execute。
 pub async fn import_sql(
     driver: &dyn DbDriver,
     params: &ConnectionParams,
@@ -319,6 +375,32 @@ pub async fn import_sql(
     progress: &mut (dyn FnMut(usize, usize) + Send),
 ) -> Result<ImportSqlReport> {
     ensure_import_supported(driver.kind())?;
+    if matches!(
+        canonical_kind(driver.kind()),
+        Some("mongo" | "elasticsearch" | "redis")
+    ) {
+        // 原生脚本整段交驱动切分执行（mongosh/REST 块/Redis 命令行），
+        // 结果集个数即成功语句数，失败整段报告
+        progress(0, 1);
+        let mut report = ImportSqlReport::default();
+        match driver.execute(params, content).await {
+            Ok(results) => {
+                report.total = results.len() as u64;
+                report.succeeded = results.len() as u64;
+            }
+            Err(e) => {
+                report.total = 1;
+                report.failed = 1;
+                report.errors.push(SqlImportError {
+                    index: 1,
+                    sql: sql_summary(content),
+                    error: e.to_string(),
+                });
+            }
+        }
+        progress(1, 1);
+        return Ok(report);
+    }
     let statements = split_sql_statements(content);
     let total = statements.len();
     let mut report = ImportSqlReport {
@@ -330,26 +412,29 @@ pub async fn import_sql(
         return Ok(report);
     }
     progress(0, total);
-    // 合并为一次 execute：各驱动在单次调用内复用同一连接执行多语句
-    let script = statements.join(";\n");
-    match driver.execute(params, &script).await {
-        Ok(_) => {
-            report.succeeded = total as u64;
-            progress(total, total);
-        }
-        Err(e) => {
-            // 显式事务失败时尽量回滚，避免残留未结束事务
-            let _ = driver.execute(params, "ROLLBACK").await;
-            report.failed = 1;
-            if report.errors.len() < MAX_REPORT_ERRORS {
-                report.errors.push(SqlImportError {
-                    index: 1,
-                    sql: sql_summary(&script),
-                    error: e.to_string(),
-                });
+    let mut session = driver.open_session(params).await.ok();
+    for (i, stmt) in statements.iter().enumerate() {
+        let outcome = match session.as_mut() {
+            Some(session) => session.execute(stmt).await,
+            None => driver.execute(params, stmt).await,
+        };
+        match outcome {
+            Ok(_) => report.succeeded += 1,
+            Err(e) => {
+                report.failed += 1;
+                if report.errors.len() < MAX_REPORT_ERRORS {
+                    report.errors.push(SqlImportError {
+                        index: i + 1,
+                        sql: sql_summary(stmt),
+                        error: e.to_string(),
+                    });
+                }
             }
-            progress(total, total);
         }
+        progress(i + 1, total);
+    }
+    if let Some(session) = session.as_mut() {
+        let _ = session.close().await;
     }
     Ok(report)
 }

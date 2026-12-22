@@ -94,13 +94,7 @@ return Err(DbError::Unsupported(
 "SQLite 加密库（SQLCipher）暂不支持，密码不会被使用，请改用不验证或先解密数据库文件".into(),
 ));
 }
-if let Some(encoding) = p.config_encoding() {
-if encoding != "UTF-8" {
-return Err(DbError::Unsupported(format!(
-"SQLite 只支持 UTF-8 编码，不支持 {encoding}"
-)));
-}
-}
+if let Some(encoding) = p.config_encoding() { lm_db::validate_encoding(&encoding)?; }
 let path = db_path(p).ok_or_else(|| {
 DbError::Connection("未指定 SQLite 文件路径（database 字段）".to_string())
 })?;
@@ -409,6 +403,7 @@ Ok(TablePage::new(columns, result.rows, total))
 
 async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {
         lm_db::ensure_readonly_sql(p, sql)?;
+        lm_db::ensure_account_permission(p, sql)?;
 let statements = split_sql_statements(sql);
 if statements.is_empty() {
 return Err(DbError::Query("SQL 为空".to_string()));
@@ -436,7 +431,53 @@ Ok(results)
 async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
 session::open(p).await
 }
+
+async fn cancel_server_query(&self, _p: &ConnectionParams, server_id: &str) -> Result<bool> {
+session::cancel(server_id).await
 }
+
+async fn execute_limited(&self, p: &ConnectionParams, sql: &str, limit: usize) -> Result<Vec<QueryResult>> {
+    use futures_util::TryStreamExt;
+    lm_db::ensure_readonly_sql(p, sql)?;
+        lm_db::ensure_account_permission(p, sql)?;
+    let statements = split_sql_statements(sql);
+    if statements.is_empty() {
+        return Err(DbError::Query("SQL 为空".to_string()));
+    }
+    let mut conn = connect(p).await?;
+    let mut results = Vec::with_capacity(statements.len());
+    for stmt in &statements {
+        if is_read_query(stmt) {
+            let mut stream = sqlx::query(stmt).fetch(&mut *conn);
+            let mut rows = Vec::new();
+            let mut truncated = false;
+            while let Some(row) = stream.try_next().await.map_err(query_err)? {
+                if rows.len() > limit {
+                    truncated = true;
+                    break;
+                }
+                rows.push(row);
+            }
+            drop(stream);
+            if rows.len() > limit {
+                rows.truncate(limit);
+                truncated = true;
+            }
+            let mut result = rows_to_result(&rows);
+            result.truncated = truncated;
+            if truncated {
+                result.row_limit = Some(limit);
+            }
+            results.push(result);
+        } else {
+            let done = sqlx::query(stmt).execute(&mut *conn).await.map_err(query_err)?;
+            results.push(QueryResult::affected(done.rows_affected()));
+        }
+    }
+    Ok(results)
+}
+}
+
 
 #[cfg(test)]
 mod tests {

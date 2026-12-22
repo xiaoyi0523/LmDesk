@@ -38,6 +38,8 @@ mod ops;
 mod import;
 pub use import::*;
 mod driver_impl;
+mod mongosh;
+mod session;
 #[cfg(test)]
 mod tests {
 use super::*;
@@ -51,6 +53,7 @@ username: Some("admin".to_string()),
 password: Some("p@ss:w".to_string()),
 database: Some("app".to_string()),
 extra: json!({}),
+..Default::default()
 }
 }
 

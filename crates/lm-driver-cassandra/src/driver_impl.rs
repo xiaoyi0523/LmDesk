@@ -297,5 +297,82 @@ impl DbDriver for CassandraDriver {
         }
         Ok(results)
     }
+
+    async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
+        super::session::open(p).await
+    }
+
+    async fn cancel_server_query(&self, _p: &ConnectionParams, server_id: &str) -> Result<bool> {
+        super::session::cancel(server_id).await
+    }
+
+    async fn execute_limited(
+        &self,
+        p: &ConnectionParams,
+        sql: &str,
+        limit: usize,
+    ) -> Result<Vec<QueryResult>> {
+        lm_db::ensure_readonly_sql(p, sql)?;
+        let statements = split_cql(sql);
+        if statements.is_empty() {
+            return Err(DbError::Query("CQL 为空".to_string()));
+        }
+        let session = connect(p).await?;
+        let mut results = Vec::with_capacity(statements.len());
+        for stmt in &statements {
+            if lm_db::is_read_query(stmt) {
+                // 原生 paging 逐页取，取满 limit+1 即停
+                let statement = scylla::statement::Statement::new(stmt.clone())
+                    .with_page_size((limit + 1).min(5000) as i32);
+                let mut paging_state = scylla::response::PagingState::start();
+                let mut columns: Vec<String> = Vec::new();
+                let mut rows: Vec<Vec<Json>> = Vec::new();
+                let mut truncated = false;
+                loop {
+                    let (result, paging_response) = session
+                        .query_single_page(statement.clone(), &[], paging_state)
+                        .await
+                        .map_err(|e| DbError::Query(e.to_string()))?;
+                    let result = scylla_result_to_query(result)?;
+                    if columns.is_empty() {
+                        columns = result.columns.clone();
+                    }
+                    rows.extend(result.rows);
+                    let next = match paging_response.into_paging_control_flow() {
+                        std::ops::ControlFlow::Continue(state) => Some(state),
+                        std::ops::ControlFlow::Break(()) => None,
+                    };
+                    if rows.len() > limit {
+                        truncated = true;
+                        break;
+                    }
+                    match next {
+                        Some(state) => paging_state = state,
+                        None => break,
+                    }
+                }
+                if rows.len() > limit {
+                    rows.truncate(limit);
+                    truncated = true;
+                }
+                let mut result = QueryResult::new(columns, rows);
+                result.truncated = truncated;
+                if truncated {
+                    result.row_limit = Some(limit);
+                }
+                results.push(result);
+            } else if let Some(ks) = parse_use_keyspace(stmt) {
+                validate_ident(&ks)?;
+                session
+                    .use_keyspace(&ks, true)
+                    .await
+                    .map_err(|e| DbError::Query(e.to_string()))?;
+                results.push(QueryResult::affected(0));
+            } else {
+                results.push(run_cql(&session, stmt).await?);
+            }
+        }
+        Ok(results)
+    }
 }
 

@@ -69,9 +69,46 @@ async fn list_columns(&self, p: &ConnectionParams, database: Option<&str>, _sche
 let db = database.map(str::trim).filter(|s| !s.is_empty())
 .or_else(|| p.database.as_deref().map(str::trim).filter(|s| !s.is_empty()))
 .ok_or_else(|| DbError::Query("未指定数据库".to_string()))?;
-// 采样首篇文档字段作列（与集合采样字段口径一致）
-let page = self.find_documents(p, db, table, Value::Null, 1, 1).await?;
-Ok(page.columns.into_iter().map(|n| TreeNode::new(n, "column")).collect())
+// 采样 100 篇文档字段并集作列，comment 带出现率与类型并集
+let client = connect(p).await?;
+let coll = client.database(db).collection::<Document>(table);
+let mut cursor = coll.aggregate(vec![
+doc! { "$sample": { "size": 100 } },
+]).await.map_err(|e| DbError::Query(format!("采样文档失败: {e}")))?;
+let mut total = 0usize;
+let mut fields: Vec<(String, usize, Vec<String>)> = Vec::new();
+while let Some(document) = cursor.try_next().await
+.map_err(|e| DbError::Query(format!("读取采样文档失败: {e}")))? {
+total += 1;
+for (key, value) in &document {
+let type_name = match value {
+Bson::String(_) => "string",
+Bson::Int32(_) | Bson::Int64(_) => "int",
+Bson::Double(_) => "double",
+Bson::Boolean(_) => "bool",
+Bson::DateTime(_) => "date",
+Bson::ObjectId(_) => "objectId",
+Bson::Array(_) => "array",
+Bson::Document(_) => "object",
+Bson::Null => "null",
+_ => "other",
+}.to_string();
+match fields.iter_mut().find(|(name, _, _)| name == key) {
+Some((_, count, types)) => {
+*count += 1;
+if !types.contains(&type_name) { types.push(type_name); }
+}
+None => fields.push((key.clone(), 1, vec![type_name])),
+}
+}
+}
+Ok(fields.into_iter().map(|(name, count, types)| {
+let mut node = TreeNode::new(name, "column");
+if total > 0 {
+node.comment = Some(format!("{} · {}/{}", types.join("|"), count, total));
+}
+node
+}).collect())
 }
 
 async fn table_page(
@@ -92,11 +129,20 @@ self.find_documents(p, database, table, Value::Null, page, page_size)
 .await
 }
 
-async fn execute(&self, _p: &ConnectionParams, _sql: &str) -> Result<Vec<QueryResult>> {
-Err(DbError::Unsupported(
-"MongoDB 不支持 SQL 执行；请用 find_documents 按 JSON 过滤条件查询集合文档"
-.to_string(),
-))
+async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {
+self.execute_mongosh(p, sql, None).await
+}
+
+async fn execute_limited(&self, p: &ConnectionParams, sql: &str, limit: usize) -> Result<Vec<QueryResult>> {
+self.execute_mongosh(p, sql, Some(limit)).await
+}
+
+async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
+crate::session::open(p).await
+}
+
+async fn cancel_server_query(&self, p: &ConnectionParams, server_id: &str) -> Result<bool> {
+crate::session::cancel(p, server_id).await
 }
 
 /// 全局搜索：库名 + 集合名子串匹配（大小写不敏感）。

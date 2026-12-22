@@ -137,13 +137,7 @@ pub fn query_url(p: &ConnectionParams, read: bool) -> Result<String> {
         }
         params.push(format!("{}={}", percent_encode(&name), percent_encode(&value)));
     }
-    if let Some(encoding) = p.config_encoding() {
-        if encoding != "UTF-8" {
-            return Err(DbError::Unsupported(format!(
-                "ClickHouse 只支持 UTF-8 编码，不支持 {encoding}"
-            )));
-        }
-    }
+    if let Some(encoding) = p.config_encoding() { lm_db::validate_encoding(&encoding)?; }
     let base = base_url(p)?;
     if params.is_empty() {
         Ok(format!("{base}/"))
@@ -472,6 +466,18 @@ fn string_triples(result: &QueryResult) -> Vec<(String, String, String)> {
 /// 执行一条 SQL 并返回统一结果。查询类解析 JSON 结果集；
 /// 写类返回 summary 里的影响行数。
 async fn run_sql(client: &reqwest::Client, p: &ConnectionParams, sql: &str) -> Result<QueryResult> {
+    run_sql_ctx(client, p, sql, None, None).await
+}
+
+/// 带 HTTP 会话上下文执行：session_id 使 SET/临时表/事务跨请求保持，
+/// query_id 供 KILL QUERY 中止定位。
+async fn run_sql_ctx(
+    client: &reqwest::Client,
+    p: &ConnectionParams,
+    sql: &str,
+    session_id: Option<&str>,
+    query_id: Option<&str>,
+) -> Result<QueryResult> {
     let read = is_query(sql);
     let username = p
         .username
@@ -479,9 +485,31 @@ async fn run_sql(client: &reqwest::Client, p: &ConnectionParams, sql: &str) -> R
         .map(str::trim)
         .filter(|u| !u.is_empty())
         .unwrap_or(DEFAULT_USER);
-    let resp = client
-        .post(query_url(p, read)?)
-        .basic_auth(username, p.password.as_deref())
+    let mut url = query_url(p, read)?;
+    for (name, value) in [("session_id", session_id), ("query_id", query_id)] {
+        if let Some(value) = value {
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str(&format!("{name}={}", percent_encode(value)));
+        }
+    }
+    // HTTP 压缩 opt-in：extra.compression=gzip|zstd|lz4 时请求服务端压缩响应
+    let http_compression = p
+        .extra_str("compression")
+        .or_else(|| p.config().get("compression").and_then(Json::as_str))
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|v| matches!(v.as_str(), "gzip" | "zstd" | "lz4"));
+    if http_compression.is_some() {
+        url.push(if url.contains('?') { '&' } else { '?' });
+        url.push_str("enable_http_compression=1");
+    }
+    let mut request = client
+        .post(url)
+        .basic_auth(username, p.password.as_deref());
+    if let Some(method) = &http_compression {
+        request = request.header(reqwest::header::ACCEPT_ENCODING, method.as_str());
+    }
+    let resp = request
         .body(sql.to_string())
         .send()
         .await
@@ -553,11 +581,35 @@ fn effective_protocol(p: &ConnectionParams) -> Protocol {
 fn native_params(p: &ConnectionParams) -> Result<native::NativeParams> {
     p.ensure_transport_resolved("ClickHouse")?;
     let ssl = p.ssl_config(false);
-    if ssl.enabled || p.port == Some(9440) {
+    ssl.check_cert_files("ClickHouse")?;
+    if ssl.enabled && ssl.key_password.is_some() {
         return Err(DbError::Unsupported(
-            "ClickHouse 原生协议 TLS（9440）暂不支持，请改用 HTTP 8443 或关闭 SSL 走原生 9000".into(),
+            "ClickHouse 原生 TLS 不支持加密的 Client Key 口令，请先解密私钥文件后使用".into(),
         ));
     }
+    let tls = if ssl.enabled || p.port == Some(9440) {
+        Some(native::NativeTls {
+            ca: ssl.ca.clone(),
+            cert: ssl.cert.clone(),
+            key: ssl.key.clone(),
+            skip_verify: ssl.verify == lm_db::SslVerify::RequiredNoVerify
+                || p.extra.get("ssl_verify").and_then(Json::as_bool) == Some(false)
+                || p.extra_str("ssl_verify") == Some("false"),
+            server_name: p
+                .config()
+                .get("tlsServerName")
+                .and_then(Json::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string),
+        })
+    } else {
+        None
+    };
+    let compression = native::Compression::parse(
+        p.extra_str("compression")
+            .or_else(|| p.config().get("compression").and_then(Json::as_str)),
+    )?;
     // 参数表作原生 Settings 真下发（名字校验与 HTTP 路径一致）
     let mut settings = Vec::new();
     for (name, value) in p.params_table() {
@@ -570,13 +622,7 @@ fn native_params(p: &ConnectionParams) -> Result<native::NativeParams> {
         }
         settings.push((name, value));
     }
-    if let Some(encoding) = p.config_encoding() {
-        if encoding != "UTF-8" {
-            return Err(DbError::Unsupported(format!(
-                "ClickHouse 只支持 UTF-8 编码，不支持 {encoding}"
-            )));
-        }
-    }
+    if let Some(encoding) = p.config_encoding() { lm_db::validate_encoding(&encoding)?; }
     let host = host_part(host(p)?);
     let host = host
         .strip_prefix('[')
@@ -605,6 +651,8 @@ fn native_params(p: &ConnectionParams) -> Result<native::NativeParams> {
         settings,
         connect_timeout,
         query_timeout: Duration::from_secs(60).max(connect_timeout),
+        tls,
+        compression,
     })
 }
 
@@ -664,11 +712,108 @@ impl Runner {
     }
 
     async fn run(&mut self, sql: &str) -> Result<QueryResult> {
+        self.run_ctx(sql, None, None).await
+    }
+
+    async fn run_ctx(
+        &mut self,
+        sql: &str,
+        session_id: Option<&str>,
+        query_id: Option<&str>,
+    ) -> Result<QueryResult> {
         match self {
-            Runner::Http { client, params } => run_sql(client, params, sql).await,
-            Runner::Native { session } => session.query(sql).await,
+            Runner::Http { client, params } => {
+                run_sql_ctx(client, params, sql, session_id, query_id).await
+            }
+            Runner::Native { session } => match query_id {
+                Some(id) => session.query_with_id(sql, id).await,
+                None => session.query(sql).await,
+            },
         }
     }
+
+    async fn run_limited(&mut self, sql: &str, limit: usize) -> Result<QueryResult> {
+        match self {
+            Runner::Native { session } => session.query_limited(sql, limit).await,
+            Runner::Http { client, params } => {
+                run_sql_limited_http(client, params, sql, limit).await
+            }
+        }
+    }
+}
+
+/// HTTP 流式限行：FORMAT JSONEachRow 逐块读行，取满 limit+1 即
+/// 断开响应释放服务端游标；列名取首行对象键序（JSONEachRow 无
+/// meta，空结果列名为空——与 FORMAT JSON 的差异如实保留）。
+async fn run_sql_limited_http(
+    client: &reqwest::Client,
+    p: &ConnectionParams,
+    sql: &str,
+    limit: usize,
+) -> Result<QueryResult> {
+    let username = p
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .unwrap_or(DEFAULT_USER);
+    let mut url = query_url(p, false)?;
+    url.push(if url.contains('?') { '&' } else { '?' });
+    url.push_str("default_format=JSONEachRow");
+    let mut resp = client
+        .post(url)
+        .basic_auth(username, p.password.as_deref())
+        .body(sql.to_string())
+        .send()
+        .await
+        .map_err(transport_err)?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(status_err(status, &body));
+    }
+    let mut columns: Vec<String> = Vec::new();
+    let mut rows: Vec<Vec<Json>> = Vec::new();
+    let mut truncated = false;
+    let mut buf: Vec<u8> = Vec::new();
+    'outer: while let Some(chunk) = resp.chunk().await.map_err(transport_err)? {
+        buf.extend_from_slice(&chunk);
+        while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&line);
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let value: Json = serde_json::from_str(line)
+                .map_err(|e| DbError::Query(format!("解析 JSONEachRow 失败: {e}")))?;
+            if columns.is_empty() {
+                if let Some(obj) = value.as_object() {
+                    columns = obj.keys().cloned().collect();
+                }
+            }
+            if rows.len() > limit {
+                truncated = true;
+                break 'outer;
+            }
+            rows.push(
+                columns
+                    .iter()
+                    .map(|c| value.get(c).cloned().unwrap_or(Json::Null))
+                    .collect(),
+            );
+        }
+    }
+    if rows.len() > limit {
+        rows.truncate(limit);
+        truncated = true;
+    }
+    let mut result = QueryResult::new(columns, rows);
+    result.truncated = truncated;
+    if truncated {
+        result.row_limit = Some(limit);
+    }
+    Ok(result)
 }
 
 #[async_trait]
@@ -786,6 +931,154 @@ impl DbDriver for ClickhouseDriver {
             results.push(runner.run(stmt).await?);
         }
         Ok(results)
+    }
+
+    async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
+        let runner = Runner::open(p).await?;
+        let session_id = format!(
+            "lmdesk-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        Ok(Box::new(ClickhouseSession {
+            runner,
+            params: p.clone(),
+            session_id,
+            database: p.database.clone(),
+            in_transaction: false,
+            connected: true,
+            seq: 0,
+        }))
+    }
+
+    async fn cancel_server_query(&self, p: &ConnectionParams, server_id: &str) -> Result<bool> {
+        // server_id 为会话的 query_id 前缀登记值（见 ClickhouseSession）
+        let query_id = server_id.trim();
+        if query_id.is_empty()
+            || !query_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(DbError::Query(format!("会话标识不合法: {server_id:?}")));
+        }
+        let mut runner = Runner::open(p).await?;
+        runner
+            .run(&format!("KILL QUERY WHERE query_id = '{query_id}'"))
+            .await?;
+        Ok(true)
+    }
+
+    async fn execute_limited(
+        &self,
+        p: &ConnectionParams,
+        sql: &str,
+        limit: usize,
+    ) -> Result<Vec<QueryResult>> {
+        lm_db::ensure_readonly_sql(p, sql)?;
+        let statements = split_sql_statements(sql);
+        if statements.is_empty() {
+            return Err(DbError::Query("SQL 为空".to_string()));
+        }
+        let mut runner = Runner::open(p).await?;
+        let mut results = Vec::with_capacity(statements.len());
+        for stmt in &statements {
+            if is_query(stmt) {
+                results.push(runner.run_limited(stmt, limit).await?);
+            } else {
+                results.push(runner.run(stmt).await?);
+            }
+        }
+        Ok(results)
+    }
+}
+
+/// 固定会话：HTTP 用 session_id 上下文（SET/临时表/实验事务跨请求
+/// 保持），原生钉住 TCP 连接；每条语句带 query_id 供服务端中止。
+struct ClickhouseSession {
+    runner: Runner,
+    params: ConnectionParams,
+    session_id: String,
+    database: Option<String>,
+    in_transaction: bool,
+    connected: bool,
+    seq: u64,
+}
+
+#[async_trait]
+impl lm_db::DbSession for ClickhouseSession {
+    fn server_id(&self) -> Option<String> {
+        // 登记最近一条语句的 query_id（中止按此定位）
+        Some(format!("{}-{}", self.session_id, self.seq))
+    }
+    fn kind(&self) -> &'static str {
+        "clickhouse"
+    }
+    fn state(&self) -> lm_db::SessionState {
+        lm_db::SessionState {
+            kind: "clickhouse".to_string(),
+            server_id: self.server_id(),
+            database: self.database.clone(),
+            schema: None,
+            in_transaction: self.in_transaction,
+            connected: self.connected,
+            last_tx_outcome: None,
+        }
+    }
+    async fn execute(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
+        lm_db::ensure_readonly_sql(&self.params, sql)?;
+        let statements = split_sql_statements(sql);
+        if statements.is_empty() {
+            return Err(DbError::Query("SQL 为空".to_string()));
+        }
+        let mut results = Vec::with_capacity(statements.len());
+        for stmt in &statements {
+            let upper = stmt.trim_start().to_ascii_uppercase();
+            if upper.starts_with("BEGIN") && !self.in_transaction {
+                // 实验事务需先打开会话级设置
+                self.seq += 1;
+                let qid = format!("{}-{}", self.session_id, self.seq);
+                self.runner
+                    .run_ctx(
+                        "SET allow_experimental_transactions = 1",
+                        Some(&self.session_id),
+                        Some(&qid),
+                    )
+                    .await?;
+            }
+            self.seq += 1;
+            let qid = format!("{}-{}", self.session_id, self.seq);
+            let result = self
+                .runner
+                .run_ctx(stmt, Some(&self.session_id), Some(&qid))
+                .await?;
+            results.push(result);
+            if upper.starts_with("BEGIN") {
+                self.in_transaction = true;
+            } else if upper.starts_with("COMMIT") || upper.starts_with("ROLLBACK") {
+                self.in_transaction = false;
+            } else if upper.starts_with("USE ") {
+                if let Some(db) = stmt[3..].trim().trim_matches('`').split_whitespace().next() {
+                    self.database = Some(db.trim_matches('`').to_string());
+                }
+            }
+        }
+        Ok(results)
+    }
+    async fn ping(&mut self) -> Result<()> {
+        self.execute("SELECT 1").await?;
+        self.connected = true;
+        Ok(())
+    }
+    async fn close(&mut self) -> Result<()> {
+        if self.in_transaction {
+            let _ = self.execute("ROLLBACK").await;
+            self.in_transaction = false;
+        }
+        self.connected = false;
+        Ok(())
     }
 }
 

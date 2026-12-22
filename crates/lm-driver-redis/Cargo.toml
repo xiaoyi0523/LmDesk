@@ -6,6 +6,7 @@ license.workspace = true
 description = "Redis 驱动与键管理【第一批】"
 
 [dependencies]
+tokio.workspace = true
 lm-db = { path = "../lm-db" }
 async-trait = "0.1"
 serde_json.workspace = true

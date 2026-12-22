@@ -124,11 +124,9 @@ async fn inspect_layer_realtime_users_indexes() {
         .collect();
     assert!(tables.contains(&"t".to_string()), "{tables:?}");
 
-    // 账号：DuckDB 无账号体系
-    assert!(matches!(
-        lm_db::list_users(&d, &p).await,
-        Err(DbError::Unsupported(_))
-    ));
+    // 账号：DuckDB 无服务端账号体系，走应用层账号档案
+    let users = lm_db::list_users(&d, &p).await.unwrap();
+    assert!(!users.is_empty());
 
     // 索引列表含自建索引
     let results = lm_db::list_indexes(&d, &p, None, Some("t")).await.unwrap();

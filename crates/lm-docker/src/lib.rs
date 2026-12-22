@@ -48,6 +48,10 @@ mod exec;
 pub use exec::*;
 mod compose;
 pub use compose::*;
+mod proxy;
+pub use proxy::{dial_via_proxy, start_proxy_forward};
+mod progress;
+pub use progress::*;
 mod advanced;
 pub use advanced::*;
 #[cfg(test)]

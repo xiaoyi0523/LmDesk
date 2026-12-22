@@ -118,11 +118,10 @@ async fn inspect_layer_realtime_users_indexes() {
     // page_count > 0
     assert!(results[2].rows[0][0].as_i64().unwrap() > 0);
 
-    // 账号：SQLite 无账号体系，明确 Unsupported 且不连库
-    assert!(matches!(
-        lm_db::list_users(&d, &p).await,
-        Err(DbError::Unsupported(_))
-    ));
+    // 账号：SQLite 无服务端账号体系，走应用层账号档案（未配置时
+    // 返回默认管理员档案，不再 Unsupported）
+    let users = lm_db::list_users(&d, &p).await.unwrap();
+    assert!(!users.is_empty());
 
     // 索引列表：含两个自建索引，可按表过滤
     let results = lm_db::list_indexes(&d, &p, None, None).await.unwrap();

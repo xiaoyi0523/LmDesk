@@ -6,6 +6,7 @@ pub struct DockerClient {
     /// SSH 跳板隧道（直连时为 None）；必须与 client 同存活，
     /// 否则本地转发端口关闭、后续 API 调用全部失败。
     pub(crate) _tunnel: Option<SshTunnel>,
+    pub(crate) _proxy_forward: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl DockerClient {
@@ -14,7 +15,7 @@ impl DockerClient {
     /// ping 失败隧道随 Err 一并释放。
     pub async fn connect(params: &DockerParams) -> Result<Self> {
         params.validate()?;
-        let (docker, tunnel) = if let Some(ssh) = params.effective_ssh()? {
+        let (docker, tunnel, proxy_forward) = if let Some(ssh) = params.effective_ssh()? {
             ssh.validate()?;
             let conn = Arc::new(
                 lm_ssh::SshConnection::connect(&ssh.to_ssh_params(params.timeout_secs)).await?,
@@ -35,8 +36,9 @@ impl DockerClient {
                 API_DEFAULT_VERSION,
             )
             .map_err(|e| DockerError::Connect(e.to_string()))?;
-            (docker, Some(SshTunnel { _conn: conn, forward }))
+            (docker, Some(SshTunnel { _conn: conn, forward }), None)
         } else {
+            let mut proxy_forward: Option<tokio::task::JoinHandle<()>> = None;
             let docker = match &params.endpoint {
                 DockerEndpoint::UnixSocket { path } => {
                     #[cfg(unix)]
@@ -53,22 +55,50 @@ impl DockerClient {
                     }
                 }
                 DockerEndpoint::Tcp { addr } => {
+                    let bare = addr.strip_prefix("tcp://")
+                        .or_else(|| addr.strip_prefix("http://"))
+                        .or_else(|| addr.strip_prefix("https://"))
+                        .unwrap_or(addr).trim_end_matches('/');
+                    let (target_host, target_port) = match bare.rsplit_once(':') {
+                        Some((h, p)) if p.parse::<u16>().is_ok() => {
+                            (h.trim_matches(['[', ']']).to_string(), p.parse::<u16>().unwrap())
+                        }
+                        _ => (bare.to_string(), if params.tls.is_some() { 2376 } else { 2375 }),
+                    };
+                    let proxy = params.proxy.clone().filter(|p| p.enabled() && !p.bypasses(&target_host));
                     if let Some(tls) = &params.tls {
-                        // 2376 双向 TLS：证书三件套真下发 bollard rustls
-                        let ca = tls.ca_cert.as_deref().unwrap_or_default();
-                        Docker::connect_with_ssl(
-                            addr,
-                            Path::new(tls.client_key.as_deref().unwrap_or_default()),
-                            Path::new(tls.client_cert.as_deref().unwrap_or_default()),
-                            Path::new(ca),
+                        if let Some(proxy) = &proxy {
+                            // TLS + 代理：自定义传输保留 SNI/校验
+                            crate::proxy::docker_via_proxy_tls(
+                                proxy, &target_host, target_port, tls, params.timeout_secs)?
+                        } else {
+                            let ca = tls.ca_cert.as_deref().unwrap_or_default();
+                            Docker::connect_with_ssl(
+                                addr,
+                                Path::new(tls.client_key.as_deref().unwrap_or_default()),
+                                Path::new(tls.client_cert.as_deref().unwrap_or_default()),
+                                Path::new(ca),
+                                params.timeout_secs,
+                                API_DEFAULT_VERSION,
+                            )
+                            .map_err(|e| {
+                                DockerError::Connect(format!(
+                                    "Docker TLS 连接构建失败（检查 CA/客户端证书/私钥）: {e}"
+                                ))
+                            })?
+                        }
+                    } else if let Some(proxy) = proxy {
+                        let (local, handle) = crate::proxy::start_proxy_forward(
+                            proxy, target_host, target_port,
+                            Duration::from_secs(params.timeout_secs.max(1)),
+                        ).await?;
+                        proxy_forward = Some(handle);
+                        Docker::connect_with_http(
+                            &format!("tcp://{local}"),
                             params.timeout_secs,
                             API_DEFAULT_VERSION,
                         )
-                        .map_err(|e| {
-                            DockerError::Connect(format!(
-                                "Docker TLS 连接构建失败（检查 CA/客户端证书/私钥）: {e}"
-                            ))
-                        })?
+                        .map_err(|e| DockerError::Connect(e.to_string()))?
                     } else {
                         let addr = if addr.starts_with("tcp://") || addr.starts_with("http://") {
                             addr.clone()
@@ -107,9 +137,9 @@ impl DockerClient {
                     )));
                 }
             };
-            (docker, None)
+            (docker, None, proxy_forward)
         };
-        let client = Self { docker, timeout_secs: params.timeout_secs, _tunnel: tunnel };
+        let client = Self { docker, timeout_secs: params.timeout_secs, _tunnel: tunnel, _proxy_forward: proxy_forward };
         client.ping().await.map_err(|e| match e {
             // 隧道建好但 ping 不通：多半是远端 socket 不存在/无权限或 sshd 禁止转发，
             // 把上下文带上，方便排查（原始错误保留）。
@@ -659,39 +689,72 @@ impl DockerClient {
                 }
             }
         }
-        let Some((cid, dest)) = target else {
-            return Err(DockerError::Api(format!(
-                "无法浏览卷 {name}：本机挂载点 {mountpoint} 不可读，且没有运行中容器挂载该卷可供 exec 查看"
-            )));
+        // 无运行中容器挂载：用只读 helper 容器浏览（无网络、标签回收）
+        let (cid, dest, helper) = match target {
+            Some((cid, dest)) => (cid, dest, false),
+            None => {
+                let helper = self.create_volume_helper_opts(name, "", true).await
+                    .map_err(|e| DockerError::Api(format!(
+                        "无法浏览卷 {name}：本机挂载点 {mountpoint} 不可读、无运行中容器挂载该卷，且 helper 创建失败: {e}")))?;
+                (helper, "/lm-volume".to_string(), true)
+            }
         };
         let dir = if rel.is_empty() {
             dest.clone()
         } else {
             format!("{}/{}", dest.trim_end_matches('/'), rel)
         };
-        let out = self
-            .exec(&cid, vec!["ls".into(), "-la".into(), dir.clone()])
-            .await?;
+        let result = self.list_dir_nul(&cid, &dir).await;
+        if helper {
+            let _ = self.remove_container(&cid, true, false).await;
+        }
+        let entries = result?;
+        Ok(serde_json::json!({
+            "volume": name, "mountpoint": mountpoint, "path": rel,
+            "via": if helper { "helper".to_string() } else { format!("exec:{cid}") },
+            "entries": entries,
+        }))
+    }
+
+    /// 容器内目录列表（NUL 分隔，特殊文件名不丢）：find -print0 取名，
+    /// 再以 argv 传名 stat 类型/大小/mtime。
+    pub async fn list_dir_nul(&self, cid: &str, dir: &str) -> Result<Vec<serde_json::Value>> {
+        let script = "cd \"$1\" 2>/dev/null || exit 3; find . -maxdepth 1 ! -name . -print0";
+        let out = self.exec(cid, vec!["sh".into(), "-c".into(), script.into(), "sh".into(), dir.to_string()]).await?;
+        let names: Vec<String> = out.split('\0')
+            .map(|n| n.trim_start_matches("./").to_string())
+            .filter(|n| !n.is_empty())
+            .collect();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut cmd: Vec<String> = vec![
+            "sh".into(), "-c".into(),
+            "cd \"$1\" || exit 3; shift; for f in \"$@\"; do if [ -d \"$f\" ]; then t=d; elif [ -L \"$f\" ]; then t=l; else t=f; fi; s=$(stat -c %s \"$f\" 2>/dev/null || echo 0); m=$(stat -c %Y \"$f\" 2>/dev/null || echo 0); printf '%s\\0%s\\0%s\\0%s\\0' \"$f\" \"$t\" \"$s\" \"$m\"; done".into(),
+            "sh".into(), dir.to_string(),
+        ];
+        cmd.extend(names.iter().cloned());
+        let out = self.exec(cid, cmd).await?;
+        let fields: Vec<&str> = out.split('\0').collect();
         let mut entries = Vec::new();
-        for line in out.lines().skip(1) {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() < 9 {
-                continue;
-            }
-            let fname = parts[8..].join(" ");
-            if fname == "." || fname == ".." {
+        for chunk in fields.chunks(4) {
+            if chunk.len() < 4 || chunk[0].is_empty() {
                 continue;
             }
             entries.push(serde_json::json!({
-                "name": fname,
-                "dir": parts[0].starts_with('d'),
-                "size": parts[4].parse::<u64>().ok(),
+                "name": chunk[0],
+                "dir": chunk[1] == "d",
+                "link": chunk[1] == "l",
+                "size": chunk[2].parse::<u64>().ok(),
+                "mtime_unix": chunk[3].parse::<i64>().ok(),
             }));
         }
-        Ok(serde_json::json!({
-            "volume": name, "mountpoint": mountpoint, "path": rel,
-            "via": format!("exec:{cid}"), "entries": entries,
-        }))
+        entries.sort_by(|a, b| {
+            b["dir"].as_bool().cmp(&a["dir"].as_bool()).then(
+                a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or("")),
+            )
+        });
+        Ok(entries)
     }
 
     // ---- Exec ----

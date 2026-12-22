@@ -255,6 +255,7 @@ fn tcp_params(port: u16) -> DockerParams {
         timeout_secs: 5,
         ssh: None,
         tls: None,
+        ..Default::default()
     }
 }
 

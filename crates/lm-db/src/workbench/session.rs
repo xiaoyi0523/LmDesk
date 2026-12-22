@@ -86,15 +86,15 @@ fn validate_savepoint_name(name: &str) -> Result<String> {
 /// 同时校验状态迁移合法性，非法迁移直接报错不发语句。
 pub fn tx_statements(kind: &str, state: &TxState, action: &TxAction) -> Result<Vec<String>> {
     let canonical = workbench_kind(kind)?;
-    if !matches!(canonical, "mysql" | "postgres" | "sqlite" | "duckdb" | "sql_server") {
-        return Err(DbError::Unsupported(format!(
-            "{} 不支持事务管理（需 MySQL/PostgreSQL/SQLite）",
-            display_kind(kind)
-        )));
-    }
+    // 全部 kind 均有事务语义（审计第 1 条）：真事务（mysql/pg/sqlite/
+    // duckdb/sql_server/doris/starrocks/mongo 副本集）、CH 实验事务、
+    // Cassandra BATCH 收集、TDengine/ES 补偿批收集、Redis MULTI。
+    // 非 SQL kind 的 BEGIN/COMMIT/ROLLBACK 由驱动会话拦截实现，
+    // 这里统一生成标记语句，状态机口径一致。
     let begin = match canonical {
-        "mysql" => "START TRANSACTION",
-        "sql_server" => "BEGIN TRANSACTION",
+        "mysql" | "doris" | "starrocks" => "START TRANSACTION",
+        "sql_server" | "clickhouse" => "BEGIN TRANSACTION",
+        "redis" => "MULTI",
         _ => "BEGIN",
     };
     Ok(match action {
@@ -107,7 +107,7 @@ pub fn tx_statements(kind: &str, state: &TxState, action: &TxAction) -> Result<V
                 ));
             }
             match canonical {
-                "mysql" => vec![format!(
+                "mysql" | "doris" | "starrocks" => vec![format!(
                     "SET autocommit = {}",
                     if *enabled { 1 } else { 0 }
                 )],
@@ -124,15 +124,33 @@ pub fn tx_statements(kind: &str, state: &TxState, action: &TxAction) -> Result<V
             if !state.in_transaction && state.autocommit {
                 return Err(DbError::Query("当前不在事务中，无可提交内容".into()));
             }
-            vec!["COMMIT".to_string()]
+            vec![if canonical == "redis" {
+                "EXEC".to_string()
+            } else {
+                "COMMIT".to_string()
+            }]
         }
         TxAction::Rollback => {
             if !state.in_transaction && state.autocommit {
                 return Err(DbError::Query("当前不在事务中，无可回滚内容".into()));
             }
-            vec!["ROLLBACK".to_string()]
+            vec![if canonical == "redis" {
+                "DISCARD".to_string()
+            } else {
+                "ROLLBACK".to_string()
+            }]
         }
         TxAction::Savepoint { name } => {
+            if !matches!(
+                canonical,
+                "mysql" | "postgres" | "sqlite" | "duckdb" | "sql_server" | "doris"
+                    | "starrocks"
+            ) {
+                return Err(DbError::Unsupported(format!(
+                    "{} 的事务为批处理/补偿语义，无保存点",
+                    display_kind(kind)
+                )));
+            }
             if !state.in_transaction {
                 return Err(DbError::Query("保存点只能在事务内建立，请先开启事务".into()));
             }

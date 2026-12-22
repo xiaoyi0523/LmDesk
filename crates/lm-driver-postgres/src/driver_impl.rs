@@ -194,4 +194,45 @@ crate::session::open(p).await
 async fn cancel_server_query(&self, p: &ConnectionParams, server_id: &str) -> Result<bool> {
 crate::session::cancel(p, server_id).await
 }
+
+async fn execute_limited(&self, p: &ConnectionParams, sql: &str, limit: usize) -> Result<Vec<QueryResult>> {
+    use futures_util::TryStreamExt;
+    lm_db::ensure_readonly_sql(p, sql)?;
+    let statements = split_sql_statements(sql);
+    if statements.is_empty() {
+        return Err(DbError::Query("SQL 为空".to_string()));
+    }
+    let mut conn = connect(p).await?;
+    let mut results = Vec::with_capacity(statements.len());
+    for stmt in &statements {
+        if is_read_query(stmt) {
+            let mut stream = sqlx::query(stmt).fetch(&mut *conn);
+            let mut rows = Vec::new();
+            let mut truncated = false;
+            while let Some(row) = stream.try_next().await.map_err(query_err)? {
+                if rows.len() > limit {
+                    truncated = true;
+                    break;
+                }
+                rows.push(row);
+            }
+            drop(stream);
+            if rows.len() > limit {
+                rows.truncate(limit);
+                truncated = true;
+            }
+            let mut result = rows_to_result(&rows);
+            result.truncated = truncated;
+            if truncated {
+                result.row_limit = Some(limit);
+            }
+            results.push(result);
+        } else {
+            let done = sqlx::query(stmt).execute(&mut *conn).await.map_err(query_err)?;
+            results.push(QueryResult::affected(done.rows_affected()));
+        }
+    }
+    Ok(results)
 }
+}
+

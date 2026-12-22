@@ -313,3 +313,53 @@ Ok(())
 }
 }
 
+
+impl MongoDriver {
+/// mongosh 子集执行（execute/execute_limited 共用）。
+pub async fn execute_mongosh(
+&self,
+p: &ConnectionParams,
+sql: &str,
+limit: Option<usize>,
+) -> Result<Vec<QueryResult>> {
+use crate::mongosh::{
+execute_mongosh, is_write_method, parse_mongosh, split_mongosh, MongoshContext,
+MongoshStmt,
+};
+let statements = split_mongosh(sql);
+if statements.is_empty() {
+return Err(DbError::Query("mongosh 语句为空".into()));
+}
+let client = connect(p).await?;
+let mut database = p
+.database
+.as_deref()
+.map(str::trim)
+.filter(|s| !s.is_empty())
+.unwrap_or("admin")
+.to_string();
+let mut results = Vec::with_capacity(statements.len());
+for text in &statements {
+let stmt = parse_mongosh(text)?;
+let is_write = match &stmt {
+MongoshStmt::Collection { method, .. } => is_write_method(method),
+MongoshStmt::CreateCollection { .. } => true,
+_ => false,
+};
+if p.is_readonly() && is_write {
+return Err(DbError::Query("只读连接已拦截写语句".into()));
+}
+let ctx = MongoshContext {
+client: &client,
+database: &database,
+comment: None,
+};
+let (result, new_db) = execute_mongosh(&ctx, &stmt, limit).await?;
+if let Some(db) = new_db {
+database = db;
+}
+results.push(result);
+}
+Ok(results)
+}
+}

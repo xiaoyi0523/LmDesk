@@ -9,6 +9,7 @@ async fn nonexistent_socket_is_real_err() {
         timeout_secs: 2,
         ssh: None,
         tls: None,
+        ..Default::default()
     };
     assert!(DockerClient::connect(&params).await.is_err());
 }
@@ -23,6 +24,7 @@ async fn ssh_endpoint_without_credentials_is_err() {
         timeout_secs: 2,
         ssh: None,
         tls: None,
+        ..Default::default()
     };
     match DockerClient::connect(&params).await {
         Err(DockerError::InvalidParams(msg)) => assert!(msg.contains("password"), "{msg}"),
@@ -46,7 +48,9 @@ async fn ssh_jump_unreachable_is_real_err() {
             socket_path: "/var/run/docker.sock".into(),
             remote_host: None,
             remote_port: None,
+            ..Default::default()
         }),
+        ..Default::default()
     };
     assert!(DockerClient::connect(&params).await.is_err());
 }
@@ -133,6 +137,7 @@ fn compose_args_build() {
         detach: true,
         remove_volumes: false,
         services: vec!["web".into()],
+        ..Default::default()
     };
     let args = compose_args(&params, ComposeAction::Up).unwrap();
     assert_eq!(args[0], "compose");
@@ -213,6 +218,7 @@ async fn unreachable_daemon_new_apis_err() {
         timeout_secs: 2,
         ssh: None,
         tls: None,
+        ..Default::default()
     };
     assert!(DockerClient::connect(&params).await.is_err());
 }
@@ -313,6 +319,7 @@ async fn named_pipe_unsupported_off_windows() {
         timeout_secs: 2,
         ssh: None,
         tls: None,
+        ..Default::default()
     };
     let result = DockerClient::connect(&params).await;
     #[cfg(not(windows))]
@@ -353,6 +360,7 @@ p.ssh = Some(DockerSshParams {
     socket_path: "/var/run/docker.sock".into(),
     remote_host: None,
     remote_port: None,
+    ..Default::default()
 });
 assert!(p.validate().is_err(), "无凭证跳板应失败");
 // 默认 endpoint 是本机 socket
@@ -376,6 +384,7 @@ let base = DockerSshParams {
     socket_path: "/var/run/docker.sock".into(),
     remote_host: None,
     remote_port: None,
+    ..Default::default()
 };
 assert!(base.validate().is_ok());
 for mutate in [
@@ -483,6 +492,7 @@ let params = ComposeParams {
     detach: false,
     remove_volumes: false,
     services: vec![],
+    ..Default::default()
 };
 let tail = |action| {
     let args = compose_args(&params, action).unwrap();
@@ -490,8 +500,8 @@ let tail = |action| {
 };
 assert_eq!(tail(ComposeAction::Up), ["up"]);
 assert_eq!(tail(ComposeAction::Down), ["down"]);
-assert_eq!(tail(ComposeAction::Ps), ["ps"]);
-assert_eq!(tail(ComposeAction::Logs), ["logs", "--no-color", "--tail", "200"]);
+assert_eq!(tail(ComposeAction::Ps), ["ps", "-a"]);
+assert_eq!(tail(ComposeAction::Logs), ["logs", "--no-color", "--tail", "200", "--timestamps"]);
 assert_eq!(tail(ComposeAction::Restart), ["restart"]);
 assert_eq!(tail(ComposeAction::Pull), ["pull"]);
 // 空 project_name / 空 service 报错
@@ -521,6 +531,7 @@ let params = ComposeParams {
     detach: true,
     remove_volumes: false,
     services: vec![],
+    ..Default::default()
 };
 assert!(run_compose(&params, ComposeAction::Ps).await.is_err());
 assert!(compose_up(&params).await.is_err());
@@ -771,6 +782,7 @@ let params = DockerParams {
     timeout_secs: 5,
     ssh: None,
     tls: None,
+    ..Default::default()
 };
 let client = DockerClient::connect(&params).await.unwrap();
 assert_eq!(client.ping().await.unwrap(), "OK");
@@ -960,6 +972,7 @@ let params = DockerParams {
     timeout_secs: 5,
     ssh: None,
     tls: None,
+    ..Default::default()
 };
 let client = DockerClient::connect(&params).await.unwrap();
 assert_eq!(client.ping().await.unwrap(), "OK");
@@ -969,4 +982,55 @@ assert!(matches!(
     DockerClient::connect(&params).await,
     Err(DockerError::InvalidParams(_))
 ));
+}
+
+#[test]
+fn compose_args_full_options_and_proxy_bypass() {
+    let dir = std::env::temp_dir().join(format!("lm-compose-full-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("docker-compose.yml");
+    std::fs::write(&file, "services: {}\n").unwrap();
+    let override_file = dir.join("override.yml");
+    std::fs::write(&override_file, "services: {}\n").unwrap();
+    let env_file = dir.join(".env");
+    std::fs::write(&env_file, "A=1\n").unwrap();
+    let params = ComposeParams {
+        compose_file: file.to_string_lossy().into_owned(),
+        project_name: Some("demo".into()),
+        services: vec!["web".into()],
+        profiles: vec!["full".into()],
+        extra_files: vec![override_file.to_string_lossy().into_owned()],
+        env_file: Some(env_file.to_string_lossy().into_owned()),
+        build_policy: "always".into(),
+        pull_policy: "missing".into(),
+        remove_orphans: true,
+        context: Some("prod".into()),
+        ..Default::default()
+    };
+    let args = compose_args(&params, ComposeAction::Up).unwrap();
+    let joined = args.join(" ");
+    for expect in ["--context prod",
+        "-f", "override.yml", "--env-file",
+        "--profile full", "-p demo", "up", "--build", "--pull missing",
+        "--remove-orphans", "web"] {
+        assert!(joined.contains(expect), "缺少 {expect}，实际 {joined}");
+    }
+    let proxy = DockerProxy {
+        kind: "socks5".into(), host: "127.0.0.1".into(), port: 1080,
+        username: None, password: None,
+        no_proxy: "localhost,.local".into(),
+    };
+    assert!(proxy.bypasses("localhost"));
+    assert!(proxy.bypasses("db.local"));
+    assert!(!proxy.bypasses("registry.example.com"));
+    assert!(proxy.env_vars().iter().any(|(k, _)| k == "HTTPS_PROXY"));
+}
+
+#[test]
+fn layer_aggregator_counts_done_layers() {
+    let mut agg = LayerAggregator::default();
+    let (cur, tot, done, total) = agg.update("a", "Downloading", 50, 100);
+    assert_eq!((cur, tot, done, total), (50, 100, 0, 1));
+    let (cur, tot, done, _) = agg.update("a", "Pull complete", 100, 100);
+    assert_eq!((cur, tot, done), (100, 100, 1));
 }

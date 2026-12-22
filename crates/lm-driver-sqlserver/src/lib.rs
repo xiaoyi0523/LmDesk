@@ -58,23 +58,14 @@ cfg.get(key)
 .filter(|v| !v.is_empty())
 .map(str::to_string)
 };
-if cfg_str("authMethod").as_deref() == Some("Windows认证") {
-return Err(DbError::Unsupported(
-"SQL Server Windows 认证暂不支持（驱动未启用 Windows 认证），请改用 SQL Server 认证".into(),
-));
-}
+let windows_auth = cfg_str("authMethod").as_deref() == Some("Windows认证")
+|| cfg_str("authMethod").as_deref() == Some("windows");
 if cfg_str("defaultSchema").is_some() {
 return Err(DbError::Unsupported(
 "SQL Server 默认 Schema 无法按会话设置（由登录账号的默认架构决定），请清空该字段或在 SQL 里写全限定名".into(),
 ));
 }
-if let Some(encoding) = p.config_encoding() {
-if encoding != "UTF-8" {
-return Err(DbError::Unsupported(format!(
-"SQL Server 只支持 UTF-8 编码，不支持 {encoding}"
-)));
-}
-}
+if let Some(encoding) = p.config_encoding() { lm_db::validate_encoding(&encoding)?; }
 let ssl = p.ssl_config(false);
 ssl.check_cert_files("SQL Server")?;
 if ssl.enabled && (ssl.cert.is_some() || ssl.key.is_some() || ssl.key_password.is_some()) {
@@ -89,7 +80,24 @@ config.port(p.port_or(DEFAULT_PORT));
 if let Some(db) = p.database.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
 config.database(db);
 }
-if let Some(user) = p.username.as_deref().filter(|u| !u.is_empty()) {
+if windows_auth {
+#[cfg(windows)]
+{
+match p.username.as_deref().filter(|u| !u.is_empty()) {
+Some(user) => config.authentication(AuthMethod::windows(
+user,
+p.password.as_deref().unwrap_or(""),
+)),
+None => config.authentication(AuthMethod::Integrated),
+}
+}
+#[cfg(not(windows))]
+{
+return Err(DbError::Unsupported(
+"SQL Server Windows 认证（SSPI/Kerberos/NTLM）仅在 Windows 版可用；当前平台请改用 SQL Server 认证".into(),
+));
+}
+} else if let Some(user) = p.username.as_deref().filter(|u| !u.is_empty()) {
 config.authentication(AuthMethod::sql_server(
 user,
 p.password.as_deref().unwrap_or(""),
@@ -530,6 +538,164 @@ results.push(QueryResult::affected(affected));
 }
 Ok(results)
 }
+
+async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
+let mut client = connect_fresh(p).await?;
+let spid_rows = query_all(&mut client, "SELECT @@SPID AS spid, DB_NAME() AS db").await?;
+let (server_id, database) = match spid_rows.first() {
+Some(row) => (
+row.try_get::<i16, _>(0).ok().flatten().map(|v| v.to_string()),
+Some(str_cell(row, 1)).filter(|s| !s.is_empty()),
+),
+None => (None, p.database.clone()),
+};
+Ok(Box::new(SqlServerSession {
+client,
+params: p.clone(),
+server_id,
+database,
+in_transaction: false,
+connected: true,
+}))
+}
+
+async fn cancel_server_query(&self, p: &ConnectionParams, server_id: &str) -> Result<bool> {
+let spid: i32 = server_id.trim().parse().map_err(|_| {
+DbError::Query(format!("会话标识不合法: {server_id:?}"))
+})?;
+let mut client = connect_fresh(p).await?;
+client
+.execute(format!("KILL {spid}").as_str(), &[])
+.await
+.map_err(|e| DbError::Query(e.to_string()))?;
+Ok(true)
+}
+
+async fn execute_limited(&self, p: &ConnectionParams, sql: &str, limit: usize) -> Result<Vec<QueryResult>> {
+use futures_util::TryStreamExt;
+lm_db::ensure_readonly_sql(p, sql)?;
+let statements = split_sql_statements(sql);
+if statements.is_empty() {
+return Err(DbError::Query("没有可执行的 SQL".to_string()));
+}
+// 独立连接流式取行，取满即断开释放服务端游标，不污染缓存连接
+let mut client = connect_fresh(p).await?;
+let mut results = Vec::with_capacity(statements.len());
+for stmt in &statements {
+if is_read_query(stmt) {
+let mut stream = client
+.simple_query(stmt.as_str())
+.await
+.map_err(|e| DbError::Query(e.to_string()))?
+.into_row_stream();
+let mut rows: Vec<Row> = Vec::new();
+let mut truncated = false;
+while let Some(row) = stream.try_next().await.map_err(|e| DbError::Query(e.to_string()))? {
+if rows.len() > limit {
+truncated = true;
+break;
+}
+rows.push(row);
+}
+drop(stream);
+if rows.len() > limit {
+rows.truncate(limit);
+truncated = true;
+}
+let mut result = rows_to_result(rows);
+result.truncated = truncated;
+if truncated {
+result.row_limit = Some(limit);
+}
+results.push(result);
+} else {
+let affected = client
+.execute(stmt.as_str(), &[])
+.await
+.map_err(|e| DbError::Query(e.to_string()))?
+.total();
+results.push(QueryResult::affected(affected));
+}
+}
+Ok(results)
+}
+}
+
+/// 固定会话：钉住一条 TDS 连接，事务/当前库跨调用保持。
+struct SqlServerSession {
+client: SqlClient,
+params: ConnectionParams,
+server_id: Option<String>,
+database: Option<String>,
+in_transaction: bool,
+connected: bool,
+}
+
+#[async_trait]
+impl lm_db::DbSession for SqlServerSession {
+fn server_id(&self) -> Option<String> {
+self.server_id.clone()
+}
+fn kind(&self) -> &'static str {
+"sql_server"
+}
+fn state(&self) -> lm_db::SessionState {
+lm_db::SessionState {
+kind: "sql_server".to_string(),
+server_id: self.server_id.clone(),
+database: self.database.clone(),
+schema: None,
+in_transaction: self.in_transaction,
+connected: self.connected,
+last_tx_outcome: None,
+}
+}
+async fn execute(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
+lm_db::ensure_readonly_sql(&self.params, sql)?;
+let statements = split_sql_statements(sql);
+if statements.is_empty() {
+return Err(DbError::Query("没有可执行的 SQL".to_string()));
+}
+let mut results = Vec::with_capacity(statements.len());
+for stmt in &statements {
+if is_read_query(stmt) {
+let rows = query_all(&mut self.client, stmt).await?;
+results.push(rows_to_result(rows));
+} else {
+let affected = self
+.client
+.execute(stmt.as_str(), &[])
+.await
+.map_err(|e| DbError::Query(e.to_string()))?
+.total();
+results.push(QueryResult::affected(affected));
+}
+}
+// @@TRANCOUNT / DB_NAME 回读校正状态
+if let Ok(rows) = query_all(&mut self.client, "SELECT @@TRANCOUNT AS tc, DB_NAME() AS db").await {
+if let Some(row) = rows.first() {
+self.in_transaction = row.try_get::<i32, _>(0).ok().flatten().unwrap_or(0) > 0;
+let db = str_cell(row, 1);
+if !db.is_empty() {
+self.database = Some(db);
+}
+}
+}
+Ok(results)
+}
+async fn ping(&mut self) -> Result<()> {
+query_all(&mut self.client, "SELECT 1").await?;
+self.connected = true;
+Ok(())
+}
+async fn close(&mut self) -> Result<()> {
+if self.in_transaction {
+let _ = self.client.execute("ROLLBACK", &[]).await;
+self.in_transaction = false;
+}
+self.connected = false;
+Ok(())
+}
 }
 
 #[cfg(test)]
@@ -545,6 +711,7 @@ username: Some("sa".to_string()),
 password: Some("secret".to_string()),
 database: Some("app".to_string()),
 extra: json!({}),
+..Default::default()
 }
 }
 

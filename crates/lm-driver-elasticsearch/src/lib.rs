@@ -45,6 +45,9 @@ pub(crate) use query::*;
 mod paging;
 pub(crate) use paging::*;
 mod driver_impl;
+mod rest;
+pub use rest::rename_index_via_alias;
+mod session;
 #[cfg(test)]
 mod tests {
     use super::*;

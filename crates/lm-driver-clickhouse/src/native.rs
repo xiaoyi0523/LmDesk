@@ -12,8 +12,8 @@
 //!   Enum/IPv4/IPv6/Nullable/LowCardinality/Array/Tuple/Map/Nested
 //! - Ping/Pong 探活
 //!
-//! 不支持：压缩（compression=0 明文）、原生 TLS（9440，驱动层
-//! 明确报错并可回退 HTTPS）、AggregateFunction 等无法通用解码的
+//! 支持原生 TLS（9440，rustls）与 LZ4/ZSTD 压缩（CityHash128 校验，
+//! `extra.compression=lz4|zstd` opt-in）。不支持 AggregateFunction 等无法通用解码的
 //! 类型（明确报错，不假装）。无真服务器时以 mock 协议单测覆盖
 //! （tests/native_mock.rs）。
 
@@ -43,6 +43,7 @@ const REV_CLIENT_WRITE_INFO: u64 = 54420;
 const CLIENT_HELLO: u64 = 0;
 const CLIENT_QUERY: u64 = 1;
 const CLIENT_DATA: u64 = 2;
+const CLIENT_CANCEL: u64 = 3;
 const CLIENT_PING: u64 = 4;
 
 // 服务端包类型
@@ -62,6 +63,15 @@ const SERVER_PART_UUIDS: u64 = 12;
 const SERVER_PROFILE_EVENTS: u64 = 14;
 
 /// 原生协议连接参数。
+#[derive(Debug, Clone, Default)]
+pub struct NativeTls {
+    pub ca: Option<String>,
+    pub cert: Option<String>,
+    pub key: Option<String>,
+    pub skip_verify: bool,
+    pub server_name: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct NativeParams {
     pub host: String,
@@ -72,6 +82,8 @@ pub struct NativeParams {
     pub settings: Vec<(String, String)>,
     pub connect_timeout: Duration,
     pub query_timeout: Duration,
+    pub tls: Option<NativeTls>,
+    pub compression: Compression,
 }
 
 /// 服务端 Hello 信息。
@@ -93,6 +105,8 @@ pub struct Block {
     pub rows: Vec<Vec<Json>>,
 }
 
+mod compress;
+pub use compress::*;
 mod codec;
 pub use codec::*;
 mod block_read;

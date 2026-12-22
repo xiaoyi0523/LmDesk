@@ -546,6 +546,7 @@ Ok(TablePage::new(columns, result.rows, total))
 
 async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {
         lm_db::ensure_readonly_sql(p, sql)?;
+        lm_db::ensure_account_permission(p, sql)?;
 let statements = split_sql_statements(sql);
 if statements.is_empty() {
 return Err(DbError::Query("SQL 为空".to_string()));
@@ -563,6 +564,197 @@ results.push(QueryResult::affected(affected as u64));
 Ok(results)
 })
 .await
+}
+
+async fn open_session(&self, p: &ConnectionParams) -> Result<Box<dyn lm_db::DbSession>> {
+let path = db_path(p).ok_or_else(|| {
+DbError::Connection("未指定 DuckDB 文件路径（database 字段）".to_string())
+})?;
+let params = p.clone();
+let conn = tokio::task::spawn_blocking(move || {
+if path == ":memory:" {
+return open_connection_with(&path, &params);
+}
+// 文件库：从缓存连接 try_clone 共享同一数据库实例，避免双开
+// 同一文件导致目录不一致/锁冲突；会话仍是独立连接，事务隔离
+let shared = match CONN_CACHE.get(&params) {
+Some(shared) => shared,
+None => {
+let conn = open_connection_with(&path, &params)?;
+CONN_CACHE.insert(&params, std::sync::Arc::new(std::sync::Mutex::new(conn)))
+}
+};
+let guard = shared
+.lock()
+.map_err(|_| DbError::Connection("DuckDB 连接锁已损坏".to_string()))?;
+guard
+.try_clone()
+.map_err(|e| DbError::Connection(format!("DuckDB 会话克隆失败: {e}")))
+})
+.await
+.map_err(|e| DbError::Query(format!("阻塞任务执行失败: {e}")))??;
+let server_id = format!("duckdb-{}", SESSION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+INTERRUPT_REGISTRY
+.lock()
+.unwrap()
+.insert(server_id.clone(), conn.interrupt_handle());
+Ok(Box::new(DuckdbSession {
+conn: std::sync::Arc::new(std::sync::Mutex::new(conn)),
+params: p.clone(),
+server_id,
+in_transaction: false,
+connected: true,
+}))
+}
+
+async fn cancel_server_query(&self, _p: &ConnectionParams, server_id: &str) -> Result<bool> {
+let handle = INTERRUPT_REGISTRY.lock().unwrap().get(server_id.trim()).cloned();
+match handle {
+Some(handle) => {
+handle.interrupt();
+Ok(true)
+}
+None => Err(DbError::Query(format!(
+"会话 {server_id} 不存在或已关闭，无法中止"
+))),
+}
+}
+
+async fn execute_limited(&self, p: &ConnectionParams, sql: &str, limit: usize) -> Result<Vec<QueryResult>> {
+lm_db::ensure_readonly_sql(p, sql)?;
+lm_db::ensure_account_permission(p, sql)?;
+let statements = split_sql_statements(sql);
+if statements.is_empty() {
+return Err(DbError::Query("SQL 为空".to_string()));
+}
+run_blocking(p, move |conn| {
+let mut results = Vec::with_capacity(statements.len());
+for stmt_sql in &statements {
+if is_read_query(stmt_sql) {
+results.push(run_query_limited(conn, stmt_sql, limit)?);
+} else {
+let affected = conn.execute(stmt_sql, []).map_err(query_err)?;
+results.push(QueryResult::affected(affected as u64));
+}
+}
+Ok(results)
+})
+.await
+}
+}
+
+/// 逐行取数、取满 limit+1 即停（不物化全结果集）。
+fn run_query_limited(conn: &duckdb::Connection, sql: &str, limit: usize) -> Result<QueryResult> {
+let mut stmt = conn.prepare(sql).map_err(query_err)?;
+let column_count = stmt.column_count();
+let mut rows = Vec::new();
+let mut truncated = false;
+{
+let mut iter = stmt.query([]).map_err(query_err)?;
+while let Some(row) = iter.next().map_err(query_err)? {
+if rows.len() > limit {
+truncated = true;
+break;
+}
+let mut cells = Vec::with_capacity(column_count);
+for i in 0..column_count {
+let v: DuckValue = row.get(i).map_err(query_err)?;
+cells.push(value_to_json(v));
+}
+rows.push(cells);
+}
+}
+if rows.len() > limit {
+rows.truncate(limit);
+truncated = true;
+}
+let mut result = QueryResult::new(stmt.column_names(), rows);
+result.truncated = truncated;
+if truncated {
+result.row_limit = Some(limit);
+}
+Ok(result)
+}
+
+static SESSION_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static INTERRUPT_REGISTRY: std::sync::LazyLock<
+std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<duckdb::InterruptHandle>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// 固定会话：钉住一条 DuckDB 连接（独立于缓存连接），事务跨调用保持。
+struct DuckdbSession {
+conn: std::sync::Arc<std::sync::Mutex<duckdb::Connection>>,
+params: ConnectionParams,
+server_id: String,
+in_transaction: bool,
+connected: bool,
+}
+
+#[async_trait]
+impl lm_db::DbSession for DuckdbSession {
+fn server_id(&self) -> Option<String> {
+Some(self.server_id.clone())
+}
+fn kind(&self) -> &'static str {
+"duckdb"
+}
+fn state(&self) -> lm_db::SessionState {
+lm_db::SessionState {
+kind: "duckdb".to_string(),
+server_id: Some(self.server_id.clone()),
+database: self.params.database.clone(),
+schema: Some("main".to_string()),
+in_transaction: self.in_transaction,
+connected: self.connected,
+last_tx_outcome: None,
+}
+}
+async fn execute(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
+lm_db::ensure_readonly_sql(&self.params, sql)?;
+lm_db::ensure_account_permission(&self.params, sql)?;
+let statements = split_sql_statements(sql);
+if statements.is_empty() {
+return Err(DbError::Query("SQL 为空".to_string()));
+}
+let conn = self.conn.clone();
+let results = tokio::task::spawn_blocking(move || {
+let guard = conn
+.lock()
+.map_err(|_| DbError::Connection("DuckDB 连接锁已损坏".to_string()))?;
+let mut results = Vec::with_capacity(statements.len());
+for stmt_sql in &statements {
+if is_read_query(stmt_sql) {
+results.push(run_query(&guard, stmt_sql)?);
+} else {
+let affected = guard.execute(stmt_sql, []).map_err(query_err)?;
+results.push(QueryResult::affected(affected as u64));
+}
+}
+Ok::<_, DbError>(results)
+})
+.await
+.map_err(|e| DbError::Query(format!("阻塞任务执行失败: {e}")))??;
+let upper = sql.trim_start().to_ascii_uppercase();
+if upper.starts_with("BEGIN") {
+self.in_transaction = true;
+} else if upper.starts_with("COMMIT") || upper.starts_with("ROLLBACK") {
+self.in_transaction = false;
+}
+Ok(results)
+}
+async fn ping(&mut self) -> Result<()> {
+self.execute("SELECT 1").await?;
+self.connected = true;
+Ok(())
+}
+async fn close(&mut self) -> Result<()> {
+if self.in_transaction {
+let _ = self.execute("ROLLBACK").await;
+self.in_transaction = false;
+}
+INTERRUPT_REGISTRY.lock().unwrap().remove(&self.server_id);
+self.connected = false;
+Ok(())
 }
 }
 

@@ -9,6 +9,14 @@ description = "ClickHouse 驱动（原生协议 9000 + HTTP 8123 回退）"
 lm-db = { path = "../lm-db" }
 async-trait = "0.1"
 serde_json.workspace = true
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "zstd"] }
+tokio-rustls = "0.26"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+webpki-roots = "1"
+lz4_flex = "0.14"
+zstd = "0.14"
 tokio = { workspace = true }
 
+[dev-dependencies]
+tokio.workspace = true

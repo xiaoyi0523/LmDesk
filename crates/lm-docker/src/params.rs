@@ -89,6 +89,24 @@ pub struct DockerSshParams {
     pub remote_host: Option<String>,
     #[serde(default)]
     pub remote_port: Option<u16>,
+    /// SSH 主机密钥策略（命令层按信任库注入；默认 RejectAll 防未确认直连）。
+    #[serde(default = "default_host_key_policy")]
+    pub host_key_policy: lm_ssh::HostKeyPolicy,
+}
+fn default_host_key_policy() -> lm_ssh::HostKeyPolicy {
+    lm_ssh::HostKeyPolicy::RejectAll
+}
+
+impl Default for DockerSshParams {
+    fn default() -> Self {
+        Self {
+            host: String::new(), port: 22, username: String::new(),
+            password: None, private_key_path: None,
+            socket_path: "/var/run/docker.sock".into(),
+            remote_host: None, remote_port: None,
+            host_key_policy: lm_ssh::HostKeyPolicy::RejectAll,
+        }
+    }
 }
 
 impl DockerSshParams {
@@ -167,6 +185,7 @@ impl DockerSshParams {
                 .unwrap_or_else(default_socket_path),
             remote_host: get_str("remote_host", "ssh_remote_host"),
             remote_port: get_u16("remote_port", "ssh_remote_port"),
+            host_key_policy: default_host_key_policy(),
         })
     }
 
@@ -176,6 +195,7 @@ impl DockerSshParams {
         p.password = self.password.clone().filter(|v| !v.is_empty());
         p.private_key_path = self.private_key_path.clone().filter(|v| !v.trim().is_empty());
         p.connect_timeout_secs = timeout_secs.max(1);
+        p.host_key_policy = self.host_key_policy.clone();
         p
     }
 }
@@ -219,6 +239,7 @@ pub fn parse_ssh_addr(addr: &str) -> Result<DockerSshParams> {
             .unwrap_or_else(default_socket_path),
         remote_host: None,
         remote_port: None,
+        host_key_policy: default_host_key_policy(),
     })
 }
 
@@ -343,6 +364,98 @@ impl DockerTlsParams {
     }
 }
 
+/// Docker 代理：daemon 代理（连接 TCP/TLS daemon 时经代理转发）与
+/// registry 代理（拉取/推送/构建时传给 compose/构建环境）分开配置。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DockerProxy {
+    /// socks5 / http（空=不用）。
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    /// 绕过列表（逗号分隔，支持 *.example.com 与精确主机/IP）。
+    #[serde(default)]
+    pub no_proxy: String,
+}
+
+impl DockerProxy {
+    pub fn enabled(&self) -> bool {
+        !self.kind.trim().is_empty() && !self.host.trim().is_empty() && self.port != 0
+    }
+    pub fn validate(&self) -> Result<()> {
+        if self.kind.trim().is_empty() {
+            return Ok(());
+        }
+        if !matches!(self.kind.trim().to_ascii_lowercase().as_str(), "socks5" | "http") {
+            return Err(DockerError::InvalidParams(format!("Docker 代理类型无效: {}", self.kind)));
+        }
+        if self.host.trim().is_empty() || self.host.contains(char::is_whitespace) || self.port == 0 {
+            return Err(DockerError::InvalidParams("Docker 代理 host/port 无效".into()));
+        }
+        Ok(())
+    }
+    /// 目标主机是否绕过代理。
+    pub fn bypasses(&self, target_host: &str) -> bool {
+        let target = target_host.trim().to_ascii_lowercase();
+        self.no_proxy.split(',').map(|v| v.trim().to_ascii_lowercase()).any(|rule| {
+            if rule.is_empty() { return false; }
+            if let Some(suffix) = rule.strip_prefix("*.").or_else(|| rule.strip_prefix('.')) {
+                target == suffix || target.ends_with(&format!(".{suffix}"))
+            } else {
+                target == rule
+            }
+        })
+    }
+    /// 从连接 extra 解析代理（config.proxyMode/proxyHost/... 与扁平键）。
+    pub fn from_extra(extra: &serde_json::Value) -> Option<Self> {
+        let config = extra.get("config");
+        let get = |cfg: &str, flat: &str| -> Option<String> {
+            config.and_then(|c| c.get(cfg))
+                .or_else(|| extra.get(flat))
+                .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let mode = get("proxyMode", "proxy_mode").unwrap_or_default();
+        let kind = match mode.to_ascii_lowercase().as_str() {
+            "socks5" => "socks5",
+            "http" | "https" => "http",
+            _ => return None,
+        };
+        Some(Self {
+            kind: kind.into(),
+            host: get("proxyHost", "proxy_host").unwrap_or_default(),
+            port: get("proxyPort", "proxy_port").and_then(|v| v.parse().ok()).unwrap_or(0),
+            username: get("proxyUser", "proxy_user"),
+            password: get("proxyPassword", "proxy_password"),
+            no_proxy: get("proxyNoProxy", "no_proxy").unwrap_or_default(),
+        })
+    }
+    /// registry 代理环境变量（compose/build 子进程用）。
+    pub fn env_vars(&self) -> Vec<(String, String)> {
+        if !self.enabled() {
+            return Vec::new();
+        }
+        let auth = match (&self.username, &self.password) {
+            (Some(u), Some(p)) => format!("{u}:{p}@"),
+            (Some(u), None) => format!("{u}@"),
+            _ => String::new(),
+        };
+        let url = format!("{}://{}{}:{}", self.kind.trim().to_ascii_lowercase(), auth, self.host, self.port);
+        vec![
+            ("HTTP_PROXY".into(), url.clone()),
+            ("HTTPS_PROXY".into(), url),
+            ("NO_PROXY".into(), self.no_proxy.clone()),
+        ]
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DockerParams {
     #[serde(default)]
@@ -356,6 +469,12 @@ pub struct DockerParams {
     /// TCP TLS（2376）证书配置；设了则 endpoint 须为 Tcp 且走 HTTPS。
     #[serde(default)]
     pub tls: Option<DockerTlsParams>,
+    /// daemon 连接代理（TCP/TLS 直连时经代理转发；Unix/命名管道/SSH 不适用）。
+    #[serde(default)]
+    pub proxy: Option<DockerProxy>,
+    /// registry 代理（拉取/构建环境变量；daemon 拉取实际走 daemon 自身代理配置）。
+    #[serde(default)]
+    pub registry_proxy: Option<DockerProxy>,
 }
 
 impl Default for DockerParams {
@@ -365,6 +484,8 @@ impl Default for DockerParams {
             timeout_secs: 30,
             ssh: None,
             tls: None,
+            proxy: None,
+            registry_proxy: None,
         }
     }
 }
@@ -401,6 +522,16 @@ impl DockerParams {
         }
         if let Some(ssh) = &self.ssh {
             ssh.validate()?;
+        }
+        if let Some(proxy) = &self.proxy {
+            proxy.validate()?;
+            if proxy.enabled() && !matches!(self.endpoint, DockerEndpoint::Tcp { .. }) {
+                return Err(DockerError::InvalidParams(
+                    "Docker 代理仅适用于 TCP/TLS 直连（Unix socket/命名管道/SSH 跳板不走代理）".into()));
+            }
+        }
+        if let Some(proxy) = &self.registry_proxy {
+            proxy.validate()?;
         }
         Ok(())
     }
@@ -510,6 +641,8 @@ impl DockerParams {
                 };
             params.endpoint = DockerEndpoint::Tcp { addr };
             params.tls = DockerTlsParams::from_extra(extra, https || effective_port == 2376);
+            params.proxy = DockerProxy::from_extra(extra);
+            params.registry_proxy = params.proxy.clone();
             return params;
         }
         // 无 host：配置协议为 TCP 时用 config 里的 host/port 兜底，

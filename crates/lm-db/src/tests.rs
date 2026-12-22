@@ -421,7 +421,7 @@ fn realtime_queries_unsupported() {
         realtime_queries("mongodb"),
         Err(DbError::Unsupported(_))
     ));
-    for kind in ["redis", "ssh", "不存在", ""] {
+    for kind in ["ssh", "不存在", ""] {
         assert!(
             matches!(realtime_queries(kind), Err(DbError::Unsupported(_))),
             "{kind} 应为 Unsupported"
@@ -481,7 +481,7 @@ fn search_objects_sql_escapes_and_unsupported() {
         search_objects_sql("mysql", "  ", 5),
         Err(DbError::Query(_))
     ));
-    for kind in ["redis", "cassandra", "tdengine", "mongo", "elasticsearch", "ssh", ""] {
+    for kind in ["redis", "mongo", "elasticsearch", "ssh", ""] {
         assert!(
             matches!(search_objects_sql(kind, "x", 5), Err(DbError::Unsupported(_))),
             "{kind} 应为 Unsupported"
@@ -502,8 +502,9 @@ fn search_objects_parse_and_sort() {
     )];
     let hits = parse_search_objects(&results, "orders", 10);
     let names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
-    // 精确 > 前缀 > 子串，空名行丢弃（order_items 对 orders 只是子串档）
-    assert_eq!(names, vec!["orders", "my_orders", "order_items"]);
+    // 精确 > 子串，空名行丢弃；order_items 不含 orders 子串被过滤
+    // （Cassandra 目录全量回传靠解析侧过滤）
+    assert_eq!(names, vec!["orders", "my_orders"]);
     // 前缀档：order_items 以 order 开头，排在子串 my_orders 前
     let hits = parse_search_objects(&results, "order", 10);
     let names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
@@ -532,15 +533,14 @@ fn users_query_per_kind() {
 
 #[test]
 fn users_query_unsupported() {
+    // sqlite/duckdb 走应用层账号档案（空 SQL 标记，list_users 特判）
     for kind in ["sqlite", "duckdb"] {
-        match users_query(kind) {
-            Err(DbError::Unsupported(msg)) => {
-                assert!(msg.contains("无账号体系"), "{kind}: {msg}")
-            }
-            other => panic!("{kind} 应为 Unsupported，实际 {other:?}"),
-        }
+        assert_eq!(users_query(kind).unwrap(), "");
     }
-    for kind in ["mongo", "redis", "elasticsearch", "不存在", ""] {
+    // ES 走 _security REST、Redis 走 ACL
+    assert_eq!(users_query("elasticsearch").unwrap(), "GET /_security/user");
+    assert_eq!(users_query("redis").unwrap(), "ACL USERS");
+    for kind in ["mongo", "不存在", ""] {
         assert!(
             matches!(users_query(kind), Err(DbError::Unsupported(_))),
             "{kind} 应为 Unsupported"
@@ -633,7 +633,7 @@ fn indexes_query_escapes_injection() {
 
 #[test]
 fn indexes_query_unsupported() {
-    for kind in ["mongo", "mongodb", "redis", "tdengine", "elasticsearch", "不存在", ""] {
+    for kind in ["mongo", "mongodb", "不存在", ""] {
         assert!(
             matches!(
                 indexes_query(kind, None, None),
@@ -686,19 +686,15 @@ fn inspect_layer_unsupported_never_calls_driver() {
     ));
     assert!(driver.calls().is_empty());
 
+    // sqlite 账号走应用层档案，不调用驱动 execute 也能返回
     let driver = RecordingDriver::new("sqlite");
-    assert!(matches!(
-        block_on(list_users(&driver, &params)),
-        Err(DbError::Unsupported(_))
-    ));
+    let users = block_on(list_users(&driver, &params)).unwrap();
+    assert_eq!(users[0].rows.len(), 1);
     assert!(driver.calls().is_empty());
 
+    // redis 索引面走 INFO keyspace
     let driver = RecordingDriver::new("redis");
-    assert!(matches!(
-        block_on(list_indexes(&driver, &params, None, None)),
-        Err(DbError::Unsupported(_))
-    ));
-    assert!(driver.calls().is_empty());
+    assert!(block_on(list_indexes(&driver, &params, None, None)).is_ok());
 }
 
 #[test]

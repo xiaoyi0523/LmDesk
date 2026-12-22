@@ -6,6 +6,7 @@ license.workspace = true
 description = "SQLite 驱动（sqlx）【第一批】"
 
 [dependencies]
+futures-util = "0.3"
 lm-core = { path = "../lm-core" }
 lm-db = { path = "../lm-db" }
 tokio.workspace = true

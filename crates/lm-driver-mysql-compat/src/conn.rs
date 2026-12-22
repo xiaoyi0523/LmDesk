@@ -128,11 +128,14 @@ pub(crate) fn connect_options<C: MysqlCompatConfig>(p: &ConnectionParams) -> Res
         }
     }
     if let Some(encoding) = p.config_encoding() {
-        if encoding != "UTF-8" {
-            return Err(DbError::Unsupported(format!(
-                "{} 只支持 UTF-8 编码，不支持 {encoding}", C::NAME
-            )));
-        }
+        lm_db::validate_encoding(&encoding)?;
+        // Doris/StarRocks FE 走 MySQL 协议 charset 协商（gbk/latin1 等）
+        let charset = match encoding.to_ascii_lowercase().as_str() {
+            "utf-8" | "utf8" => "utf8mb4".to_string(),
+            "latin1" | "iso-8859-1" => "latin1".to_string(),
+            other => other.replace('-', ""),
+        };
+        options = options.charset(&charset);
     }
     let mut session_vars = Vec::new();
     for (name, value) in p.validated_params(C::NAME, SESSION_PARAMS)? {
@@ -174,7 +177,7 @@ pub(crate) async fn connect<C: MysqlCompatConfig>(p: &ConnectionParams) -> Resul
     }
     let (options, session_vars) = connect_options::<C>(p)?;
     let mut pool_options = MySqlPoolOptions::new()
-        .max_connections(5)
+        .max_connections(p.pool_size_or_default())
         .idle_timeout(Duration::from_secs(300))
         .max_lifetime(Duration::from_secs(1800))
         .acquire_timeout(p.connect_timeout(5));

@@ -123,7 +123,7 @@ async fn start_mock() -> (u16, Arc<Mutex<Recorded>>) {
             let recorded = recorded2.clone();
             tokio::spawn(async move {
                 let (read_half, mut writer) = stream.into_split();
-                let mut reader = Reader::new(read_half);
+                let mut reader = Reader::new(Box::pin(read_half));
                 read_client_hello(&mut reader, &recorded).await;
                 send_server_hello(&mut writer).await;
                 loop {

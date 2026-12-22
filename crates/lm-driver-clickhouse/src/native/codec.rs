@@ -25,25 +25,34 @@ pub fn write_string(out: &mut Vec<u8>, text: &str) {
 
 /// 异步流读取器（带缓冲，逐字段读）。
 pub struct Reader {
-    pub(crate) stream: tokio::net::tcp::OwnedReadHalf,
+    pub(crate) stream: Option<std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>>,
     pub(crate) buf: Vec<u8>,
     pub(crate) pos: usize,
 }
 
 impl Reader {
-    pub fn new(stream: tokio::net::tcp::OwnedReadHalf) -> Self {
+    pub fn new(stream: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>) -> Self {
         Reader {
-            stream,
+            stream: Some(stream),
             buf: Vec::new(),
             pos: 0,
         }
     }
 
+    /// 内存字节 Reader（解压后的 Block 载荷）。
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Reader { stream: None, buf: bytes, pos: 0 }
+    }
+
     async fn fill(&mut self, need: usize) -> Result<()> {
         while self.buf.len() - self.pos < need {
             let mut chunk = vec![0u8; 64 * 1024];
-            let n = self
-                .stream
+            let Some(stream) = self.stream.as_mut() else {
+                return Err(DbError::Connection(
+                    "ClickHouse 压缩块载荷不足（内存 Reader 已耗尽）".into(),
+                ));
+            };
+            let n = stream
                 .read(&mut chunk)
                 .await
                 .map_err(|e| DbError::Connection(format!("ClickHouse 原生协议读取失败: {e}")))?;

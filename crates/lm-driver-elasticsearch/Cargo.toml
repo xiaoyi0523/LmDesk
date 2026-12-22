@@ -6,6 +6,7 @@ license.workspace = true
 description = "Elasticsearch 驱动（REST 9200，reqwest）"
 
 [dependencies]
+tokio.workspace = true
 lm-db = { path = "../lm-db" }
 async-trait = "0.1"
 serde_json.workspace = true
