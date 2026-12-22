@@ -50,7 +50,9 @@ vendor/duckdb/**/*.dll
 /功能清单.md
 /LmDesk*.md
 /任务*.md
-/tools/
+/tools/*
+!/tools/check-version.mjs
+!/tools/check-packaging-guards.mjs
 
 # Tauri updater 签名私钥（绝不提交，CI 用 GitHub Secrets 注入）
 .updater-keys/
