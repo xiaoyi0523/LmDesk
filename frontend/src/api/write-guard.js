@@ -11,6 +11,7 @@ import { guardGet, guardSet, guardCached } from './guard-state.js'
 import { pruneExpiredGrants, normalizeAssetId } from '../components/safety/safety.js'
 import { requestChangePreview, previewSummaryText, saveSnapshot, updateSnapshot }
   from '../components/safety/safety-runtime.js'
+import { targetFingerprint, targetDescriptor, targetLabelOf } from './target-identity.js'
 
 let policyCache = null
 let grantsCache = null
@@ -138,9 +139,14 @@ export async function guardedWrite(meta, fn, opts = {}) {
   if (meta.snapshot && !opts.skipSnapshot) {
     const snap = typeof meta.snapshot === 'function' ? meta.snapshot() : meta.snapshot
     if (snap) {
+      // R08：快照冻结目标身份指纹（非敏感端点信息），恢复时核对
+      // 当前连接是否仍指向同一目标，防连接被改指向生产机后误恢复。
+      const identityExtra = { database: meta.database || snap.database || asset.database || '' }
       snapshot = await saveSnapshot({
         assetId: String(asset.id || ''), assetName: asset.name || '', env, target,
         entrypoint: meta.entrypoint || 'sql', action: meta.action || meta.title || '',
+        targetFingerprint: targetFingerprint(asset, identityExtra),
+        targetLabel: targetLabelOf(targetDescriptor(asset, identityExtra)),
         ...snap,
       })
       if (snapshot) auditBase.detail = `${auditBase.detail} [快照 ${snapshot.id}]`.trim().slice(0, 500)

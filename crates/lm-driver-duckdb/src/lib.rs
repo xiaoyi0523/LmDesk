@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 use duckdb::types::{TimeUnit, Value as DuckValue};
 use lm_db::{
-is_read_query, normalize_page, page_offset, qualified_name, split_sql_statements, ConnCache,
+normalize_page, page_offset, qualified_name, split_sql_statements, ConnCache,
 ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, TablePage, TreeNode,
 };
 use serde_json::{json, Map, Value as Json};
@@ -553,13 +553,33 @@ return Err(DbError::Query("SQL 为空".to_string()));
 }
 run_blocking(p, move |conn| {
 let mut results = Vec::with_capacity(statements.len());
+// R02：批次中途报错且事务未提交时同连接先 ROLLBACK 再返回
+let mut tx_open = false;
+let mut failure = None;
 for stmt_sql in &statements {
-if is_read_query(stmt_sql) {
-results.push(run_query(conn, stmt_sql)?);
+let step = if lm_db::returns_rows(stmt_sql) {
+run_query(conn, stmt_sql)
 } else {
-let affected = conn.execute(stmt_sql, []).map_err(query_err)?;
-results.push(QueryResult::affected(affected as u64));
+conn.execute(stmt_sql, [])
+.map(|affected| QueryResult::affected(affected as u64))
+.map_err(query_err)
+};
+match step {
+Ok(result) => {
+tx_open = lm_db::tx_open_after(tx_open, stmt_sql);
+results.push(result);
 }
+Err(e) => {
+failure = Some(e);
+break;
+}
+}
+}
+if let Some(e) = failure {
+if tx_open {
+let _ = conn.execute("ROLLBACK", []);
+}
+return Err(e);
 }
 Ok(results)
 })
@@ -630,7 +650,7 @@ return Err(DbError::Query("SQL 为空".to_string()));
 run_blocking(p, move |conn| {
 let mut results = Vec::with_capacity(statements.len());
 for stmt_sql in &statements {
-if is_read_query(stmt_sql) {
+if lm_db::returns_rows(stmt_sql) {
 results.push(run_query_limited(conn, stmt_sql, limit)?);
 } else {
 let affected = conn.execute(stmt_sql, []).map_err(query_err)?;
@@ -723,7 +743,7 @@ let guard = conn
 .map_err(|_| DbError::Connection("DuckDB 连接锁已损坏".to_string()))?;
 let mut results = Vec::with_capacity(statements.len());
 for stmt_sql in &statements {
-if is_read_query(stmt_sql) {
+if lm_db::returns_rows(stmt_sql) {
 results.push(run_query(&guard, stmt_sql)?);
 } else {
 let affected = guard.execute(stmt_sql, []).map_err(query_err)?;

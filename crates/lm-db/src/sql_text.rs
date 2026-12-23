@@ -335,6 +335,31 @@ pub fn dangerous_statement(sql: &str) -> Option<String> {
     None
 }
 
+/// 语句是否回行（审计 R01）：只读查询，或 INSERT/UPDATE/DELETE ...
+/// RETURNING（SQLite/PG/DuckDB 同语句返回真实主键，驱动必须 fetch
+/// 取行而非 execute 丢弃）。字面量里的 returning 不误判；写判定仍按
+/// is_write_statement，RETURNING 不改变写属性。
+pub fn returns_rows(sql: &str) -> bool {
+    if is_read_query(sql) {
+        return true;
+    }
+    matches!(first_keyword(sql).as_str(), "insert" | "update" | "delete")
+        && sql_words(sql).iter().any(|w| w == "returning")
+}
+
+/// 多语句批次执行后事务是否仍打开（审计 R02）：驱动在批次中途报错时
+/// 据此在同一连接上先 ROLLBACK 再归还池连接，禁止未提交事务与锁残留
+/// 到下一个借用者。BEGIN（含 IMMEDIATE/DEFERRED/EXCLUSIVE/TRANSACTION）
+/// 与 START TRANSACTION 打开；COMMIT/ROLLBACK/END 关闭；其余保持原状。
+/// 只看首关键字并剥字面量，字符串里的 BEGIN/COMMIT 不误判。
+pub fn tx_open_after(open: bool, stmt: &str) -> bool {
+    match first_keyword(stmt).as_str() {
+        "begin" | "start" => true,
+        "commit" | "rollback" | "end" => false,
+        _ => open,
+    }
+}
+
 /// 单次查询默认行数上限（设置未填/填错时用）。
 pub const DEFAULT_QUERY_ROW_LIMIT: usize = 1000;
 /// 单次查询行数上限的硬顶（防设置填天文数字打爆内存）。
@@ -539,4 +564,29 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
         statements.push(stmt);
     }
     statements
+}
+
+#[cfg(test)]
+mod tx_state_tests {
+    use super::{returns_rows, tx_open_after};
+
+    #[test]
+    fn returning_dml_returns_rows() {
+        assert!(returns_rows("INSERT INTO t(name) VALUES('x') RETURNING id"));
+        assert!(returns_rows("UPDATE t SET a=1 RETURNING id"));
+        assert!(returns_rows("SELECT 1"));
+        assert!(!returns_rows("INSERT INTO t(name) VALUES('returning')"));
+        assert!(!returns_rows("DELETE FROM t WHERE id=1"));
+    }
+
+    #[test]
+    fn tracks_open_and_close() {
+        assert!(tx_open_after(false, "BEGIN IMMEDIATE"));
+        assert!(tx_open_after(false, "BEGIN TRANSACTION"));
+        assert!(tx_open_after(false, "START TRANSACTION"));
+        assert!(tx_open_after(true, "UPDATE t SET a = 'COMMIT'"));
+        assert!(!tx_open_after(true, "COMMIT"));
+        assert!(!tx_open_after(true, "ROLLBACK"));
+        assert!(!tx_open_after(false, "SELECT 1"));
+    }
 }

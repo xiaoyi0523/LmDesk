@@ -1,5 +1,5 @@
 <template>
-  <!-- 参考实现传输面板：528×474 浮层，五状态页签 + 名称/连接/状态/信息 表 -->
+  <!-- 参考实现传输面板：528×474 浮层，状态页签 + 名称/连接/状态/信息 表 -->
   <Transition name="tp-pop">
     <div v-if="open" class="tp-mask" @click.self="emit('close')">
       <div class="tp-panel">
@@ -32,21 +32,21 @@
                 {{ pct(t) }}% · {{ fmtSize(t.transferred) }}/{{ fmtSize(t.total) }}<template v-if="t.speed"> · {{ fmtSize(t.speed) }}/s</template>
               </template>
               <template v-else-if="t.status === 'failed'"><span class="tp-err" :title="t.error">{{ t.error || $t('失败') }}</span></template>
-              <template v-else-if="t.status === 'paused' && t.error"><span :title="t.error">{{ t.error }}</span></template>
+              <template v-else-if="['paused','interrupted','cancelled'].includes(t.status) && t.error"><span :title="t.error">{{ t.error }}</span></template>
               <template v-else>{{ fmtSize(t.total || t.transferred) }}</template>
               <button v-if="t.status === 'running' || t.status === 'queued'" class="tp-act" :title="$t('暂停（可继续）')" @click="pauseTransfer(t)">
                 <v-icon size="14">mdi-pause</v-icon>
               </button>
-              <input v-if="t.status === 'running' || t.status === 'paused'" type="number" min="0"
+              <input v-if="['running','paused','interrupted'].includes(t.status)" type="number" min="0"
                 class="lm-input tp-rate-in" :title="$t('单任务限速 KB/s（0 不限）')" :value="Math.round((t.rateBps||0)/1024)"
                 @change="e => applyRate(t, e.target.value)">
-              <button v-if="t.status === 'paused'" class="tp-act" :title="$t('继续（.part 续传）')" @click="resumeTransfer(t)">
+              <button v-if="['paused','interrupted','cancelled'].includes(t.status)" class="tp-act" :title="$t('继续（.part 续传）')" @click="resumeTransfer(t)">
                 <v-icon size="14">mdi-play</v-icon>
               </button>
               <button v-if="t.status === 'failed'" class="tp-act" :title="$t('手动重试')" @click="retryTransfer(t)">
                 <v-icon size="14">mdi-refresh</v-icon>
               </button>
-              <button v-if="['running','queued','paused'].includes(t.status)" class="tp-act" :title="$t('取消（询问半成品去留）')" @click="cancelTransfer(t)">
+              <button v-if="['running','queued','paused','interrupted'].includes(t.status)" class="tp-act" :title="$t('取消（询问半成品去留）')" @click="cancelTransfer(t)">
                 <v-icon size="14">mdi-close</v-icon>
               </button>
             </span>
@@ -72,13 +72,14 @@ async function applyRate(t, kb) {
 const emit = defineEmits(['close'])
 const tabs = [
   { key: 'running', label: $t('进行中') }, { key: 'queued', label: $t('队列中') },
-  { key: 'paused', label: $t('已暂停') }, { key: 'failed', label: $t('失败') }, { key: 'done', label: $t('已完成') },
+  { key: 'paused', label: $t('已暂停') }, { key: 'interrupted', label: $t('已中断') },
+  { key: 'cancelled', label: $t('已取消') }, { key: 'failed', label: $t('失败') }, { key: 'done', label: $t('已完成') },
 ]
 const tab = ref('running')
 const count = (k) => transferTasks.filter(t => t.status === k).length
 const rows = computed(() => transferTasks.filter(t => t.status === tab.value))
 const pct = (t) => t.total ? Math.min(100, Math.round(t.transferred / t.total * 100)) : 0
-const statusText = (t) => ({ running: $t('传输中'), queued: $t('队列中'), paused: $t('已暂停'), failed: $t('失败'), done: $t('已完成') })[t.status]
+const statusText = (t) => ({ running: $t('传输中'), queued: $t('队列中'), paused: $t('已暂停'), interrupted: $t('已中断'), cancelled: $t('已取消'), failed: $t('失败'), done: $t('已完成') })[t.status]
 </script>
 <style scoped>
 .tp-mask{position:fixed;inset:0;z-index:1200}

@@ -122,8 +122,9 @@ import {
   loadPrivacy, savePrivacy, warmPrivacy, maskForCurrentExit, listSnapshots,
   updateSnapshot, deleteSnapshot, snapshotUsage, requestChangePreview,
 } from './safety-runtime.js'
-import { restorePlanOf, checkRestoreCounts, restoreTxSql, verifyRestoreAffected }
-  from '../batch2/table-write-safety.js'
+import { verifyTargetIdentity, targetLabelOf } from '../../api/target-identity.js'
+import { restorePlanOf, checkRestoreCounts, restoreTxSql, verifyRestoreAffected,
+  isRestoreConflictError } from '../batch2/table-write-safety.js'
 import '../roadmap-d/roadmap-d.css'
 
 const ENTRYPOINTS = ['sql', 'table', 'sync', 'redis', 'file', 'docker', 'ai', 'terminal', 'schedule']
@@ -233,8 +234,21 @@ async function resolveAsset(snap) {
   if (!snap.assetId) return {}
   const { assetList } = await import('../../api/tauri.js')
   const list = await assetList(null).catch(() => [])
-  const found = (list || []).find(a => String(a.id) === String(snap.assetId))
+  const found = (list || []).find(a => String(a.id) === String(snap.assetId)
+    || String(a.raw?.id) === String(snap.assetId))
   if (!found) throw new Error($t('原连接已不存在，无法恢复；请先恢复连接「{0}」', [snap.assetName || snap.assetId]))
+  // R08：按快照保存时的目标指纹核对当前连接；目标已变更或旧快照
+  // 无指纹时，必须向用户展示当前目标并确认，不能静默恢复到新目标。
+  const check = verifyTargetIdentity(snap.targetFingerprint, found,
+    { database: snap.database || found.database || found.raw?.database || '' })
+  if (!check.ok) {
+    const reason = check.legacy
+      ? $t('该快照未记录目标指纹，无法核对连接是否仍指向原目标')
+      : $t('连接目标已变更（原 {0}，现 {1}）',
+          [snap.targetLabel || '', targetLabelOf(check.descriptor)])
+    if (!window.confirm($t('{0}。确定仍恢复到当前目标吗？', [reason])))
+      throw new Error($t('未确认恢复目标，已取消恢复'))
+  }
   return snap.database ? { ...found, database: snap.database } : found
 }
 
@@ -258,6 +272,14 @@ async function restore(snap) {
       const plan = restorePlanOf(snap,
         String(asset.type || asset.kind || '').toLowerCase().replace(/[\s_-]/g, ''))
       if (!plan.length) throw new Error($t('该快照无恢复计划，无法自动恢复'))
+      // R01/R03：旧版快照删新增无身份证明、未结算快照计划可能含未执行
+      // 行，一律禁用自动恢复，绝不猜删
+      const blocked = plan.find(x => x.blocked)
+      if (blocked) {
+        throw new Error(blocked.blocked === 'unsettled-snapshot'
+          ? $t('该快照尚未结算（提交可能未完成），恢复计划可能含未执行行，已禁用自动恢复')
+          : $t('该快照的新增行身份未经插入返回证明（旧版快照），删新增恢复已禁用，请人工核对'))
+      }
       const counts = []
       for (const p of plan) {
         if (!p.checkSql) { counts.push(NaN); continue }
@@ -303,19 +325,60 @@ async function restore(snap) {
         else await tauri.redisSet(asset, key, before, skip)
       }
     } else if (snap.kind === 'table') {
-      // DB-04：整批一个事务执行（支持的方言），逐条核对 affected 严格等于预期；
-      // 任一不符抛错，快照不标 restored、保留待人工处理
+      // R02：事务方言计数/affected 守卫全在事务内，任一不符整批回滚；
+      // 非事务方言逐条执行并显式报部分状态，绝不承诺原子恢复
       const plan = snap._restorePlan || restorePlanOf(snap)
       const rawKind = String(snap.dialect || asset.type || asset.kind || '')
         .toLowerCase().replace(/[\s_-]/g, '')
       const kind = { postgresql: 'postgres', mariadb: 'mysql', mssql: 'sql_server',
         sqlserver: 'sql_server' }[rawKind] || rawKind
       const tx = restoreTxSql(kind, plan)
-      const res = await tauri.dbExecute(asset, tx.sql, { entrypoint: 'table', ...skip })
-      const verify = verifyRestoreAffected(plan, res, tx.offset)
-      if (!verify.ok) {
-        throw new Error($t('恢复影响行数不符（第 {0} 条），未标记已恢复，请核对数据后重试',
-          [verify.bad.map(i => i + 1).join(', ')]))
+      if (tx.blocked) {
+        throw new Error($t('该恢复计划缺少事务内校验条件（{0}），已禁用自动恢复，请人工核对',
+          [tx.blocked]))
+      }
+      if (tx.transactional) {
+        let res
+        try {
+          res = await tauri.dbExecute(asset, tx.sql, { entrypoint: 'table', ...skip })
+        } catch (e) {
+          if (isRestoreConflictError(e)) {
+            throw new Error($t('恢复校验未通过（数据已被他人修改），整批已回滚、未写入，快照保留'), { cause: e })
+          }
+          throw new Error($t('恢复执行失败，已中止并尝试回滚，请核对数据确认未部分恢复后再重试：{0}',
+            [String(e?.message || e)]), { cause: e })
+        }
+        const verify = verifyRestoreAffected(plan, res, tx.affectedIndexes)
+        if (!verify.ok) {
+          throw new Error($t('恢复影响行数不符（第 {0} 条），未标记已恢复，请核对数据后重试',
+            [verify.bad.map(i => i + 1).join(', ')]))
+        }
+      } else {
+        let done = 0
+        try {
+          for (const item of plan) {
+            if (item.checkSql) {
+              const chkRes = await tauri.dbExecute(asset, item.checkSql)
+              const raw = chkRes?.[0]?.rows?.[0]?.[0]
+              const n = raw === null || raw === undefined || raw === '' ? NaN : Number(raw)
+              if (!Number.isInteger(n) || n !== item.expectCheck) {
+                throw new Error($t('第 {0} 条预期行数不符', [done + 1]))
+              }
+            }
+            const res = await tauri.dbExecute(asset, item.sql,
+              { entrypoint: 'table', ...skip })
+            const verify = verifyRestoreAffected([item], res, 0)
+            if (!verify.ok) throw new Error($t('第 {0} 条影响行数不符', [done + 1]))
+            done++
+          }
+        } catch (e) {
+          // 非事务引擎部分状态显式落快照，不标 restored
+          await updateSnapshot(snap.id, { status: 'partial',
+            note: $t('非事务恢复部分完成 {0}/{1} 条，其余未恢复，请人工核对',
+              [done, plan.length]) }).catch(() => {})
+          throw new Error($t('该数据库不支持事务恢复，已部分恢复 {0}/{1} 条后中止（{2}），未标记已恢复，请人工核对剩余项',
+            [done, plan.length, String(e?.message || e)]), { cause: e })
+        }
       }
     } else if (snap.changes?.length) {
       // changeset 快照（39）：后端恢复计划 + 冲突检测 + 真执行

@@ -507,7 +507,7 @@ async function downloadItems(items){
     const task=await runTransfer(f.name,'download',
       tid=> f.dir ? sftpDownloadDir(rawOf(props.asset),remote,local,tid) : sftpDownload(rawOf(props.asset),remote,local,tid),
       f.bytes,{protocol:'sftp'+(f.dir?'-dir':''),localPath:local,remotePath:remote})
-    flash(task.status==='done' ? $t('已下载 {0} 到 {1}', [f.name, picked.path]) : task.status==='paused' ? $t('已取消下载 {0}', [f.name]) : $t('下载失败 {0}：{1}', [f.name, task.error]))
+    flash(task.status==='done' ? $t('已下载 {0} 到 {1}', [f.name, picked.path]) : task.status==='cancelled' ? $t('已取消下载 {0}', [f.name]) : $t('下载失败 {0}：{1}', [f.name, task.error]))
   }
 }
 async function uploadFile(){
@@ -521,7 +521,7 @@ async function uploadFile(){
   }
   const nm=baseName(picked.path)
   const task=await runTransfer(nm,'upload',tid=>sftpUpload(rawOf(props.asset),picked.path,joinPath(filePath.value,nm),tid),0,{protocol:'sftp',localPath:picked.path,remotePath:joinPath(filePath.value,nm)})
-  flash(task.status==='done'?$t('上传完成：')+nm:task.status==='paused'?$t('已取消上传 ')+nm:$t('上传失败：')+task.error)
+  flash(task.status==='done'?$t('上传完成：')+nm:task.status==='cancelled'?$t('已取消上传 ')+nm:$t('上传失败：')+task.error)
   if(real.value) loadFiles(filePath.value,false)
 }
 async function uploadDir(){
@@ -535,7 +535,7 @@ async function uploadDir(){
   }
   const nm=baseName(picked.path)
   const task=await runTransfer(nm,'upload',tid=>sftpUploadDir(rawOf(props.asset),picked.path,joinPath(filePath.value,nm),tid),0,{protocol:'sftp-dir',localPath:picked.path,remotePath:joinPath(filePath.value,nm)})
-  flash(task.status==='done'?$t('上传文件夹完成：{0}{1}', [nm, task.result?$t('（{0} 个文件）', [task.result.files]):'']):task.status==='paused'?$t('已取消上传 ')+nm:$t('上传失败：')+task.error)
+  flash(task.status==='done'?$t('上传文件夹完成：{0}{1}', [nm, task.result?$t('（{0} 个文件）', [task.result.files]):'']):task.status==='cancelled'?$t('已取消上传 ')+nm:$t('上传失败：')+task.error)
   if(real.value) loadFiles(filePath.value,false)
 }
 async function scpDownloadItem(f){
@@ -549,7 +549,7 @@ async function scpDownloadItem(f){
   }
   const task=await runTransfer(f.name,'download',
     tid=>scpDownload(rawOf(props.asset),joinPath(filePath.value,f.name),joinLocal(picked.path,f.name),false,tid),f.bytes,{protocol:'scp',localPath:joinLocal(picked.path,f.name),remotePath:joinPath(filePath.value,f.name)})
-  flash(task.status==='done'?$t('SCP 下载完成：{0} 到 {1}', [f.name, picked.path]):task.status==='paused'?$t('已取消 SCP 下载'):$t('SCP 下载失败：')+task.error)
+  flash(task.status==='done'?$t('SCP 下载完成：{0} 到 {1}', [f.name, picked.path]):task.status==='cancelled'?$t('已取消 SCP 下载'):$t('SCP 下载失败：')+task.error)
 }
 async function scpUploadFile(){
   const picked=await pickLocalFile($t('选择要 SCP 上传的文件'))
@@ -561,7 +561,7 @@ async function scpUploadFile(){
   }
   const nm=baseName(picked.path)
   const task=await runTransfer(nm,'upload',tid=>scpUpload(rawOf(props.asset),picked.path,joinPath(filePath.value,nm),tid),0,{protocol:'scp',localPath:picked.path,remotePath:joinPath(filePath.value,nm)})
-  flash(task.status==='done'?$t('SCP 上传完成：')+nm:task.status==='paused'?$t('已取消 SCP 上传'):$t('SCP 上传失败：')+task.error)
+  flash(task.status==='done'?$t('SCP 上传完成：')+nm:task.status==='cancelled'?$t('已取消 SCP 上传'):$t('SCP 上传失败：')+task.error)
   if(real.value) loadFiles(filePath.value,false)
 }
 

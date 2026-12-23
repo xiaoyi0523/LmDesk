@@ -1,5 +1,6 @@
 //! disk.rs 单测：流式聚合 TopN 堆 + 回收站跨盘复制校验/符号链接安全。
 
+use super::disk_trash::*;
 use super::*;
 
 fn tmpdir(tag: &str) -> PathBuf {
@@ -197,7 +198,7 @@ fn copy_verify_detects_corruption_and_counts() {
     std::fs::write(&src, vec![3u8; 10_000]).unwrap();
     let dst = base.join("copy.bin");
     let md = std::fs::symlink_metadata(&src).unwrap();
-    assert_eq!(copy_file_verified(&src, &dst, &md).unwrap(), 10_000);
+    assert_eq!(copy_file_verified(&src, &dst, &md).unwrap().0, 10_000);
     // 篡改副本后按原哈希复核必须报错
     let (len, fnv, hash) = {
         let data = std::fs::read(&src).unwrap();
@@ -213,7 +214,7 @@ fn copy_verify_detects_corruption_and_counts() {
     std::fs::create_dir_all(tree.join("sub")).unwrap();
     std::fs::write(tree.join("a.bin"), b"12345").unwrap();
     std::os::unix::fs::symlink(tree.join("a.bin"), tree.join("ln")).unwrap();
-    let stats = copy_tree_verified(&tree, &base.join("tree-copy")).unwrap();
+    let (stats, _manifest) = copy_tree_verified(&tree, &base.join("tree-copy")).unwrap();
     assert_eq!(stats, CopyStats { files: 1, dirs: 2, links: 1, bytes: 5 });
     std::fs::remove_dir_all(&base).unwrap();
 }
@@ -225,4 +226,137 @@ fn trashinfo_encoding_and_date() {
     assert_eq!(format_utc(0), "1970-01-01T00:00:00");
     assert_eq!(percent_encode_path(Path::new("/tmp/a b/中文")),
         "/tmp/a%20b/%E4%B8%AD%E6%96%87");
+}
+
+#[cfg(unix)]
+#[test]
+fn r12_manifest_detects_concurrent_change_and_keeps_source() {
+    // 复制完成后源被改/新增/替换：清单复核必须发现，删除中止留源
+    let base = tmpdir("r12-change");
+    let src = base.join("tree");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("a.bin"), b"aaaa").unwrap();
+    std::fs::write(src.join("sub/b.bin"), b"bbbb").unwrap();
+    let (_stats, manifest) =
+        copy_tree_verified(&src, &base.join("copy")).unwrap();
+    // 1) 同大小改内容（mtime 可能同秒，哈希兜底）
+    std::fs::write(src.join("a.bin"), b"zzzz").unwrap();
+    let err = verify_source_manifest(&src, &manifest).unwrap_err();
+    assert!(err.contains("变化"), "{err}");
+    std::fs::write(src.join("a.bin"), b"aaaa").unwrap();
+    // 内容恢复但 ctime 已变，仍应判变化（保守留源）
+    assert!(verify_source_manifest(&src, &manifest).is_err());
+    // 2) 新增文件
+    let (_s, manifest2) = copy_tree_verified(&src, &base.join("copy2")).unwrap();
+    std::fs::write(src.join("sub/new.bin"), b"new").unwrap();
+    let err = verify_source_manifest(&src, &manifest2).unwrap_err();
+    assert!(err.contains("新增") || err.contains("变化"), "{err}");
+    // delete_manifest_tree 同样拒绝且一条不删
+    let failure = delete_manifest_tree(&src, &manifest2).unwrap_err();
+    assert!(!failure.deleted_any);
+    assert!(src.join("a.bin").exists() && src.join("sub/new.bin").exists());
+    // 3) 文件被替换（新 inode 同路径同内容）
+    std::fs::remove_file(src.join("sub/new.bin")).unwrap();
+    let (_s, manifest3) = copy_tree_verified(&src, &base.join("copy3")).unwrap();
+    std::fs::remove_file(src.join("a.bin")).unwrap();
+    std::fs::write(src.join("a.bin"), b"aaaa").unwrap();
+    assert!(verify_source_manifest(&src, &manifest3).is_err(),
+        "inode 变化必须被发现");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn r12_quarantine_isolates_new_writes_at_original_path() {
+    // 隔离改名后按原路径新建的文件不进隔离树、不会被删；
+    // 隔离树按清单删净。模拟跨卷流程的后半段。
+    let base = tmpdir("r12-quarantine");
+    let src = base.join("tree");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a.bin"), b"old").unwrap();
+    let (_stats, manifest) =
+        copy_tree_verified(&src, &base.join("copy")).unwrap();
+    let quarantine = quarantine_source(&src, true).unwrap();
+    assert!(!src.exists() && quarantine.exists());
+    // 并发 writer 按原路径新建目录+文件
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("fresh.bin"), b"fresh").unwrap();
+    delete_manifest_tree(&quarantine, &manifest).unwrap();
+    assert!(!quarantine.exists(), "隔离树已按清单删净");
+    assert_eq!(std::fs::read(src.join("fresh.bin")).unwrap(), b"fresh",
+        "隔离后新建的内容不得被删");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn r12_cross_device_aborts_and_restores_when_source_changes() {
+    // 全流程：writer 在复制期间持续改文件，最终要么成功移入
+    // （副本与源一致）要么中止恢复源，绝不出现源没了副本是旧的。
+    // 用大文件拉长复制窗口，writer 线程改尾部字节。
+    let base = tmpdir("r12-writer");
+    let (trash, info) = (base.join("trash/files"), base.join("trash/info"));
+    let src = base.join("big.bin");
+    std::fs::write(&src, vec![7u8; 32 * 1024 * 1024]).unwrap();
+    let src2 = src.clone();
+    let writer = std::thread::spawn(move || {
+        for i in 0..200u8 {
+            use std::io::{Seek, SeekFrom, Write};
+            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&src2) {
+                let _ = f.seek(SeekFrom::Start(1024));
+                let _ = f.write_all(&[i]);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    });
+    let result = trash_one(&src, &trash, &info, true);
+    writer.join().unwrap();
+    match result {
+        Ok(()) => {
+            // 成功则源已删、回收站副本存在且大小一致
+            assert!(!src.exists());
+            assert_eq!(std::fs::metadata(trash.join("big.bin")).unwrap().len(),
+                32 * 1024 * 1024);
+        }
+        Err(e) => {
+            // 中止则源必须还在（恢复回原路径或隔离路径在报错里）
+            assert!(src.exists() || e.contains("隔离路径"),
+                "中止后源不得消失: {e}");
+            if src.exists() {
+                assert_eq!(std::fs::metadata(&src).unwrap().len(),
+                    32 * 1024 * 1024);
+            }
+        }
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn r12_hardlink_and_sparse_preserved() {
+    use std::os::unix::fs::MetadataExt;
+    let base = tmpdir("r12-links");
+    let src = base.join("tree");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("orig.bin"), b"shared").unwrap();
+    std::fs::hard_link(src.join("orig.bin"), src.join("alias.bin")).unwrap();
+    // 稀疏文件：头尾有数据、中间 4MB 洞
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::File::create(src.join("sparse.bin")).unwrap();
+        f.write_all(b"head").unwrap();
+        f.seek(SeekFrom::Start(4 * 1024 * 1024)).unwrap();
+        f.write_all(b"tail").unwrap();
+    }
+    let dest = base.join("copy");
+    let (_stats, _manifest) = copy_tree_verified(&src, &dest).unwrap();
+    assert_eq!(std::fs::metadata(dest.join("orig.bin")).unwrap().ino(),
+        std::fs::metadata(dest.join("alias.bin")).unwrap().ino(),
+        "硬链接关系保留");
+    let sparse = std::fs::read(dest.join("sparse.bin")).unwrap();
+    assert_eq!(sparse.len(), 4 * 1024 * 1024 + 4);
+    assert_eq!(&sparse[..4], b"head");
+    assert_eq!(&sparse[sparse.len() - 4..], b"tail");
+    assert!(sparse[100..1000].iter().all(|&b| b == 0));
+    std::fs::remove_dir_all(&base).unwrap();
 }

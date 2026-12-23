@@ -224,7 +224,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { dbTablePage, dbExecute, mongoQuery, mongoAggregate,
   mongoCreateCollection, mongoDropCollection, mongoRenameCollection,
   esCreateIndex, esDeleteIndex, esRenameIndex } from '../../api/tauri.js'
-import { isReal, rawOf } from '../../api/real.js'
+import { isReal, rawOf, cloneCellText, fmtCell } from '../../api/real.js'
 import TransferDialog from '../shared/TransferDialog.vue'
 import DbWorkbench from '../shared/DbWorkbench.vue'
 import ErDiagram from '../shared/ErDiagram.vue'
@@ -243,6 +243,7 @@ import { t as $t } from '../../locales/index.js'
 import { buildDbConfig } from './db-generic-config.js'
 import { useDbMock } from './db-generic-mock.js'
 import { useDbDataWrite } from './db-generic-write.js'
+import { rowIdsFor } from './table-draft.js'
 import { useDbConnect } from './db-generic-connect.js'
 import { useDbInfo } from './db-generic-info.js'
 import { useDbMenus } from './db-generic-menus.js'
@@ -489,10 +490,11 @@ const hasPending=computed(()=>!!draft.value||pendingDelete.value.size>0||Object.
 const totalRows=computed(()=>real?total.value:dataRows.value.length)
 const totalPages=computed(()=>Math.max(1,Math.ceil(totalRows.value/pageSize.value)))
 const displayRows=computed(()=>{
-  let list=dataRows.value.map((r,i)=>Object.assign([...r],{_idx:i}))
-  if(filterCol.value!==null&&filterText.value) list=list.filter(r=>String(r[filterCol.value]??'').includes(filterText.value))
+  const ids=rowIdsFor(dataCols.value,dataRows.value)
+  let list=dataRows.value.map((r,i)=>Object.assign([...r],{_idx:i,_rowId:ids[i]}))
+  if(filterCol.value!==null&&filterText.value) list=list.filter(r=>(r[filterCol.value]==null?'':fmtCell(r[filterCol.value])).includes(filterText.value))
   if(dataSort.value.col>=0){ const c=dataSort.value.col
-    list=[...list].sort((a,b)=>String(a[c]??'').localeCompare(String(b[c]??''),'zh',{numeric:true})*dataSort.value.dir) }
+    list=[...list].sort((a,b)=>(a[c]==null?'':fmtCell(a[c])).localeCompare(b[c]==null?'':fmtCell(b[c]),'zh',{numeric:true})*dataSort.value.dir) }
   return list
 })
 const docText=computed(()=>{ const r=dataRows.value[selData.value]; if(!r) return ''
@@ -509,9 +511,9 @@ function openFilter(ci){ filterCol.value=ci; nextTick(()=>filterInput.value?.foc
 function focusFilter(){ if(filterCol.value!==null){ clearFilter(); return } openFilter(selCell.value?.c??0) }
 function clearFilter(){ filterCol.value=null; filterText.value='' }
 function sortDataBy(ci){ if(dataSort.value.col===ci) dataSort.value.dir*=-1; else dataSort.value={col:ci,dir:1} }
-function gotoPage(p){ p=Math.max(1,p); if(totalKnown.value!==false) p=Math.min(p,totalPages.value); if(real) loadPage(p); else page.value=p }
+function gotoPage(p){ p=Math.max(1,p); if(totalKnown.value!==false) p=Math.min(p,totalPages.value); if(real) loadPage(p,{preserveDrafts:true}); else page.value=p }
 function cloneRow(){ if(selData.value===null||!dataRows.value[selData.value]){ dataMsg.value=$t('请先选中要克隆的行'); return }
-  draft.value=dataRows.value[selData.value].map(v=>v===null?'':String(v)); dataMsg.value=$t('已克隆为新行，改好后点提交') }
+  draft.value=dataRows.value[selData.value].map(v=>cloneCellText(v)); dataMsg.value=$t('已克隆为新行，改好后点提交') }
 const MOCK_USERS={cols:cfg.queryKind==='es'?['_id','id','name','email','age','created_at']:['id','name','email','age','created_at'],
   types:['bigint','varchar(64)','varchar(128)','int','datetime'],
   rows:[[1,$t('张三'),'zhangsan@example.com',28,'2026-12-01 10:00:00'],[2,$t('李四'),'lisi@example.com',32,'2026-12-02 11:30:00'],[3,$t('王五'),'wangwu@example.com',25,'2026-12-03 09:15:00'],[4,$t('赵六'),'zhaoliu@example.com',41,'2026-12-04 14:20:00']]}
@@ -530,7 +532,7 @@ function openData(r){
   }
 }
 let loadSeq=0
-async function loadPage(p){
+async function loadPage(p,opts={}){
   if(!real||!sel.value) return
   const seq=++loadSeq; page.value=Math.max(1,p); loading.value=true; dataMsg.value=''
   const t0=performance.now()
@@ -542,13 +544,15 @@ async function loadPage(p){
     dataCols.value=r?.columns||[]
     dataRows.value=(r?.rows||[]).map(row=>Array.isArray(row)?row:dataCols.value.map(c=>row?.[c]))
     total.value=r?.total??dataRows.value.length; totalKnown.value=r?.total_known!==false; hasNext.value=!!r?.has_next; dataMs.value=Math.round(performance.now()-t0)
-    selData.value=null; editing.value=null; draft.value=null
+    selData.value=null; editing.value=null
+    // R09：preserveDrafts 时保留新增草稿与待提交项（稳定行 ID 重绑）
+    if(!opts.preserveDrafts) draft.value=null
     await loadColMetaFor(dataCols.value)
   }catch(e){ if(seq!==loadSeq) return
     dataMsg.value=$t('加载数据失败：')+errText(e); dataCols.value=[]; dataRows.value=[]; total.value=0
   }finally{ if(seq===loadSeq) loading.value=false }
 }
-function refreshData(){ if(real) loadPage(page.value); else refresh() }
+function refreshData(){ if(real) loadPage(page.value,{preserveDrafts:true}); else refresh() }
 const dataGridRef = ref(null)
 const { qualName, coords, execWrite, addRow: addRowCore, delRow, saveEdit, rollbackPending, commitPending } = useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, loadPage })
 function onAddRow(){

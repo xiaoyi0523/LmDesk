@@ -22,8 +22,8 @@ export function useMysqlGrid({ columns, groupedRows, checked, dataCols, dataColT
     { key: 'field', title: $t('字段'), width: 170, bold: true },
     { key: 'type', title: $t('类型'), width: 130, format: r => ({ text: r.type, muted: true, mono: true }) },
     ...displayRows.value.map((r, di) => ({ key: 'v' + di, title: $t('行 ') + ((page.value - 1) * pageSize.value + di + 1),
-      width: 170, format: row => { const v = pendingEdits.value[r._idx + ':' + row.srcCol] !== undefined
-          ? pendingEdits.value[r._idx + ':' + row.srcCol] : row.values[di]
+      width: 170, format: row => { const v = pendingEdits.value[r._rowId + ':' + row.srcCol] !== undefined
+          ? pendingEdits.value[r._rowId + ':' + row.srcCol] : row.values[di]
         return v === null || v === undefined ? { text: 'NULL', null: true } : { text: fmtCell(v) } } })),
   ])
   function onColumnCellEdit({ row, colIndex, value }) {
@@ -41,13 +41,13 @@ export function useMysqlGrid({ columns, groupedRows, checked, dataCols, dataColT
     subSuffix: isPk(c) && !comment.includes($t('主键')) ? $t('主键') : '',
     headerIcons: () => [{ icon: 'mdi-filter-outline', action: 'filter', title: $t('筛选') },
       { icon: dataSort.value.col === ci ? (dataSort.value.dir > 0 ? 'mdi-chevron-up' : 'mdi-chevron-down') : 'mdi-unfold-more-horizontal', action: 'sort', title: $t('排序'), active: dataSort.value.col === ci }],
-    format: r => { const v = pendingEdits.value[r._idx + ':' + ci] !== undefined ? pendingEdits.value[r._idx + ':' + ci] : r[ci]
+    format: r => { const v = pendingEdits.value[r._rowId + ':' + ci] !== undefined ? pendingEdits.value[r._rowId + ':' + ci] : r[ci]
       return v === null || v === undefined ? { text: 'NULL', null: true } : { text: fmtCell(v) } } }
   }))
   const dataEditedCells = computed(() => { const o = {}
     displayRows.value.forEach((r, di) => dataCols.value.forEach((c, ci) => {
-      if (pendingEdits.value[r._idx + ':' + ci] !== undefined) o[di + ':' + ci] = 1 })); return o })
-  const dataDeletedRows = computed(() => displayRows.value.map((r, di) => pendingDelete.value.has(r._idx) ? di : -1).filter(i => i >= 0))
+      if (pendingEdits.value[r._rowId + ':' + ci] !== undefined) o[di + ':' + ci] = 1 })); return o })
+  const dataDeletedRows = computed(() => displayRows.value.map((r, di) => pendingDelete.value.has(r._rowId) ? di : -1).filter(i => i >= 0))
   const dataActiveIdx = computed(() => displayRows.value.findIndex(r => r._idx === selData.value))
   const draftInputRow = computed(() => draft.value ? { index: displayRows.value.length, values: draft.value, placeholders: dataCols.value } : null)
   const dataGridRows = computed(() => draft.value ? [...displayRows.value, dataCols.value.map(() => '')] : displayRows.value)

@@ -95,19 +95,65 @@ if (!/cargo check[^\n]*(--workspace|lmdesk-app)/.test(test)) {
   fail('test.yml 缺少全应用 cargo check -p lmdesk-app（cfg 平台代码打包前须编译检查）')
 }
 
-// ---- 5. DuckDB resources 显式注入 + 产物校验 ----
-// 平台矩阵在 .github/release-matrix.json（单平台打包动态生成），一并检查
-const matrixPath = path.join(ROOT, '.github/release-matrix.json')
-const matrix = fs.existsSync(matrixPath) ? fs.readFileSync(matrixPath, 'utf8') : ''
-const releaseAll = release + matrix
-for (const lib of ['macos-arm64/libduckdb.dylib', 'macos-x64/libduckdb.dylib',
-  'windows-x64/duckdb.dll', 'linux-x64/libduckdb.so']) {
-  if (!releaseAll.includes(`--config`) || !releaseAll.includes(`../vendor/duckdb/${lib}`)) {
-    fail(`release.yml/release-matrix.json 缺少 ${lib} 的显式 --config resources 注入`)
+// ---- 5. DuckDB resources 显式注入 + 产物校验（R05：配置已迁
+// .github/release-matrix.json，守卫解析 JSON 而非在 release.yml 里
+// 找字符串；release.yml 只校验它确实消费 matrix）----
+const EXPECTED_MATRIX = [
+  { target: 'aarch64-apple-darwin', os: 'macos-15-intel',
+    dir: 'vendor/duckdb/macos-arm64', lib: 'libduckdb.dylib', bundles: 'dmg,app' },
+  { target: 'x86_64-apple-darwin', os: 'macos-15-intel',
+    dir: 'vendor/duckdb/macos-x64', lib: 'libduckdb.dylib', bundles: 'dmg,app' },
+  { target: 'x86_64-pc-windows-msvc', os: 'windows-latest',
+    dir: 'vendor/duckdb/windows-x64', lib: 'duckdb.dll', bundles: 'msi,nsis' },
+  { target: 'x86_64-unknown-linux-gnu', os: 'ubuntu-22.04',
+    dir: 'vendor/duckdb/linux-x64', lib: 'libduckdb.so', bundles: 'appimage,deb' },
+]
+const matrixRel = '.github/release-matrix.json'
+if (tracked && !tracked.has(matrixRel))
+  fail(`${matrixRel} 未入库（git ls-files 无此文件，CI checkout 后 plan job 读不到）`)
+let matrix = null
+try {
+  matrix = JSON.parse(fs.readFileSync(path.join(ROOT, matrixRel), 'utf8'))
+} catch (e) { fail(`${matrixRel} 读取/解析失败：${e.message}`) }
+const include = Array.isArray(matrix?.include) ? matrix.include : []
+if (matrix && include.length !== EXPECTED_MATRIX.length)
+  fail(`${matrixRel} include 必须恰 ${EXPECTED_MATRIX.length} 个平台，实际 ${include.length}`)
+for (const exp of EXPECTED_MATRIX) {
+  const row = include.find((x) => x?.target === exp.target)
+  if (!row) { fail(`${matrixRel} 缺少目标 ${exp.target}`); continue }
+  if (row.os !== exp.os) fail(`${exp.target} os 应为 ${exp.os}，实际 ${row.os}`)
+  if (row.duckdb_dir !== exp.dir)
+    fail(`${exp.target} duckdb_dir 应为 ${exp.dir}，实际 ${row.duckdb_dir}`)
+  if (!row.duckdb_asset) fail(`${exp.target} 缺少 duckdb_asset`)
+  if (row.bundles !== exp.bundles)
+    fail(`${exp.target} bundles 应为 ${exp.bundles}，实际 ${row.bundles}`)
+  const args = String(row.tauri_args || '')
+  if (!args.includes(`--target ${exp.target}`))
+    fail(`${exp.target} tauri_args 缺少 --target ${exp.target}`)
+  // --config '<json>' 必须把本平台 DuckDB 库映射为包内同名资源
+  const cfgMatch = args.match(/--config\s+'([^']+)'/)
+  let resources = null
+  try { resources = cfgMatch && JSON.parse(cfgMatch[1])?.bundle?.resources }
+  catch { /* 下方统一报 */ }
+  if (!resources || typeof resources !== 'object') {
+    fail(`${exp.target} tauri_args 缺少可解析的 --config bundle.resources`)
+  } else {
+    const wantKey = `../${exp.dir}/${exp.lib}`
+    if (resources[wantKey] !== exp.lib)
+      fail(`${exp.target} resources 必须含 "${wantKey}": "${exp.lib}"，实际 ${JSON.stringify(resources)}`)
+    // 其它平台的同名库只能以 null 排除，不许映射进包（串平台库）
+    for (const [k, v] of Object.entries(resources))
+      if (k !== wantKey && v !== null)
+        fail(`${exp.target} resources 含非本平台映射 ${k}: ${v}`)
   }
 }
-if ((releaseAll.match(/--config/g) || []).length < 4) {
-  fail('四平台 tauri_args 必须各带 --config 注入 DuckDB resources')
+// release.yml 必须真消费 matrix（plan 读 JSON、build 用 matrix 字段），
+// 而不是守卫查了 JSON、流水线却另写一份
+for (const needle of [matrixRel, 'fromJSON(needs.plan.outputs.matrix)',
+  '${{ matrix.tauri_args }}', '${{ matrix.duckdb_dir }}',
+  '${{ matrix.duckdb_asset }}', '${{ matrix.target }}']) {
+  if (!release.includes(needle))
+    fail(`release.yml 未消费 ${needle}（matrix 配置与流水线脱节）`)
 }
 if (!release.includes('校验 DuckDB 库已打进产物')) {
   fail('release.yml 缺少 DuckDB 产物校验步骤（四平台）')
@@ -128,4 +174,4 @@ if (errors.length) {
   for (const e of errors) console.error(' - ' + e)
   process.exit(1)
 }
-console.log('打包防复发守卫通过：引用文件入库、空证书不签名、版本守卫跨平台、双平台 cargo check、DuckDB resources 显式注入与产物校验、frontend/dist 占位齐全')
+console.log('打包防复发守卫通过：引用文件入库、空证书不签名、版本守卫跨平台、双平台 cargo check、DuckDB matrix resources 显式注入与产物校验、frontend/dist 占位齐全')

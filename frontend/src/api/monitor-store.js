@@ -19,6 +19,27 @@ export const selectedSource = () =>
   monitorState.sources.find(s => s.id === monitorState.selectedId) || monitorState.sources[0]
 export const entryOf = (id) => monitorState.byId[id] || null
 
+// R06 代际：源删除或同 id 改主机（指纹变化）即 bump 代际，迟到的
+// refresh 结果凭旧代际/序号被丢弃，不复活已删源、不覆盖新帧。
+const genById = new Map()
+const seqById = new Map()
+export function sourceFingerprint(source) {
+  if (!source || source.kind === 'local') return 'local'
+  const r = source.raw || {}
+  return [source.kind, source.host || r.host || '', r.id || '', r.host || '',
+    r.port || '', r.username || r.user || '', r.kind || ''].join('|')
+}
+function bumpGeneration(id) {
+  genById.set(id, (genById.get(id) || 0) + 1)
+  seqById.set(id, (seqById.get(id) || 0) + 1)
+}
+function isCurrent(source, gen, seq) {
+  if ((genById.get(source.id) || 0) !== gen) return false
+  if (seq !== undefined && seqById.get(source.id) !== seq) return false
+  return monitorState.sources.some(x => x.id === source.id
+    && sourceFingerprint(x) === sourceFingerprint(source))
+}
+
 function blankEntry() {
   return {
     sample: null, status: 'idle', error: '', lastAt: 0, fetching: false, failCount: 0,
@@ -38,15 +59,24 @@ function pushSeries(entry, s) {
     if (entry.series[k].length > RING) entry.series[k].splice(0, entry.series[k].length - RING)
   }
 }
-export function ingest(source, sample) {
-  if (!sample) return
+export function ingest(source, sample, token = null) {
+  if (!sample) return false
+  if (token && !isCurrent(source, token.gen, token.seq)) return false
   const entry = monitorState.byId[source.id] || (monitorState.byId[source.id] = blankEntry())
-  // C04: 推送基础帧不含端口/GPU/SMART 时保留上一帧慢指标
+  // C04+R06: 仅「未测」（基础帧缺字段）才保留上一帧慢指标；「已测
+  // 为空」（ports:[]/GPU 无设备）必须清空，旧端口不能继续显示在线。
+  // 无 measured 标记的样本按已测处理（形状完整即视为实测结果）。
+  const measuredPorts = sample.measured ? !!sample.measured.ports : true
+  const measuredGpu = sample.measured ? !!sample.measured.gpu : true
   const prev = entry.sample
   if (prev) {
-    if ((!sample.ports || !sample.ports.length) && prev.ports?.length)
-      sample.ports = prev.ports
-    if ((!sample.gpu?.devices?.length) && prev.gpu?.devices?.length) {
+    if (!measuredPorts) {
+      if (prev.ports?.length) sample.ports = prev.ports
+      if (prev.unsupported?.ports && !sample.unsupported?.ports)
+        sample.unsupported = { ...sample.unsupported, ports: prev.unsupported.ports }
+    }
+    if (!measuredGpu && prev.gpu
+      && (prev.gpu.devices?.length || prev.gpu.note)) {
       sample.gpu = prev.gpu
       if (prev.unsupported?.gpu) sample.unsupported = { ...sample.unsupported, gpu: prev.unsupported.gpu }
     }
@@ -61,29 +91,41 @@ export function ingest(source, sample) {
           d.smart = prevSmart.get((d.name || '') + '|' + (d.mount || '')) || d.smart
       }
     }
-    if (prev.unsupported?.ports && !sample.unsupported?.ports)
-      sample.unsupported = { ...sample.unsupported, ports: prev.unsupported.ports }
   }
   entry.sample = sample; entry.status = 'ok'; entry.error = ''
   entry.lastAt = Date.now(); entry.failCount = 0
   pushSeries(entry, sample)
+  return true
 }
 
 export async function refreshSource(source, { force = false } = {}) {
+  const gen = genById.get(source.id) || 0
+  // 源已被删/已改主机：不启动、不复活 entry
+  if (!isCurrent(source, gen)) return null
   const entry = monitorState.byId[source.id] || (monitorState.byId[source.id] = blankEntry())
   if (entry.fetching && !force) return entry.sample
+  const seq = (seqById.get(source.id) || 0) + 1
+  seqById.set(source.id, seq)
   entry.fetching = true
   if (!entry.sample) entry.status = 'loading'
   try {
     const sample = await fetchSnapshot(source)
-    ingest(source, sample)
+    // await 期间源被删/改主机/有更新的请求：迟到结果丢弃（R06）
+    if (!isCurrent(source, gen, seq)) return monitorState.byId[source.id]?.sample || null
+    ingest(source, sample, { gen, seq })
     return sample
   } catch (e) {
+    if (!isCurrent(source, gen, seq)) return monitorState.byId[source.id]?.sample || null
     entry.failCount++
     entry.status = entry.sample ? 'stale' : 'error'
     entry.error = String(e?.message || e || '')
     return entry.sample
-  } finally { entry.fetching = false }
+  } finally {
+    // 只有仍是最新请求且 entry 未被换掉时才清 fetching，
+    // 旧请求收尾不能误清新请求的在途标记
+    if (seqById.get(source.id) === seq && monitorState.byId[source.id] === entry)
+      entry.fetching = false
+  }
 }
 
 // C05: 仅真实 SSH 走远程主机采集；FTP/SFTP 不冒充 SSH；Docker 单独列出（后端可提示未接入主机指标）
@@ -96,19 +138,37 @@ export function syncSources(assets) {
     else if (kind === 'docker' || a.type === 'Docker')
       list.push({ id: 'docker:' + a.id, kind: 'docker', name: a.name + $t('（容器指标）'), host: a.host || '', raw: a.raw || null, asset: a })
   }
+  const prevById = new Map(monitorState.sources.map(x => [x.id, x]))
   monitorState.sources = list
   if (!list.some(s => s.id === monitorState.selectedId)) monitorState.selectedId = 'local'
+  // R06：同 id 改主机（指纹变）清基线+bump 代际，旧主机采样/差分/
+  // 在途请求一律作废，不能贴到新主机上
+  for (const src of list) {
+    const prev = prevById.get(src.id)
+    if (prev && sourceFingerprint(prev) !== sourceFingerprint(src)) {
+      bumpGeneration(src.id)
+      delete monitorState.byId[src.id]
+      lastEventAtById.delete(src.id)
+      dueAt.delete(src.id)
+      forgetMonitorSource(src.id)
+    }
+  }
   // 删源清理（MON-03）：已删连接的采样/曲线/调度/差分基线一并释放，
-  // 不然 byId 只增不减，且同 id 重建会先闪旧主机数据
+  // 不然 byId 只增不减，且同 id 重建会先闪旧主机数据；bump 代际使
+  // 在途 refresh 迟到结果被丢弃、不复活 entry（R06）
   const alive = new Set(list.map(s => s.id))
   for (const id of Object.keys(monitorState.byId)) {
     if (!alive.has(id)) {
+      bumpGeneration(id)
       delete monitorState.byId[id]
       lastEventAtById.delete(id)
       dueAt.delete(id)
       forgetMonitorSource(id)
     }
   }
+  // 已删源可能没有 entry（从未采过）但有在途请求：同样 bump
+  for (const id of prevById.keys())
+    if (!alive.has(id) && !monitorState.byId[id]) bumpGeneration(id)
   return list
 }
 export function selectSource(id) {

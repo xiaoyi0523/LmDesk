@@ -267,7 +267,7 @@ async function processQueue(){
         run:tid=> item.row.dir ? (isFtpKind.value?ftpDownloadDir(raw,remote,local,tid):sftpDownloadDir(raw,remote,local,tid))
                                : (isFtpKind.value?ftpDownload(raw,remote,local,tid):sftpDownload(raw,remote,local,tid))})
     }
-    if(task.status === 'paused'){ item.status='paused'; item.error=$t('已取消'); flash($t('已取消传输：')+item.name) }
+    if(task.status === 'cancelled'){ item.status='paused'; item.error=$t('已取消'); flash($t('已取消传输：')+item.name) }
     else if(task.status === 'failed') throw new Error(task.error || $t('传输失败'))
     else{
       item.progress = 100; item.status = 'done'; item.speed = ''
@@ -335,7 +335,7 @@ async function pickerUpload(kind){ // kind: uploadFile|uploadDir|scpUpload（远
     run:tid=> kind==='scpUpload' ? scpUpload(raw,picked.path,remote,tid)
       : kind==='uploadDir' ? (isFtpKind.value?ftpUploadDir(raw,picked.path,remote,tid):sftpUploadDir(raw,picked.path,remote,tid))
       : (isFtpKind.value?ftpUpload(raw,picked.path,remote,tid):sftpUpload(raw,picked.path,remote,tid))})
-  flash(task.status==='done'?$t('上传完成：')+nm:task.status==='paused'?$t('已取消上传 ')+nm:$t('上传失败：')+task.error)
+  flash(task.status==='done'?$t('上传完成：')+nm:task.status==='cancelled'?$t('已取消上传 ')+nm:$t('上传失败：')+task.error)
   loadRemote(remotePath.value,false)
 }
 async function realFileOp(a){
@@ -434,7 +434,7 @@ async function realFileOp(a){
       transferPanelOpen.open=true
       const task=await startTransfer({name:a.row.name,assetName:props.asset.name,direction:'download',asset:props.asset,protocol:'scp',localPath:joinPath(picked.path,a.row.name),remotePath:rowPath,
         run:tid=>scpDownload(raw,rowPath,joinPath(picked.path,a.row.name),false,tid)})
-      flash(task.status==='done'?$t('SCP 下载完成：')+a.row.name:task.status==='paused'?$t('已取消 SCP 下载'):$t('SCP 下载失败：')+task.error)
+      flash(task.status==='done'?$t('SCP 下载完成：')+a.row.name:task.status==='cancelled'?$t('已取消 SCP 下载'):$t('SCP 下载失败：')+task.error)
       loadLocal(localPath.value); return
     }
     else if(a.type === 'mkdir'){
@@ -522,14 +522,14 @@ async function realFileOp(a){
           const task=await startTransfer({name:destName,assetName:props.asset.name,direction:'upload',asset:props.asset,protocol:(isFtpKind.value?'ftp':'sftp')+(r.dir?'-dir':''),localPath:from,remotePath:dest,
             run:tid=> r.dir ? (isFtpKind.value?ftpUploadDir(raw,from,dest,tid):sftpUploadDir(raw,from,dest,tid))
                              : (isFtpKind.value?ftpUpload(raw,from,dest,tid):sftpUpload(raw,from,dest,tid))})
-          if(task.status!=='done') throw new Error(task.status==='paused'?$t('已取消粘贴上传'):$t('粘贴上传失败：')+task.error)
+          if(task.status!=='done') throw new Error(task.status==='cancelled'?$t('已取消粘贴上传'):$t('粘贴上传失败：')+task.error)
           if(clip.mode === 'cut') await localRemove(from, !!r.dir)
         }else{
           transferPanelOpen.open=true
           const task=await startTransfer({name:destName,assetName:props.asset.name,direction:'download',asset:props.asset,protocol:(isFtpKind.value?'ftp':'sftp')+(r.dir?'-dir':''),localPath:dest,remotePath:from,
             run:tid=> r.dir ? (isFtpKind.value?ftpDownloadDir(raw,from,dest,tid):sftpDownloadDir(raw,from,dest,tid))
                              : (isFtpKind.value?ftpDownload(raw,from,dest,tid):sftpDownload(raw,from,dest,tid))})
-          if(task.status!=='done') throw new Error(task.status==='paused'?$t('已取消粘贴下载'):$t('粘贴下载失败：')+task.error)
+          if(task.status!=='done') throw new Error(task.status==='cancelled'?$t('已取消粘贴下载'):$t('粘贴下载失败：')+task.error)
           if(clip.mode === 'cut'){
             if(isFtpKind.value) await ftpRemove(raw, from, !!r.dir, !!r.dir)
             else await sftpRemove(raw, from)
@@ -549,7 +549,7 @@ async function realFileOp(a){
         transferPanelOpen.open=true
         const task=await startTransfer({name:a.row.name,assetName:props.asset.name,direction:'download',asset:props.asset,protocol:isFtpKind.value?'ftp':'sftp',localPath:local,remotePath:rowPath,
           run:tid=> isFtpKind.value?ftpDownload(raw,rowPath,local,tid):sftpDownload(raw,rowPath,local,tid)})
-        if(task.status!=='done') throw new Error(task.status==='paused'?$t('已取消下载'):$t('下载失败：')+task.error)
+        if(task.status!=='done') throw new Error(task.status==='cancelled'?$t('已取消下载'):$t('下载失败：')+task.error)
         await openLocalPath(local)
         flash($t('已下载到本地并打开 ') + a.row.name)
         loadLocal(localPath.value)
@@ -650,7 +650,7 @@ async function handleDropOs(a){
         name: nm, assetName: props.asset.name, direction: 'upload', asset: props.asset, protocol: isFtpKind.value ? 'ftp' : 'sftp', localPath: src, remotePath: remote,
         run: tid => isFtpKind.value ? ftpUpload(raw, src, remote, tid) : sftpUpload(raw, src, remote, tid),
       })
-      if (task.status !== 'done') throw new Error(task.status === 'paused' ? $t('已取消上传') : (task.error || $t('上传失败')))
+      if (task.status !== 'done') throw new Error(task.status === 'cancelled' ? $t('已取消上传') : (task.error || $t('上传失败')))
     }
     flash($t('上传完成：') + files.map(f => f.name).join('、'))
     loadRemote(remotePath.value, false)

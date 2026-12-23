@@ -508,7 +508,7 @@ pub(crate) fn spawn_task_execution<R: tauri::Runtime>(app: tauri::AppHandle<R>, 
         if let Some(schedule) = schedule {
             tauri::async_runtime::spawn(async move {
                 execute_pipeline(app, state, task, schedule, "retry".into(),
-                    serde_json::json!({}), None, 0).await;
+                    serde_json::json!({}), None, 0, false).await;
             });
             return;
         }
@@ -823,7 +823,9 @@ pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R
                 if due == 0 { continue; }
                 // AUTO-02：queued/paused 同样算占用，只查 running
                 // 会在启动窗口（jitter/信号量等待）内重复触发
-                let running_this = active_count(&state, &schedule.id);
+                // 读失败按占用处理：查不清时不重复触发
+                let running_this = active_count(&state, &schedule.id)
+                    .unwrap_or(usize::MAX);
                 if !is_pipeline(schedule) && !schedule.should_start(running_this) {
                     if schedule.concurrency
                         == lm_core::task_center::ConcurrencyPolicy::Queue {

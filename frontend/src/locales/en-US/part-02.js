@@ -343,6 +343,7 @@ export default {
  "请先点击选中要删除的行": "Click to select the row to delete first",
  "确定删除选中行？将按全部列值匹配定位（WHERE 全列）。": "Delete the selected row? It will be located by matching all column values (WHERE on all columns).",
  "对象类型单元格不支持直接编辑": "Object-type cells cannot be edited directly",
+ "大整数只能填十进制整数": "Big integers must be decimal integers",
  "更新": "Update",
  "更新单元格": "Update cell",
  "当前数据库（": "Current database (",

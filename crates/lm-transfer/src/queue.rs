@@ -51,6 +51,21 @@ pub struct TransferTask {
     pub created_unix: u64,
     #[serde(default)]
     pub updated_unix: u64,
+    /// R08 目标身份指纹（非敏感端点信息哈希，不含密码）：恢复/续传
+    /// 前核对当前连接是否仍指向同一目标；旧记录为空 = 未记录，
+    /// 必须经用户核对当前目标后才能恢复。
+    #[serde(default)]
+    pub target_fingerprint: String,
+    /// 指纹对应的可读目标标签（kind host:port @user），供核对展示。
+    #[serde(default)]
+    pub target_label: String,
+    /// R07 同一 durable task 的恢复/重试次数（不生成新任务记录）。
+    #[serde(default)]
+    pub attempt: u32,
+    /// 状态单调版本：upsert 拒绝旧版本覆盖新状态，
+    /// 晚到的 running 进度写不能覆盖 done/cancelled 终局。
+    #[serde(default)]
+    pub state_version: u64,
 }
 
 impl TransferTask {
@@ -118,6 +133,10 @@ impl TransferQueue {
             rate_bps: 0,
             created_unix: lm_ssh::now_unix(),
             updated_unix: lm_ssh::now_unix(),
+            target_fingerprint: String::new(),
+            target_label: String::new(),
+            attempt: 0,
+            state_version: 0,
         });
         Ok(id)
     }
@@ -256,6 +275,14 @@ impl TransferQueue {
     }
     pub fn upsert(&mut self, task: TransferTask) {
         if let Some(old) = self.tasks.iter_mut().find(|t| t.id == task.id) {
+            // R08：状态版本单调，旧版本（乱序/晚到的进度写）不覆盖
+            // 新状态；版本相同以 updated_unix 新者为准。
+            if task.state_version < old.state_version
+                || (task.state_version == old.state_version
+                    && task.updated_unix < old.updated_unix)
+            {
+                return;
+            }
             *old = task;
         } else {
             self.tasks.push(task);

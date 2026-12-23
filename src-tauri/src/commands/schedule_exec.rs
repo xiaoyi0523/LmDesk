@@ -31,7 +31,7 @@ fn find_asset_id(state: &AppState, id: &str) -> Result<Asset, String> {
     if id.trim().is_empty() { return Err("目标未选择连接（asset_id 为空）".into()); }
     with_store_state(state, |st| st.list(None).map_err(friendly))? .into_iter() .find(|a| lm_core::safety::normalize_id(&a.id)
             == lm_core::safety::normalize_id(id)) .ok_or_else(|| format!("目标缺失：连接 {id} 已被删除，任务应暂停调度")) }
-fn local_minutes(schedule: &lm_core::Schedule) -> i64 {
+pub(crate) fn local_minutes(schedule: &lm_core::Schedule) -> i64 {
     let local = now_secs() + i64::from(schedule.tz_offset_minutes) * 60; local.rem_euclid(86400) / 60 }
 fn builtin_vars(schedule: &lm_core::Schedule, run_id: &str, trigger: &str)
     -> Map<String, Value> {
@@ -46,89 +46,6 @@ fn builtin_vars(schedule: &lm_core::Schedule, run_id: &str, trigger: &str)
     m.insert("task".into(), json!({ "name": schedule.name, "id": schedule.id }));
     m.insert("run".into(), json!({ "id": run_id })); m.insert("trigger".into(), json!({ "reason": trigger }));
     m.insert("env".into(), Value::Object(env)); m }
-
-// ---------- 启动门禁：维护/安静/配额/防重入/排队/jitter ----------
-fn today_count(state: &AppState, schedule: &lm_core::Schedule) -> usize {
-    let off = i64::from(schedule.tz_offset_minutes) * 60;
-    let day_start = (now_secs() + off).div_euclid(86400) * 86400 - off;
-    with_store_state(state, |st| st.task_list(None, None, 1000).map_err(friendly))
-        .map(|ts| ts.iter().filter(|t| t.schedule_id == schedule.id
-            && t.started_at >= day_start
-            && t.status != lm_core::TaskStatus::Cancelled).count()) .unwrap_or(0) }
-fn make_task(schedule: &lm_core::Schedule, trigger: &str) -> lm_core::TaskRecord {
-    let mut task = lm_core::TaskRecord::new("pipeline", &schedule.name); task.source = "schedule".into();
-    task.schedule_id = schedule.id.clone();
-    // 落库 payload 剥离密钥（执行用内存里的原 spec）
-    let (clean, _) = sl::strip_secrets(&schedule.payload); task.payload = clean;
-    if let Some(obj) = task.payload.as_object_mut() { obj.insert("run_detail".into(), json!({
-            "trigger": trigger, "steps": [], "variables": {}, "waiting_approval": null })); }
-    task.supports_retry = true; task.is_write = spec_of(schedule).get("steps").and_then(|v| v.as_array())
-        .map(|ss| ss.iter().any(|st| sl::is_write_action(&s(st, "action")))) .unwrap_or(false); task }
-fn save_task(state: &AppState, task: &lm_core::TaskRecord) {
-    let _ = with_store_state(state, |st| st.task_upsert(task.clone()).map_err(friendly)); }
-fn advance_schedule(state: &AppState, schedule: &lm_core::Schedule, ran: bool) {
-    // AUTO-02：以库中最新版本为基底推进，绝不用触发时的旧快照覆盖
-    // 期间的禁用/删除/编辑（旧快照 upsert 会把已禁用任务复活）。
-    let fresh = with_store_state(state, |st| st.schedule_list().map_err(friendly))
-        .ok().and_then(|list| list.into_iter().find(|x| x.id == schedule.id));
-    let Some(mut updated) = fresh else { return; };
-    if ran { updated.last_run_at = now_secs(); }
-    if updated.kind == "once" && ran { updated.enabled = false; }
-    updated.next_run_at = updated.next_run(now_secs()).unwrap_or(0);
-    let _ = with_store_state(state, |st| st.schedule_upsert(updated).map_err(friendly)); }
-/// 启动一次流水线运行（含门禁）。manual=true 时绕过安静/维护/配额
-/// 与禁用检查（用户显式点运行）；防重入对 manual 同样生效。
-pub(crate) fn start_pipeline_run<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
-    schedule: &lm_core::Schedule, trigger: &str, extra: Value, manual: bool)
-    -> lm_core::TaskRecord {
-    // AUTO-02：整个「门禁判定 + 落 queued 占位」串行执行
-    let _gate = start_gate().lock().unwrap_or_else(|e| e.into_inner());
-    let spec = spec_of(schedule);
-    let policies = spec.get("policies").cloned().unwrap_or_else(|| json!({}));
-    let mut skip_reason: Option<String> = None;
-    if !manual && !schedule.enabled {
-        // 排队/触发与禁用竞态：执行前复查 enabled，禁用后绝不跑
-        skip_reason = Some("任务已禁用，取消本次运行".into());
-    }
-    if skip_reason.is_none() && !manual {
-        let mins = local_minutes(schedule);
-        if sl::in_maintenance(policies.get("maintenance").unwrap_or(&Value::Null), now_secs(), mins) {
-            skip_reason = Some("维护窗口内，跳过本次".into()); } else {
-            let quiet_from = s(&policies, "quiet_from");
-            let quiet_to = s(&policies, "quiet_to");
-            let exempt = b(&spec, "important")
-                || spec.pointer("/schedule/quiet_exempt") .and_then(|v| v.as_bool()).unwrap_or(false);
-            if !quiet_from.is_empty() && !exempt
-                && sl::in_hm_window(mins, &quiet_from, &quiet_to) { skip_reason = Some("安静时段且非要紧任务，跳过本次".into()); } }
-        let quota = u(&policies, "quota_daily", 0);
-        if skip_reason.is_none() && quota > 0
-            && today_count(&state, schedule) >= quota as usize { skip_reason = Some(format!("已达每日配额 {quota} 次，跳过")); } }
-    if skip_reason.is_none() {
-        let overlap = {
-            let o = s(&policies, "overlap");
-            if o.is_empty() { "skip".into() } else { o } };
-        if active_count(&state, &schedule.id) > 0 {
-            match overlap.as_str() { "parallel" => {}
-                "queue" => {
-                    queue_pending_run(&state, &schedule.id, trigger, extra.clone());
-                    skip_reason = Some("上次未结束，已排队等待".into()); }
-                _ => skip_reason = Some("上次未结束，按防重入策略跳过".into()), } } }
-    let mut task = make_task(schedule, trigger);
-    if let Some(reason) = skip_reason { task.status = lm_core::TaskStatus::Cancelled; task.started_at = now_secs();
-        task.finished_at = now_secs(); task.error = reason.clone(); save_task(&state, &task);
-        advance_schedule(&state, schedule, false);
-        audit_event(&state, "schedule", "schedule_skip", lm_core::AuditResult::Cancelled, &schedule.id,
-            &format!("定时任务「{}」{reason}（触发：{trigger}）", schedule.name));
-        return task; }
-    task.status = lm_core::TaskStatus::Queued; save_task(&state, &task); advance_schedule(&state, schedule, true);
-    let jitter = if trigger == "time" || trigger == "miss" {
-        let j = spec.pointer("/schedule/jitter_sec").and_then(|v| v.as_u64()) .unwrap_or(0).min(3600);
-        sl::jitter_offset(&schedule.id, schedule.next_run_at.max(now_secs()), j) } else { 0 };
-    let schedule = schedule.clone();
-    let trigger = trigger.to_string();
-    let task2 = task.clone(); tauri::async_runtime::spawn(async move {
-        if jitter > 0 { tokio::time::sleep(std::time::Duration::from_secs(jitter)).await; }
-        execute_pipeline(app, state, task2, schedule, trigger, extra, None, 0).await; }); task }
 
 // ---------- 流水线引擎 ----------
 pub(crate) struct Resume {
@@ -196,10 +113,34 @@ fn persist_run(state: &AppState, task: &mut lm_core::TaskRecord, results: &[Valu
         detail["variables"] = Value::Object(vars.iter() .filter(|(k, _)| !matches!(k.as_str(),
                 "now" | "date" | "timestamp" | "env" | "task" | "run" | "trigger"))
             .map(|(k, v)| (k.clone(), json!(trunc(&v.to_string(), 512)))) .collect()); detail["waiting_approval"] = waiting; }
-    save_task(state, task); }
+    let _ = save_task(state, task); }
+/// 库中任务是否已被取消/落未知（等待期间用户取消）：是则不得再
+/// 用内存状态覆盖它，更不得继续派发后续步骤。
+fn run_cancelled(state: &AppState, run_id: &str) -> bool {
+    with_store_state(state, |st| st.task_get(run_id).map_err(friendly))
+        .ok().flatten().map(|t| matches!(t.status,
+            lm_core::TaskStatus::Cancelled | lm_core::TaskStatus::Unknown))
+        .unwrap_or(false) }
 pub(crate) async fn execute_pipeline<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
+    task: lm_core::TaskRecord, schedule: lm_core::Schedule, trigger: String,
+    extra: Value, resume: Option<Resume>, depth: u32, recheck_enabled: bool) {
+    // 心跳守卫：执行全程续租（含信号量/资源锁等待），返回即停；
+    // 等审批暂停后靠 paused 状态防重入，恢复时重新登记。
+    heartbeat_run(&state, &task.id, &schedule.id);
+    let (hb_state, hb_run, hb_sched) =
+        (state.clone(), task.id.clone(), schedule.id.clone());
+    let heartbeat = tauri::async_runtime::spawn(async move {
+        loop { tokio::time::sleep(std::time::Duration::from_secs(
+            RUN_HEARTBEAT_SECS)).await;
+            heartbeat_run(&hb_state, &hb_run, &hb_sched); } });
+    execute_pipeline_inner(app, state.clone(), task.clone(), schedule,
+        trigger, extra, resume, depth, recheck_enabled).await;
+    heartbeat.abort();
+    release_run_lease(&state, &task.id);
+}
+async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
     mut task: lm_core::TaskRecord, schedule: lm_core::Schedule, trigger: String,
-    extra: Value, resume: Option<Resume>, depth: u32) {
+    extra: Value, resume: Option<Resume>, depth: u32, recheck_enabled: bool) {
     let spec = spec_of(&schedule);
     let policies = spec.get("policies").cloned().unwrap_or_else(|| json!({}));
     let _permit = global_semaphore().acquire().await.ok();
@@ -217,12 +158,38 @@ pub(crate) async fn execute_pipeline<R: tauri::Runtime>(app: tauri::AppHandle<R>
             if !locks.contains_key(&lock_key) { locks.insert(lock_key.clone(), task.id.clone()); locked = true; break; } }
         if now_secs() >= lock_deadline { break; }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await; }
+    // R11：jitter/信号量/资源锁等待结束后复查取消与启用状态，
+    // 等待期间被禁用/删除/取消的运行绝不派发第一步。
+    let abort_reason = if run_cancelled(&state, &task.id) {
+        Some("运行已在等待期间被取消，未执行".to_string())
+    } else if recheck_enabled {
+        match with_store_state(&state, |st| st.schedule_list().map_err(friendly))
+            .map(|list| list.into_iter().find(|x| x.id == schedule.id)) {
+            Ok(Some(f)) if f.enabled => None,
+            Ok(Some(_)) => Some("任务已在等待期间被禁用，取消本次运行".into()),
+            Ok(None) => Some("任务已在等待期间被删除，取消本次运行".into()),
+            Err(e) => Some(format!("复查任务状态失败，取消本次运行：{e}")),
+        }
+    } else { None };
+    if let Some(reason) = abort_reason {
+        if locked { if let Ok(mut locks) = resource_locks().lock() {
+            if locks.get(&lock_key) == Some(&task.id) { locks.remove(&lock_key); } } }
+        if !run_cancelled(&state, &task.id) {
+            task.status = lm_core::TaskStatus::Cancelled;
+            task.finished_at = now_secs(); task.error = reason.clone();
+            let _ = save_task(&state, &task); }
+        audit_event(&state, "schedule", "schedule_skip",
+            lm_core::AuditResult::Cancelled, &schedule.id,
+            &format!("定时任务「{}」{reason}", schedule.name));
+        let _ = app.emit("schedule-run-finished", json!({ "run_id": task.id,
+            "schedule_id": schedule.id, "status": "cancelled", "error": reason }));
+        return; }
     task.status = lm_core::TaskStatus::Running;
     if task.started_at == 0 { task.started_at = now_secs(); }
-    save_task(&state, &task);
+    let _ = save_task(&state, &task);
     let _ = app.emit("schedule-run-started", json!({ "run_id": task.id, "schedule_id": schedule.id, "trigger": trigger }));
     if !locked { task.status = lm_core::TaskStatus::Failed; task.finished_at = now_secs();
-        task.error = format!("资源锁 {lock_key} 被占用，等待 {lock_wait} 秒后放弃"); save_task(&state, &task);
+        task.error = format!("资源锁 {lock_key} 被占用，等待 {lock_wait} 秒后放弃"); let _ = save_task(&state, &task);
         finish_run(&app, &state, &task, &schedule, &spec).await;
         return; }
     let ctx = Ctx { app: app.clone(), state: state.clone(), schedule: schedule.clone(), spec: spec.clone(),
@@ -240,7 +207,9 @@ pub(crate) async fn execute_pipeline<R: tauri::Runtime>(app: tauri::AppHandle<R>
     let mut completed: Vec<usize> = Vec::new();
     let mut i = start_index;
     let mut waiting = false;
+    let mut aborted = false;
     while i < steps.len() {
+        if run_cancelled(&state, &task.id) { aborted = true; break; }
         // 并行组：连续同 parallel_group 的步骤并发
         let group = s(&steps[i], "parallel_group");
         let mut group_idx = vec![i];
@@ -302,6 +271,15 @@ pub(crate) async fn execute_pipeline<R: tauri::Runtime>(app: tauri::AppHandle<R>
     if let Ok(mut locks) = resource_locks().lock() {
         if locks.get(&lock_key) == Some(&task.id) { locks.remove(&lock_key); } }
     if waiting { return; }
+    // 等待/执行期间被取消：保留库中 cancelled/unknown 记录，
+    // 不回滚、不覆盖终态、不触发依赖与结果通知。
+    if aborted || run_cancelled(&state, &task.id) {
+        audit_event(&state, "schedule", "schedule_cancelled",
+            lm_core::AuditResult::Cancelled, &task.id,
+            &format!("定时任务「{}」已取消，后续步骤未执行", schedule.name));
+        let _ = app.emit("schedule-run-finished", json!({ "run_id": task.id,
+            "schedule_id": schedule.id, "status": "cancelled", "error": "已取消" }));
+        return; }
     // 回滚：流水线失败时，已完成步的 rollback 逆序执行（补偿动作）
     if any_failed {
         for idx in completed.iter().rev() {
@@ -350,8 +328,9 @@ async fn finish_run<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppSta
 // ---------- 动作执行（全集） ----------
 fn shell_quote(v: &str) -> String { format!("'{}'", v.replace('\'', "'\\''")) }
 async fn local_cmd(cmdline: &str, cfg: &Value, extra_env: &[(&str, String)])
-    -> Result<String, String> {
-    if cmdline.trim().is_empty() { return Err("命令为空".into()); }
+    -> Result<String, ActionFailure> {
+    if cmdline.trim().is_empty() {
+        return Err(ActionFailure::pre_dispatch("命令为空")); }
     let mut cmd = if cfg!(windows) {
         let mut c = tokio::process::Command::new("cmd"); c.args(["/C", cmdline]); c } else {
         let shell = { let sh = s(cfg, "shell");
@@ -364,20 +343,26 @@ async fn local_cmd(cmdline: &str, cfg: &Value, extra_env: &[(&str, String)])
     for (k, v) in extra_env { cmd.env(k, v); }
     let cwd = s(cfg, "cwd");
     if !cwd.is_empty() { cmd.current_dir(crate::settings_backend::expand_home(&cwd)); }
-    let out = cmd.output().await.map_err(|e| format!("启动命令失败：{e}"))?;
+    // spawn 失败 = 没派发；退出码非零 = 可能已部分生效
+    let out = cmd.output().await
+        .map_err(|e| ActionFailure::pre_dispatch(format!("启动命令失败：{e}")))?;
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
     if !err.trim().is_empty() { text.push_str("\n[stderr]\n"); text.push_str(&err); }
     if out.status.success() { Ok(if text.trim().is_empty() { "执行成功（无输出）".into() } else { text }) } else {
-        Err(format!("退出码 {:?}\n{}", out.status.code(), text)) } }
+        Err(ActionFailure::unknown(format!("退出码 {:?}\n{}", out.status.code(), text))) } }
 async fn ssh_cmd(state: &AppState, asset: &Asset, cmdline: &str)
-    -> Result<String, String> {
-    let conn = ssh_conn_state(state, asset).await?;
-    let out = conn.exec_command(cmdline).await.map_err(friendly)?;
+    -> Result<String, ActionFailure> {
+    // 建连失败 = 没送达；exec 断开/退出码非零 = 可能已生效
+    let conn = ssh_conn_state(state, asset).await
+        .map_err(ActionFailure::pre_dispatch)?;
+    let out = conn.exec_command(cmdline).await
+        .map_err(|e| ActionFailure::unknown(friendly(e)))?;
     let mut text = out.stdout.clone();
     if !out.stderr.trim().is_empty() { text.push_str("\n[stderr]\n"); text.push_str(&out.stderr); }
     match out.exit_code { Some(0) | None => Ok(if text.trim().is_empty() {
-            "执行成功（无输出）".into() } else { text }), Some(code) => Err(format!("远端退出码 {code}\n{text}")), } }
+            "执行成功（无输出）".into() } else { text }),
+            Some(code) => Err(ActionFailure::unknown(format!("远端退出码 {code}\n{text}"))), } }
 fn danger_gate<R: tauri::Runtime>(ctx: &Ctx<R>, step: &Value, cfg: &Value, asset: Option<&Asset>)
     -> Result<(), String> {
     let action = s(step, "action");
@@ -408,19 +393,26 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
     // 目标变量注入后渲染 config（密钥渲染后只进执行、不进日志：输出统一脱敏）
     let mut v = vars.clone(); v.insert("target".into(), json!({ "name": s(target, "label"), "type": s(target, "type"),
         "host": s(target, "host"), "port": target.get("port").cloned() .unwrap_or(Value::Null),
-        "asset_id": s(target, "asset_id"), "container": s(target, "container") }));
-    let cfg = sl::render_value(&raw_cfg, &v) .map_err(|e| format!("变量渲染失败：{e}"))?;
+        "asset_id": s(target, "asset_id"), "container": s(target, "container"),
+        "idempotency_key": s(target, "_idempotency_key") }));
+    // 派发前失败（渲染/找连接/危险门禁）明确分类，可安全重试
+    let cfg = sl::render_value(&raw_cfg, &v)
+        .map_err(|e| ActionFailure::pre_dispatch(format!("变量渲染失败：{e}")))?;
     let asset_id = {
         let a = s(target, "asset_id");
         if a.is_empty() { s(&cfg, "asset_id") } else { a } };
     let asset = if asset_id.is_empty() { None }
-        else { Some(find_asset_id(&ctx.state, &asset_id)?) }; danger_gate(ctx, step, &cfg, asset.as_ref())?;
+        else { Some(find_asset_id(&ctx.state, &asset_id)
+            .map_err(ActionFailure::pre_dispatch)?) };
+    danger_gate(ctx, step, &cfg, asset.as_ref())
+        .map_err(ActionFailure::no_effect)?;
     let need_asset = |what: &str| asset.clone() .ok_or_else(|| format!("{what} 须选择目标连接"));
     let body = { let b1 = s(&cfg, "command"); let b2 = s(&cfg, "body");
         let b3 = s(&cfg, "script"); let b4 = s(&cfg, "sql");
         [b1, b2, b3, b4].into_iter().find(|x| !x.is_empty()).unwrap_or_default() };
     match action.as_str() { "local_command" | "script" => {
-            let out = local_cmd(&body, &cfg, &[]).await?;
+            let out = local_cmd(&body, &cfg,
+                &[("LM_IDEMPOTENCY_KEY", s(target, "_idempotency_key"))]).await?;
             Ok((out.clone(), extract_from(step, &out, &Value::Null, &Default::default()))) }
         "ssh_command" => {
             let a = need_asset("SSH 命令")?;
@@ -445,7 +437,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                         lines_out.push(format!("$ {line}\n{e}"));
                         if cfg.get("stop_on_error").and_then(|x| x.as_bool())
                             != Some(false) {
-                            return Err(lines_out.join("\n")); } } } }
+                            return fail(lines_out.join("\n")); } } } }
             done(lines_out.join("\n")) }
         "sql" => {
             let a = need_asset("执行 SQL")?;
@@ -453,7 +445,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                 let env = lm_core::safety::env_of_extra(&a.extra);
                 if env.needs_protection() && !b(&cfg, "preauthorized")
                     && !b(&ctx.spec, "preauthorized") {
-                    return Err(format!("目标「{}」为{}环境，写 SQL 需预授权，未执行", a.name, env.label())); }
+                    return fail(format!("目标「{}」为{}环境，写 SQL 需预授权，未执行", a.name, env.label())); }
                 ensure_asset_writable(&a, "定时 SQL 写入")?; }
             let driver = driver_for(a.kind)?;
             let params = resolve_db_params(&ctx.state, &a).await?;
@@ -501,8 +493,11 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
             if items.is_empty() { return Err("同步项为空，未执行".into()); }
             let report = db_sync_execute(ctx.app.clone(), ctx.app.state::<AppState>(), a, items).await?;
             if report.failed.is_empty() { done(format!("同步完成 {}/{} 项", report.success, report.total)) } else {
-                Err(format!("同步部分失败 {}/{}：{}", report.success, report.total,
-                    report.failed.iter().map(|f| f.error.clone()) .collect::<Vec<_>>().join("；"))) } }
+                let msg = format!("同步部分失败 {}/{}：{}", report.success, report.total,
+                    report.failed.iter().map(|f| f.error.clone()) .collect::<Vec<_>>().join("；"));
+                // 已有项成功 = 已部分生效，重试整步会重复写成功项
+                Err(if report.success > 0 { ActionFailure::applied(msg) }
+                    else { ActionFailure::unknown(msg) }) } }
         "cleanup_data" => {
             let a = need_asset("清理旧数据")?; ensure_asset_writable(&a, "清理旧数据")?;
             let table = s(&cfg, "table");
@@ -521,7 +516,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                 .and_then(|x| x.as_u64().or_else(|| x.as_i64().map(|i| i.max(0) as u64))) .unwrap_or(0);
             let max_rows = u(&cfg, "max_rows", 100_000);
             if preview > max_rows {
-                return Err(format!("预览影响 {preview} 行，超过上限 {max_rows}，未执行")); }
+                return fail(format!("预览影响 {preview} 行，超过上限 {max_rows}，未执行")); }
             let batch = u(&cfg, "batch_size", 1000).clamp(1, 100_000);
             let mut deleted = 0u64;
             for _ in 0..1000 {
@@ -548,7 +543,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                      ROUND(mean_exec_time::numeric,2) AS avg_ms, \
                      ROUND(max_exec_time::numeric,2) AS max_ms \
                      FROM pg_stat_statements ORDER BY mean_exec_time DESC LIMIT {limit}"),
-                kind => return Err(format!( "{} 暂不支持慢查询采集（仅 MySQL/PostgreSQL），未假装成功", kind.as_str())), };
+                kind => return fail(format!( "{} 暂不支持慢查询采集（仅 MySQL/PostgreSQL），未假装成功", kind.as_str())), };
             let driver = driver_for(a.kind)?;
             let params = resolve_db_params(&ctx.state, &a).await?;
             let results = driver.execute(&params, &sql).await.map_err(friendly)?;
@@ -576,7 +571,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                     let to = crate::settings_backend::expand_home(&remote);
                     lm_transfer::copy_local(&from, &to).map_err(friendly)?;
                     std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0) }
-                (Some(a), _) => return Err(format!( "{} 连接不支持文件传输", a.kind.as_str())), }; done(format!("传输完成 {n} 字节")) }
+                (Some(a), _) => return fail(format!( "{} 连接不支持文件传输", a.kind.as_str())), }; done(format!("传输完成 {n} 字节")) }
         "compress" | "decompress" => {
             let path = { let p = s(&cfg, "path");
                 if p.is_empty() { s(&cfg, "local_path") } else { p } };
@@ -593,7 +588,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                         format!("mkdir -p {} && tar -xzf {} -C {} && echo ok",
                             shell_quote(&out), shell_quote(&path), shell_quote(&out)) };
                     done(ssh_cmd(&ctx.state, a, &cmd).await?) }
-                Some(a) => Err(format!("{} 目标不支持压缩/解压（本机/SSH）", a.kind.as_str())), None => {
+                Some(a) => fail(format!("{} 目标不支持压缩/解压（本机/SSH）", a.kind.as_str())), None => {
                     let expanded = crate::settings_backend::expand_home(&path);
                     if action == "compress" {
                         let format = { let f = s(&cfg, "format");
@@ -615,13 +610,13 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                          find {p} -type f -mtime +{keep_days} -print0 | head -z -n {max_delete} \
                          | xargs -0 -r rm -f; echo cleaned", p = shell_quote(&path), cap = max_delete + 1);
                     done(ssh_cmd(&ctx.state, a, &cmd).await?) }
-                Some(a) => Err(format!("{} 目标不支持清理文件（本机/SSH）", a.kind.as_str())), None => {
+                Some(a) => fail(format!("{} 目标不支持清理文件（本机/SSH）", a.kind.as_str())), None => {
                     let root = crate::settings_backend::expand_home(&path);
                     let canon = root.canonicalize() .map_err(|e| format!("路径不存在：{e}"))?;
                     let forbidden = ["/", "/etc", "/usr", "/bin", "/sbin", "/System", "/Library", "/Windows"];
                     if forbidden.iter().any(|f| canon == std::path::Path::new(f))
                         || canon.parent().is_none() {
-                        return Err(format!("禁删清单拦截：{} 不允许批量清理", canon.display())); }
+                        return fail(format!("禁删清单拦截：{} 不允许批量清理", canon.display())); }
                     let cutoff = std::time::SystemTime::now()
                         - std::time::Duration::from_secs(keep_days * 86400);
                     let pattern = s(&cfg, "pattern");
@@ -650,9 +645,9 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                     let percent = out.split_whitespace() .find(|w| w.ends_with('%'))
                         .and_then(|w| w.trim_end_matches('%').parse::<f64>().ok()) .unwrap_or(0.0);
                     if threshold > 0.0 && percent > threshold {
-                        return Err(format!("磁盘使用率 {percent}% 超阈值 {threshold}%\n{out}")); }
+                        return fail(format!("磁盘使用率 {percent}% 超阈值 {threshold}%\n{out}")); }
                     done(format!("远端磁盘分析 {path}：使用率 {percent}%\n{out}")) }
-                Some(a) => Err(format!("{} 目标不支持磁盘分析（本机/SSH）", a.kind.as_str())), None => {
+                Some(a) => fail(format!("{} 目标不支持磁盘分析（本机/SSH）", a.kind.as_str())), None => {
                     let expanded = crate::settings_backend::expand_home(&path) .to_string_lossy().into_owned();
                     let cancel = Arc::new(AtomicBool::new(false));
                     let scan = tokio::task::spawn_blocking(move || {
@@ -667,7 +662,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                 let online = health.status == "online";
                 lines.push(format!("连接「{}」{}（{}ms）{}", a.name, if online { "在线" } else { "离线" },
                     health.latency_ms.unwrap_or(0), health.error.clone().unwrap_or_default()));
-                if !online { return Err(lines.join("\n")); } }
+                if !online { return fail(lines.join("\n")); } }
             let thresholds = cfg.get("thresholds").cloned().unwrap_or_else(|| json!({}));
             if thresholds.as_object().map(|o| !o.is_empty()).unwrap_or(false)
                 || asset.is_none() {
@@ -681,7 +676,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                         lines.push(format!("{name} {value:.1}%（阈值 {limit}%）"));
                         if value > limit { breaches.push(format!("{name} {value:.1}% 超阈值 {limit}%")); } } }
                 if !breaches.is_empty() {
-                    return Err(format!("{}\n{}", lines.join("\n"), breaches.join("；"))); } }
+                    return fail(format!("{}\n{}", lines.join("\n"), breaches.join("；"))); } }
             if lines.is_empty() { lines.push("本机状态正常".into()); }
             done(lines.join("\n")) }
         "restart_service" => {
@@ -697,7 +692,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                     let cmd = if b(&cfg, "sudo") { format!("sudo -n systemctl restart {service}")
                     } else { format!("systemctl restart {service}") };
                     done(format!("服务 {service} 已重启：{}", ssh_cmd(&ctx.state, a, &cmd).await?)) }
-                Some(a) => Err(format!("{} 目标不支持服务重启（SSH/Docker/本机）", a.kind.as_str())), None => {
+                Some(a) => fail(format!("{} 目标不支持服务重启（SSH/Docker/本机）", a.kind.as_str())), None => {
                     let cmd = { let c = s(&cfg, "command");
                         if c.is_empty() { format!("systemctl restart {service}") } else { c } };
                     done(local_cmd(&cmd, &cfg, &[]).await?) } } }
@@ -715,7 +710,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                             let days = (ts - now_secs()) / 86400;
                             let warn = u(&cfg, "warn_days", 14) as i64;
                             if days < warn {
-                                return Err(format!("证书剩余 {days} 天，低于预警 {warn} 天")); }
+                                return fail(format!("证书剩余 {days} 天，低于预警 {warn} 天")); }
                             return done(format!("证书剩余 {days} 天（连接登记值）")); } } }
                 return Err("证书检查须填 host 或在连接中登记到期时间".into()); }
             let port = cfg.get("port").and_then(|x| x.as_u64())
@@ -731,7 +726,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
             let days = (parsed.and_utc().timestamp() - now_secs()) / 86400;
             let warn = u(&cfg, "warn_days", 14) as i64;
             if days < warn {
-                return Err(format!("{host} 证书剩余 {days} 天（到期 {not_after}），\
+                return fail(format!("{host} 证书剩余 {days} 天（到期 {not_after}），\
                     低于预警 {warn} 天")); }
             done(format!("{host}:{port} 证书剩余 {days} 天（到期 {not_after}）\n{out}")) }
         "patrol" => {
@@ -751,7 +746,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                 lines.push(format!("本机 CPU {:.1}% 内存 {:.1}% 磁盘最高 {:.1}%", sample.cpu_usage_percent, sample.memory.used_percent,
                     sample.disks.iter().map(|d| d.used_percent) .fold(0.0f64, f64::max))); }
             let report = format!("巡检 {} 个连接，离线 {offline} 个\n{}", assets.len(), lines.join("\n"));
-            if offline > 0 && !b(&cfg, "allow_offline") { return Err(report); }
+            if offline > 0 && !b(&cfg, "allow_offline") { return fail(report); }
             done(report) }
         "redis_bigkeys" => {
             let a = need_asset("Redis 大 key 分析")?;
@@ -778,7 +773,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
             big.sort_by(|x, y| y.get("bytes").and_then(|v| v.as_u64()) .cmp(&x.get("bytes").and_then(|v| v.as_u64())));
             let parsed = json!({ "scanned": scanned, "big_keys": big });
             let out = format!("扫描 {scanned} 个 key，大 key（≥{threshold} 字节）{} 个\n{}", big.len(), trunc(&parsed.to_string(), 4096));
-            if b(&cfg, "fail_if_big") && !big.is_empty() { return Err(out); }
+            if b(&cfg, "fail_if_big") && !big.is_empty() { return fail(out); }
             Ok((out, extract_from(step, &parsed.to_string(), &parsed, &Default::default()))) }
         "port_probe" => {
             let host = { let h = s(&cfg, "host");
@@ -800,12 +795,12 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                 let mut buf = [0u8; 64];
                 match tokio::time::timeout(timeout, sock.recv(&mut buf)).await {
                     Ok(Ok(n)) => done(format!( "UDP {host}:{port} 有回应（{n} 字节，{}ms）", t0.elapsed().as_millis())),
-                    Ok(Err(e)) => Err(format!("UDP {host}:{port} 不可达：{e}")), Err(_) => Err(format!(
+                    Ok(Err(e)) => fail(format!("UDP {host}:{port} 不可达：{e}")), Err(_) => fail(format!(
                         "UDP {host}:{port} 超时无回应（状态未知，不假装在线）")), } } else {
                 match tokio::time::timeout(timeout, tokio::net::TcpStream::connect((host.as_str(), port as u16))).await {
                     Ok(Ok(_)) => done(format!("TCP {host}:{port} 可达（{}ms）", t0.elapsed().as_millis())),
-                    Ok(Err(e)) => Err(format!("TCP {host}:{port} 不可达：{e}")),
-                    Err(_) => Err(format!("TCP {host}:{port} 连接超时")), } } }
+                    Ok(Err(e)) => fail(format!("TCP {host}:{port} 不可达：{e}")),
+                    Err(_) => fail(format!("TCP {host}:{port} 连接超时")), } } }
         "url" => url_action(ctx, step, target, &cfg).await,
         "disk_cleanup_safe" => disk_cleanup_safe_action(ctx, step, target, &cfg).await, "dns" => {
             let host = { let h = s(&cfg, "host");
@@ -821,10 +816,10 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                     .map_err(|e| format!("nslookup 查询 {record} {host} 失败：{e}"))?;
                 out.lines().map(str::trim).filter(|l| !l.is_empty()) .map(str::to_string).collect() };
             if values.is_empty() {
-                return Err(format!("DNS {record} {host} 无记录")); }
+                return fail(format!("DNS {record} {host} 无记录")); }
             let expect = s(&cfg, "expect_contains");
             if !expect.is_empty() && !values.iter().any(|v| v.contains(&expect)) {
-                return Err(format!("DNS {record} {host} = {}，未包含期望 {expect}", values.join(","))); }
+                return fail(format!("DNS {record} {host} = {}，未包含期望 {expect}", values.join(","))); }
             // 变化检测：与上次记录比对（schedule_state 持久化）
             let key = format!("dns:{}:{record}:{host}", ctx.schedule.id);
             let mut state_kv = kv_read(&ctx.state, "schedule_state");
@@ -834,7 +829,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                 let dns = obj.entry("dns").or_insert_with(|| json!({})); dns[key.replace('/', "_")] = current.clone(); }
             kv_write(&ctx.state, "schedule_state", state_kv);
             if b(&cfg, "fail_on_change") && !prev.is_null() && prev != current {
-                return Err(format!("DNS {record} {host} 已变化：{prev} -> {current}")); }
+                return fail(format!("DNS {record} {host} 已变化：{prev} -> {current}")); }
             done(format!("DNS {record} {host} = {}", values.join(", "))) }
         "notify" | "remind" => {
             let title = { let t = s(&cfg, "title");
@@ -878,7 +873,7 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                 let rendered = sl::render_template(&expr, &v) .map_err(|e| format!("条件渲染失败：{e}"))?;
                 sl::eval_expr(&rendered, &v) .unwrap_or_else(|_| json!(rendered)) } else {
                 sl::eval_expr(&expr, &v).map_err(|e| format!("条件求值失败：{e}"))? };
-            if sl::truthy(&value) { done(format!("条件成立：{expr} = {value}")) } else { Err(format!("条件不成立：{expr} = {value}")) } }
+            if sl::truthy(&value) { done(format!("条件成立：{expr} = {value}")) } else { fail(format!("条件不成立：{expr} = {value}")) } }
         "loop" => {
             let inner = cfg.get("step").cloned() .or_else(|| cfg.get("inner").cloned())
                 .ok_or("循环步须配置内层 step {action,config}")?;
@@ -890,7 +885,9 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
             for (idx, item) in items.iter().enumerate() {
                 let mut iv = v.clone(); iv.insert("item".into(), item.clone()); iv.insert("index".into(), json!(idx));
                 let (out, _) = run_action(ctx.clone(), inner.clone(), target.clone(), iv).await
-                    .map_err(|e| format!("循环第 {} 项失败：{e}", idx + 1))?; outputs.push(out); }
+                    .map_err(|e| ActionFailure::new(
+                        format!("循环第 {} 项失败：{}", idx + 1, e.message),
+                        e.class))?; outputs.push(out); }
             done(format!("循环 {} 项完成\n{}", outputs.len(), trunc(&outputs.join("\n"), 4096))) }
         "subtask" => {
             if ctx.depth >= 5 { return Err("子任务递归深度上限 5".into()); }
@@ -903,15 +900,15 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
             if !is_pipeline(&sub) {
                 return Err("子任务须为流水线任务（旧格式任务请先升级）".into()); }
             let mut sub_task = make_task(&sub, &format!("subtask:{}", ctx.run_id)); sub_task.parent_id = ctx.run_id.clone();
-            save_task(&ctx.state, &sub_task);
+            let _ = save_task(&ctx.state, &sub_task);
             let sub_id2 = sub_task.id.clone(); Box::pin(execute_pipeline(ctx.app.clone(), ctx.state.clone(),
                 sub_task, sub, format!("subtask:{}", ctx.run_id),
-                cfg.get("variables").cloned().unwrap_or_else(|| json!({})), None, ctx.depth + 1)).await;
+                cfg.get("variables").cloned().unwrap_or_else(|| json!({})), None, ctx.depth + 1, false)).await;
             let finished = with_store_state(&ctx.state, |st| st.task_get(&sub_id2).map_err(friendly))?.unwrap_or_default_task();
             if matches!(finished.status, lm_core::TaskStatus::Completed
                 | lm_core::TaskStatus::Partial) {
                 done(format!("子任务完成（{}）：{}", finished.status.as_str(), trunc(&finished.log, 2048))) } else {
-                Err(format!("子任务{}：{}", finished.status.label(), finished.error)) } }
+                fail(format!("子任务{}：{}", finished.status.label(), finished.error)) } }
         "js_script" | "python" => {
             // 真解释器执行（node/python3），隔离环境+变量经 LM_VARS 传入；
             // 解释器缺失如实报错。非沙箱：与本地命令同权限，危险步走预授权门禁。
@@ -937,8 +934,8 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
             if out.status.success() {
                 let parsed: Value = serde_json::from_str(text.trim()) .unwrap_or(Value::Null);
                 Ok((text.clone(), extract_from(step, &text, &parsed, &Default::default()))) } else {
-                Err(format!("{program} 退出码 {:?}\n{text}", out.status.code())) } }
-        other => Err(format!("未知动作：{other}")), } }) }
+                fail(format!("{program} 退出码 {:?}\n{text}", out.status.code())) } }
+        other => fail(format!("未知动作：{other}")), } }) }
 trait DefaultTask { fn unwrap_or_default_task(self) -> lm_core::TaskRecord; }
 impl DefaultTask for Option<lm_core::TaskRecord> {
     fn unwrap_or_default_task(self) -> lm_core::TaskRecord {

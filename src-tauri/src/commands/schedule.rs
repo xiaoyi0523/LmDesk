@@ -299,11 +299,17 @@ pub(crate) fn schedule_approve<R: tauri::Runtime>(app: tauri::AppHandle<R>, stat
         results: resume_json.get("results").and_then(|v| v.as_array()) .cloned().unwrap_or_default(),
         prev_ok: resume_json["prev_ok"].as_bool().unwrap_or(true),
         any_failed: resume_json["any_failed"].as_bool().unwrap_or(false),
-        approved_step: resume_json["step_index"].as_u64().map(|n| n as usize), }; task.status = lm_core::TaskStatus::Running;
+        approved_step: resume_json["step_index"].as_u64().map(|n| n as usize), };
+    // R11 原子转换：多窗口重复审批只有一个能把 paused 切到 running
+    let claimed = with_store_state(state.inner(), |st| st.task_transition_status(
+        &run_id, lm_core::TaskStatus::Paused, lm_core::TaskStatus::Running)
+        .map_err(friendly))?;
+    if !claimed { return Err("该运行已被其他窗口处理，不再等待审批".into()); }
+    task.status = lm_core::TaskStatus::Running;
     task.detail = String::new(); save_task_pub(state.inner(), &task);
     let task2 = task.clone();
     let st = state.inner().clone(); tauri::async_runtime::spawn(async move {
-        execute_pipeline(app, st, task2, schedule, "approval".into(), json!({}), Some(resume), 0).await; }); Ok(task) }
+        execute_pipeline(app, st, task2, schedule, "approval".into(), json!({}), Some(resume), 0, false).await; }); Ok(task) }
 #[tauri::command]
 pub(crate) fn schedule_heartbeat(state: State<'_, AppState>, id: String, token: String) -> Result<Value, String> {
     let schedule = find_schedule(state.inner(), &id)?;
@@ -564,18 +570,41 @@ pub(crate) async fn trigger_tick<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
     // AUTO-02：排队续跑（含重启后从 KV 恢复的排队项）；执行前复查
     // 任务仍存在且未禁用，禁用/删除的排队项直接取消并落审计，
     // 绝不因为「排队时还启用」就跑已禁用的任务。
-    for (id, trigger, extra, _queued_at) in take_pending_queue(&state) {
-        match find_schedule(&state, &id) {
-            Err(_) => audit_event(&state, "schedule", "schedule_queue_drop",
-                lm_core::AuditResult::Cancelled, &id,
-                "排队运行已取消：任务已被删除"),
-            Ok(sch) if !sch.enabled => audit_event(&state, "schedule",
-                "schedule_queue_drop", lm_core::AuditResult::Cancelled, &id,
-                &format!("排队运行已取消：任务「{}」已被禁用", sch.name)),
-            Ok(sch) => {
-                if active_count(&state, &id) == 0 {
-                    start_pipeline_run(app.clone(), state.clone(), &sch, &trigger, extra, false);
-                } else { queue_pending_run(&state, &id, &trigger, extra); } }
+    // R11 原子领取：行先打租约不删除，启动/丢弃后才 ack；
+    // 中途崩溃租约过期自动重领。仍活跃则 release 回队列。
+    match claim_pending_queue(&state) {
+        Err(e) => audit_event(&state, "schedule", "schedule_queue_claim_failed",
+            lm_core::AuditResult::Failed, "",
+            &format!("排队项领取失败，本轮未启动排队运行：{e}")),
+        Ok(items) => for item in items {
+            let (id, trigger, extra) =
+                (&item.schedule_id, &item.trigger, item.extra.clone());
+            match find_schedule(&state, id) {
+                Err(_) => { audit_event(&state, "schedule", "schedule_queue_drop",
+                    lm_core::AuditResult::Cancelled, id,
+                    "排队运行已取消：任务已被删除");
+                    ack_pending_run(&state, &item); }
+                Ok(sch) if !sch.enabled => {
+                    audit_event(&state, "schedule", "schedule_queue_drop",
+                        lm_core::AuditResult::Cancelled, id,
+                        &format!("排队运行已取消：任务「{}」已被禁用", sch.name));
+                    ack_pending_run(&state, &item); }
+                Ok(sch) => match active_count(&state, id) {
+                    Ok(0) => { let started = start_pipeline_run(app.clone(),
+                        state.clone(), &sch, trigger, extra, false);
+                        // 启动竞态下被重新排队（合并进本行）：释放回
+                        // 队列等下一轮，ack 会把这次排队误删掉
+                        if started.status == lm_core::TaskStatus::Cancelled
+                            && started.error.contains("已排队等待") {
+                            release_pending_run(&state, &item);
+                        } else { ack_pending_run(&state, &item); } }
+                    Ok(_) => release_pending_run(&state, &item),
+                    Err(e) => { audit_event(&state, "schedule",
+                        "schedule_queue_drop", lm_core::AuditResult::Failed, id,
+                        &format!("防重入状态读取失败，排队项保留待重试：{e}"));
+                        release_pending_run(&state, &item); }
+                }
+            }
         }
     }
     let schedules = with_store_state(&state, |st| st.schedule_list().map_err(friendly)).unwrap_or_default();
@@ -762,67 +791,6 @@ fn handle_webhook<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState
                 let fired = fire_trigger(app, state, sch, "webhook", &cfg, json!({ "webhook": payload }));
                 return (200, json!({ "ok": true, "fired": fired, "schedule_id": sch.id }).to_string()); } } }
     (404, json!({ "ok": false, "error": "无匹配的 webhook 触发器" }).to_string()) }
-pub(crate) async fn url_action<R: tauri::Runtime>(_ctx: &Ctx<R>, step: &Value, target: &Value, cfg: &Value)
-    -> ActionOut {
-    let url = { let u1 = s(cfg, "url");
-        if u1.is_empty() { s(target, "host") } else { u1 } };
-    if url.is_empty() { return Err("执行 URL 须填 url".into()); }
-    let method = { let m = s(cfg, "method");
-        if m.is_empty() { "GET".into() } else { m.to_uppercase() } };
-    let allow_private = b(cfg, "allow_private");
-    let max_redirects = u(cfg, "max_redirects", 5).min(20) as usize;
-    let timeout = std::time::Duration::from_secs( u(cfg, "timeout_secs", 30).clamp(1, 600));
-    let client = reqwest::Client::builder().timeout(timeout) .redirect(reqwest::redirect::Policy::none())
-        .build().map_err(friendly)?;
-    let mut current = url.clone();
-    // query 参数拼接
-    if let Some(q) = cfg.get("query").and_then(|x| x.as_object()) {
-        let pairs: Vec<String> = q.iter().map(|(k, val)| format!( "{}={}", k, val.as_str().map(str::to_string)
-                .unwrap_or_else(|| val.to_string()))).collect();
-        if !pairs.is_empty() { current.push(if current.contains('?') { '&' } else { '?' });
-            current.push_str(&pairs.join("&")); } }
-    let mut redirects = 0usize; loop {
-        // SSRF：每跳都校验（含 DNS 解析结果），内网默认拦截
-        match lm_ai::local_web::fetch_url_risk_resolved(&current) {
-            lm_ai::local_web::FetchRisk::Block(reason) => return Err(reason),
-            lm_ai::local_web::FetchRisk::Private(reason) if !allow_private => {
-                return Err(format!("URL 为内网地址已拦截（{reason}），\
-                    需显式勾选 allow_private")); }
-            _ => {} }
-        let mut req = client.request( reqwest::Method::from_bytes(method.as_bytes())
-                .map_err(|_| format!("HTTP 方法无效：{method}"))?, &current);
-        if let Some(headers) = cfg.get("headers").and_then(|x| x.as_object()) {
-            for (k, val) in headers {
-                if let Some(val) = val.as_str() { req = req.header(k, val); } } }
-        if let Some(token) = cfg.get("bearer_token").and_then(|x| x.as_str()) .filter(|t| !t.is_empty()) {
-            req = req.header("authorization", format!("Bearer {token}")); }
-        if let (Some(user), Some(pass)) = ( cfg.get("basic_user").and_then(|x| x.as_str()),
-            cfg.get("basic_password").and_then(|x| x.as_str())) { req = req.basic_auth(user, Some(pass)); }
-        if let Some(body) = cfg.get("body") {
-            if let Some(text) = body.as_str() {
-                if !text.is_empty() { req = req.body(text.to_string()); } } else {
-                req = req.header("content-type", "application/json") .body(body.to_string()); } }
-        let resp = req.send().await .map_err(|e| format!("URL 请求失败：{}", friendly(e)))?;
-        let status = resp.status().as_u16();
-        if (300..400).contains(&status) {
-            if let Some(loc) = resp.headers().get("location") .and_then(|h| h.to_str().ok()) { redirects += 1;
-                if redirects > max_redirects {
-                    return Err(format!("重定向超过上限 {max_redirects} 次")); }
-                current = if loc.starts_with("http") { loc.to_string() }
-                    else {
-                        let base = current.split('/').take(3) .collect::<Vec<_>>().join("/");
-                        format!("{base}{}", if loc.starts_with('/') { loc.to_string() } else { format!("/{loc}") }) };
-                continue; } }
-        let mut headers = StdHashMap::new();
-        for (k, val) in resp.headers() {
-            if let Ok(val) = val.to_str() { headers.insert(k.as_str().to_ascii_lowercase(), val.to_string()); } }
-        let text = resp.text().await.map_err(friendly)?;
-        let fails = sl::url_assertions(cfg, status, &text);
-        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        let out = format!("{method} {url} -> {status}（重定向 {redirects} 次）\n{}", trunc(&text, 4096));
-        if !fails.is_empty() {
-            return Err(format!("URL 断言失败：{}\n{out}", fails.join("；"))); }
-        return Ok((out, extract_from(step, &text, &parsed, &headers))); } }
 // ---------- disk_cleanup_safe：只删知识库 safe 级垃圾 ----------
 // SSH 扫描候选文件 -> lm-monitor 磁盘知识库分级，只删 safe；
 // forbidden/caution/unknown 一律不删。未预授权只产出待确认清单进动态；
@@ -885,7 +853,7 @@ pub(crate) async fn disk_cleanup_safe_action<R: tauri::Runtime>(ctx: &Ctx<R>, _s
     if total_bytes > max_bytes || candidates.len() > max_items { feed("磁盘清理超限中止", "warning", format!(
             "任务「{}」safe 候选 {} 项 {} 字节，超过预授权上限 \
              （{max_items} 项/{max_bytes} 字节），未删除任何文件", ctx.schedule.name, candidates.len(), total_bytes));
-        return Err(format!("safe 候选 {} 项 {} 字节超过上限 \
+        return fail(format!("safe 候选 {} 项 {} 字节超过上限 \
             （{max_items} 项/{max_bytes} 字节），中止不删\n{}", candidates.len(), total_bytes, trunc_pub(&summary.to_string()))); }
     if !preauthorized { feed("磁盘清理待确认", "info", format!( "任务「{}」发现可清理垃圾 {} 项共 {} 字节（仅 safe 级），\
              未预授权，未自动删除；确认后在任务中开启 preauthorized", ctx.schedule.name, candidates.len(), total_bytes));

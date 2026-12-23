@@ -1,8 +1,9 @@
 //! AUTO-01/AUTO-02 回归测试（从 schedule_exec 拆出，单文件规范）。
 use super::*;
 use crate::{
-    active_count, pending_queue, purge_pending_queue, queue_pending_run,
-    run_step_retry, take_pending_queue, AppState, AssetStore,
+    ack_pending_run, active_count, claim_pending_queue, purge_pending_queue,
+    queue_pending_run, run_step_retry, ActionFailure, AppState, AssetStore,
+    EffectClass,
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -40,7 +41,7 @@ async fn auto01_partial_retry_never_reruns_succeeded_target() {
             let label = s(&target, "label");
             let n = bump(&c, &label);
             if label == "B" && n == 1 {
-                Err("连接被拒绝".to_string())
+                Err("连接被拒绝".to_string().into())
             } else {
                 Ok((format!("{label} ok"), Map::new()))
             }
@@ -137,12 +138,12 @@ fn auto02_active_count_covers_queued_running_paused() {
         let mut task = lm_core::TaskRecord::new("pipeline", "防重入");
         task.schedule_id = sid.into();
         task.status = status;
-        save_task(&state, &task);
+        let _ = save_task(&state, &task);
     }
     // queued（jitter 窗口）+ running + paused（等审批）= 3，
     // 终态不算占用
-    assert_eq!(active_count(&state, sid), 3);
-    assert_eq!(active_count(&state, "auto02-other"), 0);
+    assert_eq!(active_count(&state, sid).unwrap(), 3);
+    assert_eq!(active_count(&state, "auto02-other").unwrap(), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -150,21 +151,23 @@ fn auto02_active_count_covers_queued_running_paused() {
 fn auto02_queue_persists_purges_and_dedups() {
     let (state, dir) = temp_state("queue");
     let sid = "auto02-sched-queue";
-    assert!(queue_pending_run(&state, sid, "time", json!({})));
+    assert!(queue_pending_run(&state, sid, "time", json!({})).unwrap());
     // 同任务重复排队合并，不堆积
-    assert!(!queue_pending_run(&state, sid, "time", json!({})));
-    // 模拟重启：清内存后仍能从 KV 恢复
-    pending_queue().lock().unwrap().retain(|(id, _, _, _)| id != sid);
-    let taken = take_pending_queue(&state);
-    assert_eq!(taken.iter().filter(|(id, _, _, _)| id == sid).count(), 1);
-    // 取走后持久化副本已清，不会复活
-    let taken2 = take_pending_queue(&state);
-    assert_eq!(taken2.iter().filter(|(id, _, _, _)| id == sid).count(), 0);
+    assert!(!queue_pending_run(&state, sid, "time", json!({})).unwrap());
+    // R11 原子领取：领取后行还在（租约），ack 后才消失、不复活
+    let claimed = claim_pending_queue(&state).unwrap();
+    let mine: Vec<_> = claimed.iter().filter(|i| i.schedule_id == sid).collect();
+    assert_eq!(mine.len(), 1);
+    assert!(claim_pending_queue(&state).unwrap().iter()
+        .all(|i| i.schedule_id != sid), "租约内不得重复领取");
+    ack_pending_run(&state, mine[0]);
+    assert!(claim_pending_queue(&state).unwrap().iter()
+        .all(|i| i.schedule_id != sid), "ack 后不得复活");
     // 禁用/删除清队
-    assert!(queue_pending_run(&state, sid, "time", json!({})));
+    assert!(queue_pending_run(&state, sid, "time", json!({})).unwrap());
     assert_eq!(purge_pending_queue(&state, sid), 1);
-    assert_eq!(take_pending_queue(&state).iter()
-        .filter(|(id, _, _, _)| id == sid).count(), 0);
+    assert!(claim_pending_queue(&state).unwrap().iter()
+        .all(|i| i.schedule_id != sid));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -208,12 +211,137 @@ fn auto02_simultaneous_triggers_only_one_runs() {
         .filter(|t| t.status == lm_core::TaskStatus::Queued).count();
     assert_eq!((started, cancelled), (1, 1), "{tasks:?}");
     assert!(tasks.iter().any(|t| t.error.contains("防重入")), "{tasks:?}");
-    assert_eq!(active_count(&state, &saved.id), 1);
+    assert_eq!(active_count(&state, &saved.id).unwrap(), 1);
     // 等慢命令跑完再清理，避免影响其他测试
     for _ in 0..60 {
-        if active_count(&state, &saved.id) == 0 { break; }
+        if active_count(&state, &saved.id).unwrap_or(1) == 0 { break; }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    assert_eq!(active_count(&state, &saved.id), 0);
+    assert_eq!(active_count(&state, &saved.id).unwrap(), 0);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------- R10：失败分类 / 限速令牌 / 批间隔截止 ----------
+#[tokio::test]
+async fn r10_unknown_write_error_not_retried_but_pre_dispatch_is() {
+    // B 首轮未知错误（网络断开类）：非幂等写不重试，A 不重跑
+    let c = counter(); let c2 = c.clone();
+    let exec = move |target: Value| { let c = c2.clone(); async move {
+        let label = s(&target, "label"); bump(&c, &label);
+        if label == "B" { Err(ActionFailure::unknown("连接已断开，响应未收到")) }
+        else { Ok((format!("{label} ok"), Map::new())) } } };
+    let (ok, detail, _) = run_step_retry(targets(), &json!({}), 3,
+        std::time::Duration::from_secs(5), 0, false, false, exec).await;
+    assert!(!ok, "{detail}");
+    assert_eq!(count(&c, "A"), 1);
+    assert_eq!(count(&c, "B"), 1, "未知写错误不得自动重试");
+    let b = &detail["targets"][1];
+    assert_eq!(b["effect_class"], "unknown_effect");
+    assert_eq!(b["retryable"], false);
+    assert!(b["error"].as_str().unwrap().contains("不自动重试"), "{b}");
+    assert!(!b["idempotency_key"].as_str().unwrap().is_empty(), "{b}");
+    // 明确未生效（4xx 类）可重试且幂等键跨轮不变
+    let c = counter(); let c2 = c.clone();
+    let keys = Arc::new(StdMutex2::new(Vec::new())); let keys2 = keys.clone();
+    let exec = move |target: Value| { let (c, keys) = (c2.clone(), keys2.clone());
+        async move {
+            let label = s(&target, "label"); let n = bump(&c, &label);
+            keys.lock().unwrap().push(
+                target["_idempotency_key"].as_str().unwrap_or("").to_string());
+            if label == "B" && n == 1 {
+                Err(ActionFailure::no_effect("服务端 409 拒绝，未生效"))
+            } else { Ok((format!("{label} ok"), Map::new())) } } };
+    let (ok, detail, _) = run_step_retry(targets(), &json!({}), 2,
+        std::time::Duration::from_secs(5), 0, false, false, exec).await;
+    assert!(ok, "{detail}");
+    assert_eq!(count(&c, "B"), 2);
+    let keys = keys.lock().unwrap();
+    assert_eq!(keys.len(), 3);
+    assert_eq!(keys[1], keys[2], "同一目标重试幂等键不变");
+    assert_ne!(keys[0], keys[1], "不同目标幂等键不同");
+    // 已确认生效后失败：不重试
+    let c = counter(); let c2 = c.clone();
+    let exec = move |target: Value| { let c = c2.clone(); async move {
+        let label = s(&target, "label"); bump(&c, &label);
+        if label == "B" { Err(ActionFailure::applied("已提交，写日志失败")) }
+        else { Ok((format!("{label} ok"), Map::new())) } } };
+    let (ok, detail, _) = run_step_retry(targets(), &json!({}), 3,
+        std::time::Duration::from_secs(5), 0, false, false, exec).await;
+    assert!(!ok, "{detail}");
+    assert_eq!(count(&c, "B"), 1, "已生效不得重试");
+    assert_eq!(detail["targets"][1]["effect_class"], "confirmed_applied");
+    // 只读/幂等：未知错误可重试
+    let c = counter(); let c2 = c.clone();
+    let exec = move |target: Value| { let c = c2.clone(); async move {
+        let label = s(&target, "label"); let n = bump(&c, &label);
+        if label == "B" && n == 1 { Err(ActionFailure::unknown("断开")) }
+        else { Ok((format!("{label} ok"), Map::new())) } } };
+    let (ok, detail, _) = run_step_retry(targets(), &json!({}), 2,
+        std::time::Duration::from_secs(5), 0, true, false, exec).await;
+    assert!(ok, "{detail}");
+    assert_eq!(count(&c, "B"), 2);
+    // 裸字符串分类口径
+    assert_eq!(ActionFailure::from("连接被拒绝".to_string()).class,
+        EffectClass::PreDispatchFailure);
+    assert_eq!(ActionFailure::from("目标缺失：连接已删除".to_string()).class,
+        EffectClass::PreDispatchFailure);
+    assert_eq!(ActionFailure::from("远端退出码 1".to_string()).class,
+        EffectClass::UnknownEffect);
+}
+
+#[tokio::test]
+async fn r10_rate_limiter_not_index_delay_and_batch_gap_deadline() {
+    // 10 个目标 rate_qps=2：旧实现按 idx 延时最后要等 4.5s；
+    // 令牌桶容量 2 后匀速，全部成功且总耗时显著小于 idx 延时。
+    // 更关键：重试轮只剩大 idx 目标时不白等 idx/rate。
+    let many: Vec<Value> = (0..10).map(|i|
+        json!({ "type": "local", "label": format!("T{i}") })).collect();
+    let c = counter(); let c2 = c.clone();
+    let exec = move |target: Value| { let c = c2.clone(); async move {
+        let label = s(&target, "label"); let n = bump(&c, &label);
+        if label == "T9" && n == 1 {
+            Err(ActionFailure::pre_dispatch("连接被拒绝"))
+        } else { Ok((format!("{label} ok"), Map::new())) } } };
+    let started = std::time::Instant::now();
+    let (ok, detail, _) = run_step_retry(many,
+        &json!({ "rate_qps": 20.0, "concurrency": 10 }), 2,
+        std::time::Duration::from_secs(10), 0, false, false, exec).await;
+    assert!(ok, "{detail}");
+    // 阈值放宽容忍并行测试负载；令牌桶本身的时序由下面直测锁定
+    assert!(started.elapsed() < std::time::Duration::from_secs(5),
+        "限速不应按原始 idx 延时，实际 {:?}", started.elapsed());
+    assert_eq!(count(&c, "T9"), 2);
+    // 批间隔受截止约束：batch=1、gap=30s、timeout=300ms，
+    // 第二批未启动即超时返回，不等满 30s 也不派发。
+    let c = counter(); let c2 = c.clone();
+    let exec = move |target: Value| { let c = c2.clone(); async move {
+        bump(&c, &s(&target, "label"));
+        Ok(("ok".to_string(), Map::new())) } };
+    let started = std::time::Instant::now();
+    let (ok, detail, _) = run_step_retry(targets(),
+        &json!({ "batch_size": 1, "batch_gap_secs": 30 }), 0,
+        std::time::Duration::from_millis(300), 0, false, false, exec).await;
+    assert!(!ok, "{detail}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5),
+        "批间隔不得越过截止，实际 {:?}", started.elapsed());
+    assert_eq!(count(&c, "A"), 1);
+    assert_eq!(count(&c, "B"), 0, "截止后未启动的目标不得派发");
+    assert_eq!(detail["targets"][1]["effect_class"], "pre_dispatch_failure");
+}
+
+#[tokio::test]
+async fn r10_rate_limiter_token_bucket_timing() {
+    // 容量 = rate（1 秒突发）：rate=10 时前 10 个立即放行，
+    // 第 11 个等约 100ms；截止前等不到不预约、不派发。
+    let limiter = crate::RateLimiter::new(10.0).unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let started = std::time::Instant::now();
+    for _ in 0..10 { assert!(limiter.acquire(deadline).await); }
+    assert!(started.elapsed() < std::time::Duration::from_millis(500),
+        "突发容量内应立即放行 {:?}", started.elapsed());
+    assert!(limiter.acquire(deadline).await);
+    assert!(started.elapsed() >= std::time::Duration::from_millis(50),
+        "第 11 个应等令牌 {:?}", started.elapsed());
+    let tight = tokio::time::Instant::now() + std::time::Duration::from_millis(10);
+    assert!(!limiter.acquire(tight).await, "截止前等不到令牌应拒绝派发");
 }

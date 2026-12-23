@@ -12,6 +12,14 @@ export const bigIntText = (v) => {
   const t = v.$lm_bigint
   return typeof t === 'string' && /^-?(0|[1-9]\d*)$/.test(t) && t !== '-0' ? t : null
 }
+// typed-cell 统一口径（R04）：bigint 标签是标量，编辑/WHERE/克隆/排序/过滤
+// 都按十进制文本走；真对象/数组才算对象列。克隆草稿是字符串数组，
+// 对象列序列化为 JSON 文本，禁止 String(v) 变 [object Object]。
+export const isBigIntCell = (v) => bigIntText(v) !== null
+export const isObjectCell = (v) => v !== null && typeof v === 'object' && !isBigIntCell(v)
+export const cellEditText = (v) => (v === null || v === undefined ? '' : fmtCell(v))
+export const cloneCellText = (v) => cellEditText(v)
+export const isValidBigIntEdit = (t) => t === '' || /^-?(0|[1-9]\d*)$/.test(t)
 export const fmtCell = (v) => {
   if (v === null || v === undefined) return 'NULL'
   const big = bigIntText(v)

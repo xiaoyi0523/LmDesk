@@ -100,7 +100,10 @@ export async function listSnapshots() {
     const payload = await invoke('snapshot_get', { id: meta.id }).catch(() => null)
     out.push({ ...(payload || {}), id: meta.id, createdAt: meta.created_at * 1000,
       status: meta.status, bytes: meta.bytes, hash: meta.hash,
-      recoverable: !!payload })
+      // R01/R03：尊重快照自身 recoverable（未结算/身份未证明时为 false），
+      // 不再有 payload 就一律显示可恢复
+      recoverable: !!payload && payload.recoverable !== false
+        && payload.settled !== false })
   }
   snapshotCache = out
   return out

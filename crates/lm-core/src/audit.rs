@@ -82,7 +82,18 @@ pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS schedules(
            id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,
            payload TEXT NOT NULL DEFAULT '{}', enabled INTEGER NOT NULL DEFAULT 1,
-           updated_at INTEGER NOT NULL DEFAULT 0);")?;
+           updated_at INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS schedule_queue(
+           schedule_id TEXT PRIMARY KEY, trigger TEXT NOT NULL DEFAULT 'time',
+           extra_enc TEXT NOT NULL DEFAULT '', queued_at INTEGER NOT NULL DEFAULT 0,
+           claim_token TEXT NOT NULL DEFAULT '', claimed_at INTEGER NOT NULL DEFAULT 0,
+           lease_until INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS schedule_active_runs(
+           run_id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL DEFAULT '',
+           owner_token TEXT NOT NULL DEFAULT '', heartbeat_at INTEGER NOT NULL DEFAULT 0,
+           lease_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0);
+         CREATE INDEX IF NOT EXISTS idx_schedule_active_lease
+           ON schedule_active_runs(schedule_id, lease_until);")?;
     // 审计链式哈希 + 任务 payload/日志/尝试 列（幂等补列）
     for (table, col, ddl) in [
         ("audit_log","prev_hash","ALTER TABLE audit_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''"),
@@ -98,6 +109,10 @@ pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
             params![table, col], |r| r.get(0)).unwrap_or(0);
         if exists == 0 { conn.execute(ddl, [])?; }
     }
+    // schedule_id 列补齐后才能建索引（旧库/新库首建时列尚不存在）
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_tasks_schedule_status \
+         ON task_records(schedule_id, status);")?;
     Ok(())
 }
 

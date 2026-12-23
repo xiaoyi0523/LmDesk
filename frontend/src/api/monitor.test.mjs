@@ -249,3 +249,60 @@ test('MON-03 forgetMonitorSource: 差分基线释放后首帧无差分', () => {
   assert.equal(normalizeSshMetrics(
     { ...base, cpu_total_jiffies: 3000, cpu_idle_jiffies: 1800 }, ssh).cpu.usage, null)
 })
+
+// R06：已测为空必须清空旧指标；未测（基础帧缺字段）才保留慢指标
+import { monitorState, ingest, entryOf, syncSources, refreshSource } from './monitor-store.js'
+test('R06 空采样清空 ports/GPU/unsupported，缺字段保留', () => {
+  const source = { id: 'r06-test', kind: 'local', name: 't', host: '' }
+  const port = { proto: 'tcp', local_addr: '0.0.0.0', local_port: 43210, state: 'LISTEN' }
+  const gpu = { supported: true, devices: [{ name: 'RTX', usage: 50 }] }
+  ingest(source, normalizeSnapshot({ ports: [port], gpu }, source))
+  assert.equal(entryOf(source.id).sample.ports[0].localPort, 43210)
+  assert.equal(entryOf(source.id).sample.gpu.devices.length, 1)
+  // 基础帧缺 ports/gpu 字段：保留慢指标
+  ingest(source, normalizeSnapshot({ cpu: { usage: 10 } }, source))
+  assert.equal(entryOf(source.id).sample.ports[0].localPort, 43210)
+  assert.equal(entryOf(source.id).sample.gpu.devices.length, 1)
+  // 明确测得为空：清空，不再显示旧端口在线
+  ingest(source, normalizeSnapshot(
+    { ports: [], gpu: { supported: false, note: '无 GPU', devices: [] } }, source))
+  assert.deepEqual(entryOf(source.id).sample.ports, [])
+  assert.deepEqual(entryOf(source.id).sample.gpu.devices, [])
+  assert.equal(entryOf(source.id).sample.unsupported.gpu, '无 GPU')
+  delete monitorState.byId[source.id]
+})
+test('R06 mergeExtras 空连接/GPU 清空并清旧 unsupported 理由', () => {
+  const sample = normalizeSnapshot({
+    ports: [{ proto: 'tcp', local_port: 43210, state: 'LISTEN' }],
+    unsupported: { ports: '旧理由', gpu: '旧 GPU 理由' },
+  }, src)
+  mergeExtras(sample, {
+    connections: { connections: [], support: { supported: true } },
+    gpu: { support: { supported: true }, gpus: [] },
+  })
+  assert.deepEqual(sample.ports, [])
+  assert.equal(sample.measured.ports, true)
+  assert.equal(sample.measured.gpu, true)
+  assert.equal(sample.unsupported.ports, undefined)
+  assert.equal(sample.unsupported.gpu, undefined)
+})
+test('R06 代际：删源/改主机后迟到结果丢弃、不复活 entry', async () => {
+  const asset = (host) => ({ id: 'r06', name: 'srv', type: 'SSH', host,
+    raw: { kind: 'ssh', id: 'r06', host, port: 22, username: 'root' } })
+  syncSources([asset('10.0.0.1')])
+  const source = monitorState.sources.find(s => s.id === 'ssh:r06')
+  ingest(source, normalizeSnapshot({ cpu: { usage: 5 } }, source))
+  assert.ok(entryOf('ssh:r06'))
+  // 同 id 改主机：基线清空
+  syncSources([asset('10.0.0.2')])
+  assert.equal(entryOf('ssh:r06'), null)
+  // 在途请求期间删源：迟到结果不复活
+  const src2 = monitorState.sources.find(s => s.id === 'ssh:r06')
+  const pending = refreshSource(src2, { force: true })
+  syncSources([])
+  await pending
+  assert.equal(entryOf('ssh:r06'), null)
+  // 已删源再 refresh 直接拒绝、不建 entry
+  assert.equal(await refreshSource(src2, { force: true }), null)
+  assert.equal(entryOf('ssh:r06'), null)
+})

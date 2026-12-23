@@ -4,6 +4,7 @@ import {
   transferTasks, startTransfer, pauseTransfer, resumeTransfer, retryTransfer,
   restoredRunFactory, restorePersistedTransfers, clearFinishedTransfers,
 } from './transfers.js'
+import { targetFingerprint } from './target-identity.js'
 
 const reset = () => transferTasks.splice(0, transferTasks.length)
 const tick = (ms = 0) => new Promise(r => setTimeout(r, ms))
@@ -29,7 +30,9 @@ test('FILE02 自动重试耗尽落 failed，手动重试可再执行', async () 
   assert.equal(task.attempts, 2)
   const again = await retryTransfer(task)
   assert.equal(again.status, 'failed')
-  assert.notEqual(again, task)
+  // R07：重试复用同一 durable task，不生成新记录
+  assert.equal(again, task)
+  assert.equal(again.attempt, 1)
 })
 
 test('FILE02 并发上限 2 时两任务并行', async () => {
@@ -100,7 +103,7 @@ test('FILE-02 手动重试保留整份元数据', async () => {
   assertMeta(task)
   const again = await retryTransfer(task)
   assert.equal(again.status, 'failed')
-  assert.equal(task.status, 'failed') // 原失败记录保留，不被改成 queued
+  assert.equal(again, task) // R07 同一任务 ID 重试，不留幽灵记录
   assertMeta(again)
 })
 
@@ -118,16 +121,26 @@ test('FILE-02 继续暂停任务保留整份元数据', async () => {
 test('FILE-01 restoredRunFactory 按协议/方向重建执行器', async () => {
   const calls = []
   const rec = name => async (...args) => { calls.push([name, ...args]); return 7 }
-  const deps = { assetList: async () => [{ id: 'asset-1', kind: 'ssh' }],
+  const asset = { id: 'asset-1', kind: 'ssh', host: 'srv-a', port: 22, username: 'ops' }
+  const deps = { assetList: async () => [asset],
     sftpUpload: rec('sftpUpload'), sftpDownload: rec('sftpDownload'),
     sftpUploadDir: rec('sftpUploadDir'), sftpDownloadDir: rec('sftpDownloadDir'),
     ftpUpload: rec('ftpUpload'), ftpDownload: rec('ftpDownload'),
     ftpUploadDir: rec('ftpUploadDir'), ftpDownloadDir: rec('ftpDownloadDir'),
     scpUpload: rec('scpUpload'), scpDownload: rec('scpDownload') }
   const base = { asset_id: 'asset-1', local_path: '/tmp/a', remote_path: '/srv/a' }
-  await restoredRunFactory({ ...base, protocol: 'sftp', direction: 'download' }, deps)('tid1')
-  await restoredRunFactory({ ...base, protocol: 'ftp-dir', direction: 'upload' }, deps)('tid2')
-  await restoredRunFactory({ ...base, protocol: 'scp', direction: 'download' }, deps)('tid3')
+  const fp = (protocol) => targetFingerprint(asset, { protocol, database: '' })
+  await restoredRunFactory({ ...base, protocol: 'sftp', direction: 'download', target_fingerprint: fp('sftp') }, deps)('tid1')
+  await restoredRunFactory({ ...base, protocol: 'ftp-dir', direction: 'upload', target_fingerprint: fp('ftp-dir') }, deps)('tid2')
+  await restoredRunFactory({ ...base, protocol: 'scp', direction: 'download', target_fingerprint: fp('scp') }, deps)('tid3')
+  // R08：目标已变更 / 旧记录无指纹都拒绝静默续传
+  const moved = { ...deps, assetList: async () => [{ ...asset, host: 'prod-b' }] }
+  await assert.rejects(
+    restoredRunFactory({ ...base, protocol: 'sftp', direction: 'download', target_fingerprint: fp('sftp') }, moved)('tidX'),
+    /连接目标已变更/)
+  await assert.rejects(
+    restoredRunFactory({ ...base, protocol: 'sftp', direction: 'download' }, deps)('tidY'),
+    /未记录目标指纹/)
   assert.deepEqual(calls.map(c => c[0]), ['sftpDownload', 'ftpUploadDir', 'scpDownload'])
   assert.deepEqual(calls[0].slice(2), ['/srv/a', '/tmp/a', 'tid1'])
   assert.deepEqual(calls[1].slice(2), ['/tmp/a', '/srv/a', 'tid2'])
@@ -142,14 +155,17 @@ test('FILE-01 restoredRunFactory 按协议/方向重建执行器', async () => {
 test('FILE-01 重启恢复 interrupted 可续传，旧记录无元数据如实标注', async () => {
   reset()
   const calls = []
-  const deps = { assetList: async () => [{ id: 'asset-1', kind: 'ssh' }],
+  const asset = { id: 'asset-1', kind: 'ssh', host: 'srv-a', port: 22, username: 'ops' }
+  const deps = { assetList: async () => [asset],
     sftpDownload: async (...args) => { calls.push(args); return 100 },
     saved: [
       { id: 'lm-old-1', direction: 'download', local_path: '/tmp/a.bin',
         remote_path: '/srv/a.bin', status: 'interrupted', total_bytes: 100,
         transferred_bytes: 40, error: '中断', protocol: 'sftp', asset_id: 'asset-1',
         asset_name: 'srv', part_path: '/tmp/a.bin.part', rate_bps: 2048,
-        created_unix: 1, updated_unix: 2 },
+        created_unix: 1, updated_unix: 2,
+        target_fingerprint: targetFingerprint(asset, { protocol: 'sftp', database: '' }),
+        target_label: 'ssh srv-a:22 @ops', attempt: 0, state_version: 5 },
       { id: 'lm-old-2', direction: 'upload', local_path: 'b.bin', remote_path: '',
         status: 'paused', total_bytes: null, transferred_bytes: 0, error: null,
         protocol: '', asset_id: '', asset_name: '', part_path: '', rate_bps: 0,
@@ -158,10 +174,12 @@ test('FILE-01 重启恢复 interrupted 可续传，旧记录无元数据如实�
   const restored = await restorePersistedTransfers(null, deps)
   assert.equal(restored.length, 2)
   const [task, legacy] = restored
-  assert.equal(task.status, 'paused')
+  assert.equal(task.status, 'interrupted') // R07 与暂停区分
   assert.equal(task.name, 'a.bin')
   assert.equal(typeof task._run, 'function')
-  const done = await resumeTransfer(task)
+  const done = await resumeTransfer(task, { assetList: deps.assetList, deps })
+  assert.equal(done, task) // R07 同一 durable ID，不生成新任务
+  assert.equal(done.attempt, 1)
   assert.equal(done.status, 'done')
   assert.equal(calls.length, 1)
   assert.deepEqual(calls[0].slice(1, 3), ['/srv/a.bin', '/tmp/a.bin'])
@@ -173,5 +191,61 @@ test('FILE-01 重启恢复 interrupted 可续传，旧记录无元数据如实�
   clearFinishedTransfers()
   assert.ok(transferTasks.includes(legacy))
   assert.ok(!transferTasks.some(t => t.status === 'done'))
+  reset()
+})
+
+test('R07 重启恢复 cancelled 不伪装 paused，确认后同 ID 恢复且无幽灵 queued', async () => {
+  reset()
+  const asset = { id: 'asset-1', kind: 'ssh', host: 'srv-a', port: 22, username: 'ops' }
+  let downloads = 0
+  const deps = { assetList: async () => [asset],
+    sftpDownload: async () => { downloads++; return 100 },
+    saved: [{ id: 'lm-cancelled-1', direction: 'download', local_path: '/tmp/a.bin',
+      remote_path: '/srv/a.bin', status: 'cancelled', total_bytes: 100,
+      transferred_bytes: 40, error: '已取消', protocol: 'sftp', asset_id: 'asset-1',
+      asset_name: 'srv', part_path: '/tmp/a.bin.part', rate_bps: 0,
+      created_unix: 1, updated_unix: 2,
+      target_fingerprint: targetFingerprint(asset, { protocol: 'sftp', database: '' }),
+      target_label: 'ssh srv-a:22 @ops', attempt: 0, state_version: 3 }] }
+  const [task] = await restorePersistedTransfers(null, deps)
+  assert.equal(task.status, 'cancelled')
+  // 未确认不恢复（取消后恢复必须重新核对覆盖目标）
+  assert.equal(await resumeTransfer(task, { assetList: deps.assetList, deps, confirm: () => false }), null)
+  assert.equal(task.status, 'cancelled')
+  assert.equal(downloads, 0)
+  const done = await resumeTransfer(task, { assetList: deps.assetList, deps, confirm: () => true })
+  assert.equal(done, task)
+  assert.equal(done.status, 'done')
+  assert.equal(downloads, 1)
+  clearFinishedTransfers()
+  assert.equal(transferTasks.length, 0) // 无永远 queued 的幽灵记录
+  reset()
+})
+
+test('R08 恢复时连接目标已变更须确认，确认后重定指纹；拒绝则不执行', async () => {
+  reset()
+  const before = { id: 'asset-1', kind: 'ssh', host: 'test-a', port: 22, username: 'ops' }
+  const after = { ...before, host: 'prod-b' }
+  let downloads = 0
+  const deps = { assetList: async () => [after],
+    sftpDownload: async () => { downloads++; return 100 },
+    saved: [{ id: 'lm-moved-1', direction: 'download', local_path: '/tmp/a.bin',
+      remote_path: '/srv/a.bin', status: 'interrupted', total_bytes: 100,
+      transferred_bytes: 40, error: null, protocol: 'sftp', asset_id: 'asset-1',
+      asset_name: 'srv', part_path: '', rate_bps: 0, created_unix: 1, updated_unix: 2,
+      target_fingerprint: targetFingerprint(before, { protocol: 'sftp', database: '' }),
+      target_label: 'ssh test-a:22 @ops', attempt: 0, state_version: 2 }] }
+  const [task] = await restorePersistedTransfers(null, deps)
+  const prompts = []
+  assert.equal(await resumeTransfer(task, { assetList: deps.assetList, deps,
+    confirm: (m) => { prompts.push(m); return false } }), null)
+  assert.match(prompts[0], /连接目标已变更/)
+  assert.equal(downloads, 0)
+  assert.equal(task.status, 'interrupted')
+  const done = await resumeTransfer(task, { assetList: deps.assetList, deps, confirm: () => true })
+  assert.equal(done.status, 'done')
+  assert.equal(downloads, 1)
+  assert.equal(task.targetFingerprint,
+    targetFingerprint(after, { protocol: 'sftp', database: '' }))
   reset()
 })

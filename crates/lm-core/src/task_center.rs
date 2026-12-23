@@ -401,6 +401,24 @@ impl Schedule {
     }
 }
 
+const TASK_COLS: &str = "id,kind,title,source,project,asset_id,target,status,\
+    progress,started_at,finished_at,error,detail,supports_pause,supports_cancel,\
+    supports_retry,is_write,resume_offset,payload,log,attempt,parent_id,schedule_id";
+fn task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRecord> {
+    Ok(TaskRecord { id: r.get(0)?, kind: r.get(1)?, title: r.get(2)?,
+        source: r.get(3)?, project: r.get(4)?, asset_id: r.get(5)?,
+        target: r.get(6)?, status: TaskStatus::parse(&r.get::<_, String>(7)?),
+        progress: r.get(8)?, started_at: r.get(9)?, finished_at: r.get(10)?,
+        error: r.get(11)?, detail: r.get(12)?,
+        supports_pause: r.get::<_, i64>(13)? != 0,
+        supports_cancel: r.get::<_, i64>(14)? != 0,
+        supports_retry: r.get::<_, i64>(15)? != 0,
+        is_write: r.get::<_, i64>(16)? != 0, resume_offset: r.get(17)?,
+        payload: serde_json::from_str(&r.get::<_, String>(18)?).unwrap_or_default(),
+        log: r.get(19)?, attempt: r.get::<_, i64>(20)? as u32,
+        parent_id: r.get(21)?, schedule_id: r.get(22)? })
+}
+
 impl AssetStore {
     pub fn task_upsert(&self, mut task: TaskRecord) -> Result<TaskRecord> {
         ensure_safety_tables(&self.conn)?;
@@ -426,9 +444,7 @@ impl AssetStore {
         -> Result<Vec<TaskRecord>> {
         ensure_safety_tables(&self.conn)?;
         let limit = if limit == 0 { 200 } else { limit.min(1000) };
-        let mut sql = String::from("SELECT id,kind,title,source,project,asset_id,target,status,\
-            progress,started_at,finished_at,error,detail,supports_pause,supports_cancel,\
-            supports_retry,is_write,resume_offset,payload,log,attempt,parent_id,schedule_id FROM task_records WHERE 1=1");
+        let mut sql = format!("SELECT {TASK_COLS} FROM task_records WHERE 1=1");
         let mut vals: Vec<rusqlite::types::Value> = Vec::new();
         if let Some(p) = project.map(str::trim).filter(|s| !s.is_empty()) {
             sql.push_str(" AND project=?"); vals.push(p.to_string().into());
@@ -439,24 +455,21 @@ impl AssetStore {
         sql.push_str(" ORDER BY started_at DESC, rowid DESC LIMIT ?");
         vals.push((limit as i64).into());
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(vals.iter()), |r| {
-            Ok(TaskRecord { id: r.get(0)?, kind: r.get(1)?, title: r.get(2)?,
-                source: r.get(3)?, project: r.get(4)?, asset_id: r.get(5)?,
-                target: r.get(6)?, status: TaskStatus::parse(&r.get::<_, String>(7)?),
-                progress: r.get(8)?, started_at: r.get(9)?, finished_at: r.get(10)?,
-                error: r.get(11)?, detail: r.get(12)?,
-                supports_pause: r.get::<_, i64>(13)? != 0,
-                supports_cancel: r.get::<_, i64>(14)? != 0,
-                supports_retry: r.get::<_, i64>(15)? != 0,
-                is_write: r.get::<_, i64>(16)? != 0, resume_offset: r.get(17)?,
-                payload: serde_json::from_str(&r.get::<_, String>(18)?).unwrap_or_default(),
-                log: r.get(19)?, attempt: r.get::<_, i64>(20)? as u32,
-                parent_id: r.get(21)?, schedule_id: r.get(22)? })
-        })?.collect::<std::result::Result<Vec<_>, _>>()?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(vals.iter()),
+            task_row)?.collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+    /// 按 id 直查（旧实现取最近 1000 条再找，记录多了会误报不存在，
+    /// 取消/审批复查都依赖它，必须无上限）。
     pub fn task_get(&self, id: &str) -> Result<Option<TaskRecord>> {
-        Ok(self.task_list(None, None, 1000)?.into_iter().find(|t| t.id == id))
+        ensure_safety_tables(&self.conn)?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {TASK_COLS} FROM task_records WHERE id=?1"))?;
+        let mut rows = stmt.query_map(params![id], task_row)?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
     }
     pub fn task_clear_finished(&self) -> Result<usize> {
         ensure_safety_tables(&self.conn)?;

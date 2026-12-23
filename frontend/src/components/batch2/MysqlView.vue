@@ -231,7 +231,7 @@ import { toggleObjPin, isObjPinned, sortObjsByPin, objPinsVersion } from '../../
 
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { dbTestConnection, dbListDatabases, dbListTables, dbListColumns, dbTablePage, dbExecute, dbRealtimeInfo, dbUsers, dbIndexes } from '../../api/tauri.js'
-import { isReal, rawOf, quoteIdent } from '../../api/real.js'
+import { isReal, rawOf, quoteIdent, cloneCellText, fmtCell } from '../../api/real.js'
 import TransferDialog from '../shared/TransferDialog.vue'
 import DbWorkbench from '../shared/DbWorkbench.vue'
 import ErDiagram from '../shared/ErDiagram.vue'
@@ -250,6 +250,7 @@ import { parseDirs, createDir, toggleDirCollapsed,
 import { t as $t } from '../../locales/index.js'
 import { buildMysqlMock } from './mysql-mock.js'
 import { useMysqlDataWrite } from './mysql-data-write.js'
+import { rowIdsFor } from './table-draft.js'
 import { useMysqlMenus } from './mysql-menus.js'
 import { useMysqlDdl } from './mysql-ddl.js'
 import { useMysqlGrid } from './mysql-grid.js'
@@ -419,10 +420,11 @@ const dataSort = ref({col:-1,dir:1}), autoRefresh = ref(false)
 const hasPending = computed(()=>!!draft.value||pendingDelete.value.size>0||Object.keys(pendingEdits.value).length>0)
 const totalRows = computed(()=> real? total.value : dataRows.value.length)
 const displayRows = computed(()=>{
-  let list=dataRows.value.map((r,i)=>Object.assign([...r],{_idx:i}))
-  if(filterCol.value!==null&&filterText.value) list=list.filter(r=>String(r[filterCol.value]??'').includes(filterText.value))
+  const ids=rowIdsFor(dataCols.value,dataRows.value)
+  let list=dataRows.value.map((r,i)=>Object.assign([...r],{_idx:i,_rowId:ids[i]}))
+  if(filterCol.value!==null&&filterText.value) list=list.filter(r=>(r[filterCol.value]==null?'':fmtCell(r[filterCol.value])).includes(filterText.value))
   if(dataSort.value.col>=0){ const c=dataSort.value.col
-    list=[...list].sort((a,b)=>String(a[c]??'').localeCompare(String(b[c]??''),'zh',{numeric:true})*dataSort.value.dir) }
+    list=[...list].sort((a,b)=>(a[c]==null?'':fmtCell(a[c])).localeCompare(b[c]==null?'':fmtCell(b[c]),'zh',{numeric:true})*dataSort.value.dir) }
   return list
 })
 function selectCell(r,c){ selData.value=r; selCell.value={r,c} }
@@ -437,9 +439,9 @@ function openFilter(ci){ filterCol.value=ci; nextTick(()=>filterInput.value?.foc
 function focusFilter(){ if(filterCol.value!==null){ clearFilter(); return } openFilter(selCell.value?.c??0) }
 function clearFilter(){ filterCol.value=null; filterText.value='' }
 function sortDataBy(ci){ if(dataSort.value.col===ci) dataSort.value.dir*=-1; else dataSort.value={col:ci,dir:1} }
-function gotoPage(p){ p=Math.min(Math.max(1,p),totalPages.value); if(real) loadPage(p); else page.value=p }
+function gotoPage(p){ p=Math.min(Math.max(1,p),totalPages.value); if(real) loadPage(p,{preserveDrafts:true}); else page.value=p }
 function cloneRow(){ if(selData.value===null||!dataRows.value[selData.value]){ dataMsg.value=$t('请先选中要克隆的行'); return }
-  draft.value=dataRows.value[selData.value].map(v=>v===null?'':String(v)); dataMsg.value=$t('已克隆为新行，改好后点提交') }
+  draft.value=dataRows.value[selData.value].map(v=>cloneCellText(v)); dataMsg.value=$t('已克隆为新行，改好后点提交') }
 const totalPages = computed(() => Math.max(1, Math.ceil((real?total.value:dataRows.value.length) / pageSize.value)))
 let loadSeq = 0
 // ---- 实时信息 / 账号 / 索引：真模式调后端命令渲染结果集，错误如实展示 ----
@@ -576,7 +578,7 @@ function openData(r) {
     applyMockColMeta(dataCols.value)
   }
 }
-async function loadPage(p) {
+async function loadPage(p, opts = {}) {
   if (!real || !sel.value) return
   const seq = ++loadSeq
   page.value = Math.max(1, p); loading.value = true; dataMsg.value = ''
@@ -587,16 +589,18 @@ async function loadPage(p) {
     dataCols.value = r?.columns || []
     dataRows.value = (r?.rows || []).map(row => Array.isArray(row) ? row : dataCols.value.map(c => row?.[c]))
     total.value = r?.total ?? dataRows.value.length
-    selData.value = null; editing.value = null; draft.value = null
+    selData.value = null; editing.value = null
+    // R09：preserveDrafts 时保留新增草稿与待提交项（稳定行 ID 重绑）
+    if (!opts.preserveDrafts) draft.value = null
     dataSql.value = 'SELECT * FROM ' + qualName() + ' LIMIT ' + pageSize.value + ' OFFSET ' + (page.value - 1) * pageSize.value
     await loadColMetaFor(dataCols.value)
-    if (!dataRows.value.length && total.value > 0 && page.value > totalPages.value) return loadPage(totalPages.value)
+    if (!dataRows.value.length && total.value > 0 && page.value > totalPages.value) return loadPage(totalPages.value, opts)
   } catch (e) {
     if (seq !== loadSeq) return
     dataMsg.value = $t('加载表数据失败：') + errText(e); dataCols.value = []; dataRows.value = []; total.value = 0
   } finally { if (seq === loadSeq) loading.value = false }
 }
-function refreshData() { if (real) loadPage(page.value); else refresh() }
+function refreshData() { if (real) loadPage(page.value, { preserveDrafts: true }); else refresh() }
 async function runReal(sqlText = sql.value) {
   queryError.value = ''; runMsg.value = $t('执行中…')
   const t0 = performance.now()

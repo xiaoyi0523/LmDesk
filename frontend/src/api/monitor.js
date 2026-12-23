@@ -222,6 +222,14 @@ export function normalizeSnapshot(raw, source = {}) {
     })).filter(t => t.tempC !== null),
     processes: arr(pick(r, ['processes', 'procs', 'process_list'])).map(normalizeProcess).filter(Boolean),
     ports: arr(pick(r, ['ports', 'connections', 'listening', 'sockets'])).map(normalizePort).filter(Boolean),
+    // R06：区分「字段缺失（基础帧没采，保留慢指标）」与「已测为空
+    // （端口全关/GPU 无设备，必须清空旧值）」；ingest 据此决定保留与否
+    measured: {
+      ports: ['ports', 'connections', 'listening', 'sockets']
+        .some(k => r[k] !== undefined && r[k] !== null),
+      gpu: (r.gpu !== undefined && r.gpu !== null)
+        || r.unsupported?.gpu !== undefined,
+    },
     unsupported: {
       ...((r.unsupported && typeof r.unsupported === 'object') ? r.unsupported : {}),
       ...(r.temperature_support?.supported === false
@@ -232,6 +240,8 @@ export function normalizeSnapshot(raw, source = {}) {
     sample.cpu.tempC = Math.round(Math.max(...sample.temps.map(t => t.tempC)))
   if (!sample.gpu.devices.length && !sample.gpu.note)
     sample.gpu.note = sample.unsupported.gpu || ''
+  if (!sample.gpu.devices.length && sample.gpu.note && !sample.unsupported.gpu)
+    sample.unsupported.gpu = sample.gpu.note
   return sample
 }
 
@@ -353,17 +363,26 @@ export function matchSmartDevice(diskName, devices, distinctDiskKeys) {
   return null
 }
 export function mergeExtras(sample, { connections, gpu, smart } = {}) {
-  if (connections?.connections?.length || connections?.support)
+  sample.measured = { ports: false, gpu: false, ...(sample.measured || {}) }
+  // R06：connections 是数组即已测（空数组=无监听，必须清空旧端口，
+  // 不能因 length 0 跳过）；support 明确不支持才标 unsupported，
+  // 已恢复支持时清掉旧理由
+  if (Array.isArray(connections?.connections) || connections?.support) {
+    sample.measured.ports = true
     sample.ports = arr(connections.connections).map(normalizePort).filter(Boolean)
-  if (connections?.support?.supported === false)
-    sample.unsupported.ports = connections.support.reason || ''
+    if (connections.support?.supported === false)
+      sample.unsupported.ports = connections.support.reason || ''
+    else delete sample.unsupported.ports
+  }
   if (gpu) {
+    sample.measured.gpu = true
     sample.gpu = {
       supported: gpu.support?.supported !== false && arr(gpu.gpus).length > 0,
       note: gpu.support?.reason || '',
       devices: arr(gpu.gpus).map(g => normalizeSnapshot({ gpu: { devices: [g] } }, {}).gpu.devices[0]),
     }
     if (!sample.gpu.supported && sample.gpu.note) sample.unsupported.gpu = sample.gpu.note
+    else delete sample.unsupported.gpu
   }
   if (smart) {
     const devices = arr(smart.devices)

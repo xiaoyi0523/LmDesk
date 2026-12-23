@@ -523,18 +523,36 @@ return Err(DbError::Query("没有可执行的 SQL".to_string()));
 let shared = connect(p).await?;
 let mut client = shared.lock().await;
 let mut results = Vec::with_capacity(statements.len());
+// R02：批次中途报错且事务未提交时同连接先 ROLLBACK，共享 client
+// 不得带着未提交事务被下一次执行复用
+let mut tx_open = false;
+let mut failure = None;
 for stmt in &statements {
-if is_read_query(stmt) {
-let rows = query_all(&mut client, stmt).await?;
-results.push(rows_to_result(rows));
+let step = if is_read_query(stmt) {
+query_all(&mut client, stmt).await.map(rows_to_result)
 } else {
-let affected = client
+client
 .execute(stmt.as_str(), &[])
 .await
-.map_err(|e| DbError::Query(e.to_string()))?
-.total();
-results.push(QueryResult::affected(affected));
+.map(|done| QueryResult::affected(done.total()))
+.map_err(|e| DbError::Query(e.to_string()))
+};
+match step {
+Ok(result) => {
+tx_open = lm_db::tx_open_after(tx_open, stmt);
+results.push(result);
 }
+Err(e) => {
+failure = Some(e);
+break;
+}
+}
+}
+if let Some(e) = failure {
+if tx_open {
+let _ = client.execute("ROLLBACK", &[]).await;
+}
+return Err(e);
 }
 Ok(results)
 }

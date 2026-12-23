@@ -273,17 +273,34 @@ impl<C: MysqlCompatConfig> DbDriver for MysqlCompatDriver<C> {
         }
         let mut conn = connect::<C>(p).await?;
         let mut results = Vec::with_capacity(statements.len());
+        // R02：批次中途报错且事务未提交时同连接先 ROLLBACK 再归还池连接
+        let mut tx_open = false;
+        let mut failure = None;
         for stmt in &statements {
-            if is_read_query(stmt) {
-                let rows = fetch_all(&mut conn, stmt).await?;
-                results.push(rows_to_result(&rows));
+            let step = if is_read_query(stmt) {
+                fetch_all(&mut conn, stmt).await.map(|rows| rows_to_result(&rows))
             } else {
-                let done = conn
-                    .execute(sqlx::raw_sql(stmt))
+                conn.execute(sqlx::raw_sql(stmt))
                     .await
-                    .map_err(query_err)?;
-                results.push(QueryResult::affected(done.rows_affected()));
+                    .map(|done| QueryResult::affected(done.rows_affected()))
+                    .map_err(query_err)
+            };
+            match step {
+                Ok(result) => {
+                    tx_open = lm_db::tx_open_after(tx_open, stmt);
+                    results.push(result);
+                }
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
             }
+        }
+        if let Some(e) = failure {
+            if tx_open {
+                let _ = conn.execute(sqlx::raw_sql("ROLLBACK")).await;
+            }
+            return Err(e);
         }
         Ok(results)
     }

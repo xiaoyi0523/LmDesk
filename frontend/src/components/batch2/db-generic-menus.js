@@ -4,6 +4,7 @@ import { ref } from 'vue'
 import { quoteIdent, sqlLiteral } from '../../api/real.js'
 import { renameDir, deleteDir, moveToDir, toggleDirCollapsed, nextLockedCols } from '../../utils/db-features.js'
 import { t as $t } from '../../locales/index.js'
+import { rowIdsFor, pendingKey } from './table-draft.js'
 import { renameTableSql, optimizeTableSql } from './db-dialect.js'
 
 export function useDbMenus({ cfg, type, sel, coords, checked, dirState, hotkeyLabel, selectCell, columnView, highlighted, lockedCols, pinned, pinRow, openData, openDesigner, openValidator, onNew, openQuery, createDirPrompt, saveDirs, toast, execObjPlan, real, execWrite, qualName, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, mode, rows, openInfo, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, onFillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs }) {
@@ -162,10 +163,10 @@ export function useDbMenus({ cfg, type, sel, coords, checked, dirState, hotkeyLa
       case 'fillWhere': { const c=selCell.value?.c??0
         try{ onFillSql('SELECT * FROM '+qualName(sel.value)+' WHERE '+quoteIdent(dataCols.value[c],cfg.designerKind)+' = '+sqlLiteral(dataRows.value[selData.value]?.[c]??'')+';') }catch(e){ toast(e.message) } break }
       case 'fillDown': { const c=selCell.value?.c??0; const v=dataRows.value[selData.value]?.[c]
-        const next={...pendingEdits.value}; dataRows.value.forEach((_,i)=>{ if(i!==selData.value) next[i+':'+c]=v===null?'':String(v) }); pendingEdits.value=next; break }
+        const next={...pendingEdits.value}; const ids=rowIdsFor(dataCols.value,dataRows.value); dataRows.value.forEach((_,i)=>{ if(i!==selData.value) next[pendingKey(ids[i],c)]=v===null?'':String(v) }); pendingEdits.value=next; break }
       case 'copyAs': copyText(dataRows.value.map(r=>r.join('\t')).join('\n'),$t('已复制为 TSV')); break
       case 'pasteTo': try{ const t=await navigator.clipboard.readText()
-        if(selCell.value) pendingEdits.value={...pendingEdits.value,[selCell.value.r+':'+selCell.value.c]:t} }catch{ toast($t('读取剪贴板失败')) } break
+        if(selCell.value) pendingEdits.value={...pendingEdits.value,[pendingKey(rowIdsFor(dataCols.value,dataRows.value)[selCell.value.r],selCell.value.c)]:t} }catch{ toast($t('读取剪贴板失败')) } break
       case 'gotoRow': { const n=Number(prompt($t('跳转到第几行'),'1')); if(n>=1&&n<=dataRows.value.length) selectCell(n-1,selCell.value?.c??0); break }
       case 'selectAll': toast($t('共 ')+dataRows.value.length+$t(' 行')); break
       case 'sortCol': sortDataBy(selCell.value?.c??0); break

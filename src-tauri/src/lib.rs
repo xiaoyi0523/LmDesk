@@ -42,6 +42,7 @@ pub(crate) mod commands {
     pub(crate) mod schedule_exec;
     pub(crate) mod schedule_gate;
     pub(crate) mod schedule_retry;
+    pub(crate) mod schedule_url;
     pub(crate) mod remote_ext;
 }
 pub(crate) use commands::state::*;
@@ -67,6 +68,7 @@ pub(crate) use commands::schedule::*;
 pub(crate) use commands::schedule_exec::*;
 pub(crate) use commands::schedule_gate::*;
 pub(crate) use commands::schedule_retry::*;
+pub(crate) use commands::schedule_url::*;
 pub(crate) use commands::remote_ext::*;
 
 /// 托盘是否建成功。无托盘宿主的环境（如无 session bus 的 Linux）建托盘会失败，

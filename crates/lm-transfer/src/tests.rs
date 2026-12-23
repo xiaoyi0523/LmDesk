@@ -784,6 +784,10 @@ fn transfer_queue_persistence_running_becomes_interrupted() {
         rate_bps: 1024,
         created_unix: 1,
         updated_unix: 2,
+        target_fingerprint: "tf1-abc".into(),
+        target_label: "ssh srv:22".into(),
+        attempt: 1,
+        state_version: 3,
     });
     q.save(&path).unwrap();
     let loaded = TransferQueue::load(&path);
@@ -792,6 +796,9 @@ fn transfer_queue_persistence_running_becomes_interrupted() {
     assert_eq!(tasks[0].status, TransferStatus::Interrupted);
     assert_eq!(tasks[0].transferred_bytes, 400);
     assert_eq!(tasks[0].rate_bps, 1024);
+    assert_eq!(tasks[0].target_fingerprint, "tf1-abc");
+    assert_eq!(tasks[0].attempt, 1);
+    assert_eq!(tasks[0].state_version, 3);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -889,6 +896,10 @@ fn queue_clear_finished_keeps_paused_and_interrupted() {
         rate_bps: 0,
         created_unix: 1,
         updated_unix: 2,
+        target_fingerprint: String::new(),
+        target_label: String::new(),
+        attempt: 0,
+        state_version: 0,
     };
     for (id, status) in [
         ("done", TransferStatus::Done),
@@ -905,4 +916,36 @@ fn queue_clear_finished_keeps_paused_and_interrupted() {
     q.clear_finished();
     let kept: Vec<&str> = q.list().iter().map(|t| t.id.as_str()).collect();
     assert_eq!(kept, ["paused", "interrupted", "pending", "running", "verifying"]);
+}
+
+#[test]
+fn queue_upsert_rejects_stale_state_version() {
+    // R08：晚到的 running 进度写（旧版本）不能覆盖 done 终局。
+    let mut q = TransferQueue::new();
+    let mk = |status: TransferStatus, version: u64| TransferTask {
+        id: "t1".into(),
+        direction: TransferDirection::Download,
+        local_path: PathBuf::from("/tmp/a.bin"),
+        remote_path: "/srv/a.bin".into(),
+        status,
+        total_bytes: Some(100),
+        transferred_bytes: 40,
+        error: None,
+        protocol: "sftp".into(),
+        asset_id: "asset-1".into(),
+        asset_name: "srv".into(),
+        part_path: String::new(),
+        rate_bps: 0,
+        created_unix: 1,
+        updated_unix: 2,
+        target_fingerprint: String::new(),
+        target_label: String::new(),
+        attempt: 0,
+        state_version: version,
+    };
+    q.upsert(mk(TransferStatus::Done, 5));
+    q.upsert(mk(TransferStatus::Running, 4));
+    assert_eq!(q.get("t1").unwrap().status, TransferStatus::Done);
+    q.upsert(mk(TransferStatus::Paused, 6));
+    assert_eq!(q.get("t1").unwrap().status, TransferStatus::Paused);
 }

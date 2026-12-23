@@ -91,6 +91,9 @@ pub mod task_center;
 pub mod schedule_logic;
 /// 安全守卫：脱敏/加密状态/加密快照/changeset 恢复。
 pub mod guard;
+/// R11 调度队列原子领取 + 防重入租约/心跳（SQLite 事务）。
+pub mod schedule_queue;
+pub use schedule_queue::{QueuedScheduleRun, ScheduleClaim};
 pub use task_center::{Schedule, TaskRecord, TaskStatus};
 // ---------------------------------------------------------------------------
 // 测试

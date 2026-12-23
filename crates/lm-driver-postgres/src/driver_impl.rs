@@ -169,20 +169,40 @@ return Err(DbError::Query("SQL 为空".to_string()));
 }
 let mut conn = connect(p).await?;
 let mut results = Vec::with_capacity(statements.len());
+// R02：批次中途报错且事务未提交时，同连接先 ROLLBACK 再归还池连接，
+// 禁止未提交事务/锁残留给下一个借用者（恢复守卫靠此整批回滚）
+let mut tx_open = false;
+let mut failure = None;
 for stmt in &statements {
-if is_read_query(stmt) {
-let rows = sqlx::query(stmt)
+let step = if lm_db::returns_rows(stmt) {
+sqlx::query(stmt)
 .fetch_all(&mut *conn)
 .await
-.map_err(query_err)?;
-results.push(rows_to_result(&rows));
+.map(|rows| rows_to_result(&rows))
+.map_err(query_err)
 } else {
-let done = sqlx::query(stmt)
+sqlx::query(stmt)
 .execute(&mut *conn)
 .await
-.map_err(query_err)?;
-results.push(QueryResult::affected(done.rows_affected()));
+.map(|done| QueryResult::affected(done.rows_affected()))
+.map_err(query_err)
+};
+match step {
+Ok(result) => {
+tx_open = lm_db::tx_open_after(tx_open, stmt);
+results.push(result);
 }
+Err(e) => {
+failure = Some(e);
+break;
+}
+}
+}
+if let Some(e) = failure {
+if tx_open {
+let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+}
+return Err(e);
 }
 Ok(results)
 }
@@ -205,7 +225,7 @@ async fn execute_limited(&self, p: &ConnectionParams, sql: &str, limit: usize) -
     let mut conn = connect(p).await?;
     let mut results = Vec::with_capacity(statements.len());
     for stmt in &statements {
-        if is_read_query(stmt) {
+        if lm_db::returns_rows(stmt) {
             let mut stream = sqlx::query(stmt).fetch(&mut *conn);
             let mut rows = Vec::new();
             let mut truncated = false;

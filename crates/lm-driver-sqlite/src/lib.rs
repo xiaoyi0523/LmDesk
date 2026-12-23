@@ -423,20 +423,40 @@ return Err(DbError::Query("SQL 为空".to_string()));
 }
 let mut conn = connect(p).await?;
 let mut results = Vec::with_capacity(statements.len());
+// R02：批次中途报错且事务未提交时，同连接先 ROLLBACK 再归还池连接，
+// 禁止未提交事务/锁残留给下一个借用者（恢复守卫靠此整批回滚）
+let mut tx_open = false;
+let mut failure = None;
 for stmt in &statements {
-if is_read_query(stmt) {
-let rows = sqlx::query(stmt)
+let step = if lm_db::returns_rows(stmt) {
+sqlx::query(stmt)
 .fetch_all(&mut *conn)
 .await
-.map_err(query_err)?;
-results.push(rows_to_result(&rows));
+.map(|rows| rows_to_result(&rows))
+.map_err(query_err)
 } else {
-let done = sqlx::query(stmt)
+sqlx::query(stmt)
 .execute(&mut *conn)
 .await
-.map_err(query_err)?;
-results.push(QueryResult::affected(done.rows_affected()));
+.map(|done| QueryResult::affected(done.rows_affected()))
+.map_err(query_err)
+};
+match step {
+Ok(result) => {
+tx_open = lm_db::tx_open_after(tx_open, stmt);
+results.push(result);
 }
+Err(e) => {
+failure = Some(e);
+break;
+}
+}
+}
+if let Some(e) = failure {
+if tx_open {
+let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+}
+return Err(e);
 }
 Ok(results)
 }
@@ -460,7 +480,7 @@ async fn execute_limited(&self, p: &ConnectionParams, sql: &str, limit: usize) -
     let mut conn = connect(p).await?;
     let mut results = Vec::with_capacity(statements.len());
     for stmt in &statements {
-        if is_read_query(stmt) {
+        if lm_db::returns_rows(stmt) {
             let mut stream = sqlx::query(stmt).fetch(&mut *conn);
             let mut rows = Vec::new();
             let mut truncated = false;
@@ -531,6 +551,46 @@ return Some(found);
 }
 }
 None
+}
+
+#[tokio::test]
+async fn returning_rows_and_guard_rollback() {
+let path = temp_db("r0102");
+let p = params(&path);
+let driver = SqliteDriver;
+driver
+.execute(
+&p,
+"CREATE TABLE t (id TEXT PRIMARY KEY DEFAULT 'new', name TEXT); \
+INSERT INTO t VALUES ('2', 'same');",
+)
+.await
+.unwrap();
+// R01：INSERT ... RETURNING 同语句返回真实主键（不是 rowid）
+let results = driver
+.execute(&p, "INSERT INTO t (name) VALUES ('same') RETURNING id, name")
+.await
+.unwrap();
+assert_eq!(results[0].columns, vec!["id", "name"]);
+assert_eq!(results[0].rows[0][0], serde_json::json!("new"));
+// R02：事务内守卫失败整批回滚，且池连接不残留未提交事务
+let err = driver
+.execute(
+&p,
+"BEGIN IMMEDIATE; \
+CREATE TEMP TABLE lm_restore_guard(ok INTEGER CONSTRAINT lm_restore_conflict CHECK(ok = 1)); \
+UPDATE t SET name = 'changed' WHERE id = '2'; \
+INSERT INTO lm_restore_guard SELECT CASE WHEN (SELECT COUNT(*) FROM t WHERE id = 'nope') = 1 THEN 1 ELSE 0 END; \
+COMMIT",
+)
+.await;
+assert!(err.is_err());
+let results = driver
+.execute(&p, "SELECT name FROM t WHERE id = '2'")
+.await
+.unwrap();
+assert_eq!(results[0].rows[0][0], serde_json::json!("same"));
+cleanup(&path);
 }
 
 #[test]
