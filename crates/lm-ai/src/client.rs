@@ -1,5 +1,25 @@
 use super::*;
 
+/// 工具调用 index 上限（A15）：index 必须 < 64，超限视为异常响应
+/// 报错、不执行（防按模型给的 index 无上限扩展 Vec 撑爆内存）。
+pub const MAX_TOOL_CALL_INDEX: usize = 64;
+/// SSE 单行字节上限（A15）。
+pub const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// SSE / 非流式响应总字节上限（A15）。
+pub const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// 单个工具调用 arguments 累计字节上限（A15）。
+pub const MAX_TOOL_ARGUMENTS_BYTES: usize = 4 * 1024 * 1024;
+/// 一轮全部工具调用 arguments 总字节上限（A15）。
+pub const MAX_TOTAL_TOOL_ARGUMENTS_BYTES: usize = 8 * 1024 * 1024;
+/// 正文/推理各自累计字节上限（A15，总响应上限之外的第二道）。
+pub const MAX_CONTENT_BYTES: usize = 8 * 1024 * 1024;
+
+fn incomplete_stream_error(detail: &str) -> AiError {
+    AiError::Parse(format!(
+        "流不完整：{detail}。本轮结果已丢弃，其中工具调用未执行，请重试"
+    ))
+}
+
 /// OpenAI 兼容客户端。内部 reqwest::Client 可克隆复用。
 #[derive(Debug, Clone)]
 pub struct AiClient {
@@ -181,9 +201,7 @@ impl AiClient {
             self.read_sse(&mut resp, config, &cancel, &mut on_delta)
                 .await
         } else {
-            let body = await_cancellable(resp.text(), &cancel)
-                .await?
-                .map_err(|e| network_error(&e, config))?;
+            let body = self.read_body_capped(&mut resp, config, &cancel).await?;
             let outcome = parse_completion(&body, config)?;
             if !outcome.reasoning_content.is_empty() {
                 on_delta(ChatDelta::Reasoning(outcome.reasoning_content.clone()));
@@ -203,9 +221,45 @@ impl AiClient {
         }
     }
 
-    /// 解析 SSE 流：`data:` 行、 `[DONE]` 结束、
+    /// 非流式整包：分块读并限总字节（A15），取消可打断。
+    async fn read_body_capped(
+        &self,
+        resp: &mut reqwest::Response,
+        config: &ModelConfig,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<String> {
+        let mut body: Vec<u8> = Vec::new();
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(AiError::Cancelled);
+            }
+            match tokio::time::timeout(Duration::from_millis(200), resp.chunk()).await {
+                Ok(Ok(Some(bytes))) => {
+                    if body.len() + bytes.len() > MAX_RESPONSE_BYTES {
+                        return Err(AiError::Parse(format!(
+                            "模型响应超过 {} 字节上限，已丢弃",
+                            MAX_RESPONSE_BYTES
+                        )));
+                    }
+                    body.extend_from_slice(&bytes);
+                }
+                Ok(Ok(None)) => break,
+                Ok(Err(e)) => return Err(network_error(&e, config)),
+                Err(_) => continue,
+            }
+        }
+        Ok(String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// 解析 SSE 流：`data:` 行、`[DONE]` 结束、
     /// `choices[0].delta.content` 增量、末尾 chunk 的 `usage`。
     /// 数据按字节缓冲、按行切分，chunk 边界切在行中间也能拼回。
+    ///
+    /// 完成状态机（A05）：必须有明确完成信号才算完整回合——
+    /// `finish_reason` 非空或 `[DONE]`，两者有一即可（供应商差异兼容）；
+    /// EOF 时两者皆无判流不完整并报错，调用方不得执行其中工具
+    /// （断网/截断时 JSON 暂时有效也不等于调用已完成）。
+    /// 字节上限（A15）：单行/总缓冲超限报错，不无限攒内存。
     async fn read_sse<F: FnMut(ChatDelta)>(
         &self,
         resp: &mut reqwest::Response,
@@ -215,6 +269,7 @@ impl AiClient {
     ) -> Result<ChatOutcome> {
         let mut outcome = ChatOutcome::default();
         let mut buffer: Vec<u8> = Vec::new();
+        let mut total_bytes: usize = 0;
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return Err(AiError::Cancelled);
@@ -227,22 +282,49 @@ impl AiClient {
                 Ok(Err(e)) => return Err(network_error(&e, config)),
                 Err(_) => continue, // 超时轮询取消标志
             };
+            total_bytes += chunk.len();
+            if total_bytes > MAX_RESPONSE_BYTES {
+                return Err(incomplete_stream_error(&format!(
+                    "响应超过 {MAX_RESPONSE_BYTES} 字节上限"
+                )));
+            }
             buffer.extend_from_slice(&chunk);
-            // 处理所有完整行，半行留在 buffer 里等下一 chunk
-            while let Some(pos) = buffer.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = buffer.drain(..=pos).collect();
-                let line = String::from_utf8_lossy(&line);
+            // 处理所有完整行（偏移推进、整批压实，避免逐行 drain 复制）
+            let mut start = 0usize;
+            while let Some(rel) = buffer[start..].iter().position(|b| *b == b'\n') {
+                let end = start + rel;
+                if end - start > MAX_SSE_LINE_BYTES {
+                    return Err(incomplete_stream_error(&format!(
+                        "SSE 单行超过 {MAX_SSE_LINE_BYTES} 字节上限"
+                    )));
+                }
+                let line = String::from_utf8_lossy(&buffer[start..end]).into_owned();
+                start = end + 1;
                 if handle_sse_line(line.trim(), &mut outcome, on_delta, config)? {
-                    return Ok(outcome); // [DONE]
+                    return Ok(outcome); // [DONE]：明确完成信号
                 }
             }
+            buffer.drain(..start);
+            if buffer.len() > MAX_SSE_LINE_BYTES {
+                return Err(incomplete_stream_error(&format!(
+                    "SSE 单行超过 {MAX_SSE_LINE_BYTES} 字节上限"
+                )));
+            }
         }
-        // 流结束时处理残留的最后一行（无换行结尾）
+        // EOF：处理残留的最后一行（无换行结尾）
         if !buffer.is_empty() {
-            let line = String::from_utf8_lossy(&buffer).to_string();
-            handle_sse_line(line.trim(), &mut outcome, on_delta, config)?;
+            let line = String::from_utf8_lossy(&buffer).into_owned();
+            if handle_sse_line(line.trim(), &mut outcome, on_delta, config)? {
+                return Ok(outcome); // 残行是 [DONE]
+            }
         }
-        Ok(outcome)
+        // 无 [DONE] 时必须有非空 finish_reason 才算完整回合
+        match outcome.finish_reason.as_deref() {
+            Some(reason) if !reason.trim().is_empty() => Ok(outcome),
+            _ => Err(incomplete_stream_error(
+                "连接结束但未收到 finish_reason 或 [DONE]",
+            )),
+        }
     }
 }
 
@@ -261,6 +343,27 @@ pub(crate) async fn await_cancellable<T>(
             Err(_) => continue,
         }
     }
+}
+
+/// arguments 累计上限检查（A15）：单调用与全轮总长。
+fn check_arguments_cap(outcome: &ChatOutcome, index: usize, add: usize) -> Result<()> {
+    let current = outcome
+        .tool_calls
+        .get(index)
+        .map(|c| c.arguments.len())
+        .unwrap_or(0);
+    if current + add > MAX_TOOL_ARGUMENTS_BYTES {
+        return Err(incomplete_stream_error(&format!(
+            "单个工具 arguments 超过 {MAX_TOOL_ARGUMENTS_BYTES} 字节上限"
+        )));
+    }
+    let total: usize = outcome.tool_calls.iter().map(|c| c.arguments.len()).sum();
+    if total + add > MAX_TOTAL_TOOL_ARGUMENTS_BYTES {
+        return Err(incomplete_stream_error(&format!(
+            "本轮工具 arguments 总长超过 {MAX_TOTAL_TOOL_ARGUMENTS_BYTES} 字节上限"
+        )));
+    }
+    Ok(())
 }
 
 /// 处理一行 SSE；返回 true 表示收到 `[DONE]` 应结束。
@@ -301,6 +404,7 @@ pub(crate) fn handle_sse_line<F: FnMut(ChatDelta)>(
         .and_then(|c| c.get(0))
         .and_then(|c| c.get("finish_reason"))
         .and_then(|r| r.as_str())
+        .filter(|r| !r.trim().is_empty())
     {
         outcome.finish_reason = Some(reason.to_string());
     }
@@ -312,12 +416,27 @@ pub(crate) fn handle_sse_line<F: FnMut(ChatDelta)>(
         // 工具调用增量：按 index 拼 id/name/arguments 分片
         if let Some(calls) = delta.get("tool_calls").and_then(|v| v.as_array()) {
             for item in calls {
-                let index = item.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                // index 上限（A15）：负数/非整数/≥64 一律判异常响应，
+                // 不按模型给的 index 无上限扩展 Vec。
+                let index = match item.get("index") {
+                    None => 0,
+                    Some(v) => match v.as_u64() {
+                        Some(i) if (i as usize) < MAX_TOOL_CALL_INDEX => i as usize,
+                        _ => {
+                            return Err(incomplete_stream_error(&format!(
+                                "工具调用 index 越界（{v}，上限 {MAX_TOOL_CALL_INDEX}）"
+                            )))
+                        }
+                    },
+                };
                 while outcome.tool_calls.len() <= index {
                     outcome.tool_calls.push(ToolCall::default());
                 }
                 let call = &mut outcome.tool_calls[index];
                 if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                    if id.len() > 512 {
+                        return Err(incomplete_stream_error("工具调用 id 过长"));
+                    }
                     if !id.is_empty() {
                         call.id = id.to_string();
                     }
@@ -328,6 +447,9 @@ pub(crate) fn handle_sse_line<F: FnMut(ChatDelta)>(
                     .and_then(|v| v.as_str())
                 {
                     if !name.is_empty() {
+                        if call.name.len() + name.len() > 256 {
+                            return Err(incomplete_stream_error("工具名过长"));
+                        }
                         call.name.push_str(name);
                     }
                 }
@@ -336,9 +458,11 @@ pub(crate) fn handle_sse_line<F: FnMut(ChatDelta)>(
                     .and_then(|f| f.get("arguments"))
                     .and_then(|v| v.as_str())
                 {
-                    call.arguments.push_str(args);
+                    check_arguments_cap(outcome, index, args.len())?;
+                    outcome.tool_calls[index].arguments.push_str(args);
                     args_delta = args.to_string();
                 }
+                let call = &outcome.tool_calls[index];
                 on_delta(ChatDelta::ToolCallArgs {
                     index,
                     id: call.id.clone(),
@@ -360,9 +484,11 @@ pub(crate) fn handle_sse_line<F: FnMut(ChatDelta)>(
             }
             let mut args_delta = String::new();
             if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
-                call.arguments.push_str(args);
+                check_arguments_cap(outcome, 0, args.len())?;
+                outcome.tool_calls[0].arguments.push_str(args);
                 args_delta = args.to_string();
             }
+            let call = &outcome.tool_calls[0];
             on_delta(ChatDelta::ToolCallArgs {
                 index: 0,
                 id: call.id.clone(),
@@ -374,6 +500,9 @@ pub(crate) fn handle_sse_line<F: FnMut(ChatDelta)>(
         for key in ["reasoning_content", "reasoning"] {
             if let Some(text) = delta.get(key).and_then(|c| c.as_str()) {
                 if !text.is_empty() {
+                    if outcome.reasoning_content.len() + text.len() > MAX_CONTENT_BYTES {
+                        return Err(incomplete_stream_error("推理内容超过字节上限"));
+                    }
                     outcome.reasoning_content.push_str(text);
                     on_delta(ChatDelta::Reasoning(text.to_string()));
                 }
@@ -382,6 +511,9 @@ pub(crate) fn handle_sse_line<F: FnMut(ChatDelta)>(
         }
         if let Some(text) = delta.get("content").and_then(|c| c.as_str()) {
             if !text.is_empty() {
+                if outcome.content.len() + text.len() > MAX_CONTENT_BYTES {
+                    return Err(incomplete_stream_error("正文超过字节上限"));
+                }
                 outcome.content.push_str(text);
                 on_delta(ChatDelta::Content(text.to_string()));
             }
@@ -425,6 +557,12 @@ pub(crate) fn parse_completion(body: &str, config: &ModelConfig) -> Result<ChatO
         .to_string();
     let mut tool_calls: Vec<ToolCall> = Vec::new();
     if let Some(calls) = message.get("tool_calls").and_then(|v| v.as_array()) {
+        if calls.len() > MAX_TOOL_CALL_INDEX {
+            return Err(incomplete_stream_error(&format!(
+                "单轮工具调用数 {} 超过上限 {MAX_TOOL_CALL_INDEX}",
+                calls.len()
+            )));
+        }
         for item in calls {
             let func = item.get("function");
             tool_calls.push(ToolCall {
@@ -460,6 +598,18 @@ pub(crate) fn parse_completion(body: &str, config: &ModelConfig) -> Result<ChatO
                 .to_string(),
         });
     }
+    // arguments 长度上限（A15，非流式同口径）
+    let total_args: usize = tool_calls.iter().map(|c| c.arguments.len()).sum();
+    if tool_calls
+        .iter()
+        .any(|c| c.arguments.len() > MAX_TOOL_ARGUMENTS_BYTES)
+        || total_args > MAX_TOTAL_TOOL_ARGUMENTS_BYTES
+    {
+        return Err(incomplete_stream_error("工具 arguments 超过字节上限"));
+    }
+    if content.len() > MAX_CONTENT_BYTES || reasoning_content.len() > MAX_CONTENT_BYTES {
+        return Err(incomplete_stream_error("正文/推理超过字节上限"));
+    }
     Ok(ChatOutcome {
         content,
         reasoning_content,
@@ -470,6 +620,7 @@ pub(crate) fn parse_completion(body: &str, config: &ModelConfig) -> Result<ChatO
             .and_then(|c| c.get(0))
             .and_then(|c| c.get("finish_reason"))
             .and_then(|r| r.as_str())
+            .filter(|r| !r.trim().is_empty())
             .map(str::to_string),
     })
 }

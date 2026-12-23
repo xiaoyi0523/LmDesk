@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS ai_messages (
     images_json       TEXT NOT NULL DEFAULT '[]',
     prompt_tokens     INTEGER,
     completion_tokens INTEGER,
-    total_tokens      INTEGER
+    total_tokens      INTEGER,
+    tool_calls_json   TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_ai_messages_session ON ai_messages(session_id, created_at);
 ";

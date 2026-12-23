@@ -38,6 +38,68 @@ pub(crate) fn ai_local_shells() -> lm_ai::ShellRegistry {
     REGISTRY.get_or_init(lm_ai::ShellRegistry::new).clone()
 }
 
+/// 工具实际目标（A14）：审批分类与执行复核共用。
+#[derive(Debug, Clone)]
+pub(crate) struct ActualTarget {
+    pub asset_id: Option<String>,
+    pub local: bool,
+    /// handle 查不到归属（如远端 shell_id 未登记）：归属未知，
+    /// blockUnmentioned 时按未引用拦截。
+    pub unknown_handle: bool,
+}
+
+/// 文件变更卡身份补齐（A10）：远端变更带 asset_id/remote/scope 且
+/// 绝不带本机 ledger_id、不可撤销；本机变更带 ledger_id（lm-ai
+/// 本机工具未在卡里给账本 id 时，按路径查最新 applied 账本补齐——
+/// 精确 id 由账本本身持有，撤销命令按 ledger_id 精确执行）。
+fn enrich_file_changes(outcome: &mut ToolOutcome, target: &ActualTarget) {
+    let mut ledger_cache: Option<Vec<lm_ai::file_ledger::LedgerEntry>> = None;
+    for event in &mut outcome.events {
+        let lm_ai::AgentEvent::FileChanges { changes } = event else {
+            continue;
+        };
+        let Some(items) = changes.as_array_mut() else { continue };
+        for item in items.iter_mut() {
+            let Some(obj) = item.as_object_mut() else { continue };
+            let remote = obj.get("remote").and_then(|v| v.as_bool()).unwrap_or(false);
+            if remote {
+                obj.remove("ledger_id");
+                obj.insert("scope".into(), serde_json::json!("remote"));
+                obj.insert("recoverable".into(), serde_json::json!(false));
+                if !obj.contains_key("asset_id") {
+                    if let Some(asset_id) = &target.asset_id {
+                        obj.insert("asset_id".into(), serde_json::json!(asset_id));
+                    }
+                }
+                continue;
+            }
+            obj.entry("scope".to_string())
+                .or_insert_with(|| serde_json::json!("local"));
+            if !obj.contains_key("asset_id") {
+                if let Some(asset_id) = &target.asset_id {
+                    obj.insert("asset_id".into(), serde_json::json!(asset_id));
+                }
+            }
+            if obj.contains_key("ledger_id") {
+                continue; // 已有确切账本 id（或显式 null=无账本，如 scp 下载）
+            }
+            let path = obj.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let entries = ledger_cache
+                .get_or_insert_with(lm_ai::file_ledger::list_entries);
+            // list_entries 已按 created_at 倒序：同路径取最新 applied
+            match entries.iter().find(|e| e.path == path && e.state == "applied") {
+                Some(entry) => {
+                    obj.insert("ledger_id".into(), serde_json::json!(entry.id));
+                    obj.insert("recoverable".into(), serde_json::json!(true));
+                }
+                None => {
+                    obj.insert("recoverable".into(), serde_json::json!(false));
+                }
+            }
+        }
+    }
+}
+
 pub(crate) struct AiToolExecutor {
     pub(crate) state: AppState,
     /// 本轮开始时的连接快照（不含密码展示，执行时用完整资产）。
@@ -46,6 +108,9 @@ pub(crate) struct AiToolExecutor {
     pub(crate) local: lm_ai::LocalTools,
     /// 本轮 @ 引用的资产 id（静默权限仅对引用资产生效，3）
     pub(crate) mentioned_asset_ids: Vec<String>,
+    /// 原文豁免资产 id（A11）：用户豁免名单 ∩ 本轮 @ 引用，
+    /// 只有实际目标命中且结果标注来源的工具结果才可原文回填。
+    pub(crate) raw_exempt_asset_ids: Vec<String>,
 }
 
 impl AiToolExecutor {
@@ -56,7 +121,141 @@ impl AiToolExecutor {
             row_limit,
             local: lm_ai::LocalTools::new(ai_local_shells()),
             mentioned_asset_ids: Vec::new(),
+            raw_exempt_asset_ids: Vec::new(),
         }
+    }
+
+    /// 统一解析工具实际目标（A14）：handle 类工具（bashOutput/
+    /// killShell/隧道）按登记表查归属资产，而不是只看 args.asset_id，
+    /// 使 forbidLocal/blockUnmentioned/只读判定覆盖真实目标。
+    pub(crate) fn resolve_actual_target(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> ActualTarget {
+        let arg_asset = ai_arg_str(args, "asset_id").trim().to_string();
+        let arg_asset = (!arg_asset.is_empty()).then_some(arg_asset);
+        match name {
+            "bashOutput" | "killShell" => {
+                let shell_id = ai_arg_str(args, "shell_id").trim();
+                if shell_id.starts_with("remote-") {
+                    match crate::commands::ai_tools_remote::remote_shell_asset(shell_id) {
+                        Some(asset_id) => ActualTarget {
+                            asset_id: Some(asset_id),
+                            local: false,
+                            unknown_handle: false,
+                        },
+                        None => ActualTarget {
+                            asset_id: None,
+                            local: false,
+                            unknown_handle: true,
+                        },
+                    }
+                } else {
+                    // 本机 shell_id 或外部 pid 都是本机目标
+                    ActualTarget { asset_id: None, local: true, unknown_handle: false }
+                }
+            }
+            "ssh_tunnel_start" | "ssh_tunnel_stop" => {
+                let tunnel_id = ai_arg_str(args, "tunnel_id").trim().to_string();
+                let asset_id = with_store_state(&self.state, |s| {
+                    Ok(s.tunnel_list()
+                        .map_err(friendly)?
+                        .into_iter()
+                        .find(|c| c.id == tunnel_id)
+                        .and_then(|c| c.ssh_asset_id))
+                })
+                .ok()
+                .flatten();
+                ActualTarget { asset_id, local: true, unknown_handle: false }
+            }
+            "ssh_tunnel_status" => {
+                ActualTarget { asset_id: None, local: true, unknown_handle: false }
+            }
+            "scp_upload" | "scp_download" => ActualTarget {
+                asset_id: arg_asset,
+                local: true,
+                unknown_handle: false,
+            },
+            "bash" | "read" | "write" | "edit" | "delete" | "glob" | "grep"
+            | "ls" | "mkdir" | "move" | "copy" => ActualTarget {
+                local: arg_asset.is_none(),
+                asset_id: arg_asset,
+                unknown_handle: false,
+            },
+            "list_db_objects" | "db_table_ddl" | "execute_sql" | "redis_command"
+            | "mongo_query" | "docker_list" | "docker_logs" | "docker_action"
+            | "docker_exec" | "server_metrics" => ActualTarget {
+                asset_id: arg_asset,
+                local: false,
+                unknown_handle: false,
+            },
+            "webfetch" | "webSearch" => {
+                ActualTarget { asset_id: None, local: true, unknown_handle: false }
+            }
+            // list_assets/render_chart/todo_write 等无单一数据来源
+            _ => ActualTarget { asset_id: None, local: false, unknown_handle: false },
+        }
+    }
+
+    /// 执行前复核（A14）：重新读 store，资产已被删除、只读标记变化
+    /// （写类）、或目标身份（类型/主机/端口/库）变化（写/命令类）时
+    /// 拦截，不拿 run 开始时的快照继续执行。store 未解锁时无法复核，
+    /// 按快照继续（run 开始时已解锁加载快照）。
+    fn recheck_actual_target(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+        target: &ActualTarget,
+    ) -> Result<(), String> {
+        let Some(asset_id) = target.asset_id.as_deref() else {
+            return Ok(());
+        };
+        let Some(snapshot) = self.assets.iter().find(|a| {
+            lm_core::safety::normalize_id(&a.id)
+                == lm_core::safety::normalize_id(asset_id)
+        }) else {
+            return Ok(()); // 快照里没有：执行层 find_asset 会明确报错
+        };
+        let fresh = match with_store_state(&self.state, |s| {
+            s.get(asset_id).map_err(friendly)
+        }) {
+            Ok(v) => v,
+            Err(_) => return Ok(()),
+        };
+        let Some(fresh) = fresh else {
+            return Err(format!(
+                "连接「{}」已被删除，{name} 已拦截（执行前复核）",
+                snapshot.name
+            ));
+        };
+        let category = tool_category(name, args, asset_id);
+        if category.write
+            && ConnectionParams::from(&fresh).is_readonly()
+                != ConnectionParams::from(snapshot).is_readonly()
+        {
+            return Err(format!(
+                "连接「{}」只读标记已变化（现为{}），{name} 已拦截，请重新确认后再执行",
+                snapshot.name,
+                if ConnectionParams::from(&fresh).is_readonly() {
+                    "只读"
+                } else {
+                    "可写"
+                }
+            ));
+        }
+        if (category.write || category.kind == "command")
+            && (fresh.kind != snapshot.kind
+                || fresh.host != snapshot.host
+                || fresh.port != snapshot.port
+                || fresh.database != snapshot.database)
+        {
+            return Err(format!(
+                "连接「{}」目标配置已变化（类型/主机/端口/库），{name} 已拦截，请重新确认后再执行",
+                snapshot.name
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn find_asset(&self, args: &serde_json::Value) -> Result<Asset, String> {
@@ -404,7 +603,33 @@ impl AiToolExecutor {
         )))
     }
 
+    /// 工具执行入口（A10/A11/A14）：执行前复核实际目标，执行后给
+    /// 结果标注数据来源资产（原文豁免逐结果判定）并给文件变更卡
+    /// 补齐身份字段（远端带 asset_id/remote 且无本机 ledger_id，
+    /// 本机带 ledger_id）。
     async fn dispatch(&self, name: &str, args: &serde_json::Value) -> Result<ToolOutcome, String> {
+        let target = self.resolve_actual_target(name, args);
+        self.recheck_actual_target(name, args, &target)?;
+        let mut outcome = self.dispatch_inner(name, args).await?;
+        // A11：来源标注。混合来源（scp 双侧/隧道本机绑定）不申请豁免；
+        // 本机工具/无来源结果默认脱敏（不标注）。
+        if let Some(asset_id) = &target.asset_id {
+            let mixed = matches!(
+                name,
+                "scp_upload" | "scp_download" | "ssh_tunnel_start" | "ssh_tunnel_stop"
+            );
+            let allowed = !mixed
+                && self.raw_exempt_asset_ids.iter().any(|id| {
+                    lm_core::safety::normalize_id(id)
+                        == lm_core::safety::normalize_id(asset_id)
+                });
+            outcome = outcome.with_source_asset(asset_id.clone(), allowed);
+        }
+        enrich_file_changes(&mut outcome, &target);
+        Ok(outcome)
+    }
+
+    async fn dispatch_inner(&self, name: &str, args: &serde_json::Value) -> Result<ToolOutcome, String> {
         let has_asset = !ai_arg_str(args, "asset_id").trim().is_empty();
         match name {
             "list_assets" => Ok(self.list_assets()),
@@ -453,16 +678,19 @@ impl ToolExecutor for AiToolExecutor {
         Box::pin(async move { self.dispatch(name, args).await })
     }
 
-    /// 后端统一审批裁决（2/3/4/33）：硬敏感 > forbidLocal/未引用拦截 >
+    /// 后端统一审批裁决（2/3/4/33 + A14）：先统一解析实际目标
+    /// （handle 查归属），再做硬敏感 > forbidLocal/未引用拦截 >
     /// 只读连接 > always 细粒度规则 > 静默权限 > 弹窗审批。
-    /// 前端静默/always 只是展示，裁决与审计都在后端，直接 invoke /
-    /// CLI / MCP 旁路同样走这里（executor 是唯一工具入口）。
+    /// SQL/Shell 只读为文本判定（非数据库/OS 级隔离）：从严复核，
+    /// 审批文案明示「文本判定」。
     fn approval(&self, name: &str, args: &serde_json::Value) -> ApprovalDecision {
         let decision = lm_ai::classify_tool(name, args);
         if matches!(decision, ApprovalDecision::Block(_)) {
             return decision;
         }
-        let asset_id = ai_arg_str(args, "asset_id").trim().to_string();
+        // A14：实际目标（bashOutput/killShell/隧道按 handle 查归属）
+        let target = self.resolve_actual_target(name, args);
+        let asset_id = target.asset_id.clone().unwrap_or_default();
         let asset = self.assets.iter()
             .find(|a| lm_core::safety::normalize_id(&a.id)
                 == lm_core::safety::normalize_id(&asset_id))
@@ -473,23 +701,50 @@ impl ToolExecutor for AiToolExecutor {
         let mentioned = !asset_id.is_empty() && self.mentioned_asset_ids.iter()
             .any(|id| lm_core::safety::normalize_id(id)
                 == lm_core::safety::normalize_id(&asset_id));
-        let category = tool_category(name, args, &asset_id);
-        // forbidLocal 全通道（3）：本机文件/Shell/联网/隧道/传输本机侧
-        if flag("forbidLocal", false) && category.local {
+        let mut category = tool_category(name, args, &asset_id);
+        category.local = target.local;
+        // A14 从严文本判定：剥注释、逐语句/组合符复核，分类说只读
+        // 但文本复核像写操作时升级为写+审批
+        let text_note = match name {
+            "execute_sql" => {
+                if lm_core::ai_policy::sql_text_is_write(ai_arg_str(args, "sql")) {
+                    category.write = true;
+                    category.kind = "sql_write";
+                    category.needs_approval = true;
+                }
+                Some("SQL 只读/写为文本判定，非数据库级隔离")
+            }
+            "bash" | "docker_exec" => {
+                if lm_core::ai_policy::shell_text_is_write(ai_arg_str(args, "command")) {
+                    category.write = true;
+                    category.needs_approval = true;
+                }
+                Some("命令只读/写为文本判定，非 OS 级隔离")
+            }
+            "redis_command" => Some("Redis 命令读写为文本判定，非服务端级隔离"),
+            _ => None,
+        };
+        // forbidLocal 全通道（3）：按实际目标判本机
+        if flag("forbidLocal", false) && target.local {
             audit_event(&self.state, "ai", "ai_block_forbid_local",
                 lm_core::AuditResult::Cancelled, name,
                 &format!("禁止本地执行已拦截 {name}"));
             return ApprovalDecision::Block(format!(
                 "已开启「禁止本地执行」，{name} 被拦截（本机文件/命令/联网/隧道/下载均禁止）"));
         }
-        if flag("blockUnmentioned", false) && !asset_id.is_empty() && !mentioned {
+        if flag("blockUnmentioned", false)
+            && (target.unknown_handle || (!asset_id.is_empty() && !mentioned))
+        {
             audit_event(&self.state, "ai", "ai_block_unmentioned",
                 lm_core::AuditResult::Cancelled, name,
                 &format!("未 @ 引用资产 {asset_id} 的 {name} 被拦截"));
-            return ApprovalDecision::Block(
-                "该连接未被 @ 引用，已按「拦截未引用资产」拒绝".into());
+            return ApprovalDecision::Block(if target.unknown_handle {
+                "无法确认该句柄归属的连接，已按「拦截未引用资产」拒绝".into()
+            } else {
+                "该连接未被 @ 引用，已按「拦截未引用资产」拒绝".into()
+            });
         }
-        // 只读连接写拦截（即使分类 Direct 的写类也拦，4 解耦）
+        // 只读连接写拦截（按实际目标资产，即使分类 Direct 的写类也拦）
         if category.write {
             if let Some(asset) = &asset {
                 if ConnectionParams::from(asset).is_readonly() {
@@ -507,10 +762,15 @@ impl ToolExecutor for AiToolExecutor {
         if matches!(decision, ApprovalDecision::Direct) && !category.needs_approval {
             return decision;
         }
-        let reason = match &decision {
+        let mut reason = match &decision {
             ApprovalDecision::Approve(r) => r.clone(),
             _ => category.reason.clone(),
         };
+        if let Some(note) = text_note {
+            if !reason.contains("文本判定") {
+                reason = format!("{reason}（{note}）");
+            }
+        }
         if !hard {
             if let Some(rule) = self.match_always_rule(name, args, &asset_id) {
                 audit_event(&self.state, "ai", "ai_always_allow",
@@ -594,6 +854,17 @@ pub(crate) fn tool_category(name: &str, args: &serde_json::Value, asset_id: &str
             c.hard_sensitive = args.get("pid").is_some();
             c
         }
+        // A14：bashOutput 只读但归属由 handle 决定（local 由实际目标覆盖）
+        "bashOutput" => {
+            let mut c = base("read", false, !has_asset);
+            c.needs_approval = false;
+            c
+        }
+        "ssh_tunnel_status" => {
+            let mut c = base("read", false, true);
+            c.needs_approval = false;
+            c
+        }
         "webfetch" | "webSearch" => {
             let mut c = base("read", false, true);
             c.hard_sensitive = matches!(
@@ -623,41 +894,26 @@ impl AiToolExecutor {
             _ => false, // sql_write 永不静默
         }
     }
-    /// always 细粒度规则匹配（2）：工具+资产+路径前缀+命令前缀+过期。
+    /// always 规则匹配（A12）：完整参数绑定/旧规则收紧逻辑在
+    /// lm_core::ai_policy（可单测）。asset_id 为实际目标资产：
+    /// handle 类工具的规则按归属资产匹配，args 里补齐后交给策略层。
     fn match_always_rule(&self, name: &str, args: &serde_json::Value,
         asset_id: &str) -> Option<String> {
         let rules = self.guard_json("ai_always_allow");
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64).unwrap_or(0);
+        let mut effective = args.clone();
+        if !asset_id.trim().is_empty() {
+            if let Some(obj) = effective.as_object_mut() {
+                obj.insert("asset_id".into(), serde_json::json!(asset_id));
+            }
+        }
         for rule in rules.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-            if rule.get("tool").and_then(|v| v.as_str()) != Some(name) { continue; }
-            if let Some(exp) = rule.get("expires_at").and_then(|v| v.as_i64()) {
-                if exp > 0 && now >= exp { continue; }
+            if lm_core::ai_policy::always_rule_matches(rule, name, &effective, now) {
+                return Some(rule.get("id").and_then(|v| v.as_str())
+                    .unwrap_or(name).to_string());
             }
-            let rule_asset = rule.get("asset_id").and_then(|v| v.as_str())
-                .unwrap_or("").trim();
-            if !rule_asset.is_empty()
-                && lm_core::safety::normalize_id(rule_asset)
-                    != lm_core::safety::normalize_id(asset_id) { continue; }
-            if let Some(prefix) = rule.get("path_prefix").and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty()) {
-                let paths = ["path", "from", "to", "local_path", "remote_path"]
-                    .iter().map(|k| ai_arg_str(args, k))
-                    .filter(|p| !p.is_empty()).collect::<Vec<_>>();
-                if paths.is_empty() || !paths.iter().all(|p| p.starts_with(prefix)) {
-                    continue;
-                }
-            }
-            if let Some(prefix) = rule.get("command_prefix").and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty()) {
-                let cmd = [ai_arg_str(args, "command"), ai_arg_str(args, "sql")]
-                    .iter().find(|c| !c.trim().is_empty())
-                    .map(|c| c.trim().to_string()).unwrap_or_default();
-                if !cmd.starts_with(prefix.trim()) { continue; }
-            }
-            return Some(rule.get("id").and_then(|v| v.as_str())
-                .unwrap_or(name).to_string());
         }
         None
     }
@@ -706,6 +962,145 @@ mod tests {
             executor.approval("write", &serde_json::json!({"path": "/tmp/a", "content": "x"})),
             ApprovalDecision::Approve(_)
         ));
+    }
+
+    fn executor_with_store(assets: Vec<Asset>) -> (AiToolExecutor, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "lm-ai-policy-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = AssetStore::open(&dir.join("assets.db"), "test-master-pw").unwrap();
+        let state = AppState::new();
+        *state.store.lock().unwrap() = Some(store);
+        (AiToolExecutor::new(state, assets, 1000), dir)
+    }
+
+    fn set_guard(executor: &AiToolExecutor, key: &str, value: serde_json::Value) {
+        with_store_state(&executor.state, |s| {
+            s.guard_state_set(key, value, None).map_err(friendly)
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn approval_actual_target_handle_and_local() {
+        let (mut executor, dir) = executor_with_store(vec![
+            asset("s1", AssetKind::Ssh, false),
+        ]);
+        set_guard(&executor, "ai_silent_perms", serde_json::json!({
+            "forbidLocal": true, "blockUnmentioned": true,
+        }));
+        // 本机 bashOutput：forbidLocal 按实际目标拦截
+        assert!(matches!(
+            executor.approval("bashOutput", &serde_json::json!({"shell_id": "local-1"})),
+            ApprovalDecision::Block(_)
+        ));
+        // 未登记的远端 shell handle：归属未知，blockUnmentioned 拦截
+        assert!(matches!(
+            executor.approval("bashOutput", &serde_json::json!({"shell_id": "remote-ghost"})),
+            ApprovalDecision::Block(_)
+        ));
+        assert!(matches!(
+            executor.approval("killShell", &serde_json::json!({"shell_id": "remote-ghost"})),
+            ApprovalDecision::Block(_)
+        ));
+        // 未引用资产的只读 SQL 也被 blockUnmentioned 拦截（实际目标）
+        assert!(matches!(
+            executor.approval("execute_sql",
+                &serde_json::json!({"asset_id": "s1", "sql": "SELECT 1"})),
+            ApprovalDecision::Block(_)
+        ));
+        // 引用后只读 SQL 直行；写 SQL 文本判定升级审批且文案明示
+        executor.mentioned_asset_ids = vec!["s1".into()];
+        assert_eq!(
+            executor.approval("execute_sql",
+                &serde_json::json!({"asset_id": "s1", "sql": "SELECT 1"})),
+            ApprovalDecision::Direct
+        );
+        match executor.approval("execute_sql",
+            &serde_json::json!({"asset_id": "s1",
+                "sql": "SELECT 1; DELETE FROM t"})) {
+            ApprovalDecision::Approve(reason) => {
+                assert!(reason.contains("文本判定"), "{reason}");
+            }
+            other => panic!("多语句写 SQL 应审批，实际 {other:?}"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn always_rule_full_scope_matching() {
+        let mut docker = asset("d1", AssetKind::Docker, false);
+        // 未标记环境写操作属硬敏感、always 永不生效（既有口径），标测试环境
+        docker.extra = serde_json::json!({"config": {"env": "test"}});
+        let (executor, dir) = executor_with_store(vec![docker]);
+        let scope = lm_core::ai_policy::canonical_scope(&serde_json::json!({
+            "asset_id": "d1", "action": "restart", "target": "web",
+        }));
+        set_guard(&executor, "ai_always_allow", serde_json::json!([
+            {"id": "r1", "tool": "docker_action", "scope": scope,
+             "expires_at": 9999999999i64},
+            // 旧空 scope 规则不再通配
+            {"id": "r2", "tool": "docker_action", "asset_id": "d1"},
+        ]));
+        assert_eq!(
+            executor.approval("docker_action", &serde_json::json!({
+                "asset_id": "d1", "action": "restart", "target": "web"})),
+            ApprovalDecision::Direct
+        );
+        // target 变了不放行（旧规则也不通配）
+        assert!(matches!(
+            executor.approval("docker_action", &serde_json::json!({
+                "asset_id": "d1", "action": "restart", "target": "db"})),
+            ApprovalDecision::Approve(_)
+        ));
+        assert!(matches!(
+            executor.approval("docker_action", &serde_json::json!({
+                "asset_id": "d1", "action": "remove", "target": "web"})),
+            ApprovalDecision::Approve(_)
+        ));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn dispatch_annotates_source_asset() {
+        let dir = std::env::temp_dir().join(format!(
+            "lm-ai-source-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sqlite = asset("sql1", AssetKind::Sqlite, false);
+        sqlite.database = Some(dir.join("app.db").display().to_string());
+        let mut executor = executor_with(vec![sqlite]);
+        // 未豁免：有来源但不申请原文
+        let out = executor.dispatch("execute_sql", &serde_json::json!({
+            "asset_id": "sql1", "sql": "SELECT 1 AS one",
+        })).await.unwrap();
+        assert_eq!(out.source_asset_id.as_deref(), Some("sql1"));
+        assert!(!out.raw_exempt_allowed);
+        // 豁免命中实际目标才申请原文
+        executor.raw_exempt_asset_ids = vec!["sql1".into()];
+        let out = executor.dispatch("execute_sql", &serde_json::json!({
+            "asset_id": "sql1", "sql": "SELECT 1 AS one",
+        })).await.unwrap();
+        assert!(out.raw_exempt_allowed);
+        // 本机工具无来源、默认脱敏
+        let out = executor.dispatch("ls", &serde_json::json!({"path": "/tmp"}))
+            .await.unwrap();
+        assert_eq!(out.source_asset_id, None);
+        assert!(!out.raw_exempt_allowed);
+        // list_assets 混合来源不标注
+        let out = executor.dispatch("list_assets", &serde_json::json!({}))
+            .await.unwrap();
+        assert_eq!(out.source_asset_id, None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]

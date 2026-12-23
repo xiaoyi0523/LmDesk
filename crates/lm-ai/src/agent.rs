@@ -16,10 +16,13 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::tools::{classify_tool, tool_definitions, ApprovalDecision, ToolDef};
+use crate::tools::{
+    classify_tool, tool_definitions, validate_tool_args, ApprovalDecision, ToolDef,
+};
 use crate::{
-    build_request_payload_with_tools, build_tool_round_payload, AiClient, AiError, ChatDelta,
-    ChatMessage, ModelConfig, Result, ToolCall, Usage,
+    build_request_payload_with_tools, build_tool_round_payload, estimate_tokens_text,
+    input_token_budget, tool_schema_tokens, AiClient, AiError, ChatDelta, ChatMessage,
+    ModelConfig, Result, ToolCall, Usage,
 };
 
 /// 工具执行结果：回填给模型的文本 + 给前端的卡片数据。
@@ -35,6 +38,13 @@ pub struct ToolOutcome {
     /// 执行中产生的独立事件（chart / fileChanges / diff / ssh-tunnel / todo 等），
     /// 循环会在 tool_result 之前逐个发出。
     pub events: Vec<AgentEvent>,
+    /// 本结果数据的真实来源资产 id（A11）：执行器按实际目标填写，
+    /// 无法识别/混合来源留 None。原文豁免只认这个字段，不认模型参数。
+    pub source_asset_id: Option<String>,
+    /// 执行器断言本结果数据全部来自 `source_asset_id`、可申请原文
+    /// 豁免（默认 false）。最终是否豁免还要该 id 命中
+    /// [`AgentOptions::raw_exempt_asset_ids`]；两者缺一律脱敏。
+    pub raw_exempt_allowed: bool,
 }
 
 impl ToolOutcome {
@@ -57,6 +67,13 @@ impl ToolOutcome {
     }
     pub fn with_event(mut self, event: AgentEvent) -> Self {
         self.events.push(event);
+        self
+    }
+    /// 标注数据来源资产（A11）；`raw_exempt_allowed=true` 表示执行器
+    /// 断言数据全部来自该资产、可申请原文豁免（仍需命中豁免名单）。
+    pub fn with_source_asset(mut self, asset_id: impl Into<String>, raw_exempt_allowed: bool) -> Self {
+        self.source_asset_id = Some(asset_id.into());
+        self.raw_exempt_allowed = raw_exempt_allowed;
         self
     }
 }
@@ -197,6 +214,9 @@ pub enum AgentEvent {
         tool_calls: usize,
         #[serde(skip_serializing_if = "Option::is_none")]
         usage: Option<Usage>,
+        /// 最后一轮模型调用的 usage（A16：上下文占用按它算，usage 为全轮累计）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_usage: Option<Usage>,
         /// stop=模型自然结束，step_limit=步数上限强制收尾，cancelled=用户停止。
         stopped_reason: String,
     },
@@ -208,10 +228,24 @@ pub enum AgentEvent {
 /// Agent 循环选项。
 #[derive(Debug, Clone)]
 pub struct AgentOptions {
-    /// 工具结果原文回填豁免资产（6，默认关；命中仍审计由应用层记录）。
+    /// 【已废弃，A11】旧会话级原文豁免开关：保留字段仅为调用方兼容，
+    /// 不再单独作为全豁免开关——置 true 也不会跳过脱敏。原文豁免改走
+    /// [`AgentOptions::raw_exempt_asset_ids`] + [`ToolOutcome::source_asset_id`]
+    /// 逐结果判定。
     pub raw_result_exempt: bool,
+    /// 原文豁免资产 id 名单（A11，默认空）：只有工具结果的
+    /// `source_asset_id` 命中名单且执行器标了 `raw_exempt_allowed`
+    /// 才跳过脱敏，其余一律脱敏。命中审计由应用层记录。
+    pub raw_exempt_asset_ids: Vec<String>,
     /// 工具执行轮数上限（防死循环），默认 10。
     pub max_steps: usize,
+    /// 单轮工具调用数上限（A04/A15），默认 16，实际钳制在 1..=64；
+    /// 超限的调用不执行、回填错误结果明示。
+    pub max_tool_calls_per_round: usize,
+    /// 本次 run 工具总执行数上限（A04）：0 = 自动
+    /// （`max_steps × max_tool_calls_per_round`，默认值）；>0 为显式上限。
+    /// 达到上限后不再执行新调用并强制收尾（stopped_reason=tool_limit）。
+    pub max_total_tool_executions: usize,
     /// 单次审批等待超时（秒），超时按拒绝，默认 120。
     pub approval_timeout_secs: u64,
     /// 单个工具执行超时（秒）兜底，默认 300（bash 自带更短的超时参数）。
@@ -226,7 +260,10 @@ impl Default for AgentOptions {
     fn default() -> Self {
         AgentOptions {
             raw_result_exempt: false,
+            raw_exempt_asset_ids: Vec::new(),
             max_steps: 10,
+            max_tool_calls_per_round: 16,
+            max_total_tool_executions: 0,
             approval_timeout_secs: 120,
             tool_timeout_secs: 300,
             enabled_tools: None,
@@ -244,6 +281,8 @@ pub struct AgentOutcome {
     pub full_content: String,
     pub reasoning_content: String,
     pub usage: Option<Usage>,
+    /// 最后一轮 usage（A16，上下文占用口径）。
+    pub last_usage: Option<Usage>,
     /// 实际执行的模型轮数（含收尾轮）。
     pub steps: usize,
     /// 实际执行的工具调用数（被拒/拦截也算一次判定，不算执行——见 executed）。
@@ -262,10 +301,57 @@ fn cap_text(text: &str, cap: usize) -> String {
     out
 }
 
-fn truncate_history(messages: &mut Vec<Value>, char_budget: usize) {
-    let total: usize = messages.iter().map(|m| m.to_string().len()).sum();
-    if total <= char_budget { return; }
-    // 工具结果摘要化：超长 tool 内容截到 2000 字并标注
+/// 估算一条 OpenAI JSON 消息的 token：文本按 estimate_tokens_text，
+/// 图片分段按固定 1200/张（不按 base64 长度算），tool_calls 与
+/// reasoning_content 一并计入（A06，与首轮预算同口径）。
+fn estimate_json_message_tokens(m: &Value) -> u64 {
+    let mut total = 4u64;
+    match m.get("content") {
+        Some(Value::String(text)) => total += estimate_tokens_text(text),
+        Some(Value::Array(parts)) => {
+            for part in parts {
+                match part.get("type").and_then(|v| v.as_str()) {
+                    Some("image_url") => total += 1200,
+                    _ => {
+                        if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
+                            total += estimate_tokens_text(text);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(calls) = m.get("tool_calls") {
+        total += estimate_tokens_text(&calls.to_string());
+    }
+    if let Some(reasoning) = m.get("reasoning_content").and_then(|v| v.as_str()) {
+        total += estimate_tokens_text(reasoning);
+    }
+    total
+}
+
+fn estimate_json_messages_tokens(messages: &[Value]) -> u64 {
+    messages.iter().map(estimate_json_message_tokens).sum()
+}
+
+const HISTORY_OMITTED_NOTE: &str = "（历史消息过长，已省略较早的工具轮次；本轮目标与最近结果保留）";
+
+/// 工具轮历史截断（A06 真上限）：按输入 token 预算（窗口−输出预留
+/// −schema）截断，不再固定字符数。保留 system、本轮目标（goal，
+/// 首轮最后一条 user）与最近轮次；assistant tool_calls 与其 tool
+/// 结果按原子组整组丢弃、不拆散配对。先摘要化超长 tool 结果，
+/// 再丢最旧原子组，最后压 tool/reasoning 文本；仍超预算返回明确
+/// 错误、不发送超限请求。
+fn truncate_history(
+    messages: &mut Vec<Value>,
+    budget_tokens: u64,
+    goal: Option<&Value>,
+) -> Result<()> {
+    if estimate_json_messages_tokens(messages) <= budget_tokens {
+        return Ok(());
+    }
+    // 1) 工具结果摘要化：超长 tool 内容先截到约 2000 字
     for m in messages.iter_mut() {
         if m.get("role").and_then(|v| v.as_str()) == Some("tool") {
             if let Some(c) = m.get("content").and_then(|v| v.as_str()) {
@@ -276,16 +362,96 @@ fn truncate_history(messages: &mut Vec<Value>, char_budget: usize) {
             }
         }
     }
-    // 仍超：从最早非 system 轮次丢弃（保留最近 12 条）
-    while messages.iter().map(|m| m.to_string().len()).sum::<usize>() > char_budget
-        && messages.len() > 13 {
-        let idx = messages.iter().position(|m|
-            m.get("role").and_then(|v| v.as_str()) != Some("system")).unwrap_or(1);
-        messages.remove(idx);
-        // 清理孤儿 tool 消息
-        while messages.get(idx).and_then(|m| m.get("role")).and_then(|v| v.as_str())
-            == Some("tool") { messages.remove(idx); }
+    if estimate_json_messages_tokens(messages) <= budget_tokens {
+        return Ok(());
     }
+    // 2) 按原子组丢最旧的未保护组（保护：system、本轮目标、最后一组）
+    let is_protected = |m: &Value| {
+        m.get("role").and_then(|v| v.as_str()) == Some("system")
+            || goal.is_some_and(|g| g == m)
+    };
+    let mut dropped_any = false;
+    loop {
+        if estimate_json_messages_tokens(messages) <= budget_tokens {
+            break;
+        }
+        // 划分原子组：assistant(tool_calls) + 紧随的 tool 结果为一组
+        let mut groups: Vec<(usize, usize)> = Vec::new(); // [start, end)
+        let mut i = 0;
+        while i < messages.len() {
+            let mut end = i + 1;
+            if messages[i].get("tool_calls").is_some() {
+                while end < messages.len()
+                    && messages[end].get("role").and_then(|v| v.as_str()) == Some("tool")
+                {
+                    end += 1;
+                }
+            }
+            groups.push((i, end));
+            i = end;
+        }
+        // 最旧的、未保护、且不是最后一组的组
+        let victim = groups.iter().take(groups.len().saturating_sub(1)).find(|(a, b)| {
+            !messages[*a..*b].iter().any(&is_protected)
+                && messages[*a].get("content").and_then(|v| v.as_str())
+                    != Some(HISTORY_OMITTED_NOTE)
+        });
+        match victim {
+            Some(&(a, b)) => {
+                messages.drain(a..b);
+                dropped_any = true;
+            }
+            None => break,
+        }
+    }
+    if dropped_any
+        && !messages
+            .iter()
+            .any(|m| m.get("content").and_then(|v| v.as_str()) == Some(HISTORY_OMITTED_NOTE))
+    {
+        // 省略说明插在 system/目标之后（计入预算，下面统一兜底）
+        let pos = messages
+            .iter()
+            .rposition(|m| is_protected(m))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        messages.insert(
+            pos,
+            json!({"role": "system", "content": HISTORY_OMITTED_NOTE}),
+        );
+    }
+    // 3) 仍超：逐级压 tool 结果与 reasoning 文本（不动 system/目标）
+    for cap_chars in [1000usize, 500, 200, 50] {
+        if estimate_json_messages_tokens(messages) <= budget_tokens {
+            return Ok(());
+        }
+        for m in messages.iter_mut() {
+            if is_protected(m) {
+                continue;
+            }
+            if m.get("role").and_then(|v| v.as_str()) == Some("tool") {
+                if let Some(c) = m.get("content").and_then(|v| v.as_str()) {
+                    if c.chars().count() > cap_chars {
+                        let head: String = c.chars().take(cap_chars).collect();
+                        m["content"] = json!(format!("{head}\n（历史工具结果已摘要截断）"));
+                    }
+                }
+            }
+            if let Some(r) = m.get("reasoning_content").and_then(|v| v.as_str()) {
+                if r.chars().count() > cap_chars {
+                    let head: String = r.chars().take(cap_chars).collect();
+                    m["reasoning_content"] = json!(head);
+                }
+            }
+        }
+    }
+    let estimated = estimate_json_messages_tokens(messages);
+    if estimated > budget_tokens {
+        return Err(AiError::Invalid(format!(
+            "输入超过上下文预算：保留系统提示、本轮目标与最近工具结果后仍约 {estimated} token，预算 {budget_tokens}。请调大上下文窗口、减小 max_tokens，或拆小任务"
+        )));
+    }
+    Ok(())
 }
 fn add_usage(total: &mut Option<Usage>, next: Option<Usage>) {
     if let Some(u) = next {
@@ -333,13 +499,28 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
 ) -> Result<AgentOutcome> {
     let tools: Vec<ToolDef> = tool_definitions(options.enabled_tools.as_deref());
     let max_steps = options.max_steps.max(1);
-    // 首轮 payload 做历史截断，之后 messages_json 只追加不截断
+    // 单轮/总执行上限（A04）：总上限 0 = max_steps × 单轮上限
+    let max_per_round = options.max_tool_calls_per_round.clamp(1, 64);
+    let max_total_executions = if options.max_total_tool_executions > 0 {
+        options.max_total_tool_executions
+    } else {
+        max_steps.saturating_mul(max_per_round)
+    };
+    // 输入 token 预算（A06 真上限，扣输出预留与工具 schema）
+    let budget_tokens = input_token_budget(config, tool_schema_tokens(&tools))?;
+    // 首轮 payload 按预算截断历史（仍超预算报错不发送）
     let first_payload = build_request_payload_with_tools(config, messages, &tools)?;
     let mut messages_json: Vec<Value> = first_payload
         .get("messages")
         .and_then(|m| m.as_array())
         .cloned()
         .unwrap_or_default();
+    // 本轮目标 = 首轮最后一条 user，工具轮截断时永不丢弃（A06）
+    let goal_message: Option<Value> = messages_json
+        .iter()
+        .rev()
+        .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+        .cloned();
 
     let mut outcome = AgentOutcome::default();
     let mut step = 0usize;
@@ -350,18 +531,27 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                 steps: outcome.steps,
                 tool_calls: outcome.tool_calls,
                 usage: outcome.usage,
+                last_usage: outcome.last_usage,
                 stopped_reason: "cancelled".to_string(),
             });
             return Err(AiError::Cancelled);
         }
         step += 1;
-        let final_round = step > max_steps;
+        // 收尾轮：步数到限或总执行数到限（A04）。收尾轮不给工具定义，
+        // 模型仍返回 tool_calls 也一律不执行（见下方判定）。
+        let execution_limit_hit = outcome.executed_tool_calls >= max_total_executions;
+        let final_round = step > max_steps || execution_limit_hit;
         on_event(AgentEvent::Step {
             step: step.min(max_steps + 1),
             max_steps,
         });
-        // 历史 token 预算截断（9）：保留 system + 最近轮次，工具结果摘要化
-        if step > 1 { truncate_history(&mut messages_json, 120_000); }
+        // 历史按输入 token 预算截断（A06）：保 system+本轮目标+最近轮次
+        if step > 1 {
+            if let Err(e) = truncate_history(&mut messages_json, budget_tokens, goal_message.as_ref()) {
+                on_event(AgentEvent::Error { message: e.to_string() });
+                return Err(e);
+            }
+        }
         let payload = if step == 1 {
             first_payload.clone()
         } else if final_round {
@@ -406,6 +596,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                             steps: outcome.steps,
                             tool_calls: outcome.tool_calls,
                             usage: outcome.usage,
+                last_usage: outcome.last_usage,
                             stopped_reason: "cancelled".to_string(),
                         });
                     } else {
@@ -426,6 +617,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
             outcome.full_content.push_str(&round_content);
         }
         outcome.reasoning_content.push_str(&round.reasoning_content);
+        if round.usage.is_some() { outcome.last_usage = round.usage; }
         add_usage(&mut outcome.usage, round.usage);
 
         // 无工具调用（或收尾轮）：结束
@@ -438,20 +630,51 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
         for (i, c) in calls.iter_mut().enumerate() {
             if c.id.trim().is_empty() { c.id = format!("call_{step}_{i}"); }
         }
-        if final_round && step > max_steps + 1 && !calls.is_empty() {
-            // 收尾轮仍调工具：明示未执行清单，不静默丢弃（9）
+        // finish_reason=length/content_filter：回合被截断/拦截，
+        // 即使带 tool_calls 也不执行（A05，流式与非流式同口径；
+        // 流不完整无完成信号的情况已在 client 层报错）。
+        let finish_reason = round.finish_reason.clone().unwrap_or_default();
+        let truncated_finish = matches!(finish_reason.as_str(), "length" | "content_filter");
+        if truncated_finish && !calls.is_empty() {
             let names: Vec<String> = calls.iter().map(|c| c.name.clone()).collect();
+            outcome.tool_calls += calls.len();
             on_event(AgentEvent::Content { delta: format!(
-                "\n（步数上限，以下工具调用未执行：{}）", names.join("、")) });
-            outcome.stopped_reason = "step_limit".to_string();
+                "\n（模型输出被截断/拦截 finish_reason={finish_reason}，以下工具调用未执行：{}）",
+                names.join("、")) });
+            outcome.stopped_reason = "incomplete".to_string();
             on_event(AgentEvent::Done { steps: outcome.steps,
                 tool_calls: outcome.tool_calls, usage: outcome.usage,
-                stopped_reason: "step_limit".to_string() });
+                last_usage: outcome.last_usage,
+                stopped_reason: "incomplete".to_string() });
+            return Ok(outcome);
+        }
+        if final_round && !calls.is_empty() {
+            // 收尾轮仍调工具：一律不执行，明示未执行清单（A04）
+            let names: Vec<String> = calls.iter().map(|c| c.name.clone()).collect();
+            outcome.tool_calls += calls.len();
+            let (reason, label) = if execution_limit_hit && step <= max_steps {
+                ("tool_limit", "工具总执行数上限")
+            } else {
+                ("step_limit", "步数上限")
+            };
+            on_event(AgentEvent::Content { delta: format!(
+                "\n（{label}，以下工具调用未执行：{}）", names.join("、")) });
+            outcome.stopped_reason = reason.to_string();
+            on_event(AgentEvent::Done { steps: outcome.steps,
+                tool_calls: outcome.tool_calls, usage: outcome.usage,
+                last_usage: outcome.last_usage,
+                stopped_reason: reason.to_string() });
             return Ok(outcome);
         }
         if calls.is_empty() {
-            outcome.stopped_reason = if step > max_steps && step > 1 {
-                "step_limit".to_string()
+            outcome.stopped_reason = if truncated_finish {
+                "incomplete".to_string()
+            } else if final_round && step > 1 {
+                if execution_limit_hit && step <= max_steps {
+                    "tool_limit".to_string()
+                } else {
+                    "step_limit".to_string()
+                }
             } else {
                 "stop".to_string()
             };
@@ -459,6 +682,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                 steps: outcome.steps,
                 tool_calls: outcome.tool_calls,
                 usage: outcome.usage,
+                last_usage: outcome.last_usage,
                 stopped_reason: outcome.stopped_reason.clone(),
             });
             return Ok(outcome);
@@ -497,15 +721,34 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                     card,
                 });
             };
-            // enabled_tools 执行层强制（8）：未启用即使模型幻觉调用也拒绝
-            if let Some(enabled) = &options.enabled_tools {
-                if !enabled.iter().any(|t| t == &call.name) {
-                    let text = format!("工具 {} 未启用，已拒绝执行", call.name);
-                    emit_result(&mut on_event, &text, true, None);
-                    messages_json.push(json!({"role":"tool","tool_call_id":call_id,"content":text}));
-                    continue;
-                }
+            // 单轮/总执行上限（A04）：超限不执行，回填错误明示
+            if index >= max_per_round {
+                let text = format!(
+                    "工具 {} 未执行：单轮工具调用上限 {max_per_round}，本轮第 {} 个调用超限",
+                    call.name,
+                    index + 1
+                );
+                emit_result(&mut on_event, &text, true, None);
+                messages_json.push(json!({"role":"tool","tool_call_id":call_id,"content":text}));
+                continue;
             }
+            if outcome.executed_tool_calls >= max_total_executions {
+                let text = format!(
+                    "工具 {} 未执行：本次任务工具总执行上限 {max_total_executions} 已达到",
+                    call.name
+                );
+                emit_result(&mut on_event, &text, true, None);
+                messages_json.push(json!({"role":"tool","tool_call_id":call_id,"content":text}));
+                continue;
+            }
+            // 执行层核对有效工具集合（A04/A15）：不在本轮暴露名单内
+            // （未启用/不存在/模型幻觉）一律拒绝，不进审批与执行。
+            let Some(tool_def) = tools.iter().find(|t| t.name == call.name) else {
+                let text = format!("工具 {} 未启用或不存在，已拒绝执行", call.name);
+                emit_result(&mut on_event, &text, true, None);
+                messages_json.push(json!({"role":"tool","tool_call_id":call_id,"content":text}));
+                continue;
+            };
             // 参数解析
             let mut args = match call.args_json() {
                 Ok(args) => args,
@@ -520,6 +763,15 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
             // 剥离模型伪造的内部标记（__approved_private 等只能审批后注入）
             if let Some(obj) = args.as_object_mut() {
                 obj.retain(|k, _| !k.starts_with("__"));
+            }
+            // 参数 schema 校验（A15）：required/类型/enum/未知参数，
+            // 不合规不执行、回填错误让模型修正（审批前判定）。
+            if let Err(text) = validate_tool_args(tool_def, &args) {
+                emit_result(&mut on_event, &text, true, None);
+                messages_json.push(json!({
+                    "role": "tool", "tool_call_id": call_id, "content": text,
+                }));
+                continue;
             }
             // 审批判定
             let mut approved_by_user = false;
@@ -581,6 +833,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                                 steps: outcome.steps,
                                 tool_calls: outcome.tool_calls,
                                 usage: outcome.usage,
+                last_usage: outcome.last_usage,
                                 stopped_reason: "cancelled".to_string(),
                             });
                             return Err(e);
@@ -648,6 +901,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                         steps: outcome.steps,
                         tool_calls: outcome.tool_calls,
                         usage: outcome.usage,
+                last_usage: outcome.last_usage,
                         stopped_reason: "cancelled".to_string(),
                     });
                     return Err(e);
@@ -657,7 +911,18 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
             for event in &tool_outcome.events {
                 on_event(event.clone());
             }
-            let (redacted, hits) = if options.raw_result_exempt {
+            // 原文豁免逐结果判定（A11）：来源资产命中豁免名单且执行器
+            // 断言数据全部来自该资产才跳过脱敏；旧 raw_result_exempt
+            // 会话级开关不再单独生效，来源不明/混合来源一律脱敏。
+            let raw_exempt = tool_outcome.raw_exempt_allowed
+                && tool_outcome.source_asset_id.as_deref().is_some_and(|source| {
+                    let source = lm_core::safety::normalize_id(source);
+                    options
+                        .raw_exempt_asset_ids
+                        .iter()
+                        .any(|id| lm_core::safety::normalize_id(id) == source)
+                });
+            let (redacted, hits) = if raw_exempt {
                 (tool_outcome.content.clone(), Vec::new())
             } else {
                 lm_core::guard::redact_full(&tool_outcome.content, &[])

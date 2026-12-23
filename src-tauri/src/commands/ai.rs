@@ -477,16 +477,26 @@ pub(crate) async fn ai_chat_stream(
     }
 }
 
-/// 取消进行中的 AI 对话（request_id 不存在时静默成功）。
-/// B18: 同时终止本机前台 Shell，避免停止等待后进程仍在写文件。
+/// 取消进行中的 AI 对话（A13 精确取消）：只取消 request_id 对应的
+/// run，并只终止该 run 的本机前台 Shell（LocalTools.bind_session
+/// 以 request_id 为 session_key 登记）。未知 request_id 不触发任何
+/// 终止，不影响其他并行会话的前台命令。
 #[tauri::command]
 pub(crate) fn ai_chat_cancel(state: State<'_, AppState>, request_id: String) -> Result<(), String> {
-    if let Ok(guard) = state.ai_cancels.lock() {
-        if let Some(flag) = guard.get(&request_id) {
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
+    let known = match state.ai_cancels.lock() {
+        Ok(guard) => match guard.get(&request_id) {
+            Some(flag) => {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                true
+            }
+            None => false,
+        },
+        Err(_) => false,
+    };
+    if known {
+        let _ = crate::commands::ai_tools::ai_local_shells()
+            .kill_foreground(&request_id);
     }
-    let _ = crate::commands::ai_tools::ai_local_shells().kill_active_foreground();
     Ok(())
 }
 
@@ -546,9 +556,42 @@ pub struct AiUsageInput {
     pub total_tokens: u64,
 }
 
-/// 追加消息并落库元数据：assistant 的 usage/reasoning、user 的图片
-/// data URL（校验格式与大小后才存）。
+/// 前端回传的工具证据（A16，字段与 lm_core::AiToolEvidence 对齐；
+/// 落库前 store 侧脱敏限长）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct AiToolEvidenceInput {
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub ledger_id: Option<String>,
+    #[serde(default)]
+    pub asset_id: Option<String>,
+    #[serde(default)]
+    pub error_kind: Option<String>,
+    #[serde(default)]
+    pub summary: String,
+}
+
+impl From<AiToolEvidenceInput> for lm_core::AiToolEvidence {
+    fn from(v: AiToolEvidenceInput) -> Self {
+        lm_core::AiToolEvidence {
+            tool: v.tool,
+            status: v.status,
+            ledger_id: v.ledger_id,
+            asset_id: v.asset_id,
+            error_kind: v.error_kind,
+            summary: v.summary,
+        }
+    }
+}
+
+/// 追加消息并落库元数据：assistant 的 usage/reasoning/工具证据（A16）、
+/// user 的图片 data URL（校验格式与大小后才存）。
+/// 保存失败返回错误并记日志+审计，不吞（A16）。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ai_message_append(
     state: State<'_, AppState>,
     session_id: String,
@@ -557,6 +600,7 @@ pub(crate) fn ai_message_append(
     reasoning_content: Option<String>,
     images: Option<Vec<String>>,
     usage: Option<AiUsageInput>,
+    tool_calls: Option<Vec<AiToolEvidenceInput>>,
 ) -> Result<lm_core::AiMessage, String> {
     let images = images.unwrap_or_default();
     if images.len() > lm_ai::MAX_IMAGES_PER_MESSAGE {
@@ -578,11 +622,24 @@ pub(crate) fn ai_message_append(
                 u.total_tokens as i64,
             )
         }),
+        tool_calls: tool_calls
+            .unwrap_or_default()
+            .into_iter()
+            .map(lm_core::AiToolEvidence::from)
+            .collect(),
     };
-    with_store(&state, |s| {
+    let result = with_store(&state, |s| {
         s.ai_message_append_full(&session_id, &role, &content, &meta)
             .map_err(friendly)
-    })
+    });
+    if let Err(e) = &result {
+        // A16：助手消息保存失败不再吞——记日志与审计，错误照常返回前端
+        eprintln!("[ai] 消息保存失败 session={session_id} role={role}: {e}");
+        audit_event(state.inner(), "ai", "ai_message_append_failed",
+            lm_core::AuditResult::Failed, &session_id,
+            &format!("{role} 消息保存失败：{e}"));
+    }
+    result
 }
 
 // ---------------------------------------------------------------------------

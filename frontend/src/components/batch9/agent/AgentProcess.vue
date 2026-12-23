@@ -9,6 +9,8 @@
       <span v-else class="head-label">{{ $t('用时 {0}', [durationText]) }}</span>
       <span v-if="state.status === 'running'" class="head-elapsed">{{ $t('用时 {0}', [durationText]) }}</span>
       <span v-else-if="state.status === 'cancelled'" class="head-elapsed">{{ $t('已停止') }}</span>
+      <span v-else-if="state.status === 'step_limit'" class="head-elapsed err">{{ $t('已达步数上限，未完全完成') }}</span>
+      <span v-else-if="state.status === 'partial'" class="head-elapsed err">{{ $t('部分完成（有工具结果未知）') }}</span>
       <span v-else-if="state.status === 'error'" class="head-elapsed err">{{ $t('执行失败') }}</span>
       <v-icon size="15" class="head-chev">{{ expanded ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
     </button>

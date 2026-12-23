@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import {
   createAgentState, applyAgentEvent, normalizeAgentEvent, classifyTool,
   groupBlocks, opSummary, formatDurationParts, normalizeChart, diffStats,
-  parseDiffLines, resolveApproval,
+  parseDiffLines, resolveApproval, fileChangeRevertable,
 } from './agent-events.js'
 
 test('SQL 工具链：思考→Table DDL→运行中蓝字摘要→结果详情→正文→完成', () => {
@@ -189,4 +189,166 @@ test('后端 lm-ai AgentEvent 确切形态', () => {
   applyAgentEvent(s, { kind: 'content', delta: '完了' })
   applyAgentEvent(s, { kind: 'done', steps: 2, tool_calls: 3, stopped_reason: 'cancelled' }, { now: 9000 })
   assert.equal(s.status, 'cancelled')
+})
+
+test('A07 step_limit：保留 stoppedReason，running 卡标 unknown 不标 done', () => {
+  const s = createAgentState(0)
+  applyAgentEvent(s, { kind: 'tool_start', tool_call_id: 'c1', name: 'bash', arguments: { command: 'sleep 9' } })
+  applyAgentEvent(s, { kind: 'done', steps: 11, tool_calls: 1, stopped_reason: 'step_limit',
+    usage: { prompt_tokens: 9000, completion_tokens: 300, total_tokens: 9300 } }, { now: 5000 })
+  assert.equal(s.status, 'step_limit')
+  assert.equal(s.stoppedReason, 'step_limit')
+  assert.equal(s.usage.prompt_tokens, 9000)
+  const card = s.blocks.find(b => b.id === 'c1')
+  assert.equal(card.status, 'unknown')
+  assert.equal(card.endReason, 'step_limit')
+  // 合成普通 done 不得覆盖真实终局
+  applyAgentEvent(s, { kind: 'done' }, { now: 6000 })
+  assert.equal(s.status, 'step_limit')
+  assert.equal(s.endedAt, 5000)
+})
+
+test('A07 stop 但有未收结果卡 → partial；审批 pending 终局标 cancelled 并清空队列', () => {
+  const s = createAgentState(0)
+  applyAgentEvent(s, { kind: 'tool_start', tool_call_id: 'c1', name: 'bash', arguments: {} })
+  applyAgentEvent(s, { kind: 'approval_request', approval_id: 'ap1', tool_call_id: 'c2',
+    name: 'bash', arguments: { command: 'rm x' }, reason: '危险', timeout_secs: 60 })
+  applyAgentEvent(s, { kind: 'done', stopped_reason: 'stop' })
+  assert.equal(s.status, 'partial')
+  assert.equal(s.stoppedReason, 'stop')
+  assert.equal(s.blocks.find(b => b.id === 'c1').status, 'unknown')
+  assert.equal(s.blocks.find(b => b.id === 'c1').endReason, 'no_tool_result')
+  assert.equal(s.blocks.find(b => b.id === 'c2').status, 'cancelled')
+  assert.equal(s.blocks.find(b => b.id === 'c2').endReason, 'approval_cancelled')
+  assert.equal(s.approvals.length, 0)
+})
+
+test('A07 cancelled/error 终局：running 卡 cancelled/unknown，状态区分', () => {
+  const s = createAgentState(0)
+  applyAgentEvent(s, { kind: 'tool_start', tool_call_id: 'c1', name: 'bash', arguments: {} })
+  applyAgentEvent(s, { kind: 'done', stopped_reason: 'cancelled' })
+  assert.equal(s.status, 'cancelled')
+  assert.equal(s.blocks[0].status, 'cancelled')
+  assert.equal(s.blocks[0].endReason, 'cancelled')
+
+  const s2 = createAgentState(0)
+  applyAgentEvent(s2, { kind: 'tool_start', tool_call_id: 'c1', name: 'bash', arguments: {} })
+  applyAgentEvent(s2, { kind: 'error', message: '模型超时' })
+  assert.equal(s2.status, 'error')
+  assert.equal(s2.stoppedReason, 'error')
+  assert.equal(s2.blocks[0].status, 'unknown')
+  assert.equal(s2.blocks[0].endReason, 'error')
+})
+
+test('A08 无 id tool_args 分片按 index 复用，补 id 的 start/result 绑定同卡', () => {
+  const s = createAgentState(0)
+  applyAgentEvent(s, { kind: 'step', step: 1, max_steps: 10 })
+  applyAgentEvent(s, { kind: 'tool_args', index: 0, tool_call_id: '', name: 'bash', arguments_delta: '{"comm' })
+  applyAgentEvent(s, { kind: 'tool_args', index: 0, tool_call_id: '', name: 'bash', arguments_delta: 'and":"uptime"}' })
+  let tools = s.blocks.filter(b => b.type === 'command')
+  assert.equal(tools.length, 1)
+  assert.equal(tools[0].id, 'pending-index-0')
+  assert.equal(tools[0].argsText, '{"command":"uptime"}')
+  // 后端补 id（tool_start 不带 index）：映射到 pending 卡并更新 id，不新建
+  applyAgentEvent(s, { kind: 'tool_start', tool_call_id: 'call_1_0', name: 'bash', arguments: { command: 'uptime' } })
+  tools = s.blocks.filter(b => b.type === 'command')
+  assert.equal(tools.length, 1)
+  assert.equal(tools[0].id, 'call_1_0')
+  assert.equal(tools[0].providerId, 'call_1_0')
+  applyAgentEvent(s, { kind: 'tool_result', tool_call_id: 'call_1_0', name: 'bash', content: 'ok', is_error: false })
+  assert.equal(tools[0].status, 'done')
+  assert.equal(s.blocks.filter(b => b.type === 'command').length, 1)
+})
+
+test('A08 多 index 并行分片互不串卡，result 按顺序绑定最早 pending', () => {
+  const s = createAgentState(0)
+  applyAgentEvent(s, { kind: 'step', step: 1, max_steps: 10 })
+  applyAgentEvent(s, { kind: 'tool_args', index: 0, tool_call_id: '', name: 'bash', arguments_delta: '{}' })
+  applyAgentEvent(s, { kind: 'tool_args', index: 1, tool_call_id: '', name: 'read', arguments_delta: '{}' })
+  applyAgentEvent(s, { kind: 'tool_args', index: 0, tool_call_id: '', name: 'bash', arguments_delta: '' })
+  assert.equal(s.blocks.length, 2)
+  applyAgentEvent(s, { kind: 'tool_start', tool_call_id: 'id-a', name: 'bash', arguments: {} })
+  applyAgentEvent(s, { kind: 'tool_result', tool_call_id: 'id-a', name: 'bash', content: 'a', is_error: false })
+  applyAgentEvent(s, { kind: 'tool_start', tool_call_id: 'id-b', name: 'read', arguments: {} })
+  assert.equal(s.blocks.find(b => b.id === 'id-a').tool, 'bash')
+  assert.equal(s.blocks.find(b => b.id === 'id-b').tool, 'read')
+  assert.equal(s.blocks.length, 2)
+})
+
+test('A08 重复 provider call id 产生第二张独立卡，不合并已完成卡', () => {
+  const s = createAgentState(0)
+  applyAgentEvent(s, { kind: 'tool_start', tool_call_id: 'dup', name: 'bash', arguments: { command: 'one' } })
+  applyAgentEvent(s, { kind: 'tool_result', tool_call_id: 'dup', name: 'bash', content: '1', is_error: false })
+  applyAgentEvent(s, { kind: 'tool_start', tool_call_id: 'dup', name: 'bash', arguments: { command: 'two' } })
+  const cards = s.blocks.filter(b => b.providerId === 'dup')
+  assert.equal(cards.length, 2)
+  assert.equal(cards[0].id, 'dup')
+  assert.equal(cards[0].status, 'done')
+  assert.equal(cards[0].output, '1')
+  assert.equal(cards[1].id, 'dup#2')
+  assert.equal(cards[1].status, 'running')
+  applyAgentEvent(s, { kind: 'tool_result', tool_call_id: 'dup', name: 'bash', content: '2', is_error: false })
+  assert.equal(cards[1].status, 'done')
+  assert.equal(cards[1].output, '2')
+  assert.equal(cards[0].output, '1')
+})
+
+test('A09 normalizeChart 保留 pie，无效数值保留 null 不伪造 0', () => {
+  const pie = normalizeChart({ chart_type: 'pie', labels: ['a', 'b', 'c'],
+    series: [{ name: '占比', data: [3, null, 'x'] }] })
+  assert.equal(pie.chartType, 'pie')
+  assert.deepEqual(pie.series[0].data, [3, null, null])
+  const zero = normalizeChart({ chart_type: 'pie', labels: ['a', 'b'],
+    series: [{ data: [0, 2] }] })
+  assert.deepEqual(zero.series[0].data, [0, 2])
+  // ECharts pie 形态 {name,value}
+  const echarts = normalizeChart({ series: [{ type: 'pie',
+    data: [{ name: '甲', value: 5 }, { name: '乙', value: null }] }] })
+  assert.equal(echarts.chartType, 'pie')
+  assert.deepEqual(echarts.labels, ['甲', '乙'])
+  assert.deepEqual(echarts.series[0].data, [5, null])
+  // bar/line 不回归，未知类型原样保留待组件明示
+  assert.equal(normalizeChart({ chart_type: 'bar', labels: ['a'], series: [{ data: [1] }] }).chartType, 'bar')
+  assert.equal(normalizeChart({ chart_type: 'line', labels: ['a'], series: [{ data: [1] }] }).chartType, 'line')
+  assert.equal(normalizeChart({ chart_type: 'scatter', labels: ['a'], series: [{ data: [1] }] }).chartType, 'scatter')
+  const s = createAgentState(0)
+  applyAgentEvent(s, { kind: 'chart', chart: { chart_type: 'pie', labels: ['a'],
+    series: [{ data: [1] }] } })
+  assert.equal(s.blocks.find(b => b.type === 'chart').chartType, 'pie')
+})
+
+test('A10 同路径不同 asset/ledger 分行保留身份，远端不可撤销', () => {
+  const s = createAgentState(0)
+  applyAgentEvent(s, { kind: 'fileChanges', changes: [
+    { path: '/etc/app.conf', action: 'modified', ledger_id: 'led-1', asset_id: '', remote: false },
+    { path: '/etc/app.conf', action: 'modified', ledger_id: 'led-2', asset_id: 'srv-a', remote: true, scope: 'remote' },
+    { path: '/etc/app.conf', action: 'modified', asset_id: 'srv-b', remote: true },
+  ] })
+  const block = s.blocks.find(b => b.type === 'fileChanges')
+  assert.equal(block.files.length, 3)
+  assert.deepEqual(block.files.map(f => f.ledger_id), ['led-1', 'led-2', ''])
+  assert.deepEqual(block.files.map(f => f.asset_id), ['', 'srv-a', 'srv-b'])
+  assert.equal(new Set(block.files.map(f => f.key)).size, 3)
+  assert.equal(fileChangeRevertable(block.files[0]), true)
+  assert.equal(fileChangeRevertable(block.files[1]), true)
+  assert.equal(fileChangeRevertable(block.files[2]), false)
+  // 同 ledger 重发只更新不累加、不新增行
+  applyAgentEvent(s, { kind: 'fileChanges', changes: [
+    { path: '/etc/app.conf', ledger_id: 'led-1', additions: 4, deletions: 1 }] })
+  applyAgentEvent(s, { kind: 'fileChanges', changes: [
+    { path: '/etc/app.conf', ledger_id: 'led-1', additions: 4, deletions: 1 }] })
+  assert.equal(block.files.length, 3)
+  assert.equal(block.files[0].additions, 4)
+  // 无身份同 asset+path 多次编辑累加
+  const s2 = createAgentState(0)
+  applyAgentEvent(s2, { kind: 'fileChanges', changes: [{ path: '/a', additions: 1, deletions: 0 }] })
+  applyAgentEvent(s2, { kind: 'fileChanges', changes: [{ path: '/a', additions: 2, deletions: 1 }] })
+  const b2 = s2.blocks.find(b => b.type === 'fileChanges')
+  assert.equal(b2.files.length, 1)
+  assert.equal(b2.files[0].additions, 3)
+  // 身份后到并入无身份行
+  applyAgentEvent(s2, { kind: 'fileChanges', changes: [{ path: '/a', ledger_id: 'led-9', additions: 3, deletions: 1 }] })
+  assert.equal(b2.files.length, 1)
+  assert.equal(b2.files[0].ledger_id, 'led-9')
+  assert.equal(b2.files[0].additions, 3)
 })

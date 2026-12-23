@@ -115,3 +115,26 @@ test('总是允许：细粒度规则在后端，前端不按工具名放行', as
   ai.clearAlwaysAllowedTools()
   assert.equal(ai.isToolAlwaysAllowed('edit_file'), false)
 })
+
+test('A17 createChatStream 创建后立即取消：剧本不启动，结果 cancelled', async () => {
+  let deltas = 0, events = 0
+  const h = ai.createChatStream({ modelId: null, scene: 'general',
+    messages: [{ role: 'user', content: '排查负载改配置画图' }],
+    onDelta: () => deltas++, onAgentEvent: () => events++ })
+  h.cancel()
+  const r = await h.promise
+  assert.equal(r.cancelled, true)
+  assert.equal(r.stoppedReason, 'cancelled')
+  assert.equal(r.text, '')
+  assert.equal(deltas, 0)
+  assert.equal(events, 0)
+  assert.ok(h.requestId)
+})
+
+test('A10 agentFileRef：ledger_id 优先，远端无账本拒绝', async () => {
+  assert.deepEqual(ai.agentFileRef({ path: '/etc/a', ledger_id: 'led-1', asset_id: 's1', remote: true }),
+    { idOrPath: 'led-1', ledgerId: 'led-1', operationId: null, assetId: 's1' })
+  assert.equal(ai.agentFileRef({ path: '/etc/a' }).idOrPath, '/etc/a')
+  assert.throws(() => ai.agentFileRef({ path: '/etc/a', remote: true }), /不支持远端撤销/)
+  await assert.rejects(() => ai.revertAgentFiles([{ path: '/etc/a', remote: true }]), /不支持远端撤销/)
+})

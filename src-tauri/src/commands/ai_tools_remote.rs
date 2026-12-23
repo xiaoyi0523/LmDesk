@@ -17,6 +17,33 @@ fn remote_shells() -> &'static RemoteShells {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 远端后台 Shell 的归属资产（A14 实际目标解析用）。
+pub(crate) fn remote_shell_asset(shell_id: &str) -> Option<String> {
+    remote_shells()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(shell_id).map(|e| e.0.clone()))
+}
+
+/// 远端文件变更卡（A10）：带 asset_id/remote/scope，绝不带本机
+/// ledger_id，明确不可撤销（无远端账本）。
+fn remote_file_changes(asset_id: &str, changes: Vec<serde_json::Value>) -> AgentEvent {
+    let changes: Vec<serde_json::Value> = changes
+        .into_iter()
+        .map(|mut c| {
+            if let Some(obj) = c.as_object_mut() {
+                obj.insert("asset_id".into(), serde_json::json!(asset_id));
+                obj.insert("remote".into(), serde_json::json!(true));
+                obj.insert("scope".into(), serde_json::json!("remote"));
+                obj.insert("recoverable".into(), serde_json::json!(false));
+                obj.remove("ledger_id");
+            }
+            c
+        })
+        .collect();
+    AgentEvent::FileChanges { changes: serde_json::json!(changes) }
+}
+
 fn remote_entry(shell_id: &str)
     -> Result<(String, String, String, String, String), String> {
     remote_shells()
@@ -72,7 +99,7 @@ fn ftp_sensitive_name(path: &str) -> bool {
      "credentials", ".netrc", ".npmrc"].iter().any(|k| lower.contains(k))
 }
 async fn ftp_file_inner(client: &mut lm_transfer::FtpClient, name: &str,
-    args: &serde_json::Value) -> Result<ToolOutcome, String> {
+    asset_id: &str, args: &serde_json::Value) -> Result<ToolOutcome, String> {
     let path = ai_arg_str(args, "path").trim().to_string();
     match name {
         "ls" => {
@@ -94,9 +121,9 @@ async fn ftp_file_inner(client: &mut lm_transfer::FtpClient, name: &str,
             let mut out = ToolOutcome::ok(format!(
                 "已{} FTP 文件 {path}（{} 字节）",
                 if old.is_some() { "覆盖写入" } else { "新建" }, content.len()))
-                .with_event(AgentEvent::FileChanges { changes: serde_json::json!([{
+                .with_event(remote_file_changes(asset_id, vec![serde_json::json!({
                     "path": path, "action": if old.is_some() { "modified" } else { "created" },
-                    "bytes": content.len(), "remote": true }]) });
+                    "bytes": content.len() })]));
             if let Some(old_text) = old {
                 out = out.with_event(AgentEvent::Diff {
                     path: path.clone(),
@@ -118,6 +145,8 @@ async fn ftp_file_inner(client: &mut lm_transfer::FtpClient, name: &str,
             let updated = content.replacen(old_text, new_text, 1);
             ftp_write_text(client, &path, &updated).await?;
             Ok(ToolOutcome::ok(format!("已修改 FTP 文件 {path}"))
+                .with_event(remote_file_changes(asset_id, vec![serde_json::json!({
+                    "path": path, "action": "modified", "bytes": updated.len() })]))
                 .with_event(AgentEvent::Diff { path: path.clone(),
                     diff: lm_ai::tools::unified_diff(&path, &content, &updated) }))
         }
@@ -127,12 +156,16 @@ async fn ftp_file_inner(client: &mut lm_transfer::FtpClient, name: &str,
             }
             client.remove(&path, ai_arg_bool(args, "is_dir"),
                 ai_arg_bool(args, "recursive")).await.map_err(friendly)?;
-            Ok(ToolOutcome::ok(format!("已删除 FTP {path}")))
+            Ok(ToolOutcome::ok(format!("已删除 FTP {path}"))
+                .with_event(remote_file_changes(asset_id, vec![serde_json::json!({
+                    "path": path, "action": "deleted" })])))
         }
         "mkdir" => {
             if path.is_empty() { return Err("mkdir 缺少 path".into()); }
             client.mkdir_p(&path).await.map_err(friendly)?;
-            Ok(ToolOutcome::ok(format!("已新建 FTP 目录 {path}")))
+            Ok(ToolOutcome::ok(format!("已新建 FTP 目录 {path}"))
+                .with_event(remote_file_changes(asset_id, vec![serde_json::json!({
+                    "path": path, "action": "created" })])))
         }
         "move" | "copy" => {
             let from = ai_arg_str(args, "from").trim();
@@ -147,7 +180,9 @@ async fn ftp_file_inner(client: &mut lm_transfer::FtpClient, name: &str,
                     .map_err(friendly)?;
             }
             Ok(ToolOutcome::ok(format!("已{} FTP {from} → {to}",
-                if name == "move" { "移动" } else { "复制" })))
+                if name == "move" { "移动" } else { "复制" }))
+                .with_event(remote_file_changes(asset_id, vec![serde_json::json!({
+                    "path": to, "action": "created" })])))
         }
         "glob" | "grep" => {
             let root = if path.is_empty() { ".".to_string() } else { path.clone() };
@@ -416,8 +451,8 @@ impl AiToolExecutor {
                 )))
             }
             "read" => self.remote_read(&conn, args).await,
-            "write" => self.remote_write(&conn, args).await,
-            "edit" => self.remote_edit(&conn, args).await,
+            "write" => self.remote_write(&conn, &asset.id, args).await,
+            "edit" => self.remote_edit(&conn, &asset.id, args).await,
             "delete" => {
                 let path = ai_arg_str(args, "path").trim();
                 if path.is_empty() || matches!(path, "/" | "." | ".." | "~") {
@@ -431,9 +466,8 @@ impl AiToolExecutor {
                 .map_err(|_| "远端删除超时（60 秒）".to_string())?
                 .map_err(friendly)?;
                 Ok(ToolOutcome::ok(format!("已删除远端 {path}")).with_event(
-                    AgentEvent::FileChanges {
-                        changes: serde_json::json!([{"path": path, "action": "deleted", "remote": true}]),
-                    },
+                    remote_file_changes(&asset.id, vec![serde_json::json!(
+                        {"path": path, "action": "deleted"})]),
                 ))
             }
             "mkdir" => {
@@ -448,9 +482,8 @@ impl AiToolExecutor {
                     return Err(format!("远端新建目录失败：{}", out.stderr.trim()));
                 }
                 Ok(ToolOutcome::ok(format!("已新建远端目录 {path}")).with_event(
-                    AgentEvent::FileChanges {
-                        changes: serde_json::json!([{"path": path, "action": "created", "remote": true}]),
-                    },
+                    remote_file_changes(&asset.id, vec![serde_json::json!(
+                        {"path": path, "action": "created"})]),
                 ))
             }
             "move" | "copy" => {
@@ -485,11 +518,8 @@ impl AiToolExecutor {
                     "已{}远端 {from} → {to}",
                     if name == "move" { "移动" } else { "复制" }
                 ))
-                .with_event(AgentEvent::FileChanges {
-                    changes: serde_json::json!([
-                        {"path": to, "action": "created", "remote": true},
-                    ]),
-                }))
+                .with_event(remote_file_changes(&asset.id, vec![serde_json::json!(
+                    {"path": to, "action": "created"})])))
             }
             "glob" => self.remote_glob(&conn, args).await,
             "grep" => self.remote_grep(&conn, args).await,
@@ -504,11 +534,12 @@ impl AiToolExecutor {
         args: &serde_json::Value) -> Result<ToolOutcome, String> {
         let params = ftp_params(asset)?;
         let name_owned = name.to_string();
+        let asset_id_owned = asset.id.clone();
         let args_owned = args.clone();
         tokio::time::timeout(std::time::Duration::from_secs(120), async move {
             let mut client = lm_transfer::FtpClient::connect(&params).await
                 .map_err(friendly)?;
-            let result = ftp_file_inner(&mut client, &name_owned, &args_owned).await;
+            let result = ftp_file_inner(&mut client, &name_owned, &asset_id_owned, &args_owned).await;
             let _ = client.quit().await;
             result
         }).await.map_err(|_| "FTP 操作超时（120 秒）".to_string())?
@@ -603,6 +634,7 @@ impl AiToolExecutor {
     async fn remote_write(
         &self,
         conn: &Arc<lm_ssh::SshConnection>,
+        asset_id: &str,
         args: &serde_json::Value,
     ) -> Result<ToolOutcome, String> {
         let path = ai_arg_str(args, "path").trim();
@@ -618,11 +650,9 @@ impl AiToolExecutor {
             if action == "created" { "新建" } else { "覆盖写入" },
             content.len()
         ))
-        .with_event(AgentEvent::FileChanges {
-            changes: serde_json::json!([{
-                "path": path, "action": action, "bytes": content.len(), "remote": true,
-            }]),
-        });
+        .with_event(remote_file_changes(asset_id, vec![serde_json::json!({
+            "path": path, "action": action, "bytes": content.len(),
+        })]));
         if let Some(old_text) = old {
             if old_text.len() <= 256_000 && content.len() <= 256_000 {
                 outcome = outcome.with_event(AgentEvent::Diff {
@@ -637,6 +667,7 @@ impl AiToolExecutor {
     async fn remote_edit(
         &self,
         conn: &Arc<lm_ssh::SshConnection>,
+        asset_id: &str,
         args: &serde_json::Value,
     ) -> Result<ToolOutcome, String> {
         let path = ai_arg_str(args, "path").trim();
@@ -655,11 +686,9 @@ impl AiToolExecutor {
         let updated = content.replacen(old_text, new_text, 1);
         self.remote_upload_text(conn, path, &updated).await?;
         Ok(ToolOutcome::ok(format!("已修改远端 {path}"))
-            .with_event(AgentEvent::FileChanges {
-                changes: serde_json::json!([{
-                    "path": path, "action": "modified", "bytes": updated.len(), "remote": true,
-                }]),
-            })
+            .with_event(remote_file_changes(asset_id, vec![serde_json::json!({
+                "path": path, "action": "modified", "bytes": updated.len(),
+            })]))
             .with_event(AgentEvent::Diff {
                 path: path.to_string(),
                 diff: lm_ai::tools::unified_diff(path, &content, &updated),
@@ -761,11 +790,9 @@ impl AiToolExecutor {
             "SCP 上传完成：{local_path} → 「{}」{remote_path}（{} 个文件，{} 字节）",
             asset.name, result.files, result.bytes
         ))
-        .with_event(AgentEvent::FileChanges {
-            changes: serde_json::json!([{
-                "path": remote_path, "action": "created", "bytes": result.bytes, "remote": true,
-            }]),
-        }))
+        .with_event(remote_file_changes(&asset.id, vec![serde_json::json!({
+            "path": remote_path, "action": "created", "bytes": result.bytes,
+        })])))
     }
 
     pub(crate) async fn scp_download(
@@ -800,6 +827,8 @@ impl AiToolExecutor {
         .with_event(AgentEvent::FileChanges {
             changes: serde_json::json!([{
                 "path": local, "action": "created", "bytes": result.bytes,
+                "asset_id": asset.id, "scope": "local",
+                "ledger_id": null, "recoverable": false,
             }]),
         }))
     }

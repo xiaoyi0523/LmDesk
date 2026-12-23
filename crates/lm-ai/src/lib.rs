@@ -49,7 +49,8 @@ mod client;
 pub use client::*;
 pub mod tools;
 pub use tools::{
-    classify_tool, tool_definitions, validate_chart, ApprovalDecision, ToolDef, TOOL_NAMES,
+    classify_tool, tool_definitions, validate_chart, validate_tool_args, ApprovalDecision,
+    ToolDef, TOOL_NAMES,
 };
 pub mod agent;
 pub use agent::{

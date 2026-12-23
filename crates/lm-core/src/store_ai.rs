@@ -113,12 +113,14 @@ impl AssetStore {
     pub fn ai_messages_list(&self, session_id: &str) -> Result<Vec<AiMessage>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, session_id, role, content, created_at, reasoning_content, \
-                    images_json, prompt_tokens, completion_tokens, total_tokens \
+                    images_json, prompt_tokens, completion_tokens, total_tokens, \
+                    tool_calls_json \
              FROM ai_messages \
              WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
         )?;
         let rows = stmt.query_map(params![session_id], |row| {
             let images_json: String = row.get(6)?;
+            let tool_calls_json: String = row.get(10).unwrap_or_else(|_| "[]".into());
             Ok(AiMessage {
                 id: row.get(0)?,
                 session_id: row.get(1)?,
@@ -130,6 +132,7 @@ impl AssetStore {
                 prompt_tokens: row.get(7)?,
                 completion_tokens: row.get(8)?,
                 total_tokens: row.get(9)?,
+                tool_calls: serde_json::from_str(&tool_calls_json).unwrap_or_default(),
             })
         })?;
         let mut out = Vec::new();
@@ -186,11 +189,14 @@ impl AssetStore {
             prompt_tokens,
             completion_tokens,
             total_tokens,
+            // A16：工具证据落库前脱敏限长，只存摘要
+            tool_calls: crate::ai_policy::sanitize_tool_evidence(&meta.tool_calls),
         };
         self.conn.execute(
             "INSERT INTO ai_messages(id, session_id, role, content, created_at, \
-                    reasoning_content, images_json, prompt_tokens, completion_tokens, total_tokens) \
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    reasoning_content, images_json, prompt_tokens, completion_tokens, \
+                    total_tokens, tool_calls_json) \
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 message.id,
                 message.session_id,
@@ -201,7 +207,9 @@ impl AssetStore {
                 serde_json::to_string(&message.images).unwrap_or_else(|_| "[]".into()),
                 message.prompt_tokens,
                 message.completion_tokens,
-                message.total_tokens
+                message.total_tokens,
+                serde_json::to_string(&message.tool_calls)
+                    .unwrap_or_else(|_| "[]".into())
             ],
         )?;
         // 首条 user 消息定标题（默认标题时），重启后会话列表可辨认

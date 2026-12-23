@@ -255,20 +255,30 @@ export const clearAlwaysAllowedTools = () => removeAlwaysRule('*').catch(() => {
 export const isToolAlwaysAllowed = () => false // 裁决在后端，前端不再按工具名放行
 
 // 文件变更撤销（1）：真账本撤销/重做，冲突后端报错不覆盖。
-export async function revertAgentFiles(paths, force = false) {
+// A10：优先传 ledger_id 指向确切变更（idOrPath 同步传 ledger_id 兼容现
+// 后端 load(id)；ledgerId/operationId/assetId 供后端新参数）。远端无
+// ledger_id 直接拒绝，绝不拿 path 去撤本机同路径记录。
+export function agentFileRef(file) {
+  if (typeof file === 'string') return { idOrPath: file, ledgerId: null, operationId: null, assetId: null }
+  const ledgerId = file?.ledger_id || file?.ledgerId || null
+  if (file?.remote && !ledgerId)
+    throw new Error($t('远端文件无账本记录，不支持远端撤销：{0}', [file?.path || '']))
+  return { idOrPath: String(ledgerId || file?.operation_id || file?.operationId || file?.path || ''),
+    ledgerId, operationId: file?.operation_id || file?.operationId || null,
+    assetId: file?.asset_id || file?.assetId || null }
+}
+export async function revertAgentFiles(files, force = false) {
+  const refs = (files || []).map(agentFileRef)
   if (!aiReal()) throw new Error($t('浏览器预览没有真实文件账本，不能撤销'))
   const results = []
-  for (const p of paths || []) {
-    results.push(await invoke('ai_file_revert', { idOrPath: String(p), force }))
-  }
+  for (const ref of refs) results.push(await invoke('ai_file_revert', { ...ref, force }))
   return results
 }
-export async function redoAgentFiles(paths) {
+export async function redoAgentFiles(files) {
+  const refs = (files || []).map(agentFileRef)
   if (!aiReal()) throw new Error($t('浏览器预览没有真实文件账本，不能重做'))
   const results = []
-  for (const p of paths || []) {
-    results.push(await invoke('ai_file_redo', { idOrPath: String(p) }))
-  }
+  for (const ref of refs) results.push(await invoke('ai_file_redo', { ...ref }))
   return results
 }
 export async function listFileLedger() {
@@ -350,7 +360,10 @@ function mockAgentScript(messages) {
 }
 
 // 返回 { promise, cancel, requestId, mock, respondApproval }；
-// promise resolve { text, reasoning, usage, mock, cancelled }
+// promise resolve { text, reasoning, usage, lastUsage, stoppedReason,
+//   mock, cancelled, requestId }。usage 为 Agent 全轮累计（A16），
+// lastUsage 为最后一轮（后端 last_usage 或普通对话单轮 usage），
+// 上下文占用只能用 lastUsage，不得拿累计冒充。
 // onAgentEvent 收工具/图表/文件变更/审批等事件（thinking/text 仍走
 // onReasoning/onDelta，避免重复）。messages 的 user 项可带 images:[dataURL]
 export function createChatStream({ modelId, scene = 'general', presetId = null, messages = [], context = null, mentionedAssetIds = null, enabledTools = null, maxSteps = null, approvalTimeoutSecs = null, onDelta, onUsage, onReasoning, onAgentEvent } = {}) {
@@ -361,24 +374,35 @@ context = context ? maskForCurrentExit(context, 'ai') : context
 const requestId = uid('req')
 const useMock = !aiReal()
 if (aiReal() && !modelId) throw new Error($t('尚未配置 AI 模型，请先在设置中配置模型'))
-let cancelled = false
-let cancelImpl = () => {}
+// A17：run token 从创建起存在，cancel 立即可用——监听注册前/引用准备期
+// 点停止也能取消且不启动 invoke（旧实现 cancelImpl 先是空函数）。
+const run = { cancelled: false, settled: false, invokeStarted: false, finish: null, unlisteners: [] }
 let approvalWaiter = null
 // mock 剧本先发审批事件、后登记等待者：自动审批（总是允许命中）可能
 // 在等待者登记前回传，先存决定、登记时立即取走（与后端 early 暂存同理）
 const earlyApprovalDecisions = new Map()
+const cancelImpl = () => {
+  if (run.cancelled) return
+  run.cancelled = true
+  approvalWaiter?.resolve('deny'); approvalWaiter = null; earlyApprovalDecisions.clear()
+  // 未启动 invoke 时不发取消命令（后端无此 request，避免误伤其他运行）
+  if (!useMock && run.invokeStarted) invoke('ai_chat_cancel', { requestId }).catch(() => {})
+  if (run.finish && !run.settled) { run.settled = true
+    run.unlisteners.forEach(u => { try { u() } catch {} }); run.finish(null) }
+}
 const respondApproval = async (approval, decision) => {
   const approvalId = approval?.id || approval
+  const effective = run.cancelled ? 'deny' : decision
   let result
   if (approvalWaiter && approvalWaiter.id === approvalId) {
-    const waiter = approvalWaiter; approvalWaiter = null; waiter.resolve(decision); result = { mock: true }
+    const waiter = approvalWaiter; approvalWaiter = null; waiter.resolve(effective); result = { mock: true }
   } else if (useMock) {
-    earlyApprovalDecisions.set(approvalId, decision); result = { mock: true }
+    earlyApprovalDecisions.set(approvalId, effective); result = { mock: true }
   } else {
-    result = await invoke('ai_tool_approve', { approvalId, approved: decision !== 'deny' })
+    result = await invoke('ai_tool_approve', { approvalId, approved: effective !== 'deny' })
   }
   // always_allow：按本次审批的工具+资产+路径/命令前缀建细粒度规则（2）
-  if (decision === 'always_allow' && approval?.tool && !useMock) {
+  if (effective === 'always_allow' && approval?.tool && !useMock) {
     const args = approval.args || {}
     await addAlwaysRule({
       tool: String(approval.tool),
@@ -386,7 +410,7 @@ const respondApproval = async (approval, decision) => {
       path_prefix: args.path || args.file_path || null,
       command_prefix: args.command || args.sql || null,
       expires_at: Math.floor(Date.now() / 1000) + 30 * 86400,
-    }).catch(() => {})
+    }).catch((e) => { result = { ...(result || {}), alwaysError: String(e?.message || e) } })
   }
   return result
 }
@@ -394,19 +418,22 @@ const promise = (async () => {
 if (useMock) {
   let text = '', reasoning = ''
   const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+  // 让创建后同步点停止先落位：取消则剧本根本不启动
+  await Promise.resolve()
+  if (run.cancelled) return { text, reasoning, usage: null, lastUsage: null,
+    stoppedReason: 'cancelled', mock: true, cancelled: true, requestId }
   const emitText = async (full) => {
-    for (let i = 0; i < full.length && !cancelled; i += 3) {
+    for (let i = 0; i < full.length && !run.cancelled; i += 3) {
       const chunk = full.slice(i, i + 3); text += chunk; onDelta?.(chunk, text); await sleep(16)
     }
   }
-  cancelImpl = () => { cancelled = true; approvalWaiter?.resolve('deny'); approvalWaiter = null; earlyApprovalDecisions.clear() }
   const script = scene === 'general' ? mockAgentScript(messages) : null
   if (script) {
     const runSteps = async (steps) => {
       for (const step of steps) {
-        if (cancelled) return
+        if (run.cancelled) return
         if (step.delay) await sleep(step.delay)
-        if (cancelled) return
+        if (run.cancelled) return
         if (step.text) await emitText(step.text)
         else if (step.approval) {
           onAgentEvent?.(step.approval)
@@ -416,7 +443,7 @@ if (useMock) {
               earlyApprovalDecisions.delete(step.approval.id)
             } else approvalWaiter = { id: step.approval.id, resolve }
           })
-          if (cancelled) return
+          if (run.cancelled) return
           await runSteps(decision === 'deny' ? (step.onDeny || []) : (step.onAllow || []))
         } else if (step.event?.kind === 'thinking') {
           reasoning += step.event.text; onReasoning?.(step.event.text, reasoning)
@@ -427,13 +454,23 @@ if (useMock) {
   } else {
     await emitText(mockReply({ scene, messages, context }))
   }
-  return { text, reasoning, usage: null, mock: true, cancelled }
+  return { text, reasoning, usage: null, lastUsage: null,
+    stoppedReason: run.cancelled ? 'cancelled' : 'stop',
+    mock: true, cancelled: run.cancelled, requestId }
 }
-let text = '', reasoning = '', usage = null, settled = false
-let finish
-const handlePayload = (p) => {
-  if (!p || settled) return
-  if (p.request_id && p.request_id !== requestId) return
+let text = '', reasoning = '', usage = null, lastUsage = null, stoppedReason = ''
+const settle = (err) => {
+  if (run.settled) return
+  run.settled = true
+  run.unlisteners.forEach(u => { try { u() } catch {} })
+  run.finish?.(err)
+}
+const handlePayload = (p, channel) => {
+  if (!p || run.settled) return
+  // A17：两条后端通道都带 request_id，严格按 id 过滤；无 id 事件不再被
+  // 所有实例接收（旧实现无 id 放行，多实例会串话）。
+  const rid = p.request_id || p.run_id || p.requestId || p.runId
+  if (!rid || String(rid) !== requestId) return
   const kind = String(p.kind || p.type || p.event || '').toLowerCase()
   const isAgent = kind && !['text', 'content', 'delta', 'thinking', 'reasoning', 'reasoning_delta'].includes(kind)
   // 后端每事件只经一条通道发一次（Agent 走 ai-agent-data、普通对话走
@@ -444,46 +481,77 @@ const handlePayload = (p) => {
   if (kind === 'thinking' && p.delta) { reasoning += p.delta; onReasoning?.(p.delta, reasoning) }
   else if (p.delta) { text += p.delta; onDelta?.(p.delta, text) }
   if (p.reasoning_delta) { reasoning += p.reasoning_delta; onReasoning?.(p.reasoning_delta, reasoning) }
-  if (p.usage) { usage = p.usage; onUsage?.(p.usage) }
-  if (kind === 'error' || (p.error && p.done)) {
-    settled = true; finish(new Error(p.error || p.message || $t('生成失败')))
+  if (p.stopped_reason || p.stoppedReason) stoppedReason = String(p.stopped_reason || p.stoppedReason)
+  const payloadLast = p.last_usage || p.lastUsage || p.context_usage || p.contextUsage
+  if (payloadLast) lastUsage = payloadLast
+  if (p.usage) {
+    if (kind === 'step') { lastUsage = p.usage }
+    else {
+      usage = p.usage
+      // 普通对话单轮 usage 即最后一轮；Agent done usage 为全轮累计（A16）
+      if (channel === 'ai-chat-data' && !lastUsage) lastUsage = p.usage
+    }
+    onUsage?.(usage, { lastUsage, cumulative: channel !== 'ai-chat-data' })
   }
-  else if (p.done || kind === 'done') { settled = true; finish(null) }
+  if (kind === 'error' || (p.error && p.done)) {
+    settle(new Error(p.error || p.message || $t('生成失败')))
+  }
+  else if (p.done || kind === 'done') { settle(null) }
 }
+if (run.cancelled) return { text, reasoning, usage, lastUsage,
+  stoppedReason: 'cancelled', mock: false, cancelled: true, requestId }
 // 只订后端确切存在的两条通道：ai-agent-data（ai_agent_stream）与
 // ai-chat-data（ai_chat_stream 回退）；原 ai-agent-event/ai-tool-data 后端无此事件
-const unlisteners = await Promise.all([
-  onEvent('ai-agent-data', handlePayload),
-  onEvent('ai-chat-data', handlePayload),
+run.unlisteners = await Promise.all([
+  onEvent('ai-agent-data', (p) => handlePayload(p, 'ai-agent-data')),
+  onEvent('ai-chat-data', (p) => handlePayload(p, 'ai-chat-data')),
 ])
 const done = new Promise((resolve, reject) => {
-  finish = (err) => { unlisteners.forEach(u => { try { u() } catch {} }); err ? reject(err) : resolve() }
+  run.finish = (err) => { err ? reject(err) : resolve() }
 })
-cancelImpl = () => {
-  cancelled = true
-  invoke('ai_chat_cancel', { requestId }).catch(() => {})
-  if (!settled) { settled = true; finish(null) }
+// 监听注册期间点过停止：不启动 invoke，直接收尾
+if (run.cancelled) {
+  settle(null)
+  return { text, reasoning, usage, lastUsage, stoppedReason: 'cancelled',
+    mock: false, cancelled: true, requestId }
 }
+let invokeError = null
 try {
   const streamArgs = { requestId, modelId, scene, presetId: presetId || null, messages,
       context: context || null,
       mentionedAssetIds: mentionedAssetIds?.length ? mentionedAssetIds.map(String) : null,
       enabledTools: enabledTools?.length ? enabledTools : null,
       maxSteps: maxSteps || null, approvalTimeoutSecs: approvalTimeoutSecs || null }
+  run.invokeStarted = true
   try {
     // Agent 工具循环流（后端 ai_agent_stream）；命令未注册时回退普通对话流
-    await invoke('ai_agent_stream', streamArgs)
+    const r = await invoke('ai_agent_stream', streamArgs)
+    if (r && typeof r === 'object') {
+      if (r.usage && !usage) usage = r.usage
+      if ((r.last_usage || r.lastUsage) && !lastUsage) lastUsage = r.last_usage || r.lastUsage
+      if ((r.stopped_reason || r.stoppedReason) && !stoppedReason)
+        stoppedReason = String(r.stopped_reason || r.stoppedReason)
+    }
   } catch (e) {
-    if (settled || !/not found|unknown command|未找到|不存在/i.test(String(e?.message || e))) throw e
+    if (run.settled || run.cancelled
+      || !/not found|unknown command|未找到|不存在/i.test(String(e?.message || e))) throw e
     await invoke('ai_chat_stream', streamArgs)
   }
-} catch (e) {
-  if (!settled) { settled = true; unlisteners.forEach(u => { try { u() } catch {} }); throw e }
+} catch (e) { invokeError = e }
+// A17 终局兜底：invoke 返回即收尾，不无限等可能丢失的终局事件。
+// 已收到 error/done 事件时 settled，done 按事件结果落位；取消后 invoke
+// 报错按 cancelled 返回，不冒充生成失败。
+if (!run.settled) {
+  if (invokeError && !run.cancelled && !/cancel/i.test(String(invokeError?.message || invokeError)))
+    settle(invokeError instanceof Error ? invokeError : new Error(String(invokeError)))
+  else settle(null)
 }
 await done
-return { text, reasoning, usage, mock: false, cancelled }
+return { text, reasoning, usage, lastUsage,
+  stoppedReason: stoppedReason || (run.cancelled ? 'cancelled' : 'stop'),
+  mock: false, cancelled: run.cancelled, requestId }
 })()
-return { promise, requestId, mock: useMock, cancel: () => cancelImpl(), respondApproval }
+return { promise, requestId, mock: useMock, cancel: cancelImpl, respondApproval }
 }
 // 便捷封装：返回带.cancel 的 Promise
 export function streamChat(opts) {

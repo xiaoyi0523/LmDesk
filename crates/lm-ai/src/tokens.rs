@@ -29,9 +29,70 @@ pub fn estimate_tokens(messages: &[ChatMessage]) -> u64 {
     messages.iter().map(estimate_tokens_message).sum()
 }
 
-/// 按 token 预算截断历史：system 消息全保留（自身超预算时截其文本并
-/// 标注），其余从最新往回装、装不下的较早消息省略并插入一条说明；
-/// 最后一条消息永远保留（本轮输入不能丢）。不拆散到以 assistant
+/// 工具定义（schema）本身占用的输入 token 估算（A06：预算必须扣掉它，
+/// 33 个工具的 schema 量级为数千 token，小窗口模型装不下要明说）。
+pub fn tool_schema_tokens(tools: &[crate::ToolDef]) -> u64 {
+    if tools.is_empty() {
+        return 0;
+    }
+    let arr = serde_json::Value::Array(tools.iter().map(|t| t.to_openai()).collect());
+    estimate_tokens_text(&arr.to_string())
+}
+
+/// 输入 token 预算（真上限，A06）= 上下文窗口 − 输出预留
+/// （`max_tokens`，未设置时按 4096 且不超过窗口一半估）− 安全余量
+/// （512，小窗口按窗口 1/16 缩）− 工具 schema 估算。
+/// 预算 ≤0 直接报错、不发请求（调大窗口或减小 max_tokens/工具数）。
+pub fn input_token_budget(config: &ModelConfig, tool_schema_tokens: u64) -> Result<u64> {
+    let window = config.effective_context_window() as u64;
+    let reserve = match config.max_tokens.filter(|m| *m > 0) {
+        Some(m) => m as u64,
+        None => 4096.min(window / 2),
+    };
+    let margin = 512.min(window / 16);
+    let budget = window
+        .checked_sub(reserve + margin + tool_schema_tokens)
+        .filter(|b| *b > 0)
+        .ok_or_else(|| {
+            AiError::Invalid(format!(
+                "上下文预算不足：窗口 {window} token，输出预留 {reserve}，工具定义约 {tool_schema_tokens}，装不下输入。请调大上下文窗口、减小 max_tokens 或减少启用工具"
+            ))
+        })?;
+    Ok(budget)
+}
+
+/// 把文本截到估算 token 上限内（按 [`estimate_tokens_text`] 二分字符数，
+/// 中文 1 字≈1 token 不会像按字符比例那样截出两倍）。`marker` 计入上限。
+pub(crate) fn truncate_text_to_tokens(text: &str, token_cap: u64, marker: &str) -> String {
+    if estimate_tokens_text(text) <= token_cap {
+        return text.to_string();
+    }
+    let marker_cost = estimate_tokens_text(marker);
+    if token_cap <= marker_cost {
+        return marker.trim_start().to_string();
+    }
+    let room = token_cap - marker_cost;
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let head: String = chars[..mid].iter().collect();
+        if estimate_tokens_text(&head) <= room {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push_str(marker);
+    out
+}
+
+/// 按 token 预算截断历史（A06 真上限）：保留 system（超限截其文本并
+/// 标注）+ 最后一条消息（本轮目标，永远原样保留）+ 最近轮次，
+/// 装不下的较早消息省略并插入一条说明（说明本身也计入预算）。
+/// 除最后一条自身就超预算外，返回值估算必 ≤ 预算——那种情况由
+/// [`build_request_payload`] 明确报错、不发送。不拆散到以 assistant
 /// 开头（其对应 user 已被省略时一并省略，除非它就是最后一条）。
 pub fn truncate_messages(messages: &[ChatMessage], budget_tokens: u64) -> Vec<ChatMessage> {
     if estimate_tokens(messages) <= budget_tokens {
@@ -39,35 +100,48 @@ pub fn truncate_messages(messages: &[ChatMessage], budget_tokens: u64) -> Vec<Ch
     }
     let (systems, rest): (Vec<&ChatMessage>, Vec<&ChatMessage>) =
         messages.iter().partition(|m| m.role == "system");
+    // 本轮目标（最后一条）先占预算，system 最多用剩余的一半，
+    // 其余留给最近历史；system 没用完的额度自动让给历史。
+    let last_cost = rest.last().map(|m| estimate_tokens_message(m)).unwrap_or(0);
+    let after_last = budget_tokens.saturating_sub(last_cost);
+    let system_cap = after_last / 2;
     let mut out: Vec<ChatMessage> = Vec::new();
-    let mut used: u64 = 0;
-    // system 至少留一半预算给对话；单个 system 超限就截文本
-    let system_budget = (budget_tokens / 2).max(256);
+    let mut used: u64 = last_cost;
+    let mut system_used: u64 = 0;
     for sys in &systems {
+        let room = system_cap.saturating_sub(system_used);
+        if room <= 8 {
+            break;
+        }
         let cost = estimate_tokens_message(sys);
-        if used + cost <= system_budget || out.is_empty() && cost <= budget_tokens {
+        if cost <= room {
+            system_used += cost;
             used += cost;
             out.push((*sys).clone());
-        } else {
-            let room = system_budget.saturating_sub(used);
-            if room > 64 {
-                // 按估算比例截字符（中文 1 字≈1 token，ASCII 3.3 字≈1）
-                let keep_chars = (room as usize).saturating_mul(2);
-                let mut text: String = sys.content.chars().take(keep_chars).collect();
-                text.push_str("\n…（上下文过长，表结构等内容已截断）");
-                let truncated = ChatMessage::system(text);
-                used += estimate_tokens_message(&truncated);
-                out.push(truncated);
-            }
+        } else if room > 64 {
+            // 截文本到 room 内（含 role 开销与标注）
+            let text = truncate_text_to_tokens(
+                &sys.content,
+                room - 4,
+                "\n…（上下文过长，表结构等内容已截断）",
+            );
+            let truncated = ChatMessage::system(text);
+            let cost = estimate_tokens_message(&truncated);
+            system_used += cost;
+            used += cost;
+            out.push(truncated);
         }
     }
-    // 从最新往回装
+    // 从最新往回装（最后一条已预留）；可能插入的省略说明先预留额度
+    let note_reserve = if rest.len() > 1 { 48 } else { 0 };
     let mut kept_rev: Vec<ChatMessage> = Vec::new();
     let mut omitted = 0usize;
     for (i, msg) in rest.iter().enumerate().rev() {
         let is_last = i + 1 == rest.len();
         let cost = estimate_tokens_message(msg);
-        if is_last || used + cost <= budget_tokens {
+        if is_last {
+            kept_rev.push((*msg).clone());
+        } else if used + note_reserve + cost <= budget_tokens {
             used += cost;
             kept_rev.push((*msg).clone());
         } else {
@@ -86,6 +160,18 @@ pub fn truncate_messages(messages: &[ChatMessage], budget_tokens: u64) -> Vec<Ch
         )));
     }
     out.extend(kept_rev);
+    // 兜底真上限：仍超就从最旧的非最后一条继续丢（system 说明先丢），
+    // 最后一条原样保留（自身超限时由 build 层报错）。
+    while estimate_tokens(&out) > budget_tokens && out.len() > 1 {
+        let idx = out
+            .iter()
+            .position(|m| m.content.starts_with("（历史消息过长"))
+            .unwrap_or(0);
+        if idx + 1 == out.len() {
+            break;
+        }
+        out.remove(idx);
+    }
     out
 }
 
@@ -209,20 +295,30 @@ pub(crate) fn message_to_json(msg: &ChatMessage) -> Result<serde_json::Value> {
     Ok(serde_json::json!({"role": msg.role, "content": parts}))
 }
 
-/// 组装 chat/completions 请求体：先按上下文窗口预算截断历史
-/// （预算 = 窗口 - 预留输出 max_tokens - 512 余量），再转多模态 JSON。
+/// 组装 chat/completions 请求体：先按输入预算（真上限，见
+/// [`input_token_budget`]）截断历史，再转多模态 JSON。截断后仍超
+/// 预算（多为本轮输入/图片自身太长）明确报错、不发送（A06）。
 pub fn build_request_payload(
     config: &ModelConfig,
     messages: &[ChatMessage],
 ) -> Result<serde_json::Value> {
-    let window = config.effective_context_window() as u64;
-    let reserve = config.max_tokens.filter(|m| *m > 0).unwrap_or(4096) as u64;
-    let budget = if reserve + 512 >= window {
-        (window / 2).max(1024)
-    } else {
-        window - reserve - 512
-    };
+    build_payload_with_schema(config, messages, 0)
+}
+
+fn build_payload_with_schema(
+    config: &ModelConfig,
+    messages: &[ChatMessage],
+    schema_tokens: u64,
+) -> Result<serde_json::Value> {
+    let budget = input_token_budget(config, schema_tokens)?;
     let truncated = truncate_messages(messages, budget);
+    let estimated = estimate_tokens(&truncated);
+    if estimated > budget {
+        return Err(AiError::Invalid(format!(
+            "输入超过上下文预算：截断历史后仍约 {estimated} token，预算 {budget}（窗口 {}，含图片每张约 1200 估算）。请缩短本轮输入、减少图片，或调大上下文窗口/减小 max_tokens",
+            config.effective_context_window()
+        )));
+    }
     let mut msgs = Vec::with_capacity(truncated.len());
     for m in &truncated {
         msgs.push(message_to_json(m)?);
@@ -248,13 +344,14 @@ pub fn build_request_payload(
 
 
 /// 同 [`build_request_payload`]，但带 OpenAI `tools` 定义
-/// （`tool_choice: "auto"`）。工具循环首轮用它组装（含历史截断）。
+/// （`tool_choice: "auto"`）。工具循环首轮用它组装：预算扣掉工具
+/// schema 估算后截断历史，仍超预算报错不发送（A06）。
 pub fn build_request_payload_with_tools(
     config: &ModelConfig,
     messages: &[ChatMessage],
     tools: &[crate::ToolDef],
 ) -> Result<serde_json::Value> {
-    let mut payload = build_request_payload(config, messages)?;
+    let mut payload = build_payload_with_schema(config, messages, tool_schema_tokens(tools))?;
     attach_tools(&mut payload, tools);
     Ok(payload)
 }

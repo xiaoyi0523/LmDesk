@@ -225,10 +225,15 @@
                     </div>
                     <div class="usage-bar"><i :style="{width:usageRing.pct+'%',background:usageRing.pct>=90?'var(--danger)':usageRing.pct>=70?'var(--warning)':'var(--primary)'}"></i></div>
                     <div class="usage-panel-row muted">{{ $t('约占窗口 {0}%', [usageRing.pct]) }}</div>
-                    <template v-if="usageRing.prompt!=null">
+                    <template v-if="usageRing.lastPrompt!=null">
                       <div class="usage-panel-sep"></div>
-                      <div class="usage-panel-row"><span>{{ $t('最近一轮输入') }}</span><b>{{ usageRing.prompt.toLocaleString() }}</b></div>
-                      <div class="usage-panel-row"><span>{{ $t('最近一轮输出') }}</span><b>{{ usageRing.completion.toLocaleString() }}</b></div>
+                      <div class="usage-panel-row"><span>{{ $t('最近一轮输入') }}</span><b>{{ usageRing.lastPrompt.toLocaleString() }}</b></div>
+                      <div class="usage-panel-row"><span>{{ $t('最近一轮输出') }}</span><b>{{ usageRing.lastCompletion.toLocaleString() }}</b></div>
+                    </template>
+                    <template v-if="usageRing.cumPrompt!=null">
+                      <div class="usage-panel-sep"></div>
+                      <div class="usage-panel-row"><span>{{ $t('本轮累计输入（多轮合计）') }}</span><b>{{ usageRing.cumPrompt.toLocaleString() }}</b></div>
+                      <div class="usage-panel-row"><span>{{ $t('本轮累计输出（多轮合计）') }}</span><b>{{ usageRing.cumCompletion.toLocaleString() }}</b></div>
                     </template>
                     <template v-if="usageTotal">
                       <div class="usage-panel-sep"></div>
@@ -484,7 +489,26 @@ const sessions = ref([]), activeId = ref(null), messages = ref([])
 const loading = ref(true), generating = ref(false), isMock = ref(false)
 const copied = ref(''), flow = ref(null), ta = ref(null)
 const currentApproval = ref(null), approvalBusy = ref(false), approvalError = ref('')
-let handle = null, mid = 0
+let mid = 0
+// A17：run token 从发送点击起创建（含引用准备期），绑定 session/aiMsg/handle；
+// 切会话先取消并等待收尾，超时则隔离（旧 run 回调只写自己的 aiMsg，
+// 审批不弹到新会话、finally 不清新 run 状态）。
+let activeRun = null
+let runSeq = 0
+const runsById = new Map() // approval 只存 _runId，避免 reactive proxy 身份比较失效
+const isActiveRun = (run) => activeRun === run && activeId.value === run.sessionId
+async function stopAndWaitRun(timeoutMs = 3000) {
+  const run = activeRun
+  if (!run) return
+  run.cancelled = true
+  run.handle?.cancel()
+  if (currentApproval.value?._runId === run.id) currentApproval.value = null
+  if (run.promise) {
+    await Promise.race([run.promise.catch(() => {}),
+      new Promise(r => setTimeout(r, timeoutMs))])
+  }
+  if (activeRun === run) { activeRun = null; generating.value = false }
+}
 const activeSession = computed(() => sessions.value.find(s => s.id === activeId.value))
 const filteredSessions = computed(() => sessions.value.filter(s => (s.title || '').includes(kw.value)))
 const usageTotal = computed(() => {
@@ -503,20 +527,27 @@ const usageTotal = computed(() => {
     completion: sess.completion_tokens || 0, total: sess.total_tokens }
   return null
 })
-// 用量圈：最近一轮真实 prompt+completion 占上下文窗口比例（上下文占用）；
-// 无 usage 时按历史 token 估算。点击或悬停 1.5s 弹出详情面板。
+// 用量圈（A16）：上下文占用只用最后一轮 prompt usage；后端 Done usage
+// 是全轮累计（add_usage），只能单独展示为累计用量，绝不拿来算占用
+// 百分比（旧实现会错误显示接近/超过 100%）。无最后一轮 usage（后端
+// 尚未补 last_usage、历史消息只有累计）时按历史 token 估算并标注。
 const usageRing = computed(() => {
   const model = models.value.find(m => m.id === modelId.value)
   const window_ = model?.context_window || 128000
-  const last = [...messages.value].reverse().find(m => m.usage)
+  const lastMsg = [...messages.value].reverse().find(m => m.lastUsage || m.usage)
+  const last = lastMsg?.lastUsage || null
+  const cum = lastMsg?.usage || null
+  const cumPrompt = cum ? (cum.prompt_tokens ?? cum.prompt ?? 0) : null
+  const cumCompletion = cum ? (cum.completion_tokens ?? cum.completion ?? 0) : null
   if (last) {
-    const prompt = last.usage.prompt_tokens || 0
-    const completion = last.usage.completion_tokens || 0
-    const used = prompt + completion
-    return { pct: Math.min(100, Math.round(used / window_ * 100)), used, window: window_, estimated: false, prompt, completion }
+    const used = last.prompt_tokens ?? last.prompt ?? 0
+    return { pct: Math.min(100, Math.round(used / window_ * 100)), used, window: window_,
+      estimated: false, lastPrompt: used,
+      lastCompletion: last.completion_tokens ?? last.completion ?? 0, cumPrompt, cumCompletion }
   }
   const used = estimateTokensMessages(messages.value)
-  return { pct: Math.min(100, Math.round(used / window_ * 100)), used, window: window_, estimated: true, prompt: null, completion: null }
+  return { pct: Math.min(100, Math.round(used / window_ * 100)), used, window: window_,
+    estimated: true, lastPrompt: null, lastCompletion: null, cumPrompt, cumCompletion }
 })
 const usagePanelOpen = ref(false)
 let usageHoverTimer = null
@@ -568,7 +599,9 @@ async function loadMessages(sessionId) {
   scrollBottom()
 }
 async function selectSession(s) {
-  if (generating.value) stop()
+  if (s.id === activeId.value) return
+  await stopAndWaitRun()
+  currentApproval.value = null
   activeId.value = s.id
   // 恢复该会话所用模型（已删除则保留当前选择）
   if (s.model_id && models.value.some(m => m.id === s.model_id)) modelId.value = s.model_id
@@ -582,7 +615,8 @@ function onModelChange() {
   }
 }
 async function newSession() {
-  if (generating.value) stop()
+  await stopAndWaitRun()
+  currentApproval.value = null
   error.value = ''
   try {
     const s = await aiSessionCreate('未命名会话', modelId.value || null)
@@ -594,6 +628,7 @@ async function newSession() {
   } catch (e) { error.value = $t('新建会话失败：') + errText(e) }
 }
 async function removeSession(s) {
+  if (activeRun?.sessionId === s.id) await stopAndWaitRun()
   try {
     await aiSessionDelete(s.id)
     sessions.value = sessions.value.filter(x => x.id !== s.id)
@@ -624,9 +659,13 @@ async function send() {
   aiSessionUpdate(sessionId, { title, modelId: modelId.value || '' }).catch(() => {})
   if (activeSession.value) activeSession.value.model_id = modelId.value || null
   // reactive：agent.blocks 原地增删必须走响应式代理，否则卡片 computed 不更新
-  const aiMsg = reactive({ id: ++mid, role: 'assistant', content: '', reasoning: '', streaming: true, usage: null, agent: createAgentState() })
+  const aiMsg = reactive({ id: ++mid, role: 'assistant', content: '', reasoning: '', streaming: true, usage: null, lastUsage: null, agent: createAgentState() })
   messages.value.push(aiMsg)
   generating.value = true; scrollBottom()
+  // run token 在引用准备前创建，准备期点停止/切会话都能取消且不启动
+  const run = { id: ++runSeq, sessionId, aiMsg, handle: null, cancelled: false, promise: null, _resolve: null }
+  run.promise = new Promise(r => { run._resolve = r }) // 准备期切会话也能等它收尾
+  activeRun = run; runsById.set(run.id, run)
   const preset = presets.value.find(p => p.id === presetId.value)
   const history = messages.value.filter(m => !m.streaming)
     .map(m => ({ role: m.role, content: m.content, ...(m.images?.length ? { images: m.images } : {}) }))
@@ -634,9 +673,15 @@ async function send() {
   await Promise.allSettled(mentionAssets.value.map(e => e.promise).filter(Boolean))
   const mentionContext = mentionAssets.value.map(e => e.context).filter(Boolean).join('\n\n')
   const failed = mentionAssets.value.filter(e => e.status === 'error')
-  if (failed.length) error.value = $t('引用连接表结构拉取失败：') + failed.map(e => e.asset.name).join('、') + $t('（已在上下文中标注）')
+  if (failed.length && isActiveRun(run)) error.value = $t('引用连接表结构拉取失败：') + failed.map(e => e.asset.name).join('、') + $t('（已在上下文中标注）')
+  const runPromise = (async () => {
   try {
-    handle = createChatStream({
+    if (run.cancelled) {
+      applyAgentEvent(aiMsg.agent, { kind: 'cancelled' }, { t: $t })
+      aiMsg.content = $t('（已停止生成）')
+      return
+    }
+    const handle = createChatStream({
       modelId: modelId.value || null,
       scene: preset?.scene || 'general',
       presetId: presetId.value || null,
@@ -650,24 +695,40 @@ async function send() {
       onAgentEvent: (raw) => {
         const ev = applyAgentEvent(aiMsg.agent, raw, { t: $t })
         if (ev?.kind === 'approval' && ev.approval) {
-          approvalError.value = ''
           const approval = ev.approval
-          // 审批裁决在后端（静默/always/硬规则）；到达前端即需弹窗
-          currentApproval.value = approval
+          // 审批绑定 session/run/aiMsg（A17）：只在所属会话为当前会话时弹窗；
+          // 已切走的 run 自动拒绝，不让工具悬挂、也不弹到新会话上
+          approval._runId = run.id; approval._sessionId = sessionId
+          if (isActiveRun(run) && !run.cancelled) {
+            approvalError.value = ''
+            currentApproval.value = approval
+          } else {
+            run.handle?.respondApproval(approval, 'deny').catch(() => {})
+            resolveApproval(aiMsg.agent, approval.id, 'deny')
+          }
         }
-        if (ev?.kind === 'approval_resolved' && currentApproval.value
+        if (ev?.kind === 'approval_resolved' && currentApproval.value?._runId === run.id
           && (raw.approval_id === currentApproval.value.id || raw.approvalId === currentApproval.value.id))
           currentApproval.value = null
-        scrollBottom()
+        if ((ev?.kind === 'done' || ev?.kind === 'error' || ev?.kind === 'cancelled')
+          && currentApproval.value?._runId === run.id)
+          currentApproval.value = null
+        if (isActiveRun(run)) scrollBottom()
       },
-      onUsage: (u) => { aiMsg.usage = u },
+      onUsage: (u, meta) => { if (u) aiMsg.usage = u; if (meta?.lastUsage) aiMsg.lastUsage = meta.lastUsage },
     })
-    isMock.value = handle.mock
+    run.handle = handle
+    if (run.cancelled) handle.cancel()
+    if (isActiveRun(run)) isMock.value = handle.mock
     const r = await handle.promise
     aiMsg.content = r.text
     if (r.reasoning) aiMsg.reasoning = r.reasoning
     if (r.usage) aiMsg.usage = r.usage
-    applyAgentEvent(aiMsg.agent, { kind: r.cancelled ? 'cancelled' : 'done' }, { t: $t })
+    if (r.lastUsage) aiMsg.lastUsage = r.lastUsage
+    // 真实终局事件已落位时不合成覆盖（step_limit/partial 不被冲成 done，A07）
+    if (aiMsg.agent.status === 'running')
+      applyAgentEvent(aiMsg.agent, { kind: r.cancelled ? 'cancelled' : 'done',
+        stopped_reason: r.stoppedReason }, { t: $t })
     if (r.cancelled) aiMsg.content = (r.text || '') + (r.text ? $t('\n\n（已停止生成）') : $t('（已停止生成）'))
     if (aiMsg.content || aiMsg.reasoning)
       aiMessageAppend(sessionId, 'assistant', aiMsg.content,
@@ -675,15 +736,27 @@ async function send() {
   } catch (e) {
     aiMsg.content = aiMsg.content || ''
     applyAgentEvent(aiMsg.agent, { kind: 'error', error: errText(e) }, { t: $t })
-    error.value = $t('生成失败：') + errText(e)
+    if (isActiveRun(run)) error.value = $t('生成失败：') + errText(e)
     if (aiMsg.content || aiMsg.reasoning)
       aiMessageAppend(sessionId, 'assistant', aiMsg.content,
         { usage: aiMsg.usage, reasoning_content: aiMsg.reasoning }).catch(() => {})
   } finally {
-    aiMsg.streaming = false; generating.value = false; handle = null; scrollBottom()
+    aiMsg.streaming = false
+    if (currentApproval.value?._runId === run.id) currentApproval.value = null
+    runsById.delete(run.id)
+    // 旧 run 收尾不得清掉新 run 的生成状态（A17 隔离）
+    if (activeRun === run) { activeRun = null; generating.value = false }
+    if (activeId.value === sessionId) scrollBottom()
   }
+  })()
+  try { await runPromise } finally { run._resolve?.() }
 }
-function stop() { handle?.cancel() }
+function stop() {
+  if (!activeRun) return
+  activeRun.cancelled = true
+  activeRun.handle?.cancel()
+  if (currentApproval.value?._runId === activeRun.id) currentApproval.value = null
+}
 async function copyCode(key, text) { try { await navigator.clipboard.writeText(text); copied.value = key } catch {} }
 function fillCode(code) {
   // 只填入编辑器（pending fill + 事件），不自动执行
@@ -695,33 +768,44 @@ async function onApprovalDecide(decision) {
   if (!approval || approvalBusy.value) return
   approvalBusy.value = true; approvalError.value = ''
   try {
-    await handle?.respondApproval(approval, decision)
-    const aiMsg = [...messages.value].reverse().find(m => m.agent)
-    if (aiMsg) resolveApproval(aiMsg.agent, approval.id, decision)
-    currentApproval.value = null
+    // 回传与卡片更新都走审批绑定的 run/aiMsg，不取最后一个 agent 消息
+    const run = runsById.get(approval._runId)
+    const r = await run?.handle?.respondApproval(approval, decision)
+    if (r?.alwaysError) approvalError.value = $t('已批准执行，但长期授权规则保存失败：') + r.alwaysError
+    if (run?.aiMsg) resolveApproval(run.aiMsg.agent, approval.id, decision)
+    if (currentApproval.value?.id === approval.id) currentApproval.value = null
   } catch (e) {
     approvalError.value = $t('审批结果发送失败：') + errText(e)
   } finally { approvalBusy.value = false }
 }
 // 文件变更撤销：后端 ai_file_revert，成功后行内标记已撤销
 async function onRevertFile(block, file) {
-  try { await revertAgentFiles([file.path]); file.reverted = true; file.redoable = true }
+  // 传整个文件对象，api 层优先 ledger_id（A10），远端无账本直接拒绝
+  try { await revertAgentFiles([file]); file.reverted = true; file.redoable = true }
   catch (e) {
     if (window.confirm($t('撤销冲突：{0}。强制覆盖当前内容撤销？', [errText(e)]))) {
-      try { await revertAgentFiles([file.path], true); file.reverted = true; file.redoable = true }
+      try { await revertAgentFiles([file], true); file.reverted = true; file.redoable = true }
       catch (e2) { error.value = $t('撤销失败：') + errText(e2) }
     } else error.value = $t('撤销失败：') + errText(e)
   }
 }
 async function onRedoFile(block, file) {
-  try { await redoAgentFiles([file.path]); file.reverted = false; file.redoable = false }
+  try { await redoAgentFiles([file]); file.reverted = false; file.redoable = false }
   catch (e) { error.value = $t('重做失败：') + errText(e) }
 }
 async function onRevertAll(block) {
-  const paths = block.files.filter(f => !f.reverted).map(f => f.path)
-  if (!paths.length) return
-  try { await revertAgentFiles(paths); block.files.forEach(f => { f.reverted = true }) }
-  catch (e) { error.value = $t('撤销失败：') + errText(e) }
+  // 逐项撤销并逐项标记（A10）：远端无账本跳过并明示，单项失败不连坐
+  const targets = block.files.filter(f => !f.reverted && !(f.remote && !f.ledger_id))
+  const skipped = block.files.filter(f => !f.reverted && f.remote && !f.ledger_id).length
+  const failures = []
+  for (const f of targets) {
+    try { await revertAgentFiles([f]); f.reverted = true; f.redoable = true }
+    catch (e) { failures.push(`${f.path}：${errText(e)}`) }
+  }
+  const notes = []
+  if (skipped) notes.push($t('{0} 个远端文件无账本记录，不支持远端撤销，已跳过', [skipped]))
+  if (failures.length) notes.push($t('撤销失败：') + failures.join('；'))
+  if (notes.length) error.value = notes.join('；')
 }
 
 onMounted(async () => {
@@ -757,7 +841,7 @@ onMounted(async () => {
   document.addEventListener('click', onSilentDocClick)
 })
 onUnmounted(() => {
-  handle?.cancel()
+  if (activeRun) { activeRun.cancelled = true; activeRun.handle?.cancel() }
   document.removeEventListener('click', onUsageDocClick)
   document.removeEventListener('click', onSilentDocClick)
   clearTimeout(usageHoverTimer)

@@ -267,6 +267,7 @@ ai_message_append(
     None,
     None,
     None,
+    None,
 )
 .unwrap();
 ai_message_append(
@@ -281,6 +282,7 @@ ai_message_append(
         completion_tokens: 5,
         total_tokens: 15,
     }),
+    None,
 )
 .unwrap();
 let msgs = ai_messages_list(state.clone(), session.id.clone()).unwrap();

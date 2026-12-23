@@ -30,7 +30,7 @@ const KIND_ALIASES = {
   confirm: 'approval', permission: 'approval', permission_request: 'approval',
   approval_resolved: 'approval_resolved', approval_result: 'approval_resolved',
   done: 'done', finish: 'done', complete: 'done', completed: 'done',
-  error: 'error', cancelled: 'cancelled', canceled: 'cancelled',
+  error: 'error', cancelled: 'cancelled', canceled: 'cancelled', step: 'step',
 }
 
 const pick = (obj, keys) => {
@@ -50,7 +50,11 @@ const asText = (v) => {
 const fmt = (t, key, params) => (t ? t(key, params) : key.replace(/\{(\d+)\}/g, (_, i) => params?.[i] ?? ''))
 
 export function createAgentState(startedAt = Date.now()) {
-  return { status: 'running', startedAt, endedAt: null, blocks: [], approvals: [], error: '' }
+  // status: running/done/partial/step_limit/cancelled/error（A07：终局不冒充成功）
+  // stoppedReason: stop/step_limit/cancelled/error/…（后端 stopped_reason 原样保留）
+  // usage 为全轮累计（后端 add_usage），lastUsage 为最后一轮（后端补字段后才有）
+  return { status: 'running', stoppedReason: '', startedAt, endedAt: null,
+    blocks: [], approvals: [], error: '', usage: null, lastUsage: null, currentStep: null }
 }
 
 /** 工具名 → 卡片类型。explicit（后端给的 card_type/type）优先。 */
@@ -174,8 +178,17 @@ function deriveRunningSummary(tool, args, raw, t) {
   return fmt(t, '正在调用 {0}', [tool || ''])
 }
 
+/** 图表数值：无效/空值保留 null（A09：不以 0 伪造），真 0 保留 0。 */
+const chartNum = (v) => {
+  const raw = v && typeof v === 'object' ? pick(v, ['value', 'y', 'count']) : v
+  if (raw === undefined || raw === null || raw === '') return null
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : null
+}
+
 /** 图表数据归一化：兼容 {labels,values} / {categories,series} /
- *  [{label,value}] / ECharts option 形态。 */
+ *  [{label,value}] / ECharts option 形态。pie 保留（A09），未知类型原样
+ *  保留由组件明示不支持，不静默变柱状图。 */
 export function normalizeChart(rawChart, raw = {}) {
   const c = Array.isArray(rawChart) ? { data: rawChart } : asObject(rawChart)
   const option = asObject(c.option || raw.option)
@@ -191,19 +204,24 @@ export function normalizeChart(rawChart, raw = {}) {
         name: String(pick(o, ['name', 'label']) || ''),
         type: String(pick(o, ['type']) || ''),
         data: (Array.isArray(o.data) ? o.data : Array.isArray(o.values) ? o.values : [])
-          .map((v) => (v && typeof v === 'object' ? Number(pick(v, ['value', 'y'])) || 0 : Number(v) || 0)),
+          .map(chartNum),
       }
     })
+    // ECharts pie 形态：series.data=[{name,value}] 且无 labels 时取 name 作标签
+    if ((!Array.isArray(labels) || !labels.length) && Array.isArray(rawSeries[0]?.data)
+      && rawSeries[0].data.some((v) => v && typeof v === 'object')) {
+      labels = rawSeries[0].data.map((v) => String(pick(asObject(v), ['name', 'label']) ?? ''))
+    }
   }
   const points = pick(src, ['data', 'points', 'rows', 'values'])
   if (!series.length && Array.isArray(points)) {
     if (points.length && points[0] && typeof points[0] === 'object' && !Array.isArray(points[0])) {
       labels = points.map((p) => String(pick(p, ['label', 'name', 'x', 'category']) ?? ''))
       series = [{ name: String(pick(src, ['series_name', 'seriesName', 'name']) || ''),
-        type: '', data: points.map((p) => Number(pick(p, ['value', 'y', 'count'])) || 0) }]
+        type: '', data: points.map(chartNum) }]
     } else {
       series = [{ name: String(pick(src, ['series_name', 'seriesName', 'name']) || ''),
-        type: '', data: points.map((v) => Number(v) || 0) }]
+        type: '', data: points.map(chartNum) }]
     }
   }
   const titleObj = asObject(src.title)
@@ -211,7 +229,7 @@ export function normalizeChart(rawChart, raw = {}) {
   return {
     title: String(pick(raw, ['title']) || pick(c, ['title']) || titleObj.text || ''),
     subtitle: String(pick(raw, ['subtitle', 'sub_title']) || pick(c, ['subtitle']) || titleObj.subtext || ''),
-    chartType: chartType === 'line' ? 'line' : 'bar',
+    chartType,
     labels: (Array.isArray(labels) ? labels : []).map(String),
     series,
     xName: String(pick(src, ['x_name', 'xName']) || asObject(src.xAxis).name || ''),
@@ -219,20 +237,45 @@ export function normalizeChart(rawChart, raw = {}) {
   }
 }
 
+/** 文件变更身份键（A10）：operation/ledger 优先，其次 asset+scope+remote+path；
+ *  同路径不同 asset/ledger 绝不合并。 */
+export function fileChangeKey(f) {
+  const path = String(f?.path || '')
+  const asset = String(f?.asset_id ?? f?.assetId ?? '')
+  if (f?.operation_id || f?.operationId)
+    return `op:${f.operation_id || f.operationId}:${asset}:${path}`
+  if (f?.ledger_id || f?.ledgerId)
+    return `ledger:${f.ledger_id || f.ledgerId}:${asset}:${path}`
+  return `path:${asset}:${String(f?.scope || '')}:${f?.remote ? 'remote' : 'local'}:${path}`
+}
+/** 是否可撤销：远端无账本记录不可撤销（禁用按钮，不得拿 path 去撤本机记录）。 */
+export const fileChangeRevertable = (f) => !(f?.remote && !f?.ledger_id && !f?.ledgerId)
+
 function normalizeFiles(raw) {
   const list = pick(raw, ['files', 'file_changes', 'fileChanges', 'changes']) || []
   return (Array.isArray(list) ? list : []).map((f) => {
     const o = asObject(f)
     const diff = String(pick(o, ['diff', 'patch']) || '')
     const stats = diff ? diffStats(diff) : null
-    return {
+    const file = {
       path: String(pick(o, ['path', 'file', 'file_path', 'name']) || ''),
       additions: pick(o, ['additions', 'add', 'added', 'insertions']) ?? stats?.additions ?? null,
       deletions: pick(o, ['deletions', 'del', 'deleted', 'removals']) ?? stats?.deletions ?? null,
       action: String(o.action || ''),
       diff,
       reverted: !!o.reverted,
+      // A10 身份字段原样保留，撤销按 ledger_id 指向确切变更
+      operation_id: String(pick(o, ['operation_id', 'operationId']) || ''),
+      ledger_id: String(pick(o, ['ledger_id', 'ledgerId']) || ''),
+      asset_id: String(pick(o, ['asset_id', 'assetId']) || ''),
+      run_id: String(pick(o, ['run_id', 'runId']) || ''),
+      remote: !!o.remote,
+      scope: String(pick(o, ['scope']) || (o.remote ? 'remote' : 'local')),
+      recoverable: o.recoverable ?? o.recoverability ?? null,
+      bytes: o.bytes ?? null,
     }
+    file.key = fileChangeKey(file)
+    return file
   }).map((f) => ({ ...f,
     additions: f.additions == null ? null : Number(f.additions),
     deletions: f.deletions == null ? null : Number(f.deletions) })).filter((f) => f.path)
@@ -262,7 +305,11 @@ export function normalizeAgentEvent(raw) {
     ?? pick(toolObj, ['args', 'arguments', 'input', 'params']))
   const id = String(pick(src, ['id', 'tool_call_id', 'toolCallId', 'call_id', 'callId', 'approval_id', 'approvalId'])
     || pick(toolObj, ['id']) || '')
+  const indexRaw = pick(src, ['index', 'tool_index', 'toolIndex'])
   return { kind, src, tool, args, id,
+    // tool_args 带 index（后端 AgentEvent::ToolArgs），tool_start/result 不带
+    index: indexRaw === undefined || indexRaw === null || indexRaw === '' ? null : Number(indexRaw),
+    requestId: String(pick(src, ['request_id', 'requestId', 'run_id', 'runId']) || ''),
     text: String(pick(src, ['text', 'delta', 'content', 'reasoning_delta', 'thinking']) || ''),
     output: asText(pick(src, ['output', 'result', 'detail', 'stdout', 'content_text'])
       ?? (kind === 'tool_result' ? src.content : undefined)),
@@ -276,17 +323,67 @@ const sumOrNull = (files, key) => files.some((f) => f[key] != null)
 let seq = 0
 const nextId = (p) => `${p}-${++seq}`
 
-function upsertToolCard(state, ev, t, now) {
+const TERMINAL_CARD = new Set(['done', 'error', 'denied', 'cancelled', 'unknown'])
+const uniqueCardId = (state, base) => {
+  if (!state.blocks.some((b) => b.id === base)) return base
+  let n = 2
+  while (state.blocks.some((b) => b.id === `${base}#${n}`)) n++
+  return `${base}#${n}`
+}
+
+/**
+ * 工具卡身份映射（A08）：
+ * - tool_args 无 id：按 index 复用同一张 pending 卡（key=pending-index-N），
+ *   不再每片新建一张虚假卡；跨 step 同 index 且旧卡已绑定/终局则新建。
+ * - 后端补 id 的 tool_start/tool_result/approval：tool_start/result 不带
+ *   index，按「最早未绑定 id 的 pending 卡」（同 step、工具名优先匹配）
+ *   映射并更新其 id，不新建。
+ * - 重复 provider call id：旧卡已终局时产生第二张独立卡（id 加 #N 后缀），
+ *   不合并进已完成卡。
+ * opts: { providerId, cardKey, reuseTerminal }（审批无 tool_call_id 时
+ * providerId=''、cardKey=approval_id，之后 tool_start 仍可绑定该卡）。
+ */
+function upsertToolCard(state, ev, t, now, opts = {}) {
   const { src, tool, args } = ev
   const cardType = classifyTool(tool, pick(src, ['card_type', 'cardType', 'card']))
-  let card = ev.id ? state.blocks.find((b) => b.id === ev.id) : null
+  const providerId = opts.providerId !== undefined ? String(opts.providerId || '') : String(ev.id || '')
+  const sameStep = (b) => b.step == null || state.currentStep == null || b.step === state.currentStep
+  const unboundPending = () => state.blocks.filter((b) => TOOL_CARD_TYPES.has(b.type)
+    && !b.providerId && !TERMINAL_CARD.has(b.status) && sameStep(b))
+  let card = null
+  if (providerId) {
+    card = state.blocks.find((b) => b.providerId === providerId
+      && (opts.reuseTerminal || !TERMINAL_CARD.has(b.status))) || null
+    if (!card && !opts.reuseTerminal) {
+      // 补 id 绑定 pending：index 精确优先，其次工具名匹配的最早一张
+      const pending = unboundPending()
+      card = (ev.index != null && pending.find((b) => b.pendingIndex === ev.index))
+        || pending.find((b) => tool && b.tool === tool)
+        || pending.find((b) => !b.tool)
+        || pending[0] || null
+      if (card) {
+        card.providerId = providerId
+        // 更新 id 为 provider id（被占则加后缀）；approvalId 保留供审批回写
+        if (!state.blocks.some((b) => b !== card && b.id === providerId)) card.id = providerId
+      }
+    }
+  } else if (ev.index != null) {
+    card = unboundPending().find((b) => b.pendingIndex === ev.index) || null
+  } else if (opts.cardKey) {
+    card = state.blocks.find((b) => b.id === opts.cardKey
+      && (opts.reuseTerminal || !TERMINAL_CARD.has(b.status))) || null
+  }
   if (!card) {
-    card = { id: ev.id || nextId('tool'), type: cardType, tool, args,
+    const base = opts.cardKey || providerId
+      || (ev.index != null ? `pending-index-${ev.index}` : nextId('tool'))
+    card = { id: uniqueCardId(state, base), providerId, pendingIndex: ev.index ?? null,
+      step: state.currentStep ?? null, type: cardType, tool, args,
       summary: '', runningSummary: '', status: 'running',
-      detail: '', input: '', output: '', error: '',
+      detail: '', input: '', output: '', error: '', endReason: '',
       additions: null, deletions: null, diff: '', startedAt: now, endedAt: null }
     state.blocks.push(card)
   }
+  if (ev.index != null && card.pendingIndex == null) card.pendingIndex = ev.index
   if (tool) card.tool = tool
   if (Object.keys(args).length) card.args = args
   if (cardType !== 'generic' || card.type === 'generic') card.type = cardType
@@ -327,26 +424,35 @@ export function applyAgentEvent(state, raw, opts = {}) {
   switch (ev.kind) {
     case 'thinking': appendTextBlock(state, 'thinking', ev.text); break
     case 'text': appendTextBlock(state, 'text', ev.text); break
+    case 'step': {
+      const step = Number(pick(src, ['step']))
+      if (Number.isFinite(step)) state.currentStep = step
+      if (src.usage) state.lastUsage = src.usage
+      break
+    }
     case 'tool_start': {
       const card = upsertToolCard(state, ev, t, now)
       card.status = 'running'
+      card.awaitingResult = true
       card.prefix = toolPrefix(card.tool, card.type, card.status, pick(src, ['prefix']))
       break
     }
     case 'tool_args': {
-      // 参数分片阶段先出运行行，tool_start 到达后同 id 补全参数
+      // 参数分片阶段先出运行行（无 id 按 index 复用），tool_start 补 id 绑定同卡
       const card = upsertToolCard(state, ev, t, now)
-      card.status = 'running'
+      if (!TERMINAL_CARD.has(card.status)) card.status = 'running'
+      card.awaitingResult = true
       card.argsText = (card.argsText || '') + String(src.arguments_delta || '')
       break
     }
     case 'tool_update': {
-      const card = upsertToolCard(state, ev, t, now)
+      const card = upsertToolCard(state, ev, t, now, { reuseTerminal: true })
       if (ev.output) card.output = ev.output
       break
     }
     case 'tool_result': {
       const card = upsertToolCard(state, ev, t, now)
+      card.awaitingResult = false
       card.status = ev.error || src.is_error || src.ok === false || src.success === false ? 'error' : 'done'
       if (src.duration_ms != null) card.durationMs = Number(src.duration_ms)
       const cardData = asObject(src.card)
@@ -366,9 +472,15 @@ export function applyAgentEvent(state, raw, opts = {}) {
       if (ev.output) card.output = ev.output
       card.status = src.status === 'running' ? 'running' : 'done'
       if (card.status === 'done') card.endedAt = now
-      // diff 统计同步进文件变更卡对应行（后端 changes 本身不带增删数）
+      // diff 统计同步进文件变更卡对应行（后端 changes 本身不带增删数）；
+      // A10：带身份字段按身份匹配，仅 path 时同路径多行不猜（避免串行）
       const filesBlock = state.blocks.find((b) => b.type === 'fileChanges')
-      const file = filesBlock?.files.find((f) => f.path === src.path)
+      const diffKey = fileChangeKey({ path: src.path,
+        operation_id: src.operation_id, ledger_id: src.ledger_id,
+        asset_id: src.asset_id, remote: src.remote, scope: src.scope })
+      const samePath = filesBlock?.files.filter((f) => f.path === src.path) || []
+      const file = filesBlock?.files.find((f) => f.key === diffKey)
+        || (samePath.length === 1 ? samePath[0] : null)
       if (file && card.diff) {
         file.diff = card.diff
         file.additions = card.additions; file.deletions = card.deletions
@@ -390,7 +502,8 @@ export function applyAgentEvent(state, raw, opts = {}) {
       const todos = Array.isArray(src.todos) ? src.todos : []
       const doneCount = todos.filter((x) => asObject(x).status === 'completed').length
       const card = upsertToolCard(state, { ...ev, id: ev.id || 'todo', tool: 'todo_write',
-        src: { ...src, summary: fmt(t, '任务清单 {0}/{1} 已完成', [doneCount, todos.length]) } }, t, now)
+        src: { ...src, summary: fmt(t, '任务清单 {0}/{1} 已完成', [doneCount, todos.length]) } }, t, now,
+        { reuseTerminal: true })
       card.output = todos.map((x) => {
         const o = asObject(x)
         const mark = o.status === 'completed' ? '☑' : o.status === 'in_progress' ? '◐' : '☐'
@@ -400,18 +513,38 @@ export function applyAgentEvent(state, raw, opts = {}) {
       break
     }
     case 'fileChanges': {
-      // 多次编辑事件合并进同一张独立卡（参考实现形态），同路径累加/更新
+      // 多次编辑事件合并进同一张独立卡（参考实现形态）；行按 A10 身份键
+      // 聚合：同 operation/ledger 重发只更新不累加，无身份同 asset+path
+      // 的多次编辑累加增删数；同路径不同 asset/ledger 分行保留。
       const files = normalizeFiles(src)
       const id = ev.id || 'fileChanges'
       const existing = state.blocks.find((b) => b.id === id)
       const block = existing || { id, type: 'fileChanges', standalone: true, files: [] }
       for (const f of files) {
-        const old = block.files.find((x) => x.path === f.path)
+        const sameTarget = (x) => x.path === f.path && x.asset_id === f.asset_id
+          && x.scope === f.scope && !!x.remote === !!f.remote
+        let old = block.files.find((x) => x.key === f.key)
+        if (!old && (f.operation_id || f.ledger_id))
+          // 身份后到：并入此前无身份的同目标行并升级其身份，不重复出行
+          old = block.files.find((x) => sameTarget(x) && !x.operation_id && !x.ledger_id)
+        if (!old && !f.operation_id && !f.ledger_id) {
+          const candidates = block.files.filter(sameTarget)
+          if (candidates.length === 1) old = candidates[0]
+        }
         if (old) {
-          if (f.additions != null) old.additions = (old.additions || 0) + f.additions
-          if (f.deletions != null) old.deletions = (old.deletions || 0) + f.deletions
+          const sameIdentity = !!(f.operation_id || f.ledger_id)
+          if (f.additions != null)
+            old.additions = sameIdentity ? f.additions : (old.additions || 0) + f.additions
+          if (f.deletions != null)
+            old.deletions = sameIdentity ? f.deletions : (old.deletions || 0) + f.deletions
           if (f.diff) old.diff = f.diff
           if (f.action) old.action = f.action
+          for (const k of ['operation_id', 'ledger_id', 'asset_id', 'run_id', 'scope'])
+            if (f[k]) old[k] = f[k]
+          if (f.remote) old.remote = true
+          if (f.recoverable != null) old.recoverable = f.recoverable
+          if (f.bytes != null) old.bytes = f.bytes
+          old.key = fileChangeKey(old)
         } else block.files.push(f)
       }
       block.additions = sumOrNull(block.files, 'additions')
@@ -448,12 +581,16 @@ export function applyAgentEvent(state, raw, opts = {}) {
       }
       if (!state.approvals.some((a) => a.id === approval.id)) state.approvals.push(approval)
       ev.approval = approval
-      // 审批对应的工具行先以「等待审批」蓝字形态出现
+      // 审批对应的工具行先以「等待审批」蓝字形态出现；有 tool_call_id 时
+      // 绑定已有 pending 卡，无则以 approval_id 为卡 key、providerId 留空
+      // 等 tool_start 补 id 绑定（A08）
       if (approval.tool || approval.summary) {
         const card = upsertToolCard(state, { ...ev, id: approval.toolCallId || approval.id, tool: approval.tool,
           args: approval.args, src: { ...src, summary: approval.summary || undefined,
-          running_summary: approval.summary || undefined } }, t, now)
+          running_summary: approval.summary || undefined } }, t, now,
+          { providerId: approval.toolCallId, cardKey: approval.toolCallId || approval.id })
         card.status = 'awaiting'
+        card.awaitingResult = true
         card.approvalId = approval.id
         card.prefix = toolPrefix(card.tool, card.type, card.status)
       }
@@ -465,17 +602,40 @@ export function applyAgentEvent(state, raw, opts = {}) {
       break
     }
     case 'done': case 'error': case 'cancelled': {
-      state.status = ev.kind === 'done'
-        ? (src.stopped_reason === 'cancelled' ? 'cancelled' : 'done') : ev.kind
+      // A07：保留 stoppedReason，终局状态区分 done/partial/step_limit/
+      // cancelled/error；已终局后到达的合成终局（invoke 返回兜底）不覆盖
+      // 真实终局（如 step_limit 不得被随后的普通 done 冲掉）。
+      if (state.status !== 'running') break
+      const reason = String(pick(src, ['stopped_reason', 'stoppedReason'])
+        || (ev.kind === 'cancelled' ? 'cancelled' : ev.kind === 'error' ? 'error' : 'stop'))
+      state.stoppedReason = reason
       state.endedAt = now
       if (ev.error) state.error = ev.error
+      if (src.usage) state.usage = src.usage
+      const lastUsage = pick(src, ['last_usage', 'lastUsage', 'context_usage', 'contextUsage'])
+      if (lastUsage) state.lastUsage = lastUsage
+      // 未收到 tool_result 的卡绝不标 done：审批 pending→cancelled；
+      // 其余按终局原因标 cancelled（用户停止）/unknown（结果未知）并带原因。
+      // ssh-tunnel 等非 awaitingResult 的存活卡不误伤。
+      let unfinished = 0
       for (const b of state.blocks) {
-        if (TOOL_CARD_TYPES.has(b.type) && (b.status === 'running' || b.status === 'awaiting')) {
-          b.status = ev.kind === 'error' ? 'error' : 'done'
-          b.endedAt = now
+        if (!TOOL_CARD_TYPES.has(b.type)) continue
+        if (b.status === 'awaiting') {
+          b.status = 'cancelled'; b.endReason = 'approval_cancelled'
+          b.awaitingResult = false; b.endedAt = now; unfinished++
+          b.prefix = toolPrefix(b.tool, b.type, b.status)
+        } else if (b.status === 'running' && b.awaitingResult) {
+          b.status = reason === 'cancelled' ? 'cancelled' : 'unknown'
+          b.endReason = reason === 'stop' ? 'no_tool_result' : reason
+          b.awaitingResult = false; b.endedAt = now; unfinished++
           b.prefix = toolPrefix(b.tool, b.type, b.status)
         }
       }
+      state.approvals = []
+      state.status = ev.kind === 'error' || reason === 'error' ? 'error'
+        : reason === 'cancelled' ? 'cancelled'
+        : reason === 'step_limit' ? 'step_limit'
+        : unfinished ? 'partial' : 'done'
       break
     }
   }
@@ -489,6 +649,7 @@ export function resolveApproval(state, approvalId, decision) {
   const card = state.blocks.find((b) => b.approvalId === approvalId || b.id === approvalId)
   if (card && card.status === 'awaiting') {
     card.status = decision === 'deny' ? 'denied' : 'running'
+    if (decision === 'deny') { card.awaitingResult = false; card.endReason = 'denied' }
     card.prefix = toolPrefix(card.tool, card.type, card.status)
   }
 }

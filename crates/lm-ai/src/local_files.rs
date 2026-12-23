@@ -82,6 +82,17 @@ fn ledger_before(args: &Value, path: &Path)
         Err(e) => Err(format!("{e}；确认不可撤销请带 allow_irreversible=true 重新调用")),
     }
 }
+/// mark_after 保存失败要能感知（A18）：文件已变更不回滚，
+/// 把警告拼进成功结果告知用户撤销可能冲突，而不是静默吞掉。
+fn mark_after_warn(ledger: &mut Option<crate::file_ledger::LedgerEntry>) -> String {
+    match ledger {
+        Some(e) => match crate::file_ledger::mark_after(e) {
+            Ok(()) => String::new(),
+            Err(err) => format!("\n（警告：文件已变更，但账本状态保存失败，撤销可能冲突：{err}）"),
+        },
+        None => String::new(),
+    }
+}
 fn file_changes(changes: Value) -> AgentEvent {
     AgentEvent::FileChanges { changes }
 }
@@ -105,6 +116,14 @@ pub fn read_file(args: &Value) -> Result<ToolOutcome, String> {
     let mut reader = std::io::BufReader::new(file.take(64 * 1024 * 1024));
     let mut body_lines: Vec<String> = Vec::new();
     let mut total = 0usize; let mut bytes_read = 0usize; let mut binary = false;
+    // 累计字节增量维护（A18），不再每行重算 body 总长。
+    let mut body_bytes = 0usize;
+    // 命中 limit/上限后提前停止扫描（A18）；小文件（≤1MiB）扫完给总行数，
+    // 大文件不再为统计行数扫到 64MiB。
+    // 用跟随链接的实际文件大小判断（symlink_metadata 的 len 只是目标路径长度）。
+    let scan_all = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(meta.len())
+        <= 1024 * 1024;
+    let mut stopped_early = false;
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -114,9 +133,17 @@ pub fn read_file(args: &Value) -> Result<ToolOutcome, String> {
                 total += 1; bytes_read += n;
                 if line.contains(&0) { binary = true; break; }
                 if total >= offset && limit.map(|l| body_lines.len() < l).unwrap_or(true)
-                    && body_lines.iter().map(|l| l.len()).sum::<usize>() <= READ_CAP {
-                    body_lines.push(format!("{}\t{}",
-                        total, String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r'])));
+                    && body_bytes <= READ_CAP {
+                    let formatted = format!("{}\t{}",
+                        total, String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']));
+                    body_bytes += formatted.len() + 1;
+                    body_lines.push(formatted);
+                }
+                if !scan_all && total >= offset
+                    && (limit.map(|l| body_lines.len() >= l).unwrap_or(false)
+                        || body_bytes > READ_CAP) {
+                    stopped_early = true;
+                    break;
                 }
                 if bytes_read > 64 * 1024 * 1024 { break; }
             }
@@ -128,7 +155,13 @@ pub fn read_file(args: &Value) -> Result<ToolOutcome, String> {
     let mut note = String::new();
     if body.chars().count() > READ_CAP {
         body = body.chars().take(READ_CAP).collect();
-        note = format!("\n（内容过长已截断，共 {total} 行；用 offset/limit 分段读）");
+        note = if stopped_early {
+            "\n（内容过长已截断，未扫描全文；用 offset/limit 分段读）".to_string()
+        } else {
+            format!("\n（内容过长已截断，共 {total} 行；用 offset/limit 分段读）")
+        };
+    } else if stopped_early {
+        note = "\n（已达 limit 提前停止扫描，未统计总行数；用 offset/limit 分段读）".to_string();
     } else if offset > 1 || limit.is_some() {
         note = format!("\n（共 {total} 行，本次从第 {offset} 行起）");
     }
@@ -146,14 +179,21 @@ pub fn write_file(args: &Value) -> Result<ToolOutcome, String> {
             ));
         }
     }
-    let old = std::fs::read_to_string(&path).ok();
+    // 先查大小再读旧内容（A18）：旧内容只为 diff，超上限不整文件读入。
+    let existed = std::fs::symlink_metadata(&path).is_ok();
+    let old = match std::fs::metadata(&path) {
+        Ok(m) if m.is_file() && m.len() <= READ_CAP as u64 => {
+            std::fs::read_to_string(&path).ok()
+        }
+        _ => None,
+    };
     let mut ledger = ledger_before(args, &path)?;
     atomic_write(&path, content.as_bytes())
         .map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
-    if let Some(e) = &mut ledger { crate::file_ledger::mark_after(e); }
-    let action = if old.is_some() { "modified" } else { "created" };
+    let warn = mark_after_warn(&mut ledger);
+    let action = if existed { "modified" } else { "created" };
     let mut outcome = ToolOutcome::ok(format!(
-        "已{} {}（{} 字节）",
+        "已{} {}（{} 字节）{warn}",
         if action == "created" { "新建" } else { "覆盖写入" },
         path.display(),
         content.len()
@@ -181,6 +221,19 @@ pub fn edit_file(args: &Value) -> Result<ToolOutcome, String> {
     if old_text.is_empty() {
         return Err("edit 缺少 old_text".to_string());
     }
+    // 先查大小再读整文件（A18）：超账本上限且未确认不可撤销时提前拒绝，
+    // 不把大文件读进内存后才发现不可撤销；64MiB 为 edit 硬上限。
+    if let Ok(m) = std::fs::metadata(&path) {
+        if m.is_file() && m.len() > 64 * 1024 * 1024 {
+            return Err(format!("{} 有 {} 字节，超过 edit 上限 64MiB，请用 read 分段查看后改用 write 分段处理",
+                path.display(), m.len()));
+        }
+        if m.is_file() && m.len() > crate::file_ledger::LEDGER_FILE_CAP
+            && !arg_bool(args, "allow_irreversible") {
+            return Err(format!("文件 {} 字节超过可撤销上限 {} 字节，写入将不可撤销，需确认；确认不可撤销请带 allow_irreversible=true 重新调用",
+                m.len(), crate::file_ledger::LEDGER_FILE_CAP));
+        }
+    }
     let content = std::fs::read_to_string(&path)
         .map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
     let count = content.matches(old_text).count();
@@ -200,8 +253,8 @@ pub fn edit_file(args: &Value) -> Result<ToolOutcome, String> {
     let mut ledger = ledger_before(args, &path)?;
     atomic_write(&path, updated.as_bytes())
         .map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
-    if let Some(e) = &mut ledger { crate::file_ledger::mark_after(e); }
-    Ok(ToolOutcome::ok(format!("已修改 {}", path.display()))
+    let warn = mark_after_warn(&mut ledger);
+    Ok(ToolOutcome::ok(format!("已修改 {}{warn}", path.display()))
         .with_event(file_changes(json!([{
             "path": path.display().to_string(),
             "action": "modified",
@@ -221,8 +274,8 @@ pub fn delete_path(args: &Value) -> Result<ToolOutcome, String> {
         && !arg_bool(args, "delete_target") {
         let mut ledger = ledger_before(args, &path)?;
         std::fs::remove_file(&path).map_err(|e| format!("删除链接 {display} 失败：{e}"))?;
-        if let Some(e) = &mut ledger { crate::file_ledger::mark_after(e); }
-        return Ok(ToolOutcome::ok(format!("已删除符号链接 {display}（目标未动）"))
+        let warn = mark_after_warn(&mut ledger);
+        return Ok(ToolOutcome::ok(format!("已删除符号链接 {display}（目标未动）{warn}"))
             .with_event(file_changes(json!([{"path": display, "action": "deleted"}]))));
     }
     // 硬拒绝：根目录、家目录本身、. / ..
@@ -248,8 +301,8 @@ pub fn delete_path(args: &Value) -> Result<ToolOutcome, String> {
         std::fs::remove_file(&canonical)
             .map_err(|e| format!("删除 {display} 失败：{e}"))?;
     }
-    if let Some(e) = &mut ledger { crate::file_ledger::mark_after(e); }
-    Ok(ToolOutcome::ok(format!("已删除 {display}")).with_event(file_changes(json!([{
+    let warn = mark_after_warn(&mut ledger);
+    Ok(ToolOutcome::ok(format!("已删除 {display}{warn}")).with_event(file_changes(json!([{
         "path": display, "action": "deleted",
     }]))))
 }
@@ -297,10 +350,8 @@ pub fn make_dir(args: &Value) -> Result<ToolOutcome, String> {
     let mut ledger = ledger_before(args, &path)?;
     std::fs::create_dir_all(&path)
         .map_err(|e| format!("新建目录 {} 失败：{e}", path.display()))?;
-    if let Some(entry) = ledger.as_mut() {
-        crate::file_ledger::mark_after(entry);
-    }
-    Ok(ToolOutcome::ok(format!("已新建目录 {}", path.display())).with_event(
+    let warn = mark_after_warn(&mut ledger);
+    Ok(ToolOutcome::ok(format!("已新建目录 {}{warn}", path.display())).with_event(
         file_changes(json!([{"path": path.display().to_string(), "action": "created"}])),
     ))
 }
@@ -353,10 +404,10 @@ pub fn move_path(args: &Value) -> Result<ToolOutcome, String> {
             std::fs::remove_file(&from).map_err(|e| e.to_string())?;
         }
     }
-    if let Some(e) = &mut ledger_from { crate::file_ledger::mark_after(e); }
-    if let Some(e) = &mut ledger_to { crate::file_ledger::mark_after(e); }
+    let warn = format!("{}{}", mark_after_warn(&mut ledger_from),
+        mark_after_warn(&mut ledger_to));
     Ok(ToolOutcome::ok(format!(
-        "已移动 {} → {}",
+        "已移动 {} → {}{warn}",
         from.display(),
         to.display()
     ))
@@ -374,9 +425,9 @@ pub fn copy_path(args: &Value) -> Result<ToolOutcome, String> {
     }
     let mut ledger_to = ledger_before(args, &to)?;
     let bytes = copy_recursive(&from, &to)?;
-    if let Some(e) = &mut ledger_to { crate::file_ledger::mark_after(e); }
+    let warn = mark_after_warn(&mut ledger_to);
     Ok(ToolOutcome::ok(format!(
-        "已复制 {} → {}（{bytes} 字节）",
+        "已复制 {} → {}（{bytes} 字节）{warn}",
         from.display(),
         to.display()
     ))

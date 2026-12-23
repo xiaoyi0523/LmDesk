@@ -301,19 +301,19 @@ async fn ai_sessions_messages_and_model_test_errors() {
     assert!(ai_session_update(state.clone(), session.id.clone(), Some("改名".into()), None).unwrap());
     assert!(!ai_session_update(state.clone(), "nope".into(), Some("x".into()), None).unwrap());
     let msg = ai_message_append(state.clone(), session.id.clone(), "user".into(), "你好".into(),
-        None, None, None).unwrap();
+        None, None, None, None).unwrap();
     assert_eq!(msg.content, "你好");
     let png = "data:image/png;base64,abcdefghijklmnop".to_string();
     ai_message_append(state.clone(), session.id.clone(), "assistant".into(), "回答".into(),
         Some("推理".into()), Some(vec![png.clone()]),
-        Some(AiUsageInput { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 })).unwrap();
+        Some(AiUsageInput { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 }), None).unwrap();
     assert_eq!(ai_messages_list(state.clone(), session.id.clone()).unwrap().len(), 2);
     assert!(ai_messages_list(state.clone(), "nope".into()).unwrap().is_empty());
     // 图片校验：过多/非法
     assert!(ai_message_append(state.clone(), session.id.clone(), "user".into(), "x".into(),
-        None, Some(vec![png; 5]), None).is_err());
+        None, Some(vec![png; 5]), None, None).is_err());
     assert!(ai_message_append(state.clone(), session.id.clone(), "user".into(), "x".into(),
-        None, Some(vec!["not-image".into()]), None).is_err());
+        None, Some(vec!["not-image".into()]), None, None).is_err());
     assert!(ai_session_delete(state.clone(), session.id.clone()).unwrap());
     assert!(!ai_session_delete(state.clone(), session.id).unwrap());
     // 取消不存在的请求不报错

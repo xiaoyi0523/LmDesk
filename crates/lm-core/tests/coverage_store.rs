@@ -320,6 +320,7 @@ fn store_ai_branches() {
         reasoning_content: "思考".into(),
         images: vec![],
         usage: Some((10, 20, 30)),
+        ..Default::default()
     };
     store.ai_message_append_full(&s.id, "assistant", "回答", &meta).unwrap();
     let msgs = store.ai_messages_list(&s.id).unwrap();

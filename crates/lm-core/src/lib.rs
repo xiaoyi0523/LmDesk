@@ -91,6 +91,8 @@ pub mod task_center;
 pub mod schedule_logic;
 /// 安全守卫：脱敏/加密状态/加密快照/changeset 恢复。
 pub mod guard;
+/// AI Agent 权限策略纯逻辑（always 规则绑定/文本判定/工具证据，A12/A14/A16）。
+pub mod ai_policy;
 /// R11 调度队列原子领取 + 防重入租约/心跳（SQLite 事务）。
 pub mod schedule_queue;
 pub use schedule_queue::{QueuedScheduleRun, ScheduleClaim};
@@ -728,6 +730,35 @@ mod tests {
         assert_eq!(msgs3[0].images.len(), 1);
         assert_eq!(msgs3[1].reasoning_content, "先看表头");
         assert_eq!(msgs3[1].total_tokens, Some(150));
+
+        // A16：工具证据往返 + 落库前脱敏
+        store
+            .ai_message_append_full(
+                &s3.id,
+                "assistant",
+                "已写入",
+                &AiMessageMeta {
+                    tool_calls: vec![AiToolEvidence {
+                        tool: "write".into(),
+                        status: "done".into(),
+                        ledger_id: Some("ledger-9".into()),
+                        asset_id: None,
+                        error_kind: None,
+                        summary: "写入 /tmp/a password=hunter2secret".into(),
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let msgs3 = store.ai_messages_list(&s3.id).unwrap();
+        let evidence = &msgs3.last().unwrap().tool_calls;
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].ledger_id.as_deref(), Some("ledger-9"));
+        assert!(
+            !evidence[0].summary.contains("hunter2secret"),
+            "证据摘要须脱敏：{}",
+            evidence[0].summary
+        );
         let listed = store.ai_sessions_list().unwrap();
         let s3_listed = listed.iter().find(|x| x.id == s3.id).unwrap();
         assert_eq!(s3_listed.title, "看这张图", "首条 user 消息应定标题");

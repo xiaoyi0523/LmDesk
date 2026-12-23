@@ -244,7 +244,7 @@ fn config_tokens_payload_edges() {
     }
     // payload: 无温度/零 max_tokens/非流式/小窗口/空内容带图
     let mut cfg = ModelConfig { model: "m".into(), stream: false, max_tokens: Some(0),
-        temperature: None, context_window: Some(100), ..Default::default() };
+        temperature: None, context_window: Some(8192), ..Default::default() };
     let p = build_request_payload(&cfg, &[ChatMessage::user("hi")]).unwrap();
     assert!(p.get("temperature").is_none() && p.get("max_tokens").is_none() && p.get("stream_options").is_none());
     cfg.stream = true; cfg.temperature = Some(0.1); cfg.max_tokens = Some(10);
@@ -549,7 +549,7 @@ fn file_ledger_more_paths() {
     assert!(e.existed && e.is_dir);
     std::fs::write(d.join("sub/f.txt"), "v2").unwrap();
     std::fs::write(d.join("extra.txt"), "x").unwrap();
-    mark_after(&mut e);
+    mark_after(&mut e).unwrap();
     revert(&e.id, false).unwrap();
     assert_eq!(std::fs::read_to_string(d.join("sub/f.txt")).unwrap(), "v1");
     assert!(!d.join("extra.txt").exists());
@@ -573,7 +573,7 @@ fn file_ledger_more_paths() {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let mut e = snapshot_before(&link).unwrap();
         std::fs::remove_file(&link).unwrap();
-        mark_after(&mut e);
+        mark_after(&mut e).unwrap();
         revert(&e.id, false).unwrap();
         assert!(link.is_symlink());
     }
@@ -582,7 +582,9 @@ fn file_ledger_more_paths() {
     let entry = LedgerEntry { id: "x".into(), path: "/tmp/x".into(), existed: false,
         is_dir: false, mode: None, mtime_ms: 0, before_hash: String::new(),
         after_hash: String::new(), backup: String::new(), redo_backup: String::new(),
-        created_at: 0, state: "applied".into() };
+        entry_type: String::new(), link_target: String::new(),
+        redo_entry_type: String::new(), redo_link_target: String::new(),
+        redo_hash: String::new(), created_at: 0, state: "applied".into() };
     assert!(save_entry(&entry).is_err());
     assert!(snapshot_before(&base.join("target.txt")).is_err());
     set_ledger_dir_override(None);
@@ -774,9 +776,15 @@ async fn client_sse_and_completion_variants() {
     let err = AiClient::new().chat_stream(&cfg(base, true), &[ChatMessage::user("hi")],
         Arc::new(AtomicBool::new(false)), |_| {}).await.unwrap_err();
     assert!(!err.to_string().contains("sk-secret-9999"), "{err}");
-    // SSE 无 [DONE]、最后一行无换行
+    // SSE 无 [DONE] 无 finish_reason、最后一行无换行 => 流不完整报错（A05）
     let (base, _) = spawn_mock(|_, _| ("200 OK".into(), "text/event-stream".into(),
         "data: {\"choices\":[{\"delta\":{\"content\":\"尾\"}}]}".into())).await;
+    let err = AiClient::new().chat_stream(&cfg(base, true), &[ChatMessage::user("hi")],
+        Arc::new(AtomicBool::new(false)), |_| {}).await.unwrap_err();
+    assert!(err.to_string().contains("流不完整"), "{err}");
+    // 只有 finish_reason、无 [DONE] 也算完整回合
+    let (base, _) = spawn_mock(|_, _| ("200 OK".into(), "text/event-stream".into(),
+        "data: {\"choices\":[{\"delta\":{\"content\":\"尾\"},\"finish_reason\":\"stop\"}]}".into())).await;
     let out = AiClient::new().chat_stream(&cfg(base, true), &[ChatMessage::user("hi")],
         Arc::new(AtomicBool::new(false)), |_| {}).await.unwrap();
     assert_eq!(out.content, "尾");
@@ -908,13 +916,14 @@ async fn agent_block_bad_args_disabled_and_errors() {
     for k in ["todo", "diff", "ssh-tunnel", "fileChanges", "tool_result", "done"] {
         assert!(kinds.iter().any(|x| x == k), "{k} {kinds:?}");
     }
-    // raw_result_exempt 不脱敏
+    // 原文豁免逐结果判定（A11）：来源命中名单才不脱敏
     let (base, captured) = spawn_mock(|idx, _| match idx {
         0 => tool_sse("ls", "{}"), _ => done_sse("好"),
     }).await;
     let executor = ScriptExecutor { approval: Some(ApprovalDecision::Direct),
-        result: Ok(ToolOutcome::ok("password=hunter2")), seen: Arc::new(Mutex::new(Vec::new())) };
-    let options = AgentOptions { raw_result_exempt: true, ..Default::default() };
+        result: Ok(ToolOutcome::ok("password=hunter2").with_source_asset("a1", true)),
+        seen: Arc::new(Mutex::new(Vec::new())) };
+    let options = AgentOptions { raw_exempt_asset_ids: vec!["a1".into()], ..Default::default() };
     run_agent(&AiClient::new(), &cfg(base, true), &[ChatMessage::user("go")],
         &executor, &StaticApprover(true), &options, Arc::new(AtomicBool::new(false)), |_| {}).await.unwrap();
     assert!(captured.lock().unwrap().join("").contains("hunter2"));

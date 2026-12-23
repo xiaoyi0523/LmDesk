@@ -16,11 +16,25 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Mutex, OnceLock};
 
+/// 一次审批的记录（A12）：always 规则只能绑定到真实已批准的审批
+/// 参数；已拒绝/已超时的审批不得建规则。
+#[derive(Clone)]
+struct ApprovalRecord {
+    name: String,
+    arguments: serde_json::Value,
+    created_at: i64,
+    decided: Option<bool>,
+    decided_at: Option<i64>,
+    expired: bool,
+}
+
 /// 审批注册表：等待中的审批 + 早到的决定（前端在审批器注册前
-/// 就点了确认时先存决定，审批器注册时直接取走，防竞态丢决定）。
+/// 就点了确认时先存决定，审批器注册时直接取走，防竞态丢决定）
+/// + 审批记录（A12 规则绑定/超时拒绝校验）。
 struct ApprovalRegistry {
     waiters: HashMap<String, tokio::sync::oneshot::Sender<bool>>,
     early: HashMap<String, bool>,
+    records: HashMap<String, ApprovalRecord>,
 }
 
 fn approval_registry() -> &'static Mutex<ApprovalRegistry> {
@@ -29,8 +43,24 @@ fn approval_registry() -> &'static Mutex<ApprovalRegistry> {
         Mutex::new(ApprovalRegistry {
             waiters: HashMap::new(),
             early: HashMap::new(),
+            records: HashMap::new(),
         })
     })
+}
+
+fn now_secs_i64() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 记录/更新审批决定；记录表限长，旧记录先清。
+fn record_approval_decision(registry: &mut ApprovalRegistry, id: &str, approved: bool) {
+    if let Some(record) = registry.records.get_mut(id) {
+        record.decided = Some(approved);
+        record.decided_at = Some(now_secs_i64());
+    }
 }
 
 /// 前端确认/拒绝一个审批。返回是否命中等待中的审批
@@ -44,6 +74,7 @@ pub(crate) fn ai_tool_approve(state: State<'_, AppState>, approval_id: String,
         else { lm_core::AuditResult::Cancelled },
         &approval_id, if approved { "用户批准工具调用" } else { "用户拒绝工具调用" });
     let mut guard = approval_registry().lock().map_err(friendly)?;
+    record_approval_decision(&mut guard, &approval_id, approved);
     if let Some(sender) = guard.waiters.remove(&approval_id) {
         let _ = sender.send(approved);
         return Ok(true);
@@ -63,12 +94,18 @@ pub(crate) fn ai_tools_list() -> Result<Vec<lm_ai::ToolDef>, String> {
 
 struct TauriApprover;
 
-/// 审批等待清理守卫：超时/取消丢弃 future 时也把 waiter 摘掉防泄漏。
+/// 审批等待清理守卫：超时/取消丢弃 future 时也把 waiter 摘掉防泄漏，
+/// 并把未决审批标 expired（A12：超时审批不得建 always 规则）。
 struct WaiterGuard(String);
 impl Drop for WaiterGuard {
     fn drop(&mut self) {
         if let Ok(mut guard) = approval_registry().lock() {
             guard.waiters.remove(&self.0);
+            if let Some(record) = guard.records.get_mut(&self.0) {
+                if record.decided.is_none() {
+                    record.expired = true;
+                }
+            }
         }
     }
 }
@@ -79,13 +116,27 @@ impl Approver for TauriApprover {
         request: &'a ApprovalRequest,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         let approval_id = request.approval_id.clone();
+        let record = ApprovalRecord {
+            name: request.name.clone(),
+            arguments: request.arguments.clone(),
+            created_at: now_secs_i64(),
+            decided: None,
+            decided_at: None,
+            expired: false,
+        };
         Box::pin(async move {
             let receiver = {
                 let mut guard = match approval_registry().lock() {
                     Ok(guard) => guard,
                     Err(_) => return false,
                 };
+                if guard.records.len() > 256 {
+                    let cutoff = now_secs_i64() - 3600;
+                    guard.records.retain(|_, r| r.created_at >= cutoff);
+                }
+                guard.records.insert(approval_id.clone(), record);
                 if let Some(decision) = guard.early.remove(&approval_id) {
+                    record_approval_decision(&mut guard, &approval_id, decision);
                     return decision;
                 }
                 let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -153,6 +204,8 @@ pub(crate) async fn ai_agent_stream(
     approval_timeout_secs: Option<u64>,
     enabled_tools: Option<Vec<String>>,
     mentioned_asset_ids: Option<Vec<String>>,
+    session_id: Option<String>,
+    tool_evidence: Option<Vec<crate::commands::ai::AiToolEvidenceInput>>,
 ) -> Result<(), String> {
     let emit_event = |app: &tauri::AppHandle, event: &AgentEvent| {
         let mut payload = serde_json::to_value(event).unwrap_or_default();
@@ -227,6 +280,23 @@ pub(crate) async fn ai_agent_stream(
     );
     // Agent 工具规则紧跟场景系统提示词之后
     full.insert(1.min(full.len()), ChatMessage::system(AGENT_SYSTEM_PROMPT));
+    // A16：已完成工具证据以 system 备注带入下一轮，防重复执行。
+    // 来源：前端直传 tool_evidence，或按 session_id 读已落库消息的
+    // tool_calls 摘要（后端存储透传，历史恢复 UI 由前端做）。
+    let evidence: Vec<lm_core::AiToolEvidence> = match tool_evidence {
+        Some(items) if !items.is_empty() => items.into_iter()
+            .map(lm_core::AiToolEvidence::from).collect(),
+        _ => session_id.as_deref().filter(|v| !v.trim().is_empty())
+            .and_then(|sid| with_store(&state, |s| {
+                s.ai_messages_list(sid).map_err(friendly)
+            }).ok())
+            .map(|msgs| msgs.into_iter()
+                .flat_map(|m| m.tool_calls).collect())
+            .unwrap_or_default(),
+    };
+    if let Some(note) = lm_core::ai_policy::tool_evidence_system_note(&evidence) {
+        full.insert(2.min(full.len()), ChatMessage::system(note));
+    }
 
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if let Ok(mut guard) = state.ai_cancels.lock() {
@@ -246,23 +316,34 @@ pub(crate) async fn ai_agent_stream(
             lm_ai::tools::tool_definitions(None).into_iter()
                 .map(|t| t.name).filter(|n| !disabled.contains(n)).collect()
         }));
-    // 原文回填豁免（6）：仅当本轮引用资产全部在豁免名单才开启，并审计
+    // 原文回填豁免（A11 按资产）：只豁免「用户豁免名单 ∩ 本轮 @ 引用」
+    // 的资产；工具结果再按实际来源逐条判定，本机/其他资产结果一律脱敏。
     let exempt_assets: Vec<String> = with_store(&state, |s| {
         s.guard_state_get("ai_raw_exempt_assets").map_err(friendly)
     }).ok().flatten().and_then(|g| serde_json::from_value(g.value).ok())
         .unwrap_or_default();
     let mentioned = mentioned_asset_ids.unwrap_or_default();
-    let raw_exempt = !mentioned.is_empty() && mentioned.iter().all(|id| {
-        exempt_assets.iter().any(|e| lm_core::safety::normalize_id(e)
-            == lm_core::safety::normalize_id(id))
-    });
-    if raw_exempt {
+    let mut raw_exempt_asset_ids: Vec<String> = Vec::new();
+    for id in &mentioned {
+        if let Some(exempt) = exempt_assets.iter().find(|e| {
+            lm_core::safety::normalize_id(e) == lm_core::safety::normalize_id(id)
+        }) {
+            for spelling in [id.clone(), exempt.clone()] {
+                if !raw_exempt_asset_ids.contains(&spelling) {
+                    raw_exempt_asset_ids.push(spelling);
+                }
+            }
+        }
+    }
+    if !raw_exempt_asset_ids.is_empty() {
         audit_event(state.inner(), "ai", "ai_raw_result_exempt",
             lm_core::AuditResult::Completed, &request_id,
-            &format!("本轮工具结果原文回填（豁免资产 {}）", mentioned.join(",")));
+            &format!("本轮原文豁免资产（逐结果按来源判定）{}",
+                raw_exempt_asset_ids.join(",")));
     }
     let mut executor = AiToolExecutor::new(state.inner().clone(), assets, row_limit);
     executor.mentioned_asset_ids = mentioned;
+    executor.raw_exempt_asset_ids = raw_exempt_asset_ids.clone();
     executor.local.bind_cancel(cancel.clone());
     executor.local.bind_session(&request_id);
     let options = AgentOptions {
@@ -273,7 +354,8 @@ pub(crate) async fn ai_agent_stream(
             .unwrap_or(120).clamp(5, 3600),
         tool_timeout_secs: 660,
         enabled_tools: enabled_tools.or(setting_tools),
-        raw_result_exempt: raw_exempt,
+        raw_result_exempt: false,
+        raw_exempt_asset_ids,
         ..Default::default()
     };
     let app_events = app.clone();
@@ -312,46 +394,229 @@ pub(crate) async fn ai_agent_stream(
 pub(crate) fn ai_file_ledger_list() -> Result<Vec<lm_ai::file_ledger::LedgerEntry>, String> {
     Ok(lm_ai::file_ledger::list_entries())
 }
+/// 解析撤销目标（A10）：优先 ledger_id 精确指向账本条目，查不到
+/// 直接报错，绝不回退按路径撤同路径的另一条记录；带 asset_id
+/// （远端变更）且无 ledger_id 时明确拒绝，不拿路径撤本机记录。
+/// 旧前端只传 id_or_path 时兼容（id 精确优先，路径为旧语义）。
+fn resolve_ledger_target(
+    ledger_id: Option<&str>,
+    operation_id: Option<&str>,
+    asset_id: Option<&str>,
+    id_or_path: Option<&str>,
+) -> Result<String, String> {
+    let entries = lm_ai::file_ledger::list_entries();
+    for candidate in [ledger_id, operation_id].into_iter().flatten() {
+        let candidate = candidate.trim();
+        if candidate.is_empty() {
+            continue;
+        }
+        if entries.iter().any(|e| e.id == candidate) {
+            return Ok(candidate.to_string());
+        }
+        return Err(format!(
+            "账本记录不存在：{candidate}（已按 ledger_id 精确查找，不回退路径撤销）"
+        ));
+    }
+    if asset_id.is_some_and(|v| !v.trim().is_empty()) {
+        return Err(
+            "远端文件变更无本机账本记录，不支持撤销（不会按路径撤销本机同路径记录）"
+                .to_string(),
+        );
+    }
+    match id_or_path.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => Ok(v.to_string()),
+        None => Err("缺少 ledger_id，无法确定要撤销的变更".to_string()),
+    }
+}
+
 #[tauri::command]
-pub(crate) fn ai_file_revert(state: State<'_, AppState>, id_or_path: String,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ai_file_revert(state: State<'_, AppState>,
+    ledger_id: Option<String>, id_or_path: Option<String>,
+    operation_id: Option<String>, asset_id: Option<String>,
     force: Option<bool>) -> Result<lm_ai::file_ledger::LedgerEntry, String> {
-    let entry = lm_ai::file_ledger::revert(&id_or_path, force.unwrap_or(false))?;
+    let target = resolve_ledger_target(
+        ledger_id.as_deref(), operation_id.as_deref(),
+        asset_id.as_deref(), id_or_path.as_deref())?;
+    let entry = lm_ai::file_ledger::revert(&target, force.unwrap_or(false))?;
     audit_event(state.inner(), "ai", "ai_file_revert",
         lm_core::AuditResult::Completed, &entry.path,
         &format!("撤销 AI 文件变更 {}", entry.id));
     Ok(entry)
 }
 #[tauri::command]
-pub(crate) fn ai_file_redo(state: State<'_, AppState>, id_or_path: String)
+pub(crate) fn ai_file_redo(state: State<'_, AppState>,
+    ledger_id: Option<String>, id_or_path: Option<String>,
+    operation_id: Option<String>, asset_id: Option<String>)
     -> Result<lm_ai::file_ledger::LedgerEntry, String> {
-    let entry = lm_ai::file_ledger::redo(&id_or_path)?;
+    let target = resolve_ledger_target(
+        ledger_id.as_deref(), operation_id.as_deref(),
+        asset_id.as_deref(), id_or_path.as_deref())?;
+    let entry = lm_ai::file_ledger::redo(&target)?;
     audit_event(state.inner(), "ai", "ai_file_redo",
         lm_core::AuditResult::Completed, &entry.path,
         &format!("重做 AI 文件变更 {}", entry.id));
     Ok(entry)
 }
-/// always 规则新增/撤销/全清（2）：细粒度规则加密落库，全审计。
+/// always 规则新增（A12）：规则只能绑定到一次真实已批准审批的
+/// 完整关键参数（工具+资产+双路径/容器/隧道/URL/命令等，见
+/// lm_core::ai_policy::canonical_scope）；已拒绝/已超时审批不建
+/// 规则；空 scope 拒绝保存；硬敏感操作不建长期规则；保存失败
+/// 返回错误不吞。前端旧载荷（tool/asset_id/path_prefix/
+/// command_prefix）按最近一次同工具已批准审批绑定完整参数。
 #[tauri::command]
 pub(crate) fn ai_always_rule_add(state: State<'_, AppState>,
     rule: serde_json::Value) -> Result<serde_json::Value, String> {
     let tool = rule.get("tool").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     if tool.is_empty() { return Err("always 规则须指定工具".into()); }
+    let now = now_secs_i64();
+    // 1) 定位来源审批：approval_id 精确，或最近 10 分钟内同工具
+    //    已批准且与前端声明的 asset/path/command 前缀一致的一次
+    let record = {
+        let guard = approval_registry().lock().map_err(friendly)?;
+        if let Some(approval_id) = rule.get("approval_id")
+            .and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty())
+        {
+            guard.records.get(approval_id).cloned()
+                .ok_or_else(|| "审批记录不存在，拒绝保存 always 规则".to_string())?
+        } else {
+            let want_asset = rule.get("asset_id").and_then(|v| v.as_str())
+                .map(str::trim).filter(|v| !v.is_empty());
+            let want_path = rule.get("path_prefix").and_then(|v| v.as_str())
+                .map(str::trim).filter(|v| !v.is_empty());
+            let want_cmd = rule.get("command_prefix").and_then(|v| v.as_str())
+                .map(str::trim).filter(|v| !v.is_empty());
+            guard.records.values()
+                .filter(|r| r.name == tool
+                    && r.decided == Some(true) && !r.expired
+                    && r.decided_at.is_some_and(|t| now - t <= 600))
+                .filter(|r| {
+                    let args = &r.arguments;
+                    let arg_asset = args.get("asset_id")
+                        .and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if let Some(want) = want_asset {
+                        if !arg_asset.is_empty()
+                            && lm_core::safety::normalize_id(want)
+                                != lm_core::safety::normalize_id(arg_asset) {
+                            return false;
+                        }
+                    }
+                    if let Some(want) = want_path {
+                        let paths = ["path", "file_path", "from", "to",
+                            "local_path", "remote_path"].iter()
+                            .filter_map(|k| args.get(k).and_then(|v| v.as_str()))
+                            .collect::<Vec<_>>();
+                        if !paths.iter().any(|p| p.trim() == want) {
+                            return false;
+                        }
+                    }
+                    if let Some(want) = want_cmd {
+                        let cmd = ["command", "sql"].iter()
+                            .filter_map(|k| args.get(k).and_then(|v| v.as_str()))
+                            .find(|c| !c.trim().is_empty()).unwrap_or("");
+                        if cmd.trim() != want {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .max_by_key(|r| r.decided_at.unwrap_or(0))
+                .cloned()
+                .ok_or_else(|| "找不到对应的已批准审批（可能已超时/被拒绝），拒绝保存 always 规则".to_string())?
+        }
+    };
+    if record.name != tool {
+        return Err("审批工具与规则工具不一致，拒绝保存 always 规则".into());
+    }
+    if record.expired {
+        return Err("该审批已超时，拒绝保存 always 规则".into());
+    }
+    match record.decided {
+        Some(true) => {}
+        Some(false) => return Err("该审批已被拒绝，拒绝保存 always 规则".into()),
+        None => return Err("该审批尚未决定，拒绝保存 always 规则".into()),
+    }
+    // 2) 完整参数 scope；handle 类工具补实际归属资产
+    let mut scope_args = record.arguments.clone();
+    let actual_asset = resolve_rule_asset(&state, &tool, &scope_args);
+    if let Some(asset_id) = &actual_asset {
+        if let Some(obj) = scope_args.as_object_mut() {
+            obj.entry("asset_id".to_string())
+                .or_insert_with(|| serde_json::json!(asset_id));
+        }
+    }
+    let scope = lm_core::ai_policy::canonical_scope(&scope_args);
+    if scope.as_object().is_none_or(|o| o.is_empty()) {
+        return Err(format!(
+            "{tool} 没有可绑定的目标参数，拒绝保存空范围 always 规则"));
+    }
+    // 3) 硬敏感不建长期规则
+    let asset_id = scope.get("asset_id").and_then(|v| v.as_str())
+        .unwrap_or("").to_string();
+    let category = crate::commands::ai_tools::tool_category(&tool, &scope_args, &asset_id);
+    let dangerous = category.hard_sensitive
+        || lm_ai::is_dangerous_command(
+            scope_args.get("command").and_then(|v| v.as_str()).unwrap_or(""))
+        || lm_ai::is_dangerous_sql(
+            scope_args.get("sql").and_then(|v| v.as_str()).unwrap_or(""));
+    if dangerous {
+        return Err("硬敏感/危险操作不创建 always 长期规则，请每次手动确认".into());
+    }
+    // 4) 组装规则：scope 为准，path/command 前缀仅作展示兼容
+    let expires_at = rule.get("expires_at").and_then(|v| v.as_i64())
+        .filter(|exp| *exp > now)
+        .map(|exp| exp.min(now + 30 * 86400))
+        .unwrap_or(now + 30 * 86400);
     let mut rules: Vec<serde_json::Value> = with_store(&state, |s| {
         s.guard_state_get("ai_always_allow").map_err(friendly)
     })?.and_then(|g| serde_json::from_value(g.value).ok()).unwrap_or_default();
-    let mut rule = rule;
-    if rule.get("id").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
-        rule["id"] = serde_json::json!(format!("rule-{}",
+    // 同工具同 scope 去重（更新过期时间）
+    rules.retain(|r| !(r.get("tool").and_then(|v| v.as_str()) == Some(tool.as_str())
+        && r.get("scope") == Some(&scope)));
+    let saved = serde_json::json!({
+        "id": format!("rule-{}-{}", now,
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis()).unwrap_or(0)));
-    }
-    rules.push(rule.clone());
+                .map(|d| d.as_millis() % 100000).unwrap_or(0)),
+        "tool": tool,
+        "asset_id": if asset_id.is_empty() { serde_json::Value::Null }
+            else { serde_json::json!(asset_id) },
+        "scope": scope,
+        "path_prefix": rule.get("path_prefix").cloned().unwrap_or(serde_json::Value::Null),
+        "command_prefix": rule.get("command_prefix").cloned().unwrap_or(serde_json::Value::Null),
+        "expires_at": expires_at,
+        "created_at": now,
+    });
+    rules.push(saved.clone());
     with_store(&state, |s| s.guard_state_set("ai_always_allow",
         serde_json::json!(rules), None).map_err(friendly))?;
     audit_event(state.inner(), "ai", "ai_always_rule_add",
         lm_core::AuditResult::Completed, &tool,
-        &format!("新增 always 规则 {}", lm_core::guard::redact_str(&rule.to_string())));
-    Ok(rule)
+        &format!("新增 always 规则 scope={}",
+            lm_core::ai_policy::scope_audit_summary(
+                saved.get("scope").unwrap_or(&serde_json::Value::Null))));
+    Ok(saved)
+}
+
+/// 规则绑定时解析实际归属资产（handle 类工具，A12/A14）。
+fn resolve_rule_asset(state: &State<'_, AppState>, tool: &str,
+    args: &serde_json::Value) -> Option<String> {
+    match tool {
+        "bashOutput" | "killShell" => {
+            let shell_id = args.get("shell_id").and_then(|v| v.as_str())?;
+            crate::commands::ai_tools_remote::remote_shell_asset(shell_id.trim())
+        }
+        "ssh_tunnel_start" | "ssh_tunnel_stop" => {
+            let tunnel_id = args.get("tunnel_id").and_then(|v| v.as_str())?
+                .trim().to_string();
+            with_store(state, |s| {
+                Ok(s.tunnel_list().map_err(friendly)?.into_iter()
+                    .find(|c| c.id == tunnel_id)
+                    .and_then(|c| c.ssh_asset_id))
+            }).ok().flatten()
+        }
+        _ => args.get("asset_id").and_then(|v| v.as_str())
+            .map(str::trim).filter(|v| !v.is_empty()).map(str::to_string),
+    }
 }
 #[tauri::command]
 pub(crate) fn ai_always_rule_remove(state: State<'_, AppState>, id: String)
@@ -399,6 +664,25 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         { let mut g = approval_registry().lock().unwrap(); if let Some(tx) = g.waiters.remove("approval-test-wait") { let _ = tx.send(false); } }
         assert!(!waiting.await.unwrap());
+    }
+
+    #[test]
+    fn ledger_target_exact_and_remote_rejected() {
+        // 远端变更（带 asset_id、无 ledger_id）明确拒绝，不按路径撤本机
+        let err = resolve_ledger_target(None, None, Some("ssh1"),
+            Some("/etc/app.conf")).unwrap_err();
+        assert!(err.contains("远端"), "{err}");
+        // ledger_id 查不到不回退路径
+        let err = resolve_ledger_target(Some("ledger-ghost-xyz"), None, None,
+            Some("/tmp/a")).unwrap_err();
+        assert!(err.contains("不回退"), "{err}");
+        // 什么都不传报错
+        assert!(resolve_ledger_target(None, None, None, None).is_err());
+        // 旧前端只传路径兼容
+        assert_eq!(
+            resolve_ledger_target(None, None, None, Some("/tmp/a")).unwrap(),
+            "/tmp/a"
+        );
     }
 
     #[test]

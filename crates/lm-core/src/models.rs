@@ -443,6 +443,31 @@ pub struct AiMessage {
     pub completion_tokens: Option<i64>,
     #[serde(default)]
     pub total_tokens: Option<i64>,
+    /// 本轮工具执行证据摘要（A16）：重启恢复/防重复执行用，
+    /// 只存工具名/状态/账本/错误分类/脱敏摘要，不存原始参数与结果。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<AiToolEvidence>,
+}
+
+/// 一条工具执行证据（A16）。落库前经 ai_policy::sanitize_tool_evidence
+/// 脱敏限长。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AiToolEvidence {
+    #[serde(default)]
+    pub tool: String,
+    /// done / error / denied / blocked / timeout 等终局状态。
+    #[serde(default)]
+    pub status: String,
+    /// 本机文件变更账本 id（远端变更无本机账本，保持 None，A10）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
+    /// 脱敏后的一行摘要（路径/目标等，不含内容与密钥）。
+    #[serde(default)]
+    pub summary: String,
 }
 
 /// 追加消息时附带的元数据（usage 落库、推理过程、图片）。
@@ -452,5 +477,7 @@ pub struct AiMessageMeta {
     pub images: Vec<String>,
     /// (prompt_tokens, completion_tokens, total_tokens)
     pub usage: Option<(i64, i64, i64)>,
+    /// 工具执行证据摘要（A16），落库前自动脱敏限长。
+    pub tool_calls: Vec<AiToolEvidence>,
 }
 

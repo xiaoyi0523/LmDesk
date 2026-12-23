@@ -35,6 +35,7 @@ impl AssetStore {
                 ("prompt_tokens", "INTEGER"),
                 ("completion_tokens", "INTEGER"),
                 ("total_tokens", "INTEGER"),
+                ("tool_calls_json", "TEXT NOT NULL DEFAULT '[]'"),
             ] {
                 if !cols.iter().any(|c| c == col) {
                     conn.execute_batch(&format!(
