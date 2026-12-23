@@ -2,7 +2,7 @@
   <div class="sv">
     <div class="sv-toolbar">
       <v-icon size="18" color="var(--primary)">mdi-clock-outline</v-icon>
-      <span class="sv-title">{{ $t('定时任务') }}</span>
+      <span class="sv-title">{{ $t('自动化') }}</span>
       <span v-if="mock" class="sc-tag warn">{{ $t('浏览器模拟') }}</span>
       <span class="sp"></span>
       <button class="lm-btn" @click="dialog='global'"><v-icon size="15">mdi-code-tags</v-icon>{{ $t('全局变量') }}</button>
@@ -43,7 +43,7 @@
         </div>
         <div v-if="loading" class="sc-empty">{{ $t('正在加载…') }}</div>
         <div v-else-if="!filtered.length" class="sc-empty">
-          {{ tasks.length ? $t('没有匹配的任务') : $t('暂无定时任务，点击右上角新建或从模板创建') }}</div>
+          {{ tasks.length ? $t('没有匹配的任务') : $t('暂无自动化，点击右上角新建或从模板创建') }}</div>
         <div v-else class="sv-grid">
           <div v-for="(task,i) in filtered" :key="task.id" class="sv-card sc-card hoverable sc-rise"
                :style="{'--i':Math.min(i,14)}">
@@ -112,6 +112,9 @@
         @toast="emit('toast', $event)" @refresh="load" @use-template="useTemplate" />
       <ScheduleHealth v-else-if="tab==='health'" ref="healthRef"
         @toast="emit('toast', $event)" @open-task="openTaskById" />
+      <AutomationCenter v-else-if="tab==='center'" ref="centerRef" :tasks="tasks"
+        :assets="assets" @toast="emit('toast', $event)" @open-task="openTaskById"
+        @retry-task="retryFailed" />
     </div>
 
     <ScheduleDialogs v-if="dialog" :mode="dialog" :task="dialogTask" :diff-rows="diffRows"
@@ -120,7 +123,7 @@
   </div>
 </template>
 <script setup>
-// 定时任务右侧大页：任务/编辑器/历史/日历/模板/健康 六个子页。
+// 自动化右侧大页：任务/编辑器/历史/日历/模板/健康/自动化中心 七个子页。
 // initialTaskId：任务 id 打开编辑器；'__new__' 新建；'__templates__' 模板子页。
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import './schedule.css'
@@ -130,6 +133,7 @@ import ScheduleCalendar from './ScheduleCalendar.vue'
 import ScheduleTemplates from './ScheduleTemplates.vue'
 import ScheduleHealth from './ScheduleHealth.vue'
 import ScheduleDialogs from './ScheduleDialogs.vue'
+import AutomationCenter from './AutomationCenter.vue'
 import { scheduleList, scheduleUpsert, scheduleDelete, scheduleRunNow, scheduleDryRun,
   scheduleExport, scheduleTemplateSave, scheduleMock, scheduleSummary, newSchedule,
   normalizeSchedule, fmtTimeSec, fmtCountdownSec, runNowToast } from '../../api/schedule.js'
@@ -148,6 +152,7 @@ const TABS = [
   { v: 'calendar', label: '日历', icon: 'mdi-calendar' },
   { v: 'templates', label: '模板', icon: 'mdi-clipboard-text-outline' },
   { v: 'health', label: '健康', icon: 'mdi-pulse' },
+  { v: 'center', label: '自动化中心', icon: 'mdi-robot-outline' },
 ]
 const tab = ref('tasks')
 const tasks = ref([]), loading = ref(true)
@@ -156,7 +161,7 @@ const checked = ref(new Set())
 const draft = ref(null), original = ref(null), editorKey = ref(0)
 const dialog = ref(''), dialogTask = ref(null), diffRows = ref([]), dryResult = ref(null)
 const historyTaskId = ref('')
-const historyRef = ref(null), calendarRef = ref(null), templatesRef = ref(null), healthRef = ref(null)
+const historyRef = ref(null), calendarRef = ref(null), templatesRef = ref(null), healthRef = ref(null), centerRef = ref(null)
 const now = ref(Date.now())
 let timer = null
 
@@ -187,7 +192,7 @@ async function load() {
 function refreshAll() {
   load()
   historyRef.value?.refresh(); calendarRef.value?.refresh()
-  templatesRef.value?.refresh(); healthRef.value?.refresh()
+  templatesRef.value?.refresh(); healthRef.value?.refresh(); centerRef.value?.refresh()
 }
 function openNew() {
   original.value = null
@@ -206,6 +211,11 @@ function openTaskById(id) {
   if (task) openEdit(task)
 }
 function openHistory(task) { historyTaskId.value = task.id; tab.value = 'history' }
+function retryFailed(id) {
+  // 失败目标重试入口：进历史页按冻结规格对失败目标重试，不整任务重跑
+  historyTaskId.value = id; tab.value = 'history'
+  emit('toast', $t('已定位到该自动化的执行历史，请对失败目标重试'))
+}
 function openVersions(task) { dialogTask.value = task; dialog.value = 'versions' }
 function useTemplate(tpl) {
   original.value = null

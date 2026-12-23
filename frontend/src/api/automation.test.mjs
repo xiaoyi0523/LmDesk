@@ -1,0 +1,177 @@
+// node --test src/api/automation.test.mjs
+// 自动化中心前端契约：35 动作注册表与 schedule-meta 对齐、DAG 校验、
+// 运行中心派生、备份/告警/AI 草稿/团队导出本地回退口径。
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  LOCAL_ACTION_REGISTRY, actionById, actionSupportsTarget, validateDagLocal,
+  previewLocal, runCenterLocal, workerPlanLocal, backupVerifyLocal,
+  alertEvalLocal, agentDraftLocal, failureAdviceLocal, teamExportLocal,
+  stripSecrets, automationRegistry, AUTOMATION_COMMANDS,
+} from './automation.js'
+import { ACTION_TYPES } from '../components/schedule/schedule-meta.js'
+
+test('注册表 35 个动作：31 现行与 schedule-meta 对齐 + 4 旧版兼容', () => {
+  assert.equal(LOCAL_ACTION_REGISTRY.length, 35)
+  assert.equal(new Set(LOCAL_ACTION_REGISTRY.map(a => a.id)).size, 35)
+  for (const meta of ACTION_TYPES) {
+    const a = actionById(meta.v)
+    assert.ok(a, meta.v)
+    assert.equal(a.label, meta.label, meta.v)
+    assert.equal(a.group, meta.group, meta.v)
+    assert.equal(a.danger, !!meta.danger, meta.v)
+    assert.deepEqual(a.params, meta.fields.map(f => f.k), meta.v)
+    assert.equal(a.supported, true, meta.v)
+  }
+  for (const legacy of ['remind', 'script', 'backup', 'check']) {
+    const a = actionById(legacy)
+    assert.equal(a.supported, 'legacy', legacy)
+    assert.ok(a.unsupportedReason && a.replacedBy, legacy)
+  }
+  for (const a of LOCAL_ACTION_REGISTRY) {
+    assert.ok(a.targets.length && a.effect && a.params.length, a.id)
+  }
+})
+
+test('目标兼容：any 动作全兼容，专属动作只认对应目标', () => {
+  assert.equal(actionSupportsTarget(actionById('notify'), 'database'), true)
+  assert.equal(actionSupportsTarget(actionById('sql'), 'database'), true)
+  assert.equal(actionSupportsTarget(actionById('sql'), 'ssh'), false)
+  assert.equal(actionSupportsTarget(actionById('redis_bigkeys'), 'redis'), true)
+  assert.equal(actionSupportsTarget(null, 'local'), false)
+})
+
+test('DAG 校验：环/未知动作/审批并行/回滚引用/分层', () => {
+  const ok = validateDagLocal({
+    nodes: [
+      { id: 'a', action: 'backup_db', target_type: 'database' },
+      { id: 'b', action: 'notify' }, { id: 'c', action: 'report' },
+      { id: 'd', action: 'approval' },
+    ],
+    edges: [{ from: 'a', to: 'b' }, { from: 'a', to: 'c' },
+      { from: 'b', to: 'd' }, { from: 'c', to: 'd' }],
+  })
+  assert.equal(ok.ok, true, ok.errors.join())
+  assert.deepEqual(ok.layers[1].sort(), ['b', 'c'])
+  const cyclic = validateDagLocal({
+    nodes: [{ id: 'a', action: 'notify' }, { id: 'b', action: 'report' }],
+    edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'a' }],
+  })
+  assert.equal(cyclic.ok, false)
+  const bad = validateDagLocal({
+    nodes: [
+      { id: 'a', action: 'nope' },
+      { id: 'b', action: 'approval', parallel_group: 'g1', rollback: 'zzz' },
+      { id: 'c', action: 'remind' },
+      { id: 'd', action: 'sql', target_type: 'ssh' },
+    ],
+    edges: [{ from: 'a', to: 'ghost' }],
+  })
+  assert.equal(bad.ok, false)
+  assert.ok(bad.errors.length >= 5, bad.errors.join(' | '))
+})
+
+test('影响预览：危险/不支持/目标不兼容如实标记', () => {
+  const p = previewLocal({ nodes: [
+    { id: 'a', action: 'cleanup_data', target_type: 'database' },
+    { id: 'b', action: 'remind' },
+    { id: 'c', action: 'health', target_type: 'ssh' },
+  ] })
+  assert.equal(p.dangers, 1)
+  assert.equal(p.unsupported, 1)
+  assert.equal(p.rows[2].targetOk, true)
+})
+
+test('运行中心本地派生：最近/下一/错过/队列/审批/核对/失败/目标进度', () => {
+  const now = 1_800_000_000
+  const tasks = [
+    { id: '1', name: '备份', enabled: true, last_run_at: now - 60,
+      next_run_at: now + 3600, last_status: 'completed',
+      payload: { spec: { targets: [{ label: '生产库' }] } } },
+    { id: '2', name: '清理', enabled: true, last_run_at: now - 30,
+      next_run_at: now - 10, last_status: 'awaiting_approval',
+      payload: { spec: { targets: [{ label: '生产库' }] } } },
+    { id: '3', name: '同步', enabled: true, last_run_at: now - 20,
+      next_run_at: now + 60, last_status: 'partial',
+      payload: { spec: { targets: [{ label: '备库' }] } } },
+    { id: '4', name: '巡检', enabled: false, last_status: 'queued',
+      payload: { spec: { targets: [] } } },
+  ]
+  const c = runCenterLocal(tasks, now)
+  assert.equal(c.recent[0].id, '3')
+  assert.deepEqual(c.missed.map(t => t.id), ['2'])
+  assert.deepEqual(c.awaitingApproval.map(t => t.id), ['2'])
+  assert.deepEqual(c.needsReconcile.map(t => t.id), ['3'])
+  assert.deepEqual(c.failed.map(t => t.id), ['3'])
+  assert.deepEqual(c.queue.map(t => t.id), ['4'])
+  assert.equal(c.targetProgress.find(t => t.target === '生产库').total, 2)
+})
+
+test('Worker 计划：三平台机制齐全且不承诺睡眠执行', () => {
+  const w = workerPlanLocal()
+  assert.deepEqual(w.plans.map(p => p.platform), ['macos', 'windows', 'linux'])
+  assert.match(w.sleepNote, /不承诺睡眠/)
+  assert.equal(workerPlanLocal('linux').plans.length, 1)
+})
+
+test('备份校验：生成文件不等于闭环，加密/演练缺失给警告', () => {
+  const bare = backupVerifyLocal({ exists: true, size_bytes: 10 })
+  assert.equal(bare.checks.find(c => c.key === 'checksum').ok, false)
+  assert.equal(bare.checks.find(c => c.key === 'encrypted').warn, true)
+  const full = backupVerifyLocal({ exists: true, size_bytes: 10, checksum: 'sha256:x',
+    encrypted: true, keep: 7, drill_ok: true, alert_channel: 'feed' })
+  assert.equal(full.passed, full.total)
+})
+
+test('告警评估：持续阈值才触发、恢复、静默与证据链', () => {
+  const samples = [0, 30, 60, 90].map(at => ({ at, value: 95 }))
+  const firing = alertEvalLocal({ threshold: 90, duration_sec: 60 }, samples)
+  assert.equal(firing.state, 'firing')
+  assert.equal(firing.firedAt, 60)
+  assert.equal(firing.evidence.length, 4)
+  const brief = alertEvalLocal({ threshold: 90, duration_sec: 60 },
+    [{ at: 0, value: 95 }, { at: 30, value: 10 }])
+  assert.equal(brief.state, 'ok')
+  const recovered = alertEvalLocal({ threshold: 90, duration_sec: 0 },
+    [{ at: 0, value: 95 }, { at: 30, value: 10 }])
+  assert.equal(recovered.state, 'recovered')
+  const silenced = alertEvalLocal(
+    { threshold: 90, duration_sec: 0, silence_sec: 3600, acknowledged: true },
+    [{ at: 0, value: 95 }, { at: 30, value: 96 }])
+  assert.equal(silenced.shouldNotify, false)
+})
+
+test('AI 草稿：结构化草稿+预览，不自动授权不直接执行', () => {
+  const d = agentDraftLocal('每晚备份数据库，完了通知我')
+  assert.equal(d.authorized, false)
+  assert.equal(d.autoExecute, false)
+  assert.equal(d.draft.enabled, false)
+  assert.deepEqual(d.draft.nodes.map(n => n.action), ['backup_db', 'notify'])
+  assert.equal(d.draft.edges.length, 1)
+  const advice = failureAdviceLocal('connection timeout，结果未知')
+  assert.equal(advice.autoFix, false)
+  assert.ok(advice.advice.length >= 2)
+})
+
+test('团队导出：密钥剥离为 SecretRef、连接重映射、导入不继承授权', () => {
+  const bundle = teamExportLocal({ version: 3, name: '模板',
+    payload: { spec: { targets: [{ label: '生产库' }],
+      steps: [{ action: 'url', config: { bearer_token: 's3cret-value' } }] } } })
+  const text = JSON.stringify(bundle)
+  assert.ok(!text.includes('s3cret-value'))
+  assert.match(text, /secretRef/)
+  assert.equal(bundle.version, 3)
+  assert.equal(bundle.connectionRemap[0].required, true)
+  assert.equal(bundle.permissions.inheritPreauthorized, false)
+  assert.deepEqual(stripSecrets({ password: 'x', keep: 'y' }).keep, 'y')
+})
+
+test('命令名约定与本地回退（无 Tauri 环境）', async () => {
+  assert.deepEqual(Object.values(AUTOMATION_COMMANDS), [
+    'automation_registry', 'automation_validate_dag', 'automation_preview',
+    'automation_run_center', 'automation_worker_plan', 'automation_backup_verify',
+    'automation_alert_eval', 'automation_agent_draft', 'automation_team_export'])
+  const r = await automationRegistry()
+  assert.equal(r.source, 'local')
+  assert.equal(r.actions.length, 35)
+})

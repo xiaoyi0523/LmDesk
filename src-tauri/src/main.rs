@@ -6,5 +6,11 @@ fn main() {
     if args.first().map(|s| s.as_str()) == Some("--cli") {
         std::process::exit(lm_cli::run(&args[1..]));
     }
+    // 后台 Worker：macOS LaunchAgent / Windows 任务计划 / Linux
+    // systemd user service 以 `LmDesk --worker` 拉起，隐藏常驻跑自动化。
+    if args.first().map(|s| s.as_str()) == Some("--worker") {
+        lmdesk_app_lib::run_worker();
+        return;
+    }
     lmdesk_app_lib::run()
 }

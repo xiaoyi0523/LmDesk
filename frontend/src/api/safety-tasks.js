@@ -104,7 +104,7 @@ export async function taskAction(id, action) {
   return invoke('task_action', { id, action })
 }
 export async function scheduleRunNow(id) {
-  if (!inTauriEnv()) throw new Error($t('浏览器预览不能立即执行定时任务'))
+  if (!inTauriEnv()) throw new Error($t('浏览器预览不能立即执行自动化'))
   return invoke('schedule_run_now', { id })
 }
 export async function webhookTest(payload = null) {

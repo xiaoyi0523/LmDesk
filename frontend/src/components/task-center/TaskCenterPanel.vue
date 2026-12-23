@@ -1,5 +1,5 @@
 <template>
-  <!-- 任务中心（29-32）：定时任务真执行表单 + 详情 + 后端暂停/取消/重试 -->
+  <!-- 任务中心（29-32）：自动化真执行表单 + 详情 + 后端暂停/取消/重试 -->
   <div class="rh-panel">
     <div class="rh-toolbar">
       <input v-model="project" class="lm-input mid" :placeholder="$t('按项目过滤')">
@@ -65,7 +65,7 @@
       <pre class="rh-pre rh-scroll">{{ detail.log || $t('（无日志）') }}</pre>
     </div>
     <div class="rh-sec">
-      <div class="rh-sec-h">{{ $t('定时任务') }}<span class="sp"></span><span class="rh-sub">{{ $t(SCHEDULE_EXIT_NOTE) }}</span></div>
+      <div class="rh-sec-h">{{ $t('自动化') }}<span class="sp"></span><span class="rh-sub">{{ $t(SCHEDULE_EXIT_NOTE) }}</span></div>
       <div v-for="s in schedules" :key="s.id" class="rh-kv">
         <span class="k">{{ s.name }} · {{ s.kind }} · {{ s.payload?.action || '' }} ·
           {{ s.enabled ? $t('已启用') : $t('已停用') }}</span>
@@ -146,10 +146,10 @@
       </div>
       <label v-if="['sql', 'sync'].includes(form.action)" class="rh-label" style="margin-top:8px">
         <input type="checkbox" v-model="form.preauthorized">
-        {{ $t('预授权生产/未标记环境写入（定时执行时不再弹窗）') }}
+        {{ $t('预授权生产/未标记环境写入（自动化执行时不再弹窗）') }}
       </label>
       <div class="rh-toolbar" style="margin-top:8px">
-        <button class="lm-btn primary" @click="addSchedule">{{ $t('添加定时任务') }}</button>
+        <button class="lm-btn primary" @click="addSchedule">{{ $t('添加自动化') }}</button>
       </div>
     </div>
   </div>
@@ -229,7 +229,7 @@ async function addSchedule() {
   error.value = ''
   try {
     await scheduleUpsert({
-      id: `schedule-${Date.now().toString(36)}`, name: form.name || $t('定时任务'),
+      id: `schedule-${Date.now().toString(36)}`, name: form.name || $t('自动化'),
       kind: form.kind, interval_minutes: form.interval_minutes, hour: form.hour,
       minute: form.minute, weekday: form.weekday,
       tz_offset_minutes: -new Date().getTimezoneOffset(), tz_name: form.tz_name || null,

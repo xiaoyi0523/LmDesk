@@ -1,7 +1,7 @@
 <template>
   <div class="sp">
     <div class="sp-head">
-      <span class="sp-title"><v-icon size="16">mdi-clock-outline</v-icon>{{ $t('定时任务') }}</span>
+      <span class="sp-title"><v-icon size="16">mdi-clock-outline</v-icon>{{ $t('自动化') }}</span>
       <span v-if="mock" class="sc-tag warn">{{ $t('模拟') }}</span>
       <button class="lm-icon-btn" :title="$t('刷新')" @click="load"><v-icon size="15">mdi-refresh</v-icon></button>
     </div>
@@ -20,7 +20,7 @@
     <div class="sp-list">
       <div v-if="loading" class="sc-empty">{{ $t('正在加载…') }}</div>
       <div v-else-if="!groups.length" class="sc-empty">
-        {{ query ? $t('没有匹配的任务') : $t('暂无定时任务，点击下方新建') }}
+        {{ query ? $t('没有匹配的任务') : $t('暂无自动化，点击下方新建') }}
       </div>
       <template v-for="g in groups" :key="g.name">
         <div class="sp-group">
@@ -65,7 +65,7 @@
   </div>
 </template>
 <script setup>
-// rail 定时任务面板：搜索/分组/启停/最近结果/下次倒计时，底部新建与模板。
+// rail 自动化面板：搜索/分组/启停/最近结果/下次倒计时，底部新建与模板。
 // emit open(taskId) 打开右侧页；open('__new__') 新建；open('__templates__') 模板子页。
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import './schedule.css'

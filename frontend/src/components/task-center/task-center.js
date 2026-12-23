@@ -6,7 +6,7 @@ export const TASK_STATUS = {
   queued: '排队中', running: '运行中', paused: '已暂停', completed: '已完成',
   partial: '部分成功', failed: '失败', cancelled: '已取消', unknown: '结果未知，需核对',
 }
-export const SCHEDULE_EXIT_NOTE = '定时任务由 LmDesk 进程内调度，应用退出后不会执行；下次启动按错过策略处理'
+export const SCHEDULE_EXIT_NOTE = '自动化由 LmDesk 进程内调度，应用退出后不会执行；下次启动按错过策略处理'
 
 let seq = 0
 export function createTask({ kind, title, source = '', project = '', assetId = '', target = '',

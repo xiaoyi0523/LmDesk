@@ -188,7 +188,7 @@ export function startScheduleTicker() {
     toast($t('定时提醒：{0}', [e.detail?.title || '']))
   })
   addEventListener('lmdesk:task-failed', (e) => {
-    toast($t('定时任务「{0}」执行失败：{1}', [e.detail?.title || '', e.detail?.error || '']))
+    toast($t('自动化「{0}」执行失败：{1}', [e.detail?.title || '', e.detail?.error || '']))
   })
   return true
 }

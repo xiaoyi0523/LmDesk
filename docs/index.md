@@ -2,7 +2,7 @@
 layout: home
 hero:
   name: LmDesk
-  text: 数据库、服务器、定时任务放一个窗口里
+  text: 数据库、服务器、自动化放一个窗口里
   tagline: 免费开源，Mac、Windows、Linux 都能装。连接存本地，不用注册账号，打开就能用。
   image:
     src: /images/guide/home.jpg
@@ -21,10 +21,10 @@ features:
     link: /guide/connections
     linkText: 连接数据源
   - icon: ⏰
-    title: 定时任务能串流水线
-    details: 每天晚上十一点半扫服务器磁盘，只删标了可放心清的垃圾。这种活可以排成定时任务，删之前有上限，删完有记录。
+    title: 自动化能串流水线，也能编排
+    details: 每天晚上十一点半扫服务器磁盘，只删标了可放心清的垃圾。这种活可以排成自动化任务，删之前有上限，删完有记录。关掉应用也能交给系统调度按时跑，机器睡着了则等醒来再说。
     link: /guide/schedule
-    linkText: 定时任务
+    linkText: 自动化
   - icon: 🧠
     title: 首页会自己看情况
     details: 智能动态在本地学你的使用习惯，磁盘快满、连接打满这类事提前说，预测写清依据和置信度。没调用大模型，数据不出本机。
@@ -42,8 +42,8 @@ features:
   <p class="lm-sub">下面都是软件里的真实界面。点任意一张，跳到对应的教程。</p>
   <div class="lm-shots">
     <a class="lm-shot" href="./guide/schedule">
-      <img src="/images/guide/schedule-list.jpg" alt="定时任务" />
-      <div class="lm-cap"><b>定时任务</b><span>任务、编辑器、历史、日历、模板、健康，六个子页。流水线能串行也能并行，失败了能回滚。</span></div>
+      <img src="/images/guide/schedule-list.jpg" alt="自动化" />
+      <div class="lm-cap"><b>自动化</b><span>任务、编辑器、历史、日历、模板、健康，加上运行中心和告警中心。流水线能串行也能并行编排，失败了能从失败那一步继续。</span></div>
     </a>
     <a class="lm-shot" href="./guide/disk">
       <img src="/images/guide/disk-treemap.jpg" alt="磁盘分析" />
@@ -74,7 +74,7 @@ features:
   <div class="lm-stats">
     <div class="lm-stat"><b>13+</b><span>种数据源</span></div>
     <div class="lm-stat"><b>33</b><span>个 AI 工具</span></div>
-    <div class="lm-stat"><b>14</b><span>个定时任务模板</span></div>
+    <div class="lm-stat"><b>14</b><span>个自动化模板</span></div>
     <div class="lm-stat"><b>0</b><span>账号要注册</span></div>
   </div>
 </div>

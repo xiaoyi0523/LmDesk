@@ -184,7 +184,7 @@ function downloadMarkdown() {
   URL.revokeObjectURL(url)
 }
 
-// 计划巡检（23）：后端定时任务 check 动作真执行，前端只建/删计划
+// 计划巡检（23）：后端自动化 check 动作真执行，前端只建/删计划
 watch(() => [schedule.value.enabled, schedule.value.intervalMins], async () => {
   try {
     if (!schedule.value.enabled) { await scheduleDelete('check-scheduled').catch(() => {}); return }

@@ -162,7 +162,7 @@
           <div class="tabs-bar" :class="{multiline:settingBool('general/标签/多行标签'),shrink:settingBool('general/标签/自动缩略标签')}">
             <button v-if="settingBool('general/基本/智能动态首页')" class="tab list-tab" :class="{on:!activeTab&&feedOpen}" @click="openFeed"><v-icon size="14">mdi-home-outline</v-icon>{{ $t('首页') }}</button>
             <button class="tab list-tab" :class="{on:(!activeTab&&!feedOpen&&!scheduleOpen)||activeTab?.hidden}" @click="scheduleOpen=false;listTabClick()"><v-icon size="14">mdi-format-list-bulleted</v-icon>{{ $t('列表') }}<span class="tab-chev" :title="$t('最近视图')" @click.stop="openRecentViews($event)"><v-icon size="14">mdi-chevron-down</v-icon></span></button>
-            <button class="tab list-tab" :class="{on:!activeTab&&scheduleOpen}" @click="openSchedule()"><v-icon size="14">mdi-clock-outline</v-icon>{{ $t('定时任务') }}</button>
+            <button class="tab list-tab" :class="{on:!activeTab&&scheduleOpen}" @click="openSchedule()"><v-icon size="14">mdi-clock-outline</v-icon>{{ $t('自动化') }}</button>
             <button v-for="t in tabs" v-show="!t.hidden" :key="t.assetId" class="tab" :class="{on:activeTab?.assetId===t.assetId,flash:t.flash}" :title="t.label||$t(t.asset.name)" @click="activateTab(t)" @mousedown.middle.prevent="middleCloseTab(t)">
               <v-icon size="15" :color="typeColor[t.asset.type]||'#888'">{{ typeIcon[t.asset.type]||'mdi-database' }}</v-icon>
               <span class="tab-title">{{ t.label||$t(t.asset.name) }}</span>

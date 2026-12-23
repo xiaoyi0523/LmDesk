@@ -16,7 +16,7 @@ const rail = [
   {key:'docker',icon:'mdi-docker',title:'Docker'},
   {key:'quick',icon:'mdi-comment-flash-outline',title:$t('快捷命令')},
   {key:'monitor',icon:'mdi-pulse',title:$t('资源监控')},
-  {key:'schedule',icon:'mdi-clock-outline',title:$t('定时任务')},
+  {key:'schedule',icon:'mdi-clock-outline',title:$t('自动化')},
 ]
 const railActive = ref('all')
 function railTitle(r){

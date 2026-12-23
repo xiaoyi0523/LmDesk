@@ -1,0 +1,418 @@
+// 自动化中心 API：桌面优先走后端 automation_* 命令（lm-core 并行实现中），
+// invoke 失败 / 浏览器预览时回退本地镜像与纯函数计算，桌面真数据优先。
+// 本地注册表与 components/schedule/schedule-meta.js 的 ACTION_TYPES 对齐
+// （31 个现行动作为 + remind/script/backup/check 4 个旧版兼容动作 = 35），
+// automation.test.mjs 会逐项核对中文名/分类/参数名，不在此另编动作。
+import { invoke, inTauriEnv } from './invoke.js'
+
+export const AUTOMATION_COMMANDS = {
+  registry: 'automation_registry',
+  validateDag: 'automation_validate_dag',
+  preview: 'automation_preview',
+  runCenter: 'automation_run_center',
+  workerPlan: 'automation_worker_plan',
+  backupVerify: 'automation_backup_verify',
+  alertEval: 'automation_alert_eval',
+  agentDraft: 'automation_agent_draft',
+  teamExport: 'automation_team_export',
+}
+
+// 目标类型口径：local 本机 / ssh 远程主机 / docker 容器 /
+// database 数据库连接 / redis Redis 连接 / any 不绑定目标
+export const TARGET_TYPES = ['local', 'ssh', 'docker', 'database', 'redis', 'any']
+
+// effect: read 只读 / write 写入 / mixed 视参数 / control 流程控制
+// supported: true 现行可用 / 'legacy' 旧版兼容（仅存量任务，新建禁用）
+const A = (id, label, group, targets, effect, params, extra = {}) =>
+  ({ id, label, group, targets, effect, params,
+     danger: false, supported: true, preview: true, ...extra })
+
+export const LOCAL_ACTION_REGISTRY = [
+  A('local_command', '本地命令', '命令', ['local'], 'mixed', ['command', 'workdir', 'env']),
+  A('ssh_command', 'SSH 远程命令', '命令', ['ssh'], 'mixed', ['command', 'workdir', 'env', 'sudo']),
+  A('docker_command', 'Docker 容器命令', '命令', ['docker'], 'mixed', ['container', 'command', 'workdir', 'env']),
+  A('terminal_script', '交互式终端脚本', '命令', ['local', 'ssh'], 'mixed', ['script', 'stop_on_error']),
+  A('sql', '执行 SQL', '数据库', ['database'], 'mixed', ['sql', 'preauthorized'], { danger: true }),
+  A('backup_db', '备份库/表', '数据库', ['database'], 'write',
+    ['schema', 'tables', 'dir', 'keep', 'include_structure', 'include_data']),
+  A('sync', '数据同步', '数据库', ['database'], 'write', ['items']),
+  A('cleanup_data', '清理旧数据', '数据库', ['database'], 'write',
+    ['table', 'where', 'batch_size', 'max_rows', 'allow_all'], { danger: true }),
+  A('slow_query', '慢查询采集', '数据库', ['database'], 'read', ['limit']),
+  A('transfer', '文件上传/下载', '文件', ['ssh', 'local'], 'write',
+    ['direction', 'local_path', 'remote_path']),
+  A('compress', '压缩文件', '文件', ['local', 'ssh'], 'write', ['path', 'dest', 'format']),
+  A('decompress', '解压文件', '文件', ['local', 'ssh'], 'write', ['path', 'dest']),
+  A('cleanup_files', '清理日志/缓存', '文件', ['local', 'ssh'], 'write',
+    ['path', 'keep_days', 'max_delete', 'pattern'], { danger: true }),
+  A('disk_analysis', '磁盘分析', '文件', ['local', 'ssh'], 'read', ['path', 'threshold_percent']),
+  A('disk_cleanup_safe', '安全磁盘清理', '文件', ['local'], 'write',
+    ['path', 'preauthorized', 'max_bytes', 'max_items', 'min_age_days'], { danger: true }),
+  A('health', '健康检查', '运维', ['local', 'ssh'], 'read',
+    ['threshold_cpu', 'threshold_memory', 'threshold_disk']),
+  A('restart_service', '服务重启', '运维', ['local', 'ssh', 'docker'], 'write',
+    ['service', 'sudo', 'command'], { danger: true }),
+  A('cert_check', '证书检查', '运维', ['any'], 'read', ['host', 'port', 'warn_days']),
+  A('patrol', '一键巡检', '运维', ['any'], 'read', ['allow_offline']),
+  A('redis_bigkeys', 'Redis 大 key 分析', '运维', ['redis'], 'read',
+    ['threshold_kb', 'pattern', 'fail_if_big']),
+  A('port_probe', '端口探活', '网络', ['any'], 'read', ['host', 'port', 'protocol', 'timeout_secs']),
+  A('url', '执行 URL', '网络', ['any'], 'mixed',
+    ['method', 'url', 'headers', 'query', 'body', 'bearer_token', 'basic_user',
+     'basic_password', 'expect_status', 'contains', 'json_path', 'equals',
+     'allow_private', 'timeout_secs', 'max_redirects']),
+  A('dns', '域名解析检查', '网络', ['any'], 'read',
+    ['host', 'record_type', 'expect_contains', 'fail_on_change']),
+  A('notify', '推送通知', '通知', ['any'], 'write',
+    ['title', 'text', 'level', 'channels', 'webhook_url', 'email_host', 'email_to']),
+  A('report', '日报/周报', '通知', ['any'], 'mixed', ['title', 'path']),
+  A('approval', '等待审批', '组合', ['any'], 'control', ['message']),
+  A('condition', '条件分支', '组合', ['any'], 'control', ['expression']),
+  A('loop', '循环执行', '组合', ['any'], 'mixed',
+    ['items', 'count', 'inner_action', 'inner_command']),
+  A('subtask', '调用子任务', '组合', ['any'], 'mixed', ['task_id', 'params']),
+  A('js_script', 'JavaScript 脚本', '脚本', ['local'], 'mixed', ['code', 'node_path']),
+  A('python', 'Python 脚本', '脚本', ['local'], 'mixed', ['code', 'python_path']),
+  // 旧版兼容动作（任务中心旧表单 payload.action）：存量可执行，新建请用现行动作为
+  A('remind', '提醒', '通知', ['any'], 'write', ['body'],
+    { supported: 'legacy', preview: false, replacedBy: 'notify',
+      unsupportedReason: '旧版兼容动作，新建请用「推送通知」' }),
+  A('script', '本机脚本', '脚本', ['local'], 'mixed', ['body'],
+    { supported: 'legacy', preview: false, replacedBy: 'local_command',
+      unsupportedReason: '旧版兼容动作，新建请用「本地命令」' }),
+  A('backup', '备份连接库', '数据库', ['database'], 'write', ['dir'],
+    { supported: 'legacy', preview: false, replacedBy: 'backup_db',
+      unsupportedReason: '旧版兼容动作，新建请用「备份库/表」' }),
+  A('check', '巡检', '运维', ['database', 'ssh'], 'read', ['thresholds'],
+    { supported: 'legacy', preview: false, replacedBy: 'patrol',
+      unsupportedReason: '旧版兼容动作，新建请用「一键巡检」' }),
+]
+export const actionById = (id) => LOCAL_ACTION_REGISTRY.find(a => a.id === id) || null
+
+/** 动作对目标类型是否兼容（any 动作兼容全部；目标 any 只接受 any 动作） */
+export function actionSupportsTarget(action, targetType) {
+  if (!action || !targetType) return false
+  if (action.targets.includes('any')) return true
+  return action.targets.includes(targetType)
+}
+
+/** 后端优先、本地回退的统一调用；返回 {source:'backend'|'local', data} */
+export async function callAutomation(command, args, localFn) {
+  if (inTauriEnv()) {
+    try {
+      const data = await invoke(command, args)
+      if (data != null) return { source: 'backend', data }
+    } catch { /* 命令未就绪/失败：回退本地，不伪装后端结果 */ }
+  }
+  return { source: 'local', data: localFn() }
+}
+
+// ---------- 动作注册表 ----------
+function normalizeRegistry(data) {
+  const list = Array.isArray(data) ? data : (data?.actions || data?.items || [])
+  if (!list.length) return null
+  return list.map(raw => {
+    const local = actionById(raw.id || raw.action || raw.v)
+    return { ...(local || {}), ...raw,
+      id: raw.id || raw.action || raw.v,
+      label: raw.label || raw.name || local?.label || raw.id,
+      group: raw.group || raw.category || local?.group || '组合',
+      targets: raw.targets || raw.target_types || local?.targets || ['any'],
+      effect: raw.effect || (raw.readonly ? 'read' : local?.effect) || 'mixed',
+      danger: raw.danger ?? local?.danger ?? false,
+      supported: raw.supported ?? local?.supported ?? true,
+      params: raw.params || raw.parameters || local?.params || [] }
+  })
+}
+export async function automationRegistry() {
+  const r = await callAutomation(AUTOMATION_COMMANDS.registry, {},
+    () => LOCAL_ACTION_REGISTRY)
+  const actions = normalizeRegistry(r.data) || LOCAL_ACTION_REGISTRY
+  return { source: actions === LOCAL_ACTION_REGISTRY ? 'local' : r.source, actions }
+}
+
+// ---------- DAG 校验（节点/边、分支并行汇合、子任务/超时/审批/回滚） ----------
+export function validateDagLocal(dag = {}) {
+  const nodes = Array.isArray(dag.nodes) ? dag.nodes : []
+  const edges = Array.isArray(dag.edges) ? dag.edges : []
+  const errors = [], warnings = []
+  const ids = new Set()
+  for (const n of nodes) {
+    if (!n.id) errors.push('存在缺少 id 的节点')
+    else if (ids.has(n.id)) errors.push(`节点 id 重复：${n.id}`)
+    ids.add(n.id)
+    const action = actionById(n.action)
+    if (!action) errors.push(`节点 ${n.id} 动作未知：${n.action || '（空）'}`)
+    else if (action.supported !== true)
+      errors.push(`节点 ${n.id} 使用不支持新建的动作：${action.label}`)
+    if (n.target_type && action && !actionSupportsTarget(action, n.target_type))
+      errors.push(`节点 ${n.id} 目标类型 ${n.target_type} 与动作 ${action.label} 不兼容`)
+    if (n.timeout_secs != null && !(Number(n.timeout_secs) >= 0))
+      errors.push(`节点 ${n.id} 超时须为非负秒数（0 为默认）`)
+    if (n.action === 'subtask' && !n.config?.task_id && !n.subtask_id)
+      errors.push(`节点 ${n.id} 子任务缺少 task_id`)
+    if (n.rollback && !ids.has(n.rollback) && !nodes.some(x => x.id === n.rollback))
+      errors.push(`节点 ${n.id} 回滚节点不存在：${n.rollback}`)
+    if (n.approval && n.parallel_group)
+      errors.push(`节点 ${n.id} 审批不能放在并行组内（须作汇合屏障）`)
+    if (action?.danger && !n.approval)
+      warnings.push(`节点 ${n.id} 为危险动作，建议前置审批`)
+  }
+  const indeg = new Map([...ids].map(id => [id, 0]))
+  const adj = new Map([...ids].map(id => [id, []]))
+  for (const e of edges) {
+    if (!ids.has(e.from) || !ids.has(e.to)) {
+      errors.push(`边引用不存在的节点：${e.from} → ${e.to}`); continue
+    }
+    if (e.from === e.to) { errors.push(`节点 ${e.from} 不能指向自己`); continue }
+    adj.get(e.from).push(e.to)
+    indeg.set(e.to, indeg.get(e.to) + 1)
+  }
+  // Kahn 拓扑：顺带给出可并行的分层（同层无依赖）
+  const layers = [], queue = [...ids].filter(id => indeg.get(id) === 0)
+  const seen = new Set()
+  while (queue.length) {
+    layers.push([...queue])
+    const next = []
+    for (const id of queue) {
+      seen.add(id)
+      for (const to of adj.get(id)) {
+        indeg.set(to, indeg.get(to) - 1)
+        if (indeg.get(to) === 0) next.push(to)
+      }
+    }
+    queue.length = 0; queue.push(...next)
+  }
+  if (seen.size < ids.size) errors.push('编排存在环，无法确定执行顺序')
+  if (nodes.length && !edges.length && nodes.length > 1)
+    warnings.push('多个节点但没有边，将按并行无依赖处理')
+  return { ok: !errors.length, errors, warnings, layers,
+    order: layers.flat(), nodeCount: nodes.length, edgeCount: edges.length }
+}
+export const automationValidateDag = (dag) =>
+  callAutomation(AUTOMATION_COMMANDS.validateDag, { dag }, () => validateDagLocal(dag))
+
+// ---------- 影响预览 ----------
+export function previewLocal(spec = {}) {
+  const nodes = Array.isArray(spec.nodes) ? spec.nodes
+    : (spec.steps || []).map((s, i) => ({ id: s.id || `s${i + 1}`, action: s.action,
+        target_type: s.target_type, config: s.config }))
+  const rows = nodes.map(n => {
+    const action = actionById(n.action)
+    return { id: n.id, action: n.action, label: action?.label || n.action,
+      effect: action?.effect || 'mixed', danger: !!action?.danger,
+      supported: action?.supported ?? false,
+      targetOk: n.target_type ? actionSupportsTarget(action, n.target_type) : null,
+      note: !action ? '未知动作' : action.supported !== true
+        ? action.unsupportedReason : action.danger ? '危险动作，执行前需审批/预授权' : '' }
+  })
+  return { rows, writes: rows.filter(r => r.effect === 'write' || r.effect === 'mixed').length,
+    dangers: rows.filter(r => r.danger).length,
+    unsupported: rows.filter(r => r.supported !== true).length,
+    validation: validateDagLocal({ nodes, edges: spec.edges || [] }) }
+}
+export const automationPreview = (spec) =>
+  callAutomation(AUTOMATION_COMMANDS.preview, { spec }, () => previewLocal(spec))
+
+// ---------- 运行中心（本地由真实任务清单派生，不编造运行记录） ----------
+export function runCenterLocal(tasks = [], nowSec = Math.floor(Date.now() / 1000)) {
+  const list = Array.isArray(tasks) ? tasks : []
+  const byLast = [...list].filter(t => t.last_run_at)
+    .sort((a, b) => b.last_run_at - a.last_run_at)
+  const byNext = [...list].filter(t => t.enabled && t.next_run_at)
+    .sort((a, b) => a.next_run_at - b.next_run_at)
+  const targets = new Map()
+  for (const t of list) {
+    for (const tg of t.payload?.spec?.targets || []) {
+      const key = tg.label || tg.host || tg.type || '本机'
+      const row = targets.get(key) || { target: key, total: 0, failed: 0, running: 0 }
+      row.total++
+      if (t.last_status === 'failed' || t.last_status === 'partial') row.failed++
+      if (t.last_status === 'running') row.running++
+      targets.set(key, row)
+    }
+  }
+  const pick = (t) => ({ id: t.id, name: t.name, status: t.last_status || '',
+    last_run_at: t.last_run_at || 0, next_run_at: t.next_run_at || 0, enabled: !!t.enabled })
+  return {
+    recent: byLast.slice(0, 8).map(pick),
+    upcoming: byNext.slice(0, 8).map(pick),
+    missed: byNext.filter(t => t.next_run_at < nowSec).map(pick),
+    queue: list.filter(t => ['queued', 'running'].includes(t.last_status)).map(pick),
+    awaitingApproval: list.filter(t => t.last_status === 'awaiting_approval').map(pick),
+    needsReconcile: list.filter(t => ['unknown', 'cancelled', 'partial']
+      .includes(t.last_status)).map(pick),
+    failed: list.filter(t => ['failed', 'partial', 'timeout']
+      .includes(t.last_status)).map(pick),
+    targetProgress: [...targets.values()],
+    counts: { total: list.length, enabled: list.filter(t => t.enabled).length },
+  }
+}
+export async function automationRunCenter(tasks = []) {
+  const r = await callAutomation(AUTOMATION_COMMANDS.runCenter, {},
+    () => runCenterLocal(tasks))
+  // 后端形状未知时只认带 recent/upcoming 的对象，否则用本地派生
+  if (r.source === 'backend' && !(r.data?.recent || r.data?.upcoming))
+    return { source: 'local', data: runCenterLocal(tasks) }
+  return r
+}
+
+// ---------- 后台 Worker 计划（只展示计划与说明，不承诺睡眠可跑） ----------
+export function workerPlanLocal(platform = '') {
+  const plans = [
+    { platform: 'macos', name: 'macOS LaunchAgent', mechanism: 'LaunchAgent',
+      location: '~/Library/LaunchAgents/com.lmdesk.worker.plist',
+      note: '登录后由 launchd 拉起 headless lm-worker，关闭应用仍可跑；机器睡眠/关机不执行，醒来按错过策略处理' },
+    { platform: 'windows', name: 'Windows Task Scheduler', mechanism: 'Task Scheduler',
+      location: '任务计划程序库 \\LmDesk\\Worker',
+      note: '由系统任务计划在登录/开机时拉起 Worker，关闭应用仍可跑；睡眠期间不保证执行' },
+    { platform: 'linux', name: 'Linux systemd user service', mechanism: 'systemd --user',
+      location: '~/.config/systemd/user/lmdesk-worker.service',
+      note: '用户级 systemd 服务随登录会话运行，关闭应用仍可跑；未启用 linger 时注销即停，睡眠不执行' },
+  ]
+  return { plans: platform ? plans.filter(p => p.platform === platform) : plans,
+    current: '进程内调度：关闭应用不执行（Worker 落地前以此为准）',
+    sleepNote: '不承诺睡眠/关机期间执行；错过计划在恢复后按错过策略补跑或跳过' }
+}
+export const automationWorkerPlan = (platform = '') =>
+  callAutomation(AUTOMATION_COMMANDS.workerPlan, { platform },
+    () => workerPlanLocal(platform))
+
+// ---------- 备份校验/演练/保留/加密 ----------
+export function backupVerifyLocal(input = {}) {
+  const checks = [
+    { key: 'exists', label: '备份文件存在且非空', ok: !!input.exists && Number(input.size_bytes) > 0 },
+    { key: 'checksum', label: '校验和已记录并比对通过',
+      ok: !!input.checksum && input.checksum_ok !== false },
+    { key: 'encrypted', label: '备份已加密（或明确标记未加密）',
+      ok: input.encrypted === true, warn: input.encrypted !== true },
+    { key: 'retention', label: '保留策略已配置（份数/天数）',
+      ok: Number(input.keep) > 0 || Number(input.keep_days) > 0 },
+    { key: 'drill', label: '恢复演练已在隔离目标验证',
+      ok: input.drill_ok === true, warn: input.drill_ok !== true },
+    { key: 'alert', label: '备份失败有告警通道', ok: !!input.alert_channel },
+  ]
+  return { checks, ok: checks.every(c => c.ok || c.warn),
+    passed: checks.filter(c => c.ok).length, total: checks.length,
+    note: '仅生成备份文件不算成功：校验与恢复演练通过才算闭环' }
+}
+export const automationBackupVerify = (input) =>
+  callAutomation(AUTOMATION_COMMANDS.backupVerify, { input },
+    () => backupVerifyLocal(input))
+
+// ---------- 监控告警评估（阈值/持续/恢复/静默/证据链） ----------
+export function alertEvalLocal(rule = {}, samples = []) {
+  const threshold = Number(rule.threshold ?? 90)
+  const durationSec = Number(rule.duration_sec ?? 0)
+  const silenceSec = Number(rule.silence_sec ?? 0)
+  const sorted = [...samples].filter(s => s && s.at != null)
+    .sort((a, b) => a.at - b.at)
+  let since = null, state = 'ok', firedAt = null, recoveredAt = null
+  const evidence = []
+  for (const s of sorted) {
+    const over = Number(s.value) >= threshold
+    if (over && since == null) since = s.at
+    if (!over) {
+      if (state === 'firing') { state = 'recovered'; recoveredAt = s.at }
+      since = null
+    } else if (state !== 'firing' && s.at - since >= durationSec) {
+      state = 'firing'; firedAt = s.at
+    }
+    evidence.push({ at: s.at, value: s.value, over, state })
+  }
+  const silenced = firedAt != null && silenceSec > 0 &&
+    sorted.length && sorted[sorted.length - 1].at - firedAt < silenceSec &&
+    rule.acknowledged === true
+  return { state, since, firedAt, recoveredAt, silenced,
+    shouldNotify: state === 'firing' && !silenced, evidence,
+    rule: { metric: rule.metric || 'cpu', threshold, duration_sec: durationSec,
+      silence_sec: silenceSec, recovery: rule.recovery || '低于阈值即恢复通知' } }
+}
+export const automationAlertEval = (rule, samples) =>
+  callAutomation(AUTOMATION_COMMANDS.alertEval, { rule, samples },
+    () => alertEvalLocal(rule, samples))
+
+// ---------- AI 草稿（只生成草稿+预览，绝不自动授权/直接执行） ----------
+const DRAFT_RULES = [
+  [/备份|backup/i, 'backup_db', '备份库/表'],
+  [/证书|cert/i, 'cert_check', '证书检查'],
+  [/磁盘|disk/i, 'disk_analysis', '磁盘分析'],
+  [/清理|删除旧|cleanup/i, 'cleanup_files', '清理日志/缓存'],
+  [/慢查询|slow/i, 'slow_query', '慢查询采集'],
+  [/巡检|健康|patrol|health/i, 'patrol', '一键巡检'],
+  [/通知|提醒|notify/i, 'notify', '推送通知'],
+  [/重启|restart/i, 'restart_service', '服务重启'],
+  [/sql|查询数据/i, 'sql', '执行 SQL'],
+  [/同步|sync/i, 'sync', '数据同步'],
+  [/端口|探活|port/i, 'port_probe', '端口探活'],
+  [/报告|日报|周报|report/i, 'report', '日报/周报'],
+]
+export function agentDraftLocal(text = '') {
+  const input = String(text || '').trim()
+  const nodes = []
+  for (const [re, action, label] of DRAFT_RULES) {
+    if (re.test(input) && !nodes.some(n => n.action === action))
+      nodes.push({ id: `n${nodes.length + 1}`, action, name: label,
+        target_type: actionById(action).targets[0], config: {},
+        timeout_secs: 600, approval: !!actionById(action).danger })
+  }
+  if (!nodes.length)
+    nodes.push({ id: 'n1', action: 'patrol', name: '一键巡检（未识别意图，待确认）',
+      target_type: 'any', config: {}, timeout_secs: 600, approval: false })
+  const edges = nodes.slice(1).map((n, i) => ({ from: nodes[i].id, to: n.id }))
+  const schedule = /每晚|每天|每日|daily/i.test(input) ? '每天（时刻待确认）'
+    : /每周|weekly/i.test(input) ? '每周（星期与时刻待确认）'
+    : /每小时|hourly/i.test(input) ? '每小时' : '触发方式待确认'
+  return { draft: { name: input.slice(0, 40) || 'AI 草稿', schedule, nodes, edges,
+      enabled: false },
+    preview: previewLocal({ nodes, edges }),
+    authorized: false, autoExecute: false,
+    note: 'AI 只生成结构化草稿与影响预览：不自动授权、不直接执行，启用前须人工确认目标与危险动作' }
+}
+export function failureAdviceLocal(errorText = '') {
+  const text = String(errorText || '')
+  const advice = []
+  if (/timeout|超时/i.test(text)) advice.push('先看目标负载与网络延迟，再决定是否调大超时；写入动作超时结果未知，勿直接重试')
+  if (/permission|denied|权限|unauthorized|403/i.test(text)) advice.push('核对连接账号权限与预授权范围，不要靠扩大授权掩盖问题')
+  if (/connection|refused|连接|offline|离线/i.test(text)) advice.push('先确认目标在线与端口可达，再按失败目标单独重试')
+  if (/unknown|结果未知/i.test(text)) advice.push('结果未知须先核对目标实际状态，确认未生效后才可重试写入')
+  if (!advice.length) advice.push('保留运行日志与证据链，按失败目标定位后再重试，不要整任务重跑')
+  return { advice, autoFix: false, note: 'AI 只给修复建议，不擅自改服务器' }
+}
+export const automationAgentDraft = (text) =>
+  callAutomation(AUTOMATION_COMMANDS.agentDraft, { text }, () => agentDraftLocal(text))
+
+// ---------- 团队复用导出（SecretRef 占位、连接重映射、审计/归档） ----------
+const SECRET_KEY = /(secret|password|passwd|token|api[_-]?key|private)/i
+export function stripSecrets(value, path = '') {
+  if (Array.isArray(value)) return value.map((v, i) => stripSecrets(v, `${path}[${i}]`))
+  if (value && typeof value === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(value)) {
+      if (SECRET_KEY.test(k) && typeof v === 'string' && v)
+        out[k] = { secretRef: `secret://${path ? path + '/' : ''}${k}` }
+      else out[k] = stripSecrets(v, path ? `${path}/${k}` : k)
+    }
+    return out
+  }
+  return value
+}
+export function teamExportLocal(template = {}) {
+  const clean = stripSecrets(JSON.parse(JSON.stringify(template || {})))
+  const targets = clean.payload?.spec?.targets || clean.targets || []
+  return {
+    format: 'lmdesk-automation-template', version: Number(template.version) || 1,
+    exportedAt: new Date().toISOString(), template: clean,
+    variableGroups: clean.variableGroups || clean.payload?.spec?.variableGroups || [],
+    connectionRemap: targets.map(t => ({ from: t.label || t.host || t.type || '',
+      to: '', required: true, note: '导入方须重映射到自己的连接，不继承原授权' })),
+    permissions: { importEnabled: false, inheritPreauthorized: false,
+      note: '导入先落为停用草稿，审查写入与目标后重新授权再启用' },
+    audit: [{ event: 'export', at: new Date().toISOString(),
+      detail: '导出已剥离密钥明文，仅保留 SecretRef 占位' }],
+    archive: { includeRunHistory: false, note: '执行结果归档与模板分开导出' },
+  }
+}
+export const automationTeamExport = (template) =>
+  callAutomation(AUTOMATION_COMMANDS.teamExport, { template },
+    () => teamExportLocal(template))

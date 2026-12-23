@@ -43,6 +43,7 @@ pub(crate) mod commands {
     pub(crate) mod schedule_gate;
     pub(crate) mod schedule_retry;
     pub(crate) mod schedule_url;
+    pub(crate) mod automation;
     pub(crate) mod remote_ext;
 }
 pub(crate) use commands::state::*;
@@ -69,6 +70,7 @@ pub(crate) use commands::schedule_exec::*;
 pub(crate) use commands::schedule_gate::*;
 pub(crate) use commands::schedule_retry::*;
 pub(crate) use commands::schedule_url::*;
+pub(crate) use commands::automation::*;
 pub(crate) use commands::remote_ext::*;
 
 /// 托盘是否建成功。无托盘宿主的环境（如无 session bus 的 Linux）建托盘会失败，
@@ -121,6 +123,13 @@ pub(crate) fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         })
         .build(app)?;
     Ok(())
+}
+
+/// 后台 Worker 模式（系统调度拉起）：隐藏到托盘常驻，自动化执行器
+/// 随进程运行，关闭主窗口不退出。睡眠/关机期间不承诺运行。
+pub fn run_worker() {
+    std::env::set_var("LMDESK_START_HIDDEN", "1");
+    run()
 }
 
 pub fn run() {
@@ -308,6 +317,9 @@ pub fn run() {
             schedule_versions, schedule_rollback, schedule_trash_list, schedule_trash_restore,
             schedule_approve, schedule_heartbeat, schedule_trigger_event, schedule_health,
             schedule_replay, schedule_global_vars_get, schedule_global_vars_set,
+            automation_registry, automation_validate_dag, automation_preview,
+            automation_run_center, automation_worker_plan, automation_backup_verify,
+            automation_alert_eval, automation_agent_draft, automation_team_export,
             ssh_admin, file_roadmap, docker_roadmap,
             wb_query_start, wb_query_status, wb_query_stop, wb_query_abandon, wb_query_export_result,
             wb_tx_action, wb_tx_state, wb_session_close, wb_table_filter,

@@ -1,4 +1,4 @@
-// 定时任务元数据：执行类型全集与动态表单字段、触发器、状态口径、
+// 自动化元数据：执行类型全集与动态表单字段、触发器、状态口径、
 // crontab 互转、变更 diff。文案为中文源串，渲染时走 $t（en 包在 part-11）。
 import { normalizeSchedule, scheduleSummary } from '../../api/schedule.js'
 
@@ -215,7 +215,7 @@ export function taskToCronLine(task) {
   return `${expr} ${cmd} # ${s.name}${s.enabled ? '' : '（已停用）'}`
 }
 export const tasksToCrontab = (tasks) =>
-  ['# LmDesk 定时任务导出', ...tasks.map(taskToCronLine)].join('\n')
+  ['# LmDesk 自动化导出', ...tasks.map(taskToCronLine)].join('\n')
 /** 解析 crontab 文本为任务草稿数组（每行一条，命令作本地命令步骤） */
 export function parseCrontab(text) {
   const out = []

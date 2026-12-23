@@ -97,6 +97,23 @@ pub mod ai_policy;
 pub mod schedule_queue;
 pub use schedule_queue::{QueuedScheduleRun, ScheduleClaim};
 pub use task_center::{Schedule, TaskRecord, TaskStatus};
+/// 自动化（原定时任务）后端核心：动作注册表。
+pub mod automation_registry;
+/// 自动化 DAG 规格/校验/运行图状态推进。
+pub mod automation_dag;
+/// 自动化运行中心模型（队列/错过/进度/取消核对/安全重试）。
+pub mod automation_run;
+/// 自动化备份清单/校验/保留策略/恢复演练。
+pub mod automation_backup;
+/// 自动化告警（持续阈值/静默/恢复/证据链）。
+pub mod automation_alert;
+/// 自动化 Agent 草稿（自然语言解析/影响预览/人工确认/预算）。
+pub mod automation_agent;
+/// 自动化团队协作（模板版本/SecretRef/重映射/权限/审计导出）。
+pub mod automation_team;
+/// 自动化系统调度单元生成（LaunchAgent/Task Scheduler/systemd）。
+pub mod automation_worker;
+
 // ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------

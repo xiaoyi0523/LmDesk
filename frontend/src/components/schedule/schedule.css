@@ -1,4 +1,4 @@
-/* 定时任务模块共享样式：沿用 theme.css 变量与 lm-* 规格，
+/* 自动化模块共享样式：沿用 theme.css 变量与 lm-* 规格，
    动画为入场错峰淡入上移、悬停上浮、开关过渡、弹窗 pop（LmDialog 自带）、拖拽反馈。 */
 @keyframes sc-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes sc-pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.35)}}

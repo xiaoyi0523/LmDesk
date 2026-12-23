@@ -1,0 +1,569 @@
+<template>
+  <div class="ac">
+    <div class="ac-head">
+      <span class="ac-title"><v-icon size="16" color="var(--primary)">mdi-robot-outline</v-icon>{{ $t('自动化中心') }}</span>
+      <span class="sc-tag" :class="{ ok: source === 'backend', warn: source !== 'backend' }">
+        {{ source === 'backend' ? $t('桌面后端数据') : $t('本地回退数据') }}</span>
+      <span class="sp"></span>
+      <button class="lm-btn" @click="refresh"><v-icon size="15">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
+    </div>
+    <div class="ac-tabs">
+      <button v-for="t in TABS" :key="t.v" :class="{ on: tab === t.v }" @click="tab = t.v">
+        <v-icon size="15">{{ t.icon }}</v-icon>{{ $t(t.label) }}
+      </button>
+    </div>
+
+    <div class="ac-body">
+      <!-- 运行中心 -->
+      <section v-if="tab === 'run'">
+        <div class="ac-stats">
+          <div class="sc-card ac-stat"><b>{{ center.counts?.total ?? tasks.length }}</b><span>{{ $t('自动化总数') }}</span></div>
+          <div class="sc-card ac-stat"><b>{{ center.counts?.enabled ?? 0 }}</b><span>{{ $t('启用中') }}</span></div>
+          <div class="sc-card ac-stat"><b>{{ center.queue?.length || 0 }}</b><span>{{ $t('队列中') }}</span></div>
+          <div class="sc-card ac-stat"><b>{{ center.missed?.length || 0 }}</b><span>{{ $t('错过待处理') }}</span></div>
+          <div class="sc-card ac-stat"><b>{{ center.awaitingApproval?.length || 0 }}</b><span>{{ $t('暂停待审批') }}</span></div>
+          <div class="sc-card ac-stat"><b>{{ center.failed?.length || 0 }}</b><span>{{ $t('最近失败') }}</span></div>
+        </div>
+        <div class="ac-grid2">
+          <div class="sc-card ac-panel">
+            <div class="sc-section"><v-icon size="15">mdi-history</v-icon>{{ $t('最近运行') }}</div>
+            <div v-for="r in center.recent || []" :key="'r' + r.id" class="ac-row">
+              <span class="ac-name" @click="emit('open-task', r.id)">{{ r.name }}</span>
+              <span class="muted">{{ fmt(r.last_run_at) }}</span>
+              <span :style="{ color: statusOf(r.status).color }">{{ $t(statusOf(r.status).label) }}</span>
+            </div>
+            <div v-if="!(center.recent || []).length" class="sc-empty">{{ $t('暂无运行记录') }}</div>
+          </div>
+          <div class="sc-card ac-panel">
+            <div class="sc-section"><v-icon size="15">mdi-calendar-clock</v-icon>{{ $t('下一计划') }}</div>
+            <div v-for="r in center.upcoming || []" :key="'u' + r.id" class="ac-row">
+              <span class="ac-name" @click="emit('open-task', r.id)">{{ r.name }}</span>
+              <span class="muted">{{ fmt(r.next_run_at) }}</span>
+              <span v-if="r.next_run_at && r.next_run_at * 1000 < Date.now()" class="sc-tag warn">{{ $t('已错过') }}</span>
+            </div>
+            <div v-if="!(center.upcoming || []).length" class="sc-empty">{{ $t('暂无下一计划') }}</div>
+          </div>
+          <div class="sc-card ac-panel">
+            <div class="sc-section"><v-icon size="15">mdi-tray-full</v-icon>{{ $t('队列状态') }}</div>
+            <div v-for="r in center.queue || []" :key="'q' + r.id" class="ac-row">
+              <span class="ac-name">{{ r.name }}</span>
+              <span :style="{ color: statusOf(r.status).color }">{{ $t(statusOf(r.status).label) }}</span>
+            </div>
+            <div v-if="!(center.queue || []).length" class="sc-empty">{{ $t('队列为空') }}</div>
+            <div class="sc-section" style="margin-top:14px"><v-icon size="15">mdi-target</v-icon>{{ $t('每目标进度') }}</div>
+            <div v-for="t in center.targetProgress || []" :key="t.target" class="ac-row">
+              <span class="ac-name">{{ t.target }}</span>
+              <span class="muted">{{ $t('{0} 个自动化', [t.total]) }}</span>
+              <span v-if="t.running" class="sc-tag">{{ $t('运行中 {0}', [t.running]) }}</span>
+              <span v-if="t.failed" class="sc-tag danger">{{ $t('失败 {0}', [t.failed]) }}</span>
+            </div>
+            <div v-if="!(center.targetProgress || []).length" class="sc-empty">{{ $t('暂无目标') }}</div>
+          </div>
+          <div class="sc-card ac-panel">
+            <div class="sc-section"><v-icon size="15">mdi-clipboard-check-outline</v-icon>{{ $t('暂停审批与取消核对') }}</div>
+            <div v-for="r in center.awaitingApproval || []" :key="'a' + r.id" class="ac-row">
+              <span class="ac-name">{{ r.name }}</span><span class="sc-tag warn">{{ $t('等待审批') }}</span>
+              <button class="lm-btn ghost" @click="emit('open-task', r.id)">{{ $t('去处理') }}</button>
+            </div>
+            <div v-for="r in center.needsReconcile || []" :key="'n' + r.id" class="ac-row">
+              <span class="ac-name">{{ r.name }}</span>
+              <span :style="{ color: statusOf(r.status).color }">{{ $t(statusOf(r.status).label) }}</span>
+              <span class="muted">{{ $t('取消/未知结果须核对目标实际状态') }}</span>
+            </div>
+            <div v-if="!(center.awaitingApproval || []).length && !(center.needsReconcile || []).length"
+              class="sc-empty">{{ $t('暂无待审批或待核对项') }}</div>
+            <div class="sc-section" style="margin-top:14px"><v-icon size="15">mdi-restart</v-icon>{{ $t('失败目标重试') }}</div>
+            <div v-for="r in center.failed || []" :key="'f' + r.id" class="ac-row">
+              <span class="ac-name">{{ r.name }}</span>
+              <span :style="{ color: statusOf(r.status).color }">{{ $t(statusOf(r.status).label) }}</span>
+              <button class="lm-btn ghost" @click="emit('retry-task', r.id)">{{ $t('失败目标重试') }}</button>
+            </div>
+            <div v-if="!(center.failed || []).length" class="sc-empty">{{ $t('暂无失败项') }}</div>
+            <p class="sc-hint">{{ $t('重试按冻结的规格与失败目标进行，不整任务重跑，避免重复已成功的写入') }}</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 动作注册表 -->
+      <section v-else-if="tab === 'registry'">
+        <div class="ac-tools">
+          <div class="sc-search" style="width:220px">
+            <v-icon size="15">mdi-magnify</v-icon>
+            <input v-model="regQuery" class="lm-input" :placeholder="$t('搜索动作 / 分类')">
+          </div>
+          <button v-for="g in regGroups" :key="g" class="sc-chip" :class="{ on: regGroup === g }"
+            @click="regGroup = regGroup === g ? '' : g">{{ $t(g) }}</button>
+          <span class="muted">{{ $t('共 {0} 个动作', [filteredActions.length]) }}</span>
+        </div>
+        <div class="ac-reg">
+          <div v-for="a in filteredActions" :key="a.id" class="sc-card ac-action"
+            :class="{ disabled: a.supported !== true }">
+            <div class="ac-action-head">
+              <b>{{ $t(a.label) }}</b><code>{{ a.id }}</code>
+              <span class="sc-tag">{{ $t(a.group) }}</span>
+              <span class="sc-tag" :class="{ danger: a.danger }">{{ $t(effectLabel(a.effect)) }}</span>
+              <span v-if="a.danger" class="sc-tag danger">{{ $t('危险') }}</span>
+              <span class="sp"></span>
+              <button class="lm-btn ghost" :disabled="a.supported !== true || !a.preview"
+                :title="a.supported !== true ? $t(a.unsupportedReason || '不支持') : ''"
+                @click="previewAction(a)">{{ $t('预览') }}</button>
+              <button class="lm-btn ghost" :disabled="a.supported !== true"
+                :title="a.supported !== true ? $t(a.unsupportedReason || '不支持') : ''"
+                @click="addToDag(a)">{{ $t('加入编排') }}</button>
+            </div>
+            <div class="ac-action-meta">
+              <span>{{ $t('目标兼容') }}：{{ a.targets.map(t => $t(targetLabel(t))).join('、') }}</span>
+              <span>{{ $t('参数') }}：{{ a.params.join(', ') || '—' }}</span>
+            </div>
+            <div v-if="a.supported !== true" class="ac-unsupported">
+              <v-icon size="14">mdi-alert-circle-outline</v-icon>{{ $t(a.unsupportedReason || '不支持') }}
+            </div>
+          </div>
+        </div>
+        <div v-if="previewResult" class="sc-card ac-panel" style="margin-top:12px">
+          <div class="sc-section"><v-icon size="15">mdi-eye-outline</v-icon>{{ $t('影响预览') }}</div>
+          <pre class="sc-output">{{ JSON.stringify(previewResult, null, 2) }}</pre>
+        </div>
+      </section>
+
+      <!-- DAG 编排 -->
+      <section v-else-if="tab === 'dag'">
+        <div class="ac-tools">
+          <button class="lm-btn" @click="addNode"><v-icon size="15">mdi-plus</v-icon>{{ $t('添加节点') }}</button>
+          <button class="lm-btn" @click="addEdge"><v-icon size="15">mdi-arrow-right</v-icon>{{ $t('添加边') }}</button>
+          <button class="lm-btn primary" @click="validateDag">{{ $t('校验编排') }}</button>
+          <span v-if="dagResult" class="sc-tag" :class="{ ok: dagResult.ok, danger: !dagResult.ok }">
+            {{ dagResult.ok ? $t('校验通过') : $t('校验未通过') }}</span>
+          <span class="muted">{{ $t('分支用边条件、并行用同层无依赖、汇合用多入边；审批作屏障不能进并行组') }}</span>
+        </div>
+        <div v-for="(n, i) in dag.nodes" :key="i" class="sc-card ac-node">
+          <input v-model="n.id" class="lm-input" style="width:80px" :placeholder="$t('节点 id')">
+          <select v-model="n.action" class="lm-input" style="width:auto">
+            <option v-for="a in actions" :key="a.id" :value="a.id" :disabled="a.supported !== true">
+              {{ $t(a.label) }}{{ a.supported !== true ? '（' + $t('不支持新建') + '）' : '' }}
+            </option>
+          </select>
+          <select v-model="n.target_type" class="lm-input" style="width:auto">
+            <option v-for="t in TARGET_TYPES" :key="t" :value="t">{{ $t(targetLabel(t)) }}</option>
+          </select>
+          <label class="ac-field">{{ $t('超时（秒，0 为默认）') }}
+            <input v-model.number="n.timeout_secs" type="number" min="0" class="lm-input" style="width:80px"></label>
+          <label class="ac-field"><input v-model="n.approval" type="checkbox"> {{ $t('需审批') }}</label>
+          <input v-model="n.parallel_group" class="lm-input" style="width:110px" :placeholder="$t('并行组（可空）')">
+          <select v-model="n.rollback" class="lm-input" style="width:auto" :title="$t('回滚节点')">
+            <option value="">{{ $t('无回滚') }}</option>
+            <option v-for="o in dag.nodes" :key="o.id" :value="o.id">{{ $t('回滚到 {0}', [o.id]) }}</option>
+          </select>
+          <input v-if="n.action === 'subtask'" v-model="n.subtask_id" class="lm-input"
+            style="width:140px" :placeholder="$t('子任务 ID')">
+          <button class="lm-icon-btn" :title="$t('删除节点')" @click="removeNode(i)">
+            <v-icon size="15">mdi-delete-outline</v-icon></button>
+        </div>
+        <div v-for="(e, i) in dag.edges" :key="'e' + i" class="ac-edge">
+          <select v-model="e.from" class="lm-input" style="width:auto">
+            <option v-for="n in dag.nodes" :key="n.id" :value="n.id">{{ n.id }}</option></select>
+          <v-icon size="15">mdi-arrow-right</v-icon>
+          <select v-model="e.to" class="lm-input" style="width:auto">
+            <option v-for="n in dag.nodes" :key="n.id" :value="n.id">{{ n.id }}</option></select>
+          <input v-model="e.condition" class="lm-input" style="width:200px"
+            :placeholder="$t('分支条件（可空，如 success）')">
+          <button class="lm-icon-btn" :title="$t('删除边')" @click="dag.edges.splice(i, 1)">
+            <v-icon size="15">mdi-delete-outline</v-icon></button>
+        </div>
+        <div v-if="dagResult" class="ac-dag-msg">
+          <div v-for="e in dagResult.errors" :key="e" class="ac-err">{{ e }}</div>
+          <div v-for="w in dagResult.warnings" :key="w" class="ac-warn">{{ w }}</div>
+        </div>
+        <div class="ac-grid2">
+          <div class="sc-card ac-panel">
+            <div class="sc-section"><v-icon size="15">mdi-graph-outline</v-icon>{{ $t('运行图') }}</div>
+            <svg class="ac-svg" :viewBox="`0 0 ${svgSize.w} ${svgSize.h}`">
+              <line v-for="(l, i) in svgLines" :key="i" :x1="l.x1" :y1="l.y1" :x2="l.x2" :y2="l.y2"
+                stroke="var(--muted)" stroke-width="1.5" marker-end="url(#ac-arrow)" />
+              <defs><marker id="ac-arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+                <path d="M0,0 L7,3 L0,6 Z" fill="var(--muted)" /></marker></defs>
+              <g v-for="p in svgNodes" :key="p.id">
+                <rect :x="p.x" :y="p.y" width="130" height="40" rx="8"
+                  fill="var(--surface-2)" stroke="var(--border-soft)" />
+                <text :x="p.x + 65" :y="p.y + 17" text-anchor="middle" class="ac-svg-t">{{ p.id }}</text>
+                <text :x="p.x + 65" :y="p.y + 33" text-anchor="middle" class="ac-svg-s">{{ p.label }}</text>
+              </g>
+            </svg>
+          </div>
+          <div class="sc-card ac-panel">
+            <div class="sc-section"><v-icon size="15">mdi-code-json</v-icon>JSON</div>
+            <textarea v-model="dagJson" class="lm-input ac-json" rows="12" spellcheck="false"
+              @input="jsonDirty = true"></textarea>
+            <div class="ac-tools" style="margin-top:8px">
+              <button class="lm-btn" :disabled="!jsonDirty" @click="applyJson">{{ $t('应用 JSON 到表单') }}</button>
+              <span v-if="jsonError" class="ac-err">{{ jsonError }}</span>
+              <span v-else class="muted">{{ $t('表单与 JSON 双向同步') }}</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 备份恢复 -->
+      <section v-else-if="tab === 'backup'">
+        <div class="sc-card ac-panel">
+          <div class="sc-section"><v-icon size="15">mdi-backup-restore</v-icon>{{ $t('备份校验与恢复演练') }}</div>
+          <div class="ac-form">
+            <label class="ac-field"><input v-model="backup.exists" type="checkbox"> {{ $t('备份文件存在') }}</label>
+            <label class="ac-field">{{ $t('大小（字节）') }}
+              <input v-model.number="backup.size_bytes" type="number" min="0" class="lm-input" style="width:130px"></label>
+            <label class="ac-field">{{ $t('校验和') }}
+              <input v-model="backup.checksum" class="lm-input" style="width:220px" placeholder="sha256:…"></label>
+            <label class="ac-field"><input v-model="backup.encrypted" type="checkbox">
+              {{ $t('已加密') }} <span class="sc-tag" :class="{ ok: backup.encrypted, warn: !backup.encrypted }">
+                {{ backup.encrypted ? $t('加密标记：已加密') : $t('加密标记：未加密') }}</span></label>
+            <label class="ac-field">{{ $t('保留份数') }}
+              <input v-model.number="backup.keep" type="number" min="0" class="lm-input" style="width:80px"></label>
+            <label class="ac-field">{{ $t('保留天数') }}
+              <input v-model.number="backup.keep_days" type="number" min="0" class="lm-input" style="width:80px"></label>
+            <label class="ac-field"><input v-model="backup.drill_ok" type="checkbox">
+              {{ $t('恢复演练已在隔离目标通过') }}</label>
+            <label class="ac-field">{{ $t('失败告警通道') }}
+              <input v-model="backup.alert_channel" class="lm-input" style="width:160px"
+                :placeholder="$t('如 feed / email')"></label>
+          </div>
+          <button class="lm-btn primary" @click="verifyBackup">{{ $t('校验备份') }}</button>
+          <div v-if="backupResult" style="margin-top:12px">
+            <div v-for="c in backupResult.checks" :key="c.key" class="ac-row">
+              <v-icon size="15" :color="c.ok ? 'var(--success)' : 'var(--warning)'">
+                {{ c.ok ? 'mdi-check-circle' : 'mdi-alert-circle-outline' }}</v-icon>
+              <span>{{ $t(c.label) }}</span>
+            </div>
+            <p class="sc-hint">{{ $t(backupResult.note) }}</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 监控告警 -->
+      <section v-else-if="tab === 'alert'">
+        <div class="sc-card ac-panel">
+          <div class="sc-section"><v-icon size="15">mdi-bell-alert-outline</v-icon>{{ $t('监控告警规则') }}</div>
+          <div class="ac-form">
+            <label class="ac-field">{{ $t('指标') }}
+              <select v-model="alert.metric" class="lm-input" style="width:auto">
+                <option value="cpu">CPU</option><option value="mem">{{ $t('内存') }}</option>
+                <option value="disk">{{ $t('磁盘') }}</option>
+                <option value="connections">{{ $t('连接数') }}</option>
+                <option value="slow">{{ $t('慢查询数') }}</option>
+              </select></label>
+            <label class="ac-field">{{ $t('阈值（≥ 触发）') }}
+              <input v-model.number="alert.threshold" type="number" class="lm-input" style="width:90px"></label>
+            <label class="ac-field">{{ $t('持续时长（秒）') }}
+              <input v-model.number="alert.duration_sec" type="number" min="0" class="lm-input" style="width:90px"></label>
+            <label class="ac-field">{{ $t('重复告警静默（秒）') }}
+              <input v-model.number="alert.silence_sec" type="number" min="0" class="lm-input" style="width:90px"></label>
+            <label class="ac-field"><input v-model="alert.acknowledged" type="checkbox">{{ $t('已确认（静默期内不重复通知）') }}</label>
+            <label class="ac-field">{{ $t('恢复条件') }}
+              <input v-model="alert.recovery" class="lm-input" style="width:200px"></label>
+          </div>
+          <div class="sc-hint">{{ $t('样本：每行一个数值（按 30 秒间隔），或「秒偏移,数值」') }}</div>
+          <textarea v-model="alertSamples" class="lm-input ac-json" rows="5" spellcheck="false"></textarea>
+          <button class="lm-btn primary" style="margin-top:8px" @click="evalAlert">{{ $t('评估告警') }}</button>
+          <div v-if="alertResult" style="margin-top:12px">
+            <div class="ac-row"><span>{{ $t('状态') }}</span>
+              <span class="sc-tag" :class="{ danger: alertResult.state === 'firing', ok: alertResult.state !== 'firing' }">
+                {{ $t(alertStateLabel(alertResult.state)) }}</span>
+              <span v-if="alertResult.silenced" class="sc-tag warn">{{ $t('静默中') }}</span>
+              <span class="muted">{{ alertResult.shouldNotify ? $t('应发送通知') : $t('不发送通知') }}</span>
+            </div>
+            <div class="sc-section" style="margin-top:10px"><v-icon size="15">mdi-link-variant</v-icon>{{ $t('证据链') }}</div>
+            <div v-for="(e, i) in alertResult.evidence" :key="i" class="ac-row">
+              <span class="muted">+{{ e.at }}s</span><span>{{ e.value }}</span>
+              <span :class="e.over ? 'ac-err' : 'muted'">{{ e.over ? $t('超阈值') : $t('正常') }}</span>
+              <span class="muted">{{ $t(alertStateLabel(e.state)) }}</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- AI 草稿 -->
+      <section v-else-if="tab === 'ai'">
+        <div class="sc-card ac-panel">
+          <div class="sc-section"><v-icon size="15">mdi-robot-outline</v-icon>{{ $t('AI 草稿') }}</div>
+          <p class="sc-hint">{{ $t('AI 只生成结构化草稿与影响预览：不自动授权、不直接执行，启用前须人工确认目标与危险动作') }}</p>
+          <textarea v-model="aiText" class="lm-input ac-json" rows="3"
+            :placeholder="$t('用一句话描述：如 每晚备份数据库，完了通知我')"></textarea>
+          <button class="lm-btn primary" style="margin-top:8px" @click="makeDraft">{{ $t('生成草稿') }}</button>
+          <div v-if="aiResult" style="margin-top:12px">
+            <div class="ac-row"><b>{{ aiResult.draft.name }}</b>
+              <span class="sc-tag">{{ $t(aiResult.draft.schedule) }}</span>
+              <span class="sc-tag warn">{{ $t('停用草稿，未授权') }}</span></div>
+            <div v-for="n in aiResult.draft.nodes" :key="n.id" class="ac-row">
+              <code>{{ n.id }}</code><span>{{ $t(n.name) }}</span><code>{{ n.action }}</code>
+              <span v-if="n.approval" class="sc-tag danger">{{ $t('需审批') }}</span>
+            </div>
+            <pre class="sc-output">{{ JSON.stringify(aiResult.preview, null, 2) }}</pre>
+            <button class="lm-btn" @click="draftToDag">{{ $t('把草稿带入 DAG 编排确认') }}</button>
+          </div>
+          <div class="sc-section" style="margin-top:16px"><v-icon size="15">mdi-stethoscope</v-icon>{{ $t('失败分析建议') }}</div>
+          <textarea v-model="failText" class="lm-input ac-json" rows="2"
+            :placeholder="$t('粘贴失败原因，如 connection timeout')"></textarea>
+          <button class="lm-btn" style="margin-top:8px" @click="analyzeFailure">{{ $t('分析失败') }}</button>
+          <div v-for="a in failAdvice" :key="a" class="ac-row">
+            <v-icon size="14">mdi-lightbulb-outline</v-icon><span>{{ $t(a) }}</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 团队复用 -->
+      <section v-else-if="tab === 'team'">
+        <div class="sc-card ac-panel">
+          <div class="sc-section"><v-icon size="15">mdi-account-group-outline</v-icon>{{ $t('团队复用与模板导出') }}</div>
+          <div class="ac-form">
+            <label class="ac-field">{{ $t('选择自动化') }}
+              <select v-model="teamTaskId" class="lm-input" style="width:auto">
+                <option value="">{{ $t('（空模板）') }}</option>
+                <option v-for="t in tasks" :key="t.id" :value="t.id">{{ t.name }}</option>
+              </select></label>
+            <label class="ac-field">{{ $t('模板版本') }}
+              <input v-model.number="teamVersion" type="number" min="1" class="lm-input" style="width:80px"></label>
+            <label class="ac-field">{{ $t('变量组（逗号分隔，密钥只留 SecretRef）') }}
+              <input v-model="teamVarGroups" class="lm-input" style="width:220px"
+                :placeholder="$t('如 生产环境, 通知渠道')"></label>
+          </div>
+          <button class="lm-btn primary" @click="exportTeam">{{ $t('导出模板（审计）') }}</button>
+          <div v-if="teamResult" style="margin-top:12px">
+            <div class="ac-row"><span>{{ $t('连接重映射') }}</span>
+              <span v-for="(m, i) in teamResult.connectionRemap" :key="i" class="sc-tag">
+                {{ m.from || '—' }} → {{ $t('导入方重映射') }}</span>
+              <span v-if="!teamResult.connectionRemap.length" class="muted">{{ $t('无连接目标') }}</span></div>
+            <div class="ac-row"><span>{{ $t('权限') }}</span><span class="muted">{{ $t(teamResult.permissions.note) }}</span></div>
+            <div class="ac-row"><span>{{ $t('审计导出') }}</span>
+              <span class="muted">{{ teamResult.audit.map(a => a.event + ' · ' + a.at).join('；') }}</span></div>
+            <div class="ac-row"><span>{{ $t('归档') }}</span><span class="muted">{{ $t(teamResult.archive.note) }}</span></div>
+            <pre class="sc-output">{{ JSON.stringify(teamResult, null, 2) }}</pre>
+            <button class="lm-btn" @click="copyTeam">{{ $t('复制导出 JSON') }}</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 后台 Worker -->
+      <section v-else-if="tab === 'worker'">
+        <div class="sc-card ac-panel">
+          <div class="sc-section"><v-icon size="15">mdi-cog-outline</v-icon>{{ $t('后台 Worker') }}</div>
+          <p class="sc-hint">{{ $t(worker.current) }}</p>
+          <p class="sc-hint">{{ $t(worker.sleepNote) }}</p>
+        </div>
+        <div class="ac-grid2" style="margin-top:12px">
+          <div v-for="p in worker.plans" :key="p.platform" class="sc-card ac-panel">
+            <div class="sc-section"><v-icon size="15">mdi-server-outline</v-icon>{{ p.name }}</div>
+            <div class="ac-row"><span class="muted">{{ $t('机制') }}</span><span>{{ p.mechanism }}</span></div>
+            <div class="ac-row"><span class="muted">{{ $t('位置') }}</span><code>{{ p.location }}</code></div>
+            <p class="sc-hint">{{ $t(p.note) }}</p>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</template>
+<script setup>
+// 自动化中心：运行中心/动作注册表/DAG 编排/备份恢复/监控告警/AI 草稿/
+// 团队复用/后台 Worker 八个页签。后端 automation_* 优先，失败本地回退
+// （api/automation.js），页签头如实标注数据来源。
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import './schedule.css'
+import { automationRegistry, automationRunCenter, automationValidateDag,
+  automationPreview, automationWorkerPlan, automationBackupVerify,
+  automationAlertEval, automationAgentDraft, automationTeamExport,
+  validateDagLocal, failureAdviceLocal, TARGET_TYPES } from '../../api/automation.js'
+import { statusOf } from './schedule-meta.js'
+import { t as $t } from '../../locales/index.js'
+
+const props = defineProps({ tasks: { type: Array, default: () => [] },
+  assets: { type: Array, default: () => [] } })
+const emit = defineEmits(['toast', 'open-task', 'retry-task'])
+const TABS = [
+  { v: 'run', label: '运行中心', icon: 'mdi-play-circle-outline' },
+  { v: 'registry', label: '动作注册表', icon: 'mdi-format-list-bulleted' },
+  { v: 'dag', label: 'DAG 编排', icon: 'mdi-graph-outline' },
+  { v: 'backup', label: '备份恢复', icon: 'mdi-backup-restore' },
+  { v: 'alert', label: '监控告警', icon: 'mdi-bell-alert-outline' },
+  { v: 'ai', label: 'AI 草稿', icon: 'mdi-robot-outline' },
+  { v: 'team', label: '团队复用', icon: 'mdi-account-group-outline' },
+  { v: 'worker', label: '后台 Worker', icon: 'mdi-cog-outline' },
+]
+const tab = ref('run')
+const source = ref('local')
+const actions = ref([])
+const center = ref({})
+const worker = ref({ plans: [], current: '', sleepNote: '' })
+const fmt = (sec) => sec ? new Date(sec * 1000).toLocaleString() : '—'
+const effectLabel = (e) => ({ read: '只读', write: '写入', mixed: '视参数', control: '流程控制' }[e] || e)
+const targetLabel = (t) => ({ local: '本机', ssh: 'SSH 主机', docker: 'Docker 容器',
+  database: '数据库连接', redis: 'Redis 连接', any: '不绑定目标' }[t] || t)
+const alertStateLabel = (s) => ({ ok: '正常', firing: '告警中', recovered: '已恢复' }[s] || s)
+
+async function refresh() {
+  const [reg, run, wk] = await Promise.all([
+    automationRegistry(), automationRunCenter(props.tasks), automationWorkerPlan()])
+  actions.value = reg.actions
+  center.value = run.data || {}
+  worker.value = wk.data || worker.value
+  source.value = reg.source === 'backend' || run.source === 'backend' ? 'backend' : 'local'
+}
+watch(() => props.tasks, () => automationRunCenter(props.tasks)
+  .then(r => { center.value = r.data || {} }))
+onMounted(refresh)
+defineExpose({ refresh })
+
+// 注册表
+const regQuery = ref(''), regGroup = ref(''), previewResult = ref(null)
+const regGroups = computed(() => [...new Set(actions.value.map(a => a.group))])
+const filteredActions = computed(() => actions.value.filter(a =>
+  (!regGroup.value || a.group === regGroup.value) &&
+  (!regQuery.value || `${a.label} ${a.id} ${a.group}`.toLowerCase()
+    .includes(regQuery.value.trim().toLowerCase()))))
+async function previewAction(a) {
+  const r = await automationPreview({ nodes: [{ id: 'n1', action: a.id,
+    target_type: a.targets[0] }] })
+  previewResult.value = r.data
+}
+
+// DAG 编排
+const dag = reactive({ nodes: [
+  { id: 'n1', action: 'backup_db', target_type: 'database', timeout_secs: 600,
+    approval: false, parallel_group: '', rollback: '', subtask_id: '' },
+  { id: 'n2', action: 'notify', target_type: 'any', timeout_secs: 60,
+    approval: false, parallel_group: '', rollback: '', subtask_id: '' },
+], edges: [{ from: 'n1', to: 'n2', condition: 'success' }] })
+const dagResult = ref(null), dagJson = ref(''), jsonDirty = ref(false), jsonError = ref('')
+watch(dag, () => { if (!jsonDirty.value) dagJson.value = JSON.stringify(dag, null, 2) },
+  { deep: true, immediate: true })
+function addNode(action = 'health') {
+  const id = 'n' + (dag.nodes.length + 1) + Math.random().toString(36).slice(2, 5)
+  dag.nodes.push({ id, action, target_type: 'any', timeout_secs: 600,
+    approval: false, parallel_group: '', rollback: '', subtask_id: '' })
+  return id
+}
+function addToDag(a) { addNode(a.id); tab.value = 'dag' }
+function addEdge() {
+  if (dag.nodes.length < 2) { emit('toast', $t('至少两个节点才能添加边')); return }
+  dag.edges.push({ from: dag.nodes[0].id, to: dag.nodes[1].id, condition: '' })
+}
+function removeNode(i) {
+  const [gone] = dag.nodes.splice(i, 1)
+  dag.edges = dag.edges.filter(e => e.from !== gone.id && e.to !== gone.id)
+}
+async function validateDag() {
+  const r = await automationValidateDag(JSON.parse(JSON.stringify(dag)))
+  dagResult.value = r.data?.errors ? r.data : validateDagLocal(dag)
+}
+function applyJson() {
+  try {
+    const parsed = JSON.parse(dagJson.value)
+    if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges))
+      throw new Error($t('JSON 须含 nodes 与 edges 数组'))
+    dag.nodes = parsed.nodes; dag.edges = parsed.edges
+    jsonDirty.value = false; jsonError.value = ''
+    dagJson.value = JSON.stringify(dag, null, 2)
+  } catch (e) { jsonError.value = String(e?.message || e) }
+}
+const svgLayout = computed(() => {
+  const { layers } = validateDagLocal(dag)
+  const pos = new Map()
+  layers.forEach((layer, li) => layer.forEach((id, ni) =>
+    pos.set(id, { id, x: 16 + li * 176, y: 16 + ni * 64,
+      label: actions.value.find(a => a.id ===
+        dag.nodes.find(n => n.id === id)?.action)?.label || '' })))
+  dag.nodes.forEach((n, i) => { if (!pos.has(n.id))
+    pos.set(n.id, { id: n.id, x: 16, y: 16 + i * 64, label: n.action }) })
+  return pos
+})
+const svgNodes = computed(() => [...svgLayout.value.values()])
+const svgLines = computed(() => dag.edges.flatMap(e => {
+  const a = svgLayout.value.get(e.from), b = svgLayout.value.get(e.to)
+  return a && b ? [{ x1: a.x + 130, y1: a.y + 20, x2: b.x, y2: b.y + 20 }] : []
+}))
+const svgSize = computed(() => ({
+  w: Math.max(320, ...svgNodes.value.map(p => p.x + 146)),
+  h: Math.max(120, ...svgNodes.value.map(p => p.y + 56)) }))
+
+// 备份 / 告警 / AI / 团队
+const backup = reactive({ exists: true, size_bytes: 0, checksum: '', encrypted: false,
+  keep: 7, keep_days: 30, drill_ok: false, alert_channel: 'feed' })
+const backupResult = ref(null)
+async function verifyBackup() {
+  backupResult.value = (await automationBackupVerify({ ...backup })).data
+}
+const alert = reactive({ metric: 'cpu', threshold: 90, duration_sec: 60,
+  silence_sec: 3600, acknowledged: false, recovery: '低于阈值即恢复通知' })
+const alertSamples = ref('80\n92\n95\n96\n70')
+const alertResult = ref(null)
+async function evalAlert() {
+  const samples = alertSamples.value.split('\n').map(s => s.trim()).filter(Boolean)
+    .map((line, i) => line.includes(',')
+      ? { at: Number(line.split(',')[0]), value: Number(line.split(',')[1]) }
+      : { at: i * 30, value: Number(line) })
+  alertResult.value = (await automationAlertEval({ ...alert }, samples)).data
+}
+const aiText = ref(''), aiResult = ref(null), failText = ref(''), failAdvice = ref([])
+async function makeDraft() {
+  if (!aiText.value.trim()) { emit('toast', $t('先描述想自动化的事')); return }
+  aiResult.value = (await automationAgentDraft(aiText.value)).data
+}
+function draftToDag() {
+  dag.nodes = aiResult.value.draft.nodes.map(n => ({ timeout_secs: 600, approval: false,
+    parallel_group: '', rollback: '', subtask_id: '', ...n }))
+  dag.edges = aiResult.value.draft.edges.map(e => ({ condition: '', ...e }))
+  tab.value = 'dag'
+  emit('toast', $t('草稿已带入编排，请确认目标与危险动作后再保存'))
+}
+function analyzeFailure() { failAdvice.value = failureAdviceLocal(failText.value).advice }
+const teamTaskId = ref(''), teamVersion = ref(1), teamVarGroups = ref(''), teamResult = ref(null)
+async function exportTeam() {
+  const task = props.tasks.find(t => t.id === teamTaskId.value) || {}
+  teamResult.value = (await automationTeamExport({ ...task, version: teamVersion.value,
+    variableGroups: teamVarGroups.value.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+      .map(name => ({ name, secrets: 'SecretRef' })) })).data
+}
+async function copyTeam() {
+  await navigator.clipboard.writeText(JSON.stringify(teamResult.value, null, 2))
+  emit('toast', $t('导出 JSON 已复制'))
+}
+</script>
+<style scoped>
+.ac{display:flex;flex-direction:column;height:100%;min-height:0;font-size:12.5px}
+.ac-head{display:flex;align-items:center;gap:8px;padding:10px 12px 6px;flex:none}
+.ac-title{font-size:14px;font-weight:650;display:inline-flex;align-items:center;gap:6px}
+.sp{flex:1}
+.ac-tabs{display:flex;gap:2px;padding:0 12px;border-bottom:1px solid var(--border-soft);flex:none;flex-wrap:wrap}
+.ac-tabs button{display:inline-flex;align-items:center;gap:5px;padding:7px 10px;font-size:13px;
+  color:var(--muted);border-bottom:2px solid transparent}
+.ac-tabs button:hover{color:var(--text)}
+.ac-tabs button.on{color:var(--text);font-weight:600;border-bottom-color:var(--text)}
+.ac-body{flex:1;min-height:0;overflow:auto;padding:12px}
+.ac-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:12px}
+.ac-stat{padding:12px;display:flex;flex-direction:column;gap:2px}
+.ac-stat b{font-size:20px}
+.ac-stat span{color:var(--muted)}
+.ac-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px}
+.ac-panel{padding:12px 14px}
+.ac-row{display:flex;align-items:center;gap:8px;padding:4px 0;flex-wrap:wrap}
+.ac-name{font-weight:600;cursor:pointer}
+.ac-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.ac-reg{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:10px}
+.ac-action{padding:10px 12px}
+.ac-action.disabled{opacity:.65}
+.ac-action-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ac-action-head code,.ac-row code{color:var(--muted);font-size:11.5px}
+.ac-action-meta{display:flex;flex-direction:column;gap:2px;color:var(--muted);margin-top:6px}
+.ac-unsupported{color:var(--warning);display:flex;gap:5px;align-items:center;margin-top:6px}
+.ac-node{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;margin-bottom:8px}
+.ac-edge{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+.ac-field{display:inline-flex;align-items:center;gap:6px;color:var(--muted)}
+.ac-form{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.ac-json{width:100%;font-family:"JetBrainsMono",ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.ac-svg{width:100%;min-height:120px}
+.ac-svg-t{fill:var(--text);font-size:12px;font-weight:650}
+.ac-svg-s{fill:var(--muted);font-size:11px}
+.ac-err{color:var(--danger)}
+.ac-warn{color:var(--warning)}
+.ac-dag-msg{margin:8px 0;display:flex;flex-direction:column;gap:3px}
+.muted{color:var(--muted)}
+.lm-btn.ghost{padding:4px 8px}
+.lm-btn:disabled{opacity:.45;cursor:not-allowed}
+</style>

@@ -96,7 +96,7 @@
   </LmDialog>
 </template>
 <script setup>
-// 定时任务弹窗集：版本历史（diff/回滚）、回收站恢复、全局变量库、
+// 自动化弹窗集：版本历史（diff/回滚）、回收站恢复、全局变量库、
 // 模拟运行结果、保存前变更预览。mode 决定内容，父级 v-if 挂载。
 import { computed, onMounted, ref } from 'vue'
 import './schedule.css'

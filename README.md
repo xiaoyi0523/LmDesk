@@ -4,7 +4,7 @@
 
 # LmDesk
 
-免费开源的数据库与服务器客户端。MySQL、PostgreSQL、Redis、MongoDB、SSH、Docker、定时任务、磁盘分析，都在这一个窗口里。
+免费开源的数据库与服务器客户端。MySQL、PostgreSQL、Redis、MongoDB、SSH、Docker、自动化、磁盘分析，都在这一个窗口里。
 
 [![Release](https://img.shields.io/github/v/release/xiaoyi0523/LmDesk?label=最新版&color=2f7fc4)](https://github.com/xiaoyi0523/LmDesk/releases)
 [![Downloads](https://img.shields.io/github/downloads/xiaoyi0523/LmDesk/total?label=下载量&color=2ea36b)](https://github.com/xiaoyi0523/LmDesk/releases)
@@ -30,9 +30,9 @@
 
 ## 长什么样
 
-| 智能动态首页 | 定时任务 |
+| 智能动态首页 | 自动化 |
 |:---:|:---:|
-| ![智能动态首页](docs/images/home.jpg) | ![定时任务](docs/images/schedule.jpg) |
+| ![智能动态首页](docs/images/home.jpg) | ![自动化](docs/images/schedule.jpg) |
 | **磁盘分析** | **Redis 大 key 分析** |
 | ![磁盘分析](docs/images/disk.jpg) | ![Redis 大 key 分析](docs/images/redis.jpg) |
 | **数据库** | **SSH 终端** |
@@ -42,11 +42,13 @@
 
 ## 能干什么
 
-### 定时任务
+### 自动化
 
 左侧有专门的入口。任务不只是跑一条命令，可以串成流水线：先备份数据库，校验通过再上传，失败了发通知。执行类型包括本地和 SSH 命令、SQL、备份、数据同步、文件传输、磁盘分析、执行 URL、Docker 操作等等，目标可以多选，一台服务器或者十台一起跑。
 
 比如每天 23:30 扫一遍服务器磁盘，只删判定为可放心清的垃圾，谨慎和禁删的一律不动，删之前有单次上限兜底，结果推到首页动态。内置了 14 个模板，改个目标就能用。调度支持 cron、间隔、一次性，也支持文件变化、指标阈值、Webhook 这类触发器。执行历史、日历视图、健康分都有，失败了能从失败那一步继续。
+
+现在它不只是到点跑：动作有统一的注册表可选，运行中心能看每一步跑到哪，步骤可以按依赖关系编排成图、并行分支汇合后再往下走；打开后台运行后关掉应用也能交给系统调度执行（机器睡眠或关机时不跑）。备份带校验和恢复演练，监控告警汇到一处，AI 可以先起草任务但批准和启用始终由你来，模板还能带版本分享给团队、密钥只引用不带明文。
 
 ### 磁盘分析
 
@@ -132,7 +134,7 @@ cd frontend && npm test
 frontend/          Vue 3 前端
 src-tauri/         Tauri 壳与命令层
 crates/
-  lm-core          连接与加密存储、定时任务逻辑
+  lm-core          连接与加密存储、自动化逻辑
   lm-db            数据库抽象
   lm-driver-*      各数据库驱动
   lm-ssh           SSH / 终端
