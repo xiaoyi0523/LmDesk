@@ -1737,6 +1737,7 @@ async fn cov_proxy_dial() {
     assert!(start_proxy_forward(proxy, "127.0.0.1".into(), echo, timeout).await.is_err());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn cov_compose_cli() {
     // 与 tests::run_compose_without_docker_cli_is_err 共用 PATH_ENV_LOCK

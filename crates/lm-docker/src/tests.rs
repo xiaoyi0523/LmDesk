@@ -523,6 +523,7 @@ assert!(resolve_compose_file("/tmp/lm-no-such-dir-xyz").is_err());
 let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn run_compose_without_docker_cli_is_err() {
     // 无 docker CLI 时 run_compose 必须真实 Err，不假装成功。不能假设
