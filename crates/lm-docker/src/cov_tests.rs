@@ -1305,8 +1305,10 @@ fn write_cert_files(dir: &Path) -> (String, String, String, String) {
 
 #[tokio::test]
 async fn cov_connect_branches() {
-    // Unix socket mock
     let dir = tmp_dir("unix");
+    // Unix socket mock（Windows 无 Unix socket，跳过此段，其余分支照跑）
+    #[cfg(unix)]
+    {
     let sock = dir.join("docker.sock");
     let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
     std::thread::spawn(move || {
@@ -1328,6 +1330,7 @@ async fn cov_connect_branches() {
     };
     let client = DockerClient::connect(&params).await.unwrap();
     assert_eq!(client.ping().await.unwrap(), "OK");
+    }
     // Tcp 无端口默认 2375（本机无 daemon → ping 失败）
     let params = DockerParams {
         endpoint: DockerEndpoint::Tcp { addr: "127.0.0.1".into() },

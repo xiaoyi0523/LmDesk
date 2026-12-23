@@ -462,7 +462,14 @@ async fn handle_client(stream: TcpStream, config: Arc<FtpMockConfig>) -> std::io
                     continue;
                 };
                 for (name, meta) in &entries {
-                    use std::os::unix::fs::MetadataExt;
+                    // MLSD unix.mode：Unix 读真 mode，Windows 合成 755/644
+                    #[cfg(unix)]
+                    let unix_mode = {
+                        use std::os::unix::fs::MetadataExt;
+                        meta.mode() & 0o7777
+                    };
+                    #[cfg(not(unix))]
+                    let unix_mode: u32 = if meta.is_dir() { 0o755 } else { 0o644 };
                     let line = if cmd == "MLSD" {
                         let ty = if meta.is_dir() {
                             "dir"
@@ -474,7 +481,7 @@ async fn handle_client(stream: TcpStream, config: Arc<FtpMockConfig>) -> std::io
                         format!(
                             "type={ty};size={};modify=20260101000000;unix.mode={:o};unix.owner=mock;unix.group=mock; ",
                             meta.len(),
-                            meta.mode() & 0o7777
+                            unix_mode
                         )
                         .into_bytes()
                     } else if cmd == "NLST" {
@@ -591,8 +598,18 @@ async fn handle_client(stream: TcpStream, config: Arc<FtpMockConfig>) -> std::io
                     )
                     .unwrap_or(0o644);
                     let path = session.resolve(path_arg);
-                    use std::os::unix::fs::PermissionsExt;
-                    match std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)) {
+                    #[cfg(unix)]
+                    let chmod_result = {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                    };
+                    #[cfg(not(unix))]
+                    let chmod_result = std::fs::metadata(&path).and_then(|meta| {
+                        let mut perms = meta.permissions();
+                        perms.set_readonly(mode & 0o200 == 0);
+                        std::fs::set_permissions(&path, perms)
+                    });
+                    match chmod_result {
                         Ok(()) => reply(stream, 200, "chmod ok").await?,
                         Err(_) => reply(stream, 550, "chmod failed").await?,
                     }

@@ -440,6 +440,7 @@ impl server::Handler for MockHandler {
         if self.config.reject_streamlocal {
             return Ok(false);
         }
+        #[cfg(unix)]
         match tokio::net::UnixStream::connect(socket_path).await {
             Ok(mut unix) => {
                 tokio::spawn(async move {
@@ -449,6 +450,12 @@ impl server::Handler for MockHandler {
                 Ok(true)
             }
             Err(_) => Ok(false),
+        }
+        // Windows 无 Unix socket：streamlocal 通道明确拒绝
+        #[cfg(not(unix))]
+        {
+            let _ = (channel, socket_path);
+            Ok(false)
         }
     }
 
@@ -613,6 +620,7 @@ impl server::Handler for MockHandler {
             config: self.config.clone(),
             handles: HashMap::new(),
             next: 0,
+            mode_overrides: HashMap::new(),
         };
         tokio::spawn(async move {
             russh_sftp::server::run(channel.into_stream(), handler).await;
@@ -734,6 +742,8 @@ struct MockSftp {
     config: Arc<MockConfig>,
     handles: HashMap<String, SftpHandle>,
     next: u64,
+    /// setstat chmod 记录（Windows 无 mode，attrs 回读靠它；Unix 与真 chmod 一致）
+    mode_overrides: HashMap<PathBuf, u32>,
 }
 
 impl MockSftp {
@@ -760,22 +770,52 @@ impl MockSftp {
             std::fs::symlink_metadata(path)
         }
         .map_err(|e| io_status(&e))?;
-        Ok(self.attrs_of(&meta))
+        Ok(self.attrs_of(&meta, Some(path)))
     }
 
-    fn attrs_of(&self, meta: &std::fs::Metadata) -> FileAttributes {
-        use std::os::unix::fs::MetadataExt;
+    fn attrs_of(&self, meta: &std::fs::Metadata, path: Option<&Path>) -> FileAttributes {
         let mut attrs = FileAttributes::default();
         if !self.config.sftp_omit_size {
             attrs.size = Some(self.config.sftp_size_override.unwrap_or(meta.len()));
         }
-        attrs.uid = Some(meta.uid());
-        attrs.gid = Some(meta.gid());
         attrs.user = Some("mockuser".into());
         attrs.group = Some("mockgroup".into());
-        attrs.permissions = Some(meta.mode());
-        attrs.mtime = Some(meta.mtime() as u32);
-        attrs.atime = Some(meta.atime() as u32);
+        let mode_override = path.and_then(|p| self.mode_overrides.get(p)).copied();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            attrs.uid = Some(meta.uid());
+            attrs.gid = Some(meta.gid());
+            attrs.permissions = Some(match mode_override {
+                Some(m) => (meta.mode() & 0o170000) | (m & 0o7777),
+                None => meta.mode(),
+            });
+            attrs.mtime = Some(meta.mtime() as u32);
+            attrs.atime = Some(meta.atime() as u32);
+        }
+        #[cfg(not(unix))]
+        {
+            // Windows 无 uid/gid/mode：合成 SFTP 权限位，chmod 回读走 override
+            attrs.uid = Some(0);
+            attrs.gid = Some(0);
+            let (type_bits, default_mode) = if meta.file_type().is_symlink() {
+                (0o120000, 0o777)
+            } else if meta.is_dir() {
+                (0o040000, 0o755)
+            } else if meta.permissions().readonly() {
+                (0o100000, 0o444)
+            } else {
+                (0o100000, 0o644)
+            };
+            attrs.permissions = Some(type_bits | mode_override.map(|m| m & 0o7777).unwrap_or(default_mode));
+            let secs = |t: std::io::Result<std::time::SystemTime>| {
+                t.ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as u32)
+            };
+            attrs.mtime = secs(meta.modified());
+            attrs.atime = secs(meta.accessed());
+        }
         attrs
     }
 
@@ -889,9 +929,10 @@ impl russh_sftp::server::Handler for MockSftp {
 
     async fn fstat(&mut self, id: u32, handle: String) -> Result<Attrs, StatusCode> {
         match self.handles.get(&handle) {
-            Some(SftpHandle::File(file, _)) => {
+            Some(SftpHandle::File(file, path)) => {
                 let meta = file.metadata().map_err(|e| io_status(&e))?;
-                Ok(Attrs { id, attrs: self.attrs_of(&meta) })
+                let path = path.clone();
+                Ok(Attrs { id, attrs: self.attrs_of(&meta, Some(&path)) })
             }
             _ => Err(StatusCode::Failure),
         }
@@ -903,14 +944,27 @@ impl russh_sftp::server::Handler for MockSftp {
         path: String,
         attrs: FileAttributes,
     ) -> Result<Status, StatusCode> {
-        use std::os::unix::fs::PermissionsExt;
         let path = self.resolve(&path);
         if !path.exists() {
             return Err(StatusCode::NoSuchFile);
         }
         if let Some(mode) = attrs.permissions {
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode & 0o7777))
-                .map_err(|e| io_status(&e))?;
+            self.mode_overrides.insert(path.clone(), mode & 0o7777);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode & 0o7777))
+                    .map_err(|e| io_status(&e))?;
+            }
+            #[cfg(not(unix))]
+            {
+                // Windows 只映射只读位，完整 mode 靠 mode_overrides 回读
+                if let Ok(meta) = std::fs::metadata(&path) {
+                    let mut perms = meta.permissions();
+                    perms.set_readonly(mode & 0o200 == 0);
+                    let _ = std::fs::set_permissions(&path, perms);
+                }
+            }
         }
         if attrs.uid.is_some() || attrs.gid.is_some() {
             // mock 不真改属主（无权限），回读仍是原 uid/gid；chmod 路径已真生效。
@@ -951,7 +1005,7 @@ impl russh_sftp::server::Handler for MockSftp {
             let meta = std::fs::symlink_metadata(entry.path()).map_err(|e| io_status(&e))?;
             files.push(File::new(
                 entry.file_name().to_string_lossy().into_owned(),
-                self.attrs_of(&meta),
+                self.attrs_of(&meta, Some(&entry.path())),
             ));
         }
         if self.config.sftp_illegal_name {
@@ -1038,8 +1092,26 @@ impl russh_sftp::server::Handler for MockSftp {
         linkpath: String,
         targetpath: String,
     ) -> Result<Status, StatusCode> {
-        std::os::unix::fs::symlink(&targetpath, self.resolve(&linkpath))
+        let link = self.resolve(&linkpath);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&targetpath, &link).map_err(|e| io_status(&e))?;
+        #[cfg(windows)]
+        {
+            // 目标是目录必须 symlink_dir、否则 symlink_file；相对目标按链接父目录解析
+            let target_abs = if targetpath.starts_with('/') {
+                self.resolve(&targetpath)
+            } else {
+                link.parent().map(|p| p.join(&targetpath)).unwrap_or_else(|| PathBuf::from(&targetpath))
+            };
+            if target_abs.is_dir() {
+                std::os::windows::fs::symlink_dir(&targetpath, &link)
+            } else {
+                std::os::windows::fs::symlink_file(&targetpath, &link)
+            }
             .map_err(|e| io_status(&e))?;
+        }
+        #[cfg(not(any(unix, windows)))]
+        return Err(StatusCode::OpUnsupported);
         Ok(self.ok(id))
     }
 }
@@ -1048,6 +1120,7 @@ impl russh_sftp::server::Handler for MockSftp {
 
 /// 起一个 mock ssh-agent：持有给定私钥，答 REQUEST_IDENTITIES 与 SIGN_REQUEST。
 /// 返回 socket 路径。`fail_sign` 时签名回 FAILURE。
+#[cfg(unix)]
 pub async fn start_mock_agent(
     dir: &Path,
     keys: Vec<PrivateKey>,
@@ -1086,11 +1159,13 @@ pub async fn start_mock_agent(
     sock
 }
 
+#[cfg(unix)]
 fn ssh_string(out: &mut Vec<u8>, data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
     out.extend_from_slice(data);
 }
 
+#[cfg(unix)]
 fn read_ssh_string(buf: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
     if buf.len() < *pos + 4 {
         return None;
@@ -1105,6 +1180,7 @@ fn read_ssh_string(buf: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
+#[cfg(unix)]
 fn agent_reply(body: &[u8], keys: &[PrivateKey], fail_sign: bool) -> Vec<u8> {
     match body.first() {
         Some(11) => {

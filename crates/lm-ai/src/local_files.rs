@@ -317,7 +317,21 @@ fn copy_recursive(from: &Path, to: &Path) -> Result<u64, String> {
             }
             let target = std::fs::read_link(from).map_err(|e| e.to_string())?;
             #[cfg(unix)] std::os::unix::fs::symlink(&target, to).map_err(|e| e.to_string())?;
-            #[cfg(windows)] std::os::windows::fs::symlink_file(&target, to).map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            {
+                // Windows 链接分文件/目录两种，按目标类型选
+                let target_abs = if target.is_absolute() {
+                    target.clone()
+                } else {
+                    from.parent().map(|p| p.join(&target)).unwrap_or_else(|| target.clone())
+                };
+                if target_abs.is_dir() {
+                    std::os::windows::fs::symlink_dir(&target, to)
+                } else {
+                    std::os::windows::fs::symlink_file(&target, to)
+                }
+                .map_err(|e| e.to_string())?;
+            }
             return Ok(0);
         }
         if meta.is_dir() {

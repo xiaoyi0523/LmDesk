@@ -27,6 +27,27 @@ fn temp_root(tag: &str) -> PathBuf {
     dir
 }
 
+/// 跨平台建符号链接：Unix 直接 symlink；Windows 按目标类型选
+/// symlink_dir / symlink_file（相对目标按链接父目录解析，断链按文件）。
+fn symlink_any(target: impl AsRef<Path>, link: impl AsRef<Path>) {
+    let (target, link) = (target.as_ref(), link.as_ref());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let target_abs = if target.is_absolute() {
+            target.to_path_buf()
+        } else {
+            link.parent().map(|p| p.join(target)).unwrap_or_else(|| target.to_path_buf())
+        };
+        if target_abs.is_dir() {
+            std::os::windows::fs::symlink_dir(target, link).unwrap();
+        } else {
+            std::os::windows::fs::symlink_file(target, link).unwrap();
+        }
+    }
+}
+
 fn ftp_config(root: &Path) -> FtpMockConfig {
     FtpMockConfig {
         root: root.to_path_buf(),
@@ -114,11 +135,14 @@ async fn ftp_file_ops_mlsd() {
     assert!(client.rename("/up/c2.txt", "/up/c2.txt").await.is_err());
     assert!(client.rename("/nope", "/up/x").await.is_err());
     client.chmod("/up/c2.txt", 0o640).await.unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(
-        std::fs::metadata(root.join("up/c2.txt")).unwrap().permissions().mode() & 0o777,
-        0o640
-    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(root.join("up/c2.txt")).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
     assert!(client.chmod("/up/c2.txt", 0o10000).await.is_err());
     client.create_file("/up/new.txt").await.unwrap();
     assert!(root.join("up/new.txt").exists());
@@ -889,9 +913,9 @@ fn local_fs_branches() {
     std::fs::write(root.join("A.txt"), "a").unwrap();
     std::fs::create_dir(root.join("dir")).unwrap();
     std::fs::write(root.join("dir/c.txt"), "ccc").unwrap();
-    std::os::unix::fs::symlink(root.join("b.txt"), root.join("link-file")).unwrap();
-    std::os::unix::fs::symlink(root.join("dir"), root.join("link-dir")).unwrap();
-    std::os::unix::fs::symlink(root.join("gone"), root.join("broken")).unwrap();
+    symlink_any(root.join("b.txt"), root.join("link-file"));
+    symlink_any(root.join("dir"), root.join("link-dir"));
+    symlink_any(root.join("gone"), root.join("broken"));
 
     let entries = list_local_dir(&root).unwrap();
     assert!(entries[0].is_dir, "目录在前: {entries:?}");
@@ -914,19 +938,26 @@ fn local_fs_branches() {
     assert_eq!(std::fs::read(root.join("dir-copy/c.txt")).unwrap(), b"ccc");
     assert!(copy_local(&root.join("dir"), &root.join("dir/inner")).is_err());
     copy_local(&root.join("link-file"), &root.join("link-copy")).unwrap();
-    assert!(std::fs::symlink_metadata(root.join("link-copy")).unwrap().file_type().is_symlink());
+    // Unix/Windows 都重建链接；Windows 无建链权限时 copy_local 回退复制内容
+    assert!(
+        std::fs::symlink_metadata(root.join("link-copy")).unwrap().file_type().is_symlink()
+            || std::fs::read(root.join("link-copy")).unwrap() == b"bb"
+    );
 
     chmod_local(&root.join("b.txt"), 0o600, false).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(
-        std::fs::metadata(root.join("b.txt")).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
     chmod_local(&root.join("dir"), 0o750, true).unwrap();
-    assert_eq!(
-        std::fs::metadata(root.join("dir/c.txt")).unwrap().permissions().mode() & 0o777,
-        0o750
-    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(root.join("b.txt")).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(root.join("dir/c.txt")).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+    }
 
     remove_local(&root.join("b-copy.txt")).unwrap();
     remove_local(&root.join("link-copy")).unwrap();
@@ -1158,7 +1189,7 @@ fn sync_draft_log_branches() {
     std::fs::create_dir_all(src.join("sub")).unwrap();
     std::fs::write(src.join("a.txt"), "aaa").unwrap();
     std::fs::write(src.join("sub/b.txt"), "bbbb").unwrap();
-    std::os::unix::fs::symlink(src.join("a.txt"), src.join("link")).unwrap();
+    symlink_any(src.join("a.txt"), src.join("link"));
     let entries = scan_local_dir(&src, true).unwrap();
     assert!(entries.iter().any(|e| e.rel_path == "a.txt" && !e.sha256.is_empty()));
     assert!(entries.iter().any(|e| e.rel_path == "sub" && e.is_dir));

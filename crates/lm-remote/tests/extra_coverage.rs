@@ -1,10 +1,14 @@
 //! lm-remote 补测：PTY 冒充串口、Telnet 长会话、编码/参数/脚本纯函数分支。
 
 use lm_remote::charset::{Charset, CHARSET_NAMES};
-use lm_remote::sessions::{parse_hex, to_hex, AutoLogin, AutoLoginStep, SerialSession, SessionLog, TelnetSession};
+use lm_remote::sessions::{parse_hex, to_hex, AutoLogin, AutoLoginStep, SessionLog, TelnetSession};
+#[cfg(unix)]
+use lm_remote::sessions::SerialSession;
 use lm_remote::telnet_proto::*;
 use lm_remote::*;
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(unix)]
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,11 +37,13 @@ async fn wait_until<F: Fn() -> bool>(f: F) {
 
 // ---------- PTY 冒充串口 ----------
 
+#[cfg(unix)]
 struct PtyPair {
     master: std::fs::File,
     slave_path: String,
 }
 
+#[cfg(unix)]
 fn open_pty() -> PtyPair {
     unsafe {
         let master_fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
@@ -70,6 +76,7 @@ fn serial_params(path: &str) -> SerialParams {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn serial_over_pty() {
     let mut pty = open_pty();
@@ -110,6 +117,7 @@ fn serial_over_pty() {
     assert_eq!(&buf[..n], b"via-clone");
 }
 
+#[cfg(unix)]
 #[test]
 fn serial_mark_space_parity_over_pty() {
     for parity in [Parity::Mark, Parity::Space] {
@@ -137,6 +145,7 @@ fn serial_mark_space_parity_over_pty() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn serial_session_over_pty() {
     let mut pty = open_pty();
