@@ -355,9 +355,17 @@ fn cov_pure_from_asset_parts() {
     );
     assert_eq!(p.endpoint, DockerEndpoint::Tcp { addr: "10.0.0.9:2375".into() });
     let p = DockerParams::from_asset_parts(None, None, &json!({}));
-    assert!(matches!(p.endpoint, DockerEndpoint::UnixSocket { .. }));
+    assert!(if cfg!(windows) {
+        matches!(p.endpoint, DockerEndpoint::NamedPipe { .. })
+    } else {
+        matches!(p.endpoint, DockerEndpoint::UnixSocket { .. })
+    });
     let p = DockerParams::from_asset_parts(Some("  "), None, &json!({}));
-    assert!(matches!(p.endpoint, DockerEndpoint::UnixSocket { .. }));
+    assert!(if cfg!(windows) {
+        matches!(p.endpoint, DockerEndpoint::NamedPipe { .. })
+    } else {
+        matches!(p.endpoint, DockerEndpoint::UnixSocket { .. })
+    });
 }
 
 #[test]
@@ -422,7 +430,7 @@ fn cov_pure_misc() {
 fn cov_pure_advanced_compose() {
     // docker_target_label 全端点
     let mut p = DockerParams::default();
-    assert!(docker_target_label(&p).contains("Unix Socket"));
+    assert!(docker_target_label(&p).contains(if cfg!(windows) { "命名管道" } else { "Unix Socket" }));
     p.endpoint = DockerEndpoint::Tcp { addr: "h:2375".into() };
     assert!(docker_target_label(&p).contains("TCP"));
     p.endpoint = DockerEndpoint::NamedPipe { path: "pipe".into() };
@@ -1309,7 +1317,9 @@ async fn cov_connect_branches() {
     // Unix socket mock（Windows 无 Unix socket，跳过此段，其余分支照跑）
     #[cfg(unix)]
     {
-    let sock = dir.join("docker.sock");
+    // macOS SUN_LEN 仅 104，temp_dir 路径太长，用 /tmp 短路径
+    let sock = std::path::PathBuf::from(format!("/tmp/lmdk-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&sock);
     let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
