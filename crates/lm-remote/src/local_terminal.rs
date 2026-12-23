@@ -350,7 +350,8 @@ impl LocalTerminalSession {
                 if line.trim().is_empty() {
                     continue;
                 }
-                session.write(format!("{line}\r").as_bytes())?;
+                let eol = if cfg!(windows) { "\r\n" } else { "\r" };
+                session.write(format!("{line}{eol}").as_bytes())?;
             }
         }
         Ok(session)
