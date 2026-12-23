@@ -10,8 +10,12 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
+/// 服务器证书链（叶子 CA:FALSE + SAN localhost/127.0.0.1，签发 CA 附后）。
+/// 叶子不能用 CA:TRUE 自签证书冒充：webpki 会以 CaUsedAsEndEntity 拒绝。
 pub const FTPS_CERT_PEM: &str = include_str!("ftps-cert.pem");
 pub const FTPS_KEY_PEM: &str = include_str!("ftps-key.pem");
+/// 签发叶子的测试 CA，客户端 tls_ca_cert_path 指向它做真校验。
+pub const FTPS_CA_PEM: &str = include_str!("ftps-ca.pem");
 
 #[derive(Clone, Default)]
 pub struct FtpMockConfig {
@@ -573,12 +577,20 @@ async fn handle_client(stream: TcpStream, config: Arc<FtpMockConfig>) -> std::io
                 }
             }
             "SITE" => {
-                // SITE CHMOD 644 path
-                let text = decode_path(&arg, config.gbk_names);
-                let parts: Vec<&str> = text.split_whitespace().collect();
-                if parts.len() >= 3 && parts[0].eq_ignore_ascii_case("CHMOD") {
-                    let mode = u32::from_str_radix(parts[1], 8).unwrap_or(0o644);
-                    let path = session.resolve(parts[2].as_bytes());
+                // SITE CHMOD 644 path：路径是原始字节（GBK 时不能先解码成
+                // UTF-8 再喂 resolve 二次按 GBK 解，会变乱码找不到文件），
+                // 且路径可含空格，只切前两个空白分隔符。
+                let mut fields = arg.splitn(3, |b| *b == b' ');
+                let verb = fields.next().unwrap_or(&[]);
+                let mode_arg = fields.next().unwrap_or(&[]);
+                let path_arg = fields.next().unwrap_or(&[]);
+                if verb.eq_ignore_ascii_case(b"CHMOD") && !path_arg.is_empty() {
+                    let mode = u32::from_str_radix(
+                        std::str::from_utf8(mode_arg).unwrap_or(""),
+                        8,
+                    )
+                    .unwrap_or(0o644);
+                    let path = session.resolve(path_arg);
                     use std::os::unix::fs::PermissionsExt;
                     match std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)) {
                         Ok(()) => reply(stream, 200, "chmod ok").await?,

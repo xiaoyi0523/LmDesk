@@ -183,7 +183,7 @@ async fn list_limited_session_cancel() {
         dbs.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
         ["power", "test"]
     );
-    assert!(dbs.iter().all(|n| n.kind == "database" && n.lazy));
+    assert!(dbs.iter().all(|n| n.kind == "database" && n.has_children));
 
     // list_tables：超级表 + 子表 comment + 普通表；缺字段行容错
     let tables = d.list_tables(&p, Some("power"), None).await.unwrap();

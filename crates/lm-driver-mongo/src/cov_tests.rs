@@ -173,10 +173,10 @@ fn convert_and_import_pure_branches() {
     assert!(extract_users(&doc! {"ok": 1}).is_err());
     assert!(extract_users(&doc! {"users": "nope"}).is_err());
     // bson_to_json DbPointer / Decimal128 / Timestamp
-    let ptr = mongodb::bson::DbPointer {
-        namespace: "db.coll".into(),
-        id: mongodb::bson::oid::ObjectId::new(),
-    };
+    let ptr: mongodb::bson::DbPointer = serde_json::from_value(json!({
+        "$dbPointer": {"$ref": "db.coll", "$id": {"$oid": "507f1f77bcf86cd799439011"}}
+    }))
+    .unwrap();
     assert!(bson_to_json(&Bson::DbPointer(ptr))
         .as_str()
         .unwrap()

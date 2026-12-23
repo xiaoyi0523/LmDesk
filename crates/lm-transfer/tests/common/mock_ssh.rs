@@ -140,6 +140,39 @@ impl server::Server for MockServer {
     }
 }
 
+/// SFTP 侧把 `root` 当虚拟 `/`（`/f.bin` 落 `root/f.bin`），exec 侧
+/// 若直接在真文件系统跑 `test -d '/inbox'`/`scp -t '/tree'`，看到的
+/// 却是真 `/inbox`，同一路径两套语义，客户端判断必然错位。把命令里
+/// 单引号引用的绝对路径映射进虚拟根，与 SFTP 保持一致（生产代码发
+/// 的远端路径一律 shell 单引号引用；相对路径靠 cwd=root 已一致）。
+fn map_exec_command(command: &str, root: &Path) -> String {
+    let root = root.to_string_lossy().trim_end_matches('/').to_string();
+    let mut out = String::with_capacity(command.len() + root.len());
+    let mut rest = command;
+    while let Some(start) = rest.find('\'') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        // shell 单引号内无转义，'\'' 是关引号+转义引号+开引号；
+        // 这里只认整段引用，段内出现该序列时按字面拼回再映射。
+        let Some(end) = after.find('\'') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let quoted = &after[..end];
+        if quoted.starts_with('/') && !quoted.starts_with(&format!("{root}/")) && quoted != root {
+            out.push('\'');
+            out.push_str(&root.replace('\'', "'\\''"));
+            out.push_str(quoted);
+            out.push('\'');
+        } else {
+            out.push_str(&rest[start..start + end + 2]);
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 struct MockHandler {
     config: Arc<MockConfig>,
     state: Arc<Mutex<MockState>>,
@@ -196,7 +229,7 @@ impl MockHandler {
             }
             let mut cmd = tokio::process::Command::new("sh");
             if let Some(c) = &command {
-                cmd.arg("-c").arg(c);
+                cmd.arg("-c").arg(map_exec_command(c, &root));
             }
             cmd.current_dir(&root)
                 .stdin(std::process::Stdio::piped())

@@ -96,14 +96,18 @@ if (!/cargo check[^\n]*(--workspace|lmdesk-app)/.test(test)) {
 }
 
 // ---- 5. DuckDB resources 显式注入 + 产物校验 ----
+// 平台矩阵在 .github/release-matrix.json（单平台打包动态生成），一并检查
+const matrixPath = path.join(ROOT, '.github/release-matrix.json')
+const matrix = fs.existsSync(matrixPath) ? fs.readFileSync(matrixPath, 'utf8') : ''
+const releaseAll = release + matrix
 for (const lib of ['macos-arm64/libduckdb.dylib', 'macos-x64/libduckdb.dylib',
   'windows-x64/duckdb.dll', 'linux-x64/libduckdb.so']) {
-  if (!release.includes(`--config`) || !release.includes(`../vendor/duckdb/${lib}`)) {
-    fail(`release.yml 缺少 ${lib} 的显式 --config resources 注入`)
+  if (!releaseAll.includes(`--config`) || !releaseAll.includes(`../vendor/duckdb/${lib}`)) {
+    fail(`release.yml/release-matrix.json 缺少 ${lib} 的显式 --config resources 注入`)
   }
 }
-if ((release.match(/--config/g) || []).length < 4) {
-  fail('release.yml 四平台 tauri_args 必须各带 --config 注入 DuckDB resources')
+if ((releaseAll.match(/--config/g) || []).length < 4) {
+  fail('四平台 tauri_args 必须各带 --config 注入 DuckDB resources')
 }
 if (!release.includes('校验 DuckDB 库已打进产物')) {
   fail('release.yml 缺少 DuckDB 产物校验步骤（四平台）')

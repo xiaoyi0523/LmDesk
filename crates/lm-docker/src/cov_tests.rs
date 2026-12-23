@@ -626,6 +626,11 @@ struct MockCfg {
 #[derive(Default)]
 struct MockState {
     inspect_counts: StdMap<String, usize>,
+    /// exec id -> create 请求体。真实 Docker API 里命令（Cmd）只在
+    /// POST /containers/{id}/exec 的请求体里，start 请求体只有
+    /// Detach/Tty，mock 必须按 id 记住命令才能在 start 时回对应输出。
+    exec_cmds: StdMap<String, String>,
+    exec_seq: usize,
 }
 
 fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
@@ -715,13 +720,16 @@ fn mock_route(
         }
         ("POST", ["networks", "create"]) => json_resp(201, r#"{"Id":"net-new","Warning":""}"#),
         ("GET", ["networks"]) => json_resp(200, r#"[{"Id":"net1","Name":"bridge","Driver":"bridge","Scope":"local"}]"#),
-        ("GET", ["volumes"]) => json_resp(200, r#"{"Volumes":[{"Name":"data","Driver":"local","Mountpoint":"/nonexistent/data","Scope":"local"}],"Warnings":[]}"#),
-        ("POST", ["volumes", "create"]) => json_resp(201, r#"{"Name":"newvol","Driver":"local","Mountpoint":"/nonexistent/newvol","Scope":"local"}"#),
+        // 真实 Docker API 的 Volume 恒带 Labels/Options（无值时为 null，
+        // bollard 以 deserialize_nonoptional_map 必填接收，缺字段直接
+        // 反序列化失败），mock 必须带上，不能省。
+        ("GET", ["volumes"]) => json_resp(200, r#"{"Volumes":[{"Name":"data","Driver":"local","Mountpoint":"/nonexistent/data","Scope":"local","Labels":{},"Options":{}}],"Warnings":[]}"#),
+        ("POST", ["volumes", "create"]) => json_resp(201, r#"{"Name":"newvol","Driver":"local","Mountpoint":"/nonexistent/newvol","Scope":"local","Labels":{},"Options":{}}"#),
         ("GET", ["volumes", name]) => {
             if *name == "localvol" {
-                json_resp(200, &format!(r#"{{"Name":"localvol","Driver":"local","Mountpoint":"{}","Scope":"local"}}"#, cfg.mountpoint))
+                json_resp(200, &format!(r#"{{"Name":"localvol","Driver":"local","Mountpoint":"{}","Scope":"local","Labels":{{}},"Options":{{}}}}"#, cfg.mountpoint))
             } else if matches!(*name, "data" | "existingvol" | "orphanvol") {
-                json_resp(200, &format!(r#"{{"Name":"{name}","Driver":"local","Mountpoint":"/nonexistent-lmdesk/{name}","Scope":"local"}}"#))
+                json_resp(200, &format!(r#"{{"Name":"{name}","Driver":"local","Mountpoint":"/nonexistent-lmdesk/{name}","Scope":"local","Labels":{{}},"Options":{{}}}}"#))
             } else {
                 json_resp(404, r#"{"message":"no such volume"}"#)
             }
@@ -777,7 +785,13 @@ fn mock_route(
             http_resp(200, "application/x-tar", &tar)
         }
         ("PUT", ["containers", _, "archive"]) => http_resp(200, "text/plain", b""),
-        ("POST", ["containers", _, "exec"]) => json_resp(201, r#"{"Id":"exec-123"}"#),
+        ("POST", ["containers", _, "exec"]) => {
+            let mut st = state.lock().unwrap();
+            st.exec_seq += 1;
+            let id = format!("exec-{}", st.exec_seq);
+            st.exec_cmds.insert(id.clone(), body.to_string());
+            json_resp(201, &format!(r#"{{"Id":"{id}"}}"#))
+        }
         ("POST", ["containers", _, "rename"]) => {
             if query.contains("taken") {
                 json_resp(409, r#"{"message":"name already in use"}"#)
@@ -878,6 +892,18 @@ fn spawn_mock(cfg: MockCfg) -> String {
                 };
                 if method == "POST" && route.starts_with("/exec/") && route.ends_with("/start") {
                     let tty = body.contains("\"Tty\":true") || body.contains("\"tty\":true");
+                    // 命令在 create 请求体里（见 MockState::exec_cmds），
+                    // start 请求体只有 Detach/Tty，按 exec id 取回命令。
+                    let exec_id = route
+                        .trim_start_matches("/exec/")
+                        .trim_end_matches("/start");
+                    let cmd = state
+                        .lock()
+                        .unwrap()
+                        .exec_cmds
+                        .get(exec_id)
+                        .cloned()
+                        .unwrap_or_default();
                     let _ = stream.write_all(
                         b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n",
                     );
@@ -890,23 +916,17 @@ fn spawn_mock(cfg: MockCfg) -> String {
                                 Ok(_) => {}
                             }
                         }
-                    } else if body.contains("find") && body.contains("print0") {
+                    } else if cmd.contains("find") && cmd.contains("print0") {
                         let payload = frame(1, b"./a.txt\0./subdir\0");
                         let _ = stream.write_all(&payload);
-                    } else if body.contains("stat -c") {
-                        let payload = frame(1, b"a.txt\0f\0" );
-                        let mut payload = payload;
-                        payload.extend(frame(1, b"5\0" ));
-                        // 拼完整四字段（分帧也应被合并读出）
-                        let full = frame(1, "a.txt\0f\0" .as_bytes());
-                        let _ = full;
+                    } else if cmd.contains("stat -c") {
+                        // 完整四字段分帧发送（应被合并读出）
                         let mut out = frame(1, b"a.txt\0f\0");
                         out.extend(frame(1, b"5\0"));
                         out.extend(frame(1, b"1700000000\0"));
                         out.extend(frame(1, b"subdir\0d\0"));
                         out.extend(frame(1, b"4096\0"));
                         out.extend(frame(1, b"1700000001\0"));
-                        let _ = payload;
                         let _ = stream.write_all(&out);
                     } else {
                         let mut out = frame(1, b"exec-stdout\n");
@@ -1704,11 +1724,11 @@ async fn cov_proxy_dial() {
     assert!(start_proxy_forward(proxy, "127.0.0.1".into(), echo, timeout).await.is_err());
 }
 
-static PATH_LOCK: StdMutex<()> = StdMutex::new(());
-
 #[tokio::test]
 async fn cov_compose_cli() {
-    let _guard = PATH_LOCK.lock().unwrap();
+    // 与 tests::run_compose_without_docker_cli_is_err 共用 PATH_ENV_LOCK
+    // 串行化进程级 PATH 修改，避免并行互相污染。
+    let _guard = PATH_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tmp_dir("compose-cli");
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();

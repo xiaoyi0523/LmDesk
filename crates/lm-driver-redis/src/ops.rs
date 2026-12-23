@@ -452,6 +452,30 @@ pub async fn set_json_value(&self, p: &ConnectionParams, key: &str, json_text: &
 /// SCAN 分页扫键（去重、按 key 排序保证导出稳定），逐键取 type/ttl/值；
 /// 覆盖 string/hash/list/set/zset/stream，未知/模块类型用 DUMP 序列化导出（导入 RESTORE 还原）。扫描中途过期消失的键跳过；
 /// 匹配键数超过上限（100000）真实 Err，不静默截断。
+/// string 值导出：UTF-8 文本走 String 形状；二进制值（序列化对象等）
+/// 不能塞进 JSON 字符串，改走 DUMP 字节导出、导入时 RESTORE 还原，
+/// 避免一个二进制键让整批导出失败。
+async fn export_string_value(conn: &mut RedisConn, key: &str) -> Result<Option<ExportedValue>> {
+    let bytes: Option<Vec<u8>> = conn.get(key).await.map_err(query_err)?;
+    match bytes {
+        None => Ok(None),
+        Some(bytes) => match String::from_utf8(bytes) {
+            Ok(v) => Ok(Some(ExportedValue::String(v))),
+            Err(_) => {
+                let dump: Option<Vec<u8>> = redis::cmd("DUMP")
+                    .arg(key)
+                    .query_async(conn)
+                    .await
+                    .map_err(query_err)?;
+                Ok(dump.map(|bytes| ExportedValue::Dump {
+                    type_name: "string".to_string(),
+                    dump_b64: base64_encode(&bytes),
+                }))
+            }
+        },
+    }
+}
+
 pub async fn export_keys(&self, p: &ConnectionParams, pattern: &str) -> Result<String> {
 let pattern = if pattern.trim().is_empty() { "*" } else { pattern };
 let mut conn = connect(p).await?;
@@ -480,8 +504,8 @@ let ttl: i64 = redis::cmd("TTL")
 .await
 .map_err(query_err)?;
 let value = match kind.as_str() {
-"string" => match conn.get::<_, Option<String>>(&key).await.map_err(query_err)? {
-Some(v) => ExportedValue::String(v),
+"string" => match Self::export_string_value(&mut conn, &key).await? {
+Some(v) => v,
 None => continue,
 },
 "hash" => {
@@ -789,13 +813,22 @@ impl RedisDriver {
             if cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
                 return Err(DbError::Query("导出已取消".into()));
             }
-            // pipeline 批量 TYPE+TTL
-            let mut pipe = redis::pipe();
-            for key in chunk {
-                pipe.cmd("TYPE").arg(key);
-                pipe.cmd("TTL").arg(key);
-            }
-            let replies: Vec<RedisValue> = pipe.query_async(&mut conn).await.map_err(query_err)?;
+            // 批量 TYPE+TTL：单机/哨兵 pipeline；集群跨槽 CrossSlot，逐键发
+            let replies: Vec<RedisValue> = if matches!(conn, RedisConn::Cluster(_)) {
+                let mut replies = Vec::with_capacity(chunk.len() * 2);
+                for key in chunk {
+                    replies.push(redis::cmd("TYPE").arg(key).query_async(&mut conn).await.map_err(query_err)?);
+                    replies.push(redis::cmd("TTL").arg(key).query_async(&mut conn).await.map_err(query_err)?);
+                }
+                replies
+            } else {
+                let mut pipe = redis::pipe();
+                for key in chunk {
+                    pipe.cmd("TYPE").arg(key);
+                    pipe.cmd("TTL").arg(key);
+                }
+                pipe.query_async(&mut conn).await.map_err(query_err)?
+            };
             for (i, key) in chunk.iter().enumerate() {
                 let kind = match replies.get(i * 2) {
                     Some(RedisValue::BulkString(b)) => String::from_utf8_lossy(b).into_owned(),
@@ -810,8 +843,8 @@ impl RedisDriver {
                     _ => -1,
                 };
                 let value = match kind.as_str() {
-                    "string" => match conn.get::<_, Option<String>>(key).await.map_err(query_err)? {
-                        Some(v) => ExportedValue::String(v),
+                    "string" => match Self::export_string_value(&mut conn, key).await? {
+                        Some(v) => v,
                         None => continue,
                     },
                     "hash" => {

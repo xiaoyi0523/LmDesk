@@ -15,7 +15,7 @@ pub(crate) struct BigKeyItem {
     pub ttl: i64,
 }
 
-fn length_cmd(kind: &str) -> Option<&'static str> {
+pub(crate) fn length_cmd(kind: &str) -> Option<&'static str> {
     match kind {
         "string" => Some("STRLEN"),
         "hash" => Some("HLEN"),
@@ -27,7 +27,7 @@ fn length_cmd(kind: &str) -> Option<&'static str> {
     }
 }
 
-fn value_as_string(v: &RedisValue) -> Option<String> {
+pub(crate) fn value_as_string(v: &RedisValue) -> Option<String> {
     match v {
         RedisValue::BulkString(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
         RedisValue::SimpleString(s) => Some(s.clone()),
@@ -35,7 +35,7 @@ fn value_as_string(v: &RedisValue) -> Option<String> {
     }
 }
 
-fn value_as_i64(v: &RedisValue) -> Option<i64> {
+pub(crate) fn value_as_i64(v: &RedisValue) -> Option<i64> {
     match v {
         RedisValue::Int(n) => Some(*n),
         RedisValue::BulkString(bytes) => String::from_utf8_lossy(bytes).trim().parse().ok(),
@@ -51,6 +51,35 @@ pub(crate) fn sort_big_keys(items: &mut [BigKeyItem]) {
             .cmp(&a.memory.unwrap_or(-1))
             .then_with(|| a.key.cmp(&b.key))
     });
+}
+
+/// 逐键取元信息：TYPE 失败/键消失返回 None；MEMORY USAGE 取不到
+/// （命令被禁用等）memory 为 None，如实标注不填假数。
+async fn fetch_big_key_item(conn: &mut RedisConn, key: &str) -> Option<BigKeyItem> {
+    let kind: String = redis::cmd("TYPE")
+        .arg(key)
+        .query_async(conn)
+        .await
+        .unwrap_or_else(|_| "none".into());
+    if kind == "none" {
+        return None;
+    }
+    let ttl: i64 = redis::cmd("TTL")
+        .arg(key)
+        .query_async(conn)
+        .await
+        .unwrap_or(-2);
+    let memory: Option<i64> = redis::cmd("MEMORY")
+        .arg("USAGE")
+        .arg(key)
+        .query_async(conn)
+        .await
+        .ok();
+    let length: Option<i64> = match length_cmd(&kind) {
+        Some(cmd) => redis::cmd(cmd).arg(key).query_async(conn).await.ok(),
+        None => None,
+    };
+    Some(BigKeyItem { key: key.to_string(), kind, memory, length, ttl })
 }
 
 impl RedisDriver {
@@ -89,30 +118,9 @@ impl RedisDriver {
         let mut items: Vec<BigKeyItem> = Vec::with_capacity(batch.len());
         if is_cluster {
             for key in &batch {
-                let kind: String = redis::cmd("TYPE")
-                    .arg(key)
-                    .query_async(&mut conn)
-                    .await
-                    .unwrap_or_else(|_| "none".into());
-                if kind == "none" {
-                    continue;
+                if let Some(item) = fetch_big_key_item(&mut conn, key).await {
+                    items.push(item);
                 }
-                let ttl: i64 = redis::cmd("TTL")
-                    .arg(key)
-                    .query_async(&mut conn)
-                    .await
-                    .unwrap_or(-2);
-                let memory: Option<i64> = redis::cmd("MEMORY")
-                    .arg("USAGE")
-                    .arg(key)
-                    .query_async(&mut conn)
-                    .await
-                    .ok();
-                let length: Option<i64> = match length_cmd(&kind) {
-                    Some(cmd) => redis::cmd(cmd).arg(key).query_async(&mut conn).await.ok(),
-                    None => None,
-                };
-                items.push(BigKeyItem { key: key.clone(), kind, memory, length, ttl });
             }
         } else {
             let mut pipe = redis::pipe();
@@ -121,7 +129,28 @@ impl RedisDriver {
                 pipe.cmd("TTL").arg(key);
                 pipe.cmd("MEMORY").arg("USAGE").arg(key);
             }
-            let values: Vec<RedisValue> = pipe.query_async(&mut conn).await.map_err(query_err)?;
+            // pipeline 任一回复为错误（如 MEMORY 被禁用）整批 Err：
+            // 回退逐键取，单键失败只降级该键，不拖垮整批
+            let values: Vec<RedisValue> = match pipe.query_async(&mut conn).await {
+                Ok(values) => values,
+                Err(_) => {
+                    for key in &batch {
+                        if let Some(item) = fetch_big_key_item(&mut conn, key).await {
+                            items.push(item);
+                        }
+                    }
+                    sort_big_keys(&mut items);
+                    return Ok(json!({
+                        "cursor": next,
+                        "scanned": scanned,
+                        "total": total,
+                        "items": items.iter().map(|it| json!({
+                            "key": it.key, "type": it.kind, "memory": it.memory,
+                            "length": it.length, "ttl": it.ttl,
+                        })).collect::<Vec<_>>(),
+                    }));
+                }
+            };
             for (i, key) in batch.iter().enumerate() {
                 let kind = values
                     .get(i * 3)

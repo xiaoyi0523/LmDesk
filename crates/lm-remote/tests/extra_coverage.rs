@@ -74,8 +74,7 @@ fn serial_params(path: &str) -> SerialParams {
 fn serial_over_pty() {
     let mut pty = open_pty();
     let mut params = serial_params(&pty.slave_path);
-    params.dtr = Some(true);
-    params.rts = Some(false);
+    // PTY 无调制解调器信号线，DTR/RTS 在伪终端上必然失败，不在此设置
     let mut conn = SerialConnection::open(&params).unwrap();
 
     // 写：slave -> master

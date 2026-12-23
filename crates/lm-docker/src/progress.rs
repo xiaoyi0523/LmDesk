@@ -32,7 +32,7 @@ pub fn cancel_error(what: &str) -> DockerError {
     DockerError::Api(format!("{what}已取消"))
 }
 
-fn emit(cb: &Option<ProgressCallback>, progress: TaskProgress) {
+pub(crate) fn emit(cb: &Option<ProgressCallback>, progress: TaskProgress) {
     if let Some(cb) = cb {
         cb(progress);
     }

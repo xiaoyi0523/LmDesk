@@ -30,6 +30,9 @@ vendor/duckdb/**/*.dll
 !.env.example
 *.pem
 *.key
+!crates/lm-transfer/tests/common/ftps-cert.pem
+!crates/lm-transfer/tests/common/ftps-key.pem
+!crates/lm-transfer/tests/common/ftps-ca.pem
 
 # 系统与编辑器
 .DS_Store

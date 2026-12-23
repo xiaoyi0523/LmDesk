@@ -928,7 +928,7 @@ async fn mock_full_paths() {
         app.children.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
         ["dbo", "analytics"]
     );
-    assert!(dbs.iter().find(|n| n.name == "otherdb").unwrap().lazy);
+    assert!(dbs.iter().find(|n| n.name == "otherdb").unwrap().has_children);
     let tables = d.list_tables(&p, None, Some("dbo")).await.unwrap();
     assert_eq!(tables[0].name, "users");
     assert_eq!(tables[1].kind, "view");

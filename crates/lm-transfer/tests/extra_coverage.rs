@@ -411,6 +411,7 @@ async fn ftp_raw_gbk_and_active() {
 
     // raw 主动模式 + EPRT 拒绝回退 PORT
     let mut cfg = ftp_config(&root);
+    cfg.gbk_names = true;
     cfg.reject_eprt = true;
     cfg.reject_epsv = true;
     let server = FtpMock::start(cfg).await;
@@ -425,6 +426,7 @@ async fn ftp_raw_gbk_and_active() {
 
     // raw 被动 EPSV 拒绝回退 PASV
     let mut cfg = ftp_config(&root);
+    cfg.gbk_names = true;
     cfg.reject_epsv = true;
     let server = FtpMock::start(cfg).await;
     let mut params = ftp_params(&server);
@@ -536,7 +538,7 @@ async fn ftps_explicit_and_implicit() {
     let local = temp_root("ftps-local");
     std::fs::write(root.join("s.txt"), "secure").unwrap();
     let ca_path = local.join("ca.pem");
-    std::fs::write(&ca_path, FTPS_CERT_PEM).unwrap();
+    std::fs::write(&ca_path, FTPS_CA_PEM).unwrap();
 
     // 显式 FTPS + CA 校验（tls_server_name=localhost）
     let mut cfg = ftp_config(&root);
@@ -975,7 +977,16 @@ fn archive_branches() {
         ArchiveFormat::TarBz2, ArchiveFormat::TarXz, ArchiveFormat::Gz,
         ArchiveFormat::Bz2, ArchiveFormat::Xz,
     ] {
-        let cmd = build_remote_compress_command("/data/dir", fmt, Some(6), true).unwrap();
+        // 单文件格式（gz/bz2/xz）传目录应报错，传文件才构建命令；
+        // 打包格式传目录构建命令。
+        if fmt.is_single_file() {
+            assert!(
+                build_remote_compress_command("/data/dir", fmt, Some(6), true).is_err(),
+                "{fmt:?} 目录应报错"
+            );
+        }
+        let cmd = build_remote_compress_command("/data/dir", fmt, Some(6), !fmt.is_single_file())
+            .unwrap();
         assert!(!cmd.0.is_empty(), "{fmt:?}");
         let cmd = build_remote_decompress_command(&format!("/data/a.{}", fmt.extension()), Some("/out")).unwrap();
         assert!(!cmd.0.is_empty(), "{fmt:?}");
@@ -1119,6 +1130,7 @@ fn queue_state_machine_and_persistence() {
     // 持久化：running/verifying 加载转 interrupted；损坏主文件回退 .bak
     let path = root.join("queue.json");
     q.save(&path).unwrap();
+    q.save(&path).unwrap(); // 第二次保存使 .bak 也有同一份（.bak 存旧版，首次无旧版）
     let loaded = TransferQueue::load(&path);
     assert_eq!(loaded.get(&id).unwrap().status, TransferStatus::Interrupted);
     assert_eq!(loaded.get("manual").unwrap().status, TransferStatus::Interrupted);
@@ -1131,6 +1143,9 @@ fn queue_state_machine_and_persistence() {
 
     q.clear_finished();
     assert!(q.get(&id2).is_none());
+    // id 经 upsert 处于 Running，运行中不能删（前面已断言）；先取消再删
+    assert!(q.remove(&id).is_err());
+    q.cancel(&id).unwrap();
     q.remove(&id).unwrap();
     assert!(q.remove(&id).is_err());
     let _ = std::fs::remove_dir_all(&root);

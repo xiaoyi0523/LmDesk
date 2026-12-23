@@ -84,8 +84,9 @@ test('SAFE02/05/06 表格整批：预览计数、逆向 SQL、脱敏值禁存', 
   const cols = ['id', 'phone', 'status']
   const qi = (s) => '`' + s + '`'
   const whereClause = (row) => cols.map((c, i) => qi(c) + ' = ' + JSON.stringify(row[i])).join(' AND ')
+  // DB-01：新增撤销只认真实主键，须传 pkCols（草稿 id 已填满可直接生成 DELETE）
   const { preview, snapshot } = buildTableBatch({
-    asset, qualName: () => '`users`', cols, qi, whereClause,
+    asset, qualName: () => '`users`', cols, qi, whereClause, pkCols: ['id'],
     edits: [{ c: 2, v: '已取消', row: [1, '13812345678', '待支付'] }],
     deletes: [{ row: [2, '13912345678', '待支付'] }],
     draft: ['3', '13712345678', '新建'],
@@ -96,6 +97,8 @@ test('SAFE02/05/06 表格整批：预览计数、逆向 SQL、脱敏值禁存', 
   assert.ok(snapshot.restoreSql.some(sql => sql.startsWith('UPDATE')))
   assert.ok(snapshot.restoreSql.some(sql => sql.startsWith('INSERT')))
   assert.ok(snapshot.restoreSql.some(sql => sql.startsWith('DELETE')))
+  assert.equal(snapshot.planComplete, true)
+  assert.equal(snapshot.recoverable, true)
   assert.throws(() => buildTableBatch({
     asset, qualName: () => '`users`', cols, qi, whereClause,
     edits: [{ c: 1, v: '138****5678', row: [1, '13812345678', '待支付'] }],
