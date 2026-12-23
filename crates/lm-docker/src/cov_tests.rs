@@ -727,7 +727,7 @@ fn mock_route(
         ("POST", ["volumes", "create"]) => json_resp(201, r#"{"Name":"newvol","Driver":"local","Mountpoint":"/nonexistent/newvol","Scope":"local","Labels":{},"Options":{}}"#),
         ("GET", ["volumes", name]) => {
             if *name == "localvol" {
-                json_resp(200, &format!(r#"{{"Name":"localvol","Driver":"local","Mountpoint":"{}","Scope":"local","Labels":{{}},"Options":{{}}}}"#, cfg.mountpoint))
+                json_resp(200, &format!(r#"{{"Name":"localvol","Driver":"local","Mountpoint":"{}","Scope":"local","Labels":{{}},"Options":{{}}}}"#, cfg.mountpoint.replace('\\', "\\\\")))
             } else if matches!(*name, "data" | "existingvol" | "orphanvol") {
                 json_resp(200, &format!(r#"{{"Name":"{name}","Driver":"local","Mountpoint":"/nonexistent-lmdesk/{name}","Scope":"local","Labels":{{}},"Options":{{}}}}"#))
             } else {

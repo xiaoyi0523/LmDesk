@@ -40,7 +40,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test -p lm-ssh -p lm-transfer -p lm-remote -p lm-docker -p lm-driver-redis 2>&1 | tee test.log || {
-            grep -A 12 '^failures:' test.log | head -60 | while IFS= read -r line; do echo "::error::$line"; done
+            grep -A 12 '^failures:' test.log | head -120 | while IFS= read -r line; do echo "::error::$line"; done
             grep -E 'panicked at|FAILED' test.log | head -20 | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           }
