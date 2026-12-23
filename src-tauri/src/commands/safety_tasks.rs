@@ -426,9 +426,9 @@ pub(crate) fn schedule_upsert(state: State<'_, AppState>, schedule: lm_core::Sch
 pub(crate) fn schedule_list(state: State<'_, AppState>)
     -> Result<Vec<lm_core::Schedule>, String> {
     let mut schedules = with_store(&state, |s| s.schedule_list().map_err(friendly))?;
-    // 附带 last_status（含 awaiting_approval）
-    let runs = with_store(&state, |s| s.task_list(None, None, 1000)
-        .map_err(friendly)).unwrap_or_default();
+    // 附带 last_status（含 awaiting_approval）；S20 按状态合并
+    // 取回，避免全局最近 1000 条把低频任务的最近状态挤掉
+    let runs = all_schedule_runs(state.inner());
     for sch in &mut schedules {
         if let Some(run) = runs.iter().find(|t| t.schedule_id == sch.id) {
             let waiting = run.status == lm_core::TaskStatus::Paused
@@ -465,15 +465,19 @@ pub(crate) async fn schedule_run_now<R: tauri::Runtime>(app: tauri::AppHandle<R>
     let schedule = with_store(&state, |s| s.schedule_list().map_err(friendly))?
         .into_iter().find(|s| s.id == id)
         .ok_or_else(|| "定时任务不存在".to_string())?;
-    Ok(start_schedule_run(app, state.inner().clone(), &schedule, "manual"))
+    Ok(start_schedule_run(app, state.inner().clone(), &schedule, "manual", 0))
 }
 
 fn start_schedule_run<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
-    schedule: &lm_core::Schedule, trigger: &str) -> lm_core::TaskRecord {
-    // 大模块：流水线规格走 schedule_exec 引擎（含门禁/策略）
+    schedule: &lm_core::Schedule, trigger: &str, scheduled_at: i64)
+    -> lm_core::TaskRecord {
+    // 大模块：流水线规格走 schedule_exec 引擎（含门禁/策略）；
+    // S11 计划时刻随 extra 透传，运行记录可追溯到具体 slot
     if is_pipeline(schedule) {
         return start_pipeline_run(app, state, schedule, trigger,
-            serde_json::json!({}), trigger == "manual");
+            serde_json::json!({ "scheduled_at": scheduled_at,
+                "occurrence_key": format!("{}:{scheduled_at}", schedule.id) }),
+            trigger == "manual");
     }
     let action = schedule.payload.get("action").and_then(|v| v.as_str())
         .unwrap_or("remind").to_string();
@@ -481,6 +485,13 @@ fn start_schedule_run<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppSta
     task.source = "schedule".into();
     task.schedule_id = schedule.id.clone();
     task.payload = schedule.payload.clone();
+    if scheduled_at > 0 {
+        if let Some(obj) = task.payload.as_object_mut() {
+            obj.insert("scheduled_at".into(),
+                serde_json::json!(scheduled_at));
+            obj.insert("trigger".into(), serde_json::json!(trigger));
+        }
+    }
     task.asset_id = schedule.payload.get("target_asset_id")
         .and_then(|v| v.as_str()).unwrap_or("").into();
     task.supports_retry = true;
@@ -795,6 +806,7 @@ pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R
     if STARTED.swap(true, Ordering::SeqCst) { return; }
     tauri::async_runtime::spawn(async move {
         let mut first_tick = true;
+        let mut prev_tick_at: i64 = 0;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let schedules = match with_store_state(&state, |s| {
@@ -804,32 +816,73 @@ pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R
                 Err(_) => continue,
             };
             let now = now_secs();
+            // S11 睡眠/挂起恢复：tick 间隔远超 5 秒说明进程被
+            // 睡眠或长阻塞，本轮到期 slot 按 missed 策略处理，
+            // 不再只在 first_tick 补跑、睡醒只跑一次
+            let gap = prev_tick_at > 0 && now - prev_tick_at > 20;
             for schedule in schedules.iter().filter(|s| s.enabled) {
-                let due = if first_tick && schedule.last_run_at > 0 {
-                    // spec.policies.miss 覆盖旧 missed 字段
-                    let miss = schedule.spec()
-                        .and_then(|sp| sp.pointer("/policies/miss"))
-                        .and_then(|v| v.as_str()).unwrap_or("");
-                    let missed = schedule.missed_count(schedule.last_run_at, now);
-                    match miss {
-                        "skip" => 0,
-                        "latest" => missed.min(1),
-                        "all" => missed.min(100),
-                        _ => schedule.catchup_runs(schedule.last_run_at, now),
+                // 枚举 (cursor, now] 全部计划时刻，保留
+                // scheduled_at 身份；cursor/slot 登记持久化在
+                // schedule_state.occurrences，skip 也登记，
+                // 重启不重算已跳过、同一 slot 不重复执行
+                let stored_cursor = occurrence_cursor(&state, &schedule.id);
+                let base = if stored_cursor > 0 {
+                    stored_cursor
+                } else if schedule.last_run_at > 0 {
+                    schedule.last_run_at
+                } else if schedule.next_run_at > 0 {
+                    schedule.next_run_at - 1
+                } else {
+                    now
+                };
+                let (slots, truncated) =
+                    enumerate_slots(schedule, base, now, 1000);
+                if slots.is_empty() { continue; }
+                let stale = slots.first()
+                    .map(|t| *t < now - 120).unwrap_or(false);
+                // 首 tick 只对真正错过的 slot 用 missed 策略，
+                // 刚到期（10 秒内）的按正常触发跑
+                let first_missed = first_tick && slots.first()
+                    .map(|t| *t < now - 10).unwrap_or(false);
+                let missed_mode = first_missed || gap || stale || truncated;
+                let (run_slots, skip_slots) = select_slots(slots,
+                    missed_mode, missed_policy_of(schedule));
+                for slot in skip_slots {
+                    match claim_occurrence(&state, &schedule.id, slot,
+                        "skipped") {
+                        Ok(_) => {}
+                        Err(e) => audit_event(&state, "task",
+                            "schedule_occurrence_failed",
+                            lm_core::AuditResult::Failed, &schedule.id,
+                            &format!("跳过 slot {slot} 登记失败：{e}")),
                     }
-                } else if schedule.next_run_at > 0 && schedule.next_run_at <= now {
-                    1
-                } else { 0 };
-                if due == 0 { continue; }
-                // AUTO-02：queued/paused 同样算占用，只查 running
-                // 会在启动窗口（jitter/信号量等待）内重复触发
-                // 读失败按占用处理：查不清时不重复触发
+                }
+                if run_slots.is_empty() {
+                    // skip 策略也要推进 next_run_at 展示值，
+                    // cursor 已由 occurrence 登记推进
+                    let mut updated = schedule.clone();
+                    updated.next_run_at =
+                        updated.next_run(now).unwrap_or(0);
+                    let _ = with_store_state(&state, |s| {
+                        s.schedule_upsert(updated).map_err(friendly)
+                    });
+                    continue;
+                }
+                // AUTO-02：queued/paused 同样算占用；读失败按
+                // 占用处理，查不清时不重复触发
                 let running_this = active_count(&state, &schedule.id)
                     .unwrap_or(usize::MAX);
-                if !is_pipeline(schedule) && !schedule.should_start(running_this) {
+                if !is_pipeline(schedule)
+                    && !schedule.should_start(running_this) {
                     if schedule.concurrency
                         == lm_core::task_center::ConcurrencyPolicy::Queue {
+                        // 排队等上次结束：不登记 occurrence，
+                        // 下一 tick 重新枚举这些 slot
                         continue;
+                    }
+                    for slot in &run_slots {
+                        let _ = claim_occurrence(&state, &schedule.id,
+                            *slot, "skipped_running");
                     }
                     let mut updated = schedule.clone();
                     updated.last_run_at = now;
@@ -843,14 +896,45 @@ pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R
                             schedule.name));
                     continue;
                 }
-                for _ in 0..due.min(100) {
-                    start_schedule_run(app.clone(), state.clone(), schedule,
-                        if first_tick { "miss" } else { "time" });
+                for slot in run_slots {
+                    // 先登记 occurrence 唯一键再启动：登记失败
+                    // fail-closed 不启动，重复登记说明同一 slot
+                    // 已处理过（重启/多实例）直接跳过
+                    match claim_occurrence(&state, &schedule.id, slot,
+                        "claimed") {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(e) => {
+                            audit_event(&state, "task",
+                                "schedule_occurrence_failed",
+                                lm_core::AuditResult::Failed,
+                                &schedule.id,
+                                &format!("slot {slot} 登记失败，未启动：{e}"));
+                            break;
+                        }
+                    }
+                    let started = start_schedule_run(app.clone(),
+                        state.clone(), schedule,
+                        if missed_mode { "miss" } else { "time" }, slot);
+                    mark_occurrence_status(&state, &schedule.id, slot,
+                        if started.error.contains("已排队等待") {
+                            "queued"
+                        } else {
+                            match started.status {
+                                lm_core::TaskStatus::Cancelled =>
+                                    "cancelled",
+                                lm_core::TaskStatus::Queued => "queued",
+                                _ => "started",
+                            }
+                        });
                 }
             }
             first_tick = false;
             // 大模块触发器 tick（文件/连接/指标/心跳/webhook/排队续跑）
             trigger_tick(app.clone(), state.clone()).await;
+            // tick 结束时刻为基准：trigger 本身耗时不算睡眠，
+            // 睡眠发生在 5 秒 sleep 期间会被 gap 检出
+            prev_tick_at = now_secs();
         }
     });
 }
@@ -947,6 +1031,23 @@ mod tests {
         assert_eq!(hmac_sha256_hex("secret", "hello").len(), 64);
         assert_ne!(hmac_sha256_hex("secret", "hello"),
             hmac_sha256_hex("secret", "hellp"));
+    }
+    #[test]
+    fn s11_missed_policy_spec_overrides_enum() {
+        let mut sch: lm_core::Schedule = serde_json::from_value(
+            serde_json::json!({ "id": "s1", "name": "t", "kind": "daily",
+                "hour": 9, "minute": 0, "enabled": true,
+                "missed": "skip",
+                "payload": { "action": "remind" } })).unwrap();
+        assert_eq!(missed_policy_of(&sch), "skip");
+        sch.payload = serde_json::json!({ "action": "pipeline",
+            "spec": { "policies": { "miss": "latest" },
+                "steps": [], "targets": [], "triggers": [] } });
+        assert_eq!(missed_policy_of(&sch), "latest");
+        sch.payload = serde_json::json!({ "action": "pipeline",
+            "spec": { "policies": { "miss": "all" },
+                "steps": [], "targets": [], "triggers": [] } });
+        assert_eq!(missed_policy_of(&sch), "all");
     }
     #[test]
     fn quote_and_literal_escape() {

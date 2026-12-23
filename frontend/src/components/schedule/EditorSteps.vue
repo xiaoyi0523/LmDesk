@@ -66,7 +66,7 @@
                   <option value="">{{ $t('无') }}</option>
                   <option v-for="s in spec.steps.filter(x=>x.id!==step.id)" :key="s.id" :value="s.id">
                     {{ s.name || $t(actionOf(s.action).label) }}</option></select></LmField>
-              <LmField :label="$t('单步超时（秒）')"><input v-model.number="step.timeout_secs" type="number" min="0" class="lm-input"></LmField>
+              <LmField :label="$t('单步超时（秒）')" :hint="$t('0 为默认 600 秒')"><input v-model.number="step.timeout_secs" type="number" min="0" class="lm-input"></LmField>
               <LmField :label="$t('失败重试次数')"><input v-model.number="step.retry_count" type="number" min="0" class="lm-input"></LmField>
             </div>
             <div class="sc-grid2">

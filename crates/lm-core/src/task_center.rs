@@ -260,15 +260,26 @@ impl Schedule {
         let weekdays: Vec<i64> = sched.get("weekdays").and_then(|v| v.as_array())
             .map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
         let mut cursor = after.max(active_from.saturating_sub(1));
-        for _ in 0..400 {
+        // S16：星期过滤跳跃式找合法日，不再逐次迭代 400 次上限
+        // （每分钟任务限定周一、从周日出发，旧实现 400 次耗尽返回 None）。
+        // 每轮不合法就把 cursor 跳到下一个合法星期 00:00（任务时区墙钟）前 1 秒，
+        // 最多跳 8 轮必然命中或确认无解（如 weekdays 全越界）。
+        for _ in 0..16 {
             let t = self.next_run_raw(cursor)?;
             if active_to > 0 && t > active_to { return None; }
             if weekdays.is_empty() { return Some(t); }
             // 按任务时区墙钟星期（0=周日）
-            let local = t + i64::from(self.tz_offset_minutes) * 60;
+            let off = i64::from(self.tz_offset_minutes) * 60;
+            let local = t + off;
             let wd = (local.div_euclid(86400) + 4).rem_euclid(7);
             if weekdays.contains(&wd) { return Some(t); }
-            cursor = t;
+            // 距下一个合法星期的天数（1..=7）；无合法星期值则无解
+            let jump_days = (1..=7i64)
+                .find(|d| weekdays.contains(&((wd + d).rem_euclid(7))));
+            let Some(jump_days) = jump_days else { return None; };
+            let local_day_start = local.div_euclid(86400) * 86400;
+            cursor = local_day_start + jump_days * 86400 - off - 1;
+            if active_to > 0 && cursor + 1 > active_to { return None; }
         }
         None
     }
@@ -319,10 +330,12 @@ impl Schedule {
                 if self.interval_minutes == 0 { return None; }
                 let step = i64::from(self.interval_minutes) * 60;
                 if self.anchor_at > 0 {
-                    // 锚点网格：严格晚于 after 的第一个网格点，不随执行耗时漂移
-                    let k = (after - self.anchor_at).div_euclid(step) + 1;
-                    Some(self.anchor_at + k.max(1) * step)
-                } else { Some(after + step) }
+                    // 锚点网格：严格晚于 after 的第一个网格点，不随执行耗时漂移。
+                    // S16：after 在锚点之前时返回锚点本身（k=0），
+                    // 不跳到 anchor+step。
+                    let k = ((after - self.anchor_at).div_euclid(step) + 1).max(0);
+                    self.anchor_at.checked_add(k.checked_mul(step)?)
+                } else { after.checked_add(step) }
             }
             "daily" | "weekly" => {
                 if self.hour > 23 || self.minute > 59 || self.weekday > 6 { return None; }
@@ -426,7 +439,11 @@ impl AssetStore {
         task.error = redact_text(&task.error);
         task.detail = redact_text(&task.detail);
         task.log = redact_text(&task.log);
-        if task.log.len() > 256 * 1024 { task.log = task.log[task.log.len()-256*1024..].to_string(); }
+        // S08：payload 落库前剥离密钥（含 {key,value,secret:true} 变量），
+        // 审批断点/恢复状态里不留明文秘密
+        task.payload = crate::schedule_logic::strip_secrets(&task.payload).0;
+        // S19：UTF-8 边界安全截断，多字节日志不 panic
+        task.log = crate::schedule_logic::truncate_utf8_tail(&task.log, 256 * 1024);
         self.conn.execute(
             "INSERT OR REPLACE INTO task_records(id,kind,title,source,project,asset_id,target,\
              status,progress,started_at,finished_at,error,detail,supports_pause,supports_cancel,\
@@ -524,5 +541,72 @@ impl AssetStore {
     pub fn schedule_delete(&self, id: &str) -> Result<bool> {
         ensure_safety_tables(&self.conn)?;
         Ok(self.conn.execute("DELETE FROM schedules WHERE id=?1", params![id])? > 0)
+    }
+    /// BEGIN IMMEDIATE 包裹版本/回收站的读-改-写（S19 事务化）：
+    /// 多窗口并发保存/恢复串行化，任一步失败整体回滚不丢副本。
+    fn schedule_kv_tx<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        ensure_safety_tables(&self.conn)?;
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        match f(self) {
+            Ok(v) => { self.conn.execute_batch("COMMIT")?; Ok(v) }
+            Err(e) => { let _ = self.conn.execute_batch("ROLLBACK"); Err(e) } }
+    }
+    fn schedule_kv_obj(&self, key: &str) -> Result<serde_json::Value> {
+        Ok(self.guard_state_get(key)?.map(|s| s.value)
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| serde_json::json!({})))
+    }
+    /// 保存前记录旧版本（S19）：version 按最大+1 递增并带 UUID id，
+    /// 保留最近 20 条；与传入新版相同则不记录，返回分配的 version。
+    pub fn schedule_record_version(&self, old: &Schedule, incoming: &Schedule,
+        note: &str) -> Result<Option<u64>> {
+        if old.id.trim().is_empty() { return Ok(None); }
+        if serde_json::to_string(old).ok() == serde_json::to_string(incoming).ok() {
+            return Ok(None); }
+        self.schedule_kv_tx(|st| {
+            let mut kv = st.schedule_kv_obj("schedule_versions")?;
+            let obj = kv.as_object_mut().expect("kv obj");
+            let list = obj.entry(old.id.clone())
+                .or_insert_with(|| serde_json::json!([]));
+            let arr = list.as_array_mut()
+                .ok_or_else(|| CoreError::Invalid("版本记录损坏".into()))?;
+            let version = crate::schedule_logic::push_version_entry(arr,
+                serde_json::json!({ "at": now_secs(), "note": note,
+                    "schedule": serde_json::to_value(old)? }), 20);
+            st.guard_state_set("schedule_versions", kv, None)?;
+            Ok(Some(version)) })
+    }
+    /// 删除前入回收站（S19 事务化），保留最近 50 条，每条带 UUID id。
+    pub fn schedule_record_trash(&self, schedule: &Schedule) -> Result<()> {
+        self.schedule_kv_tx(|st| {
+            let mut kv = st.schedule_kv_obj("schedule_trash")?;
+            let obj = kv.as_object_mut().expect("kv obj");
+            let list = obj.entry("items".to_string())
+                .or_insert_with(|| serde_json::json!([]));
+            let arr = list.as_array_mut()
+                .ok_or_else(|| CoreError::Invalid("回收站记录损坏".into()))?;
+            arr.push(serde_json::json!({
+                "id": uuid::Uuid::new_v4().to_string(),
+                "deleted_at": now_secs(),
+                "schedule": serde_json::to_value(schedule)? }));
+            if arr.len() > 50 { arr.drain(..arr.len() - 50); }
+            st.guard_state_set("schedule_trash", kv, None)?;
+            Ok(()) })
+    }
+    /// 从回收站恢复（S19 事务化）：移除条目与 schedule_upsert 同事务，
+    /// upsert 失败回滚、回收站副本不丢。无此条目返回 None。
+    pub fn schedule_trash_restore_tx(&self, id: &str) -> Result<Option<Schedule>> {
+        self.schedule_kv_tx(|st| {
+            let mut kv = st.schedule_kv_obj("schedule_trash")?;
+            let mut found: Option<Schedule> = None;
+            if let Some(arr) = kv.get_mut("items").and_then(|v| v.as_array_mut()) {
+                if let Some(pos) = arr.iter().position(|e|
+                    e.pointer("/schedule/id").and_then(|v| v.as_str()) == Some(id)) {
+                    let entry = arr.remove(pos);
+                    found = Some(serde_json::from_value(entry["schedule"].clone())?); } }
+            let Some(sch) = found else { return Ok(None); };
+            st.guard_state_set("schedule_trash", kv, None)?;
+            let saved = st.schedule_upsert(sch)?;
+            Ok(Some(saved)) })
     }
 }

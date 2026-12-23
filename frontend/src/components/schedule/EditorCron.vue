@@ -28,7 +28,7 @@
           <option value="*">{{ $t('每天') }}</option>
           <option v-for="(w,i) in WEEK" :key="i" :value="String(i)">{{ $t(w) }}</option></select></LmField>
       </div>
-      <LmField :label="$t('Cron 表达式')" :hint="$t('5 段（分 时 日 月 周）或 6 段含秒，支持 */n、a-b、a,b')">
+      <LmField :label="$t('Cron 表达式')" :hint="$t('5 段（分 时 日 月 周）或 6 段含秒，支持 */n、a-b、a,b、JAN/MON 名称、2/5 步长')">
         <input v-model="spec.schedule.cron" class="lm-input mono" placeholder="0 3 * * *" @input="splitParts">
       </LmField>
       <div v-if="cronError" class="lm-msg warn">{{ $t('表达式不合法，请检查段数与取值') }}</div>
@@ -99,7 +99,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import './schedule.css'
 import LmField from '../shared/LmField.vue'
-import { scheduleNextRuns, nextCronRuns, parseCron, fmtTime, fmtCountdown } from '../../api/schedule.js'
+import { scheduleNextRuns, nextCronRuns, parseCron, fmtTime, fmtCountdown,
+  secToMs, msToSec } from '../../api/schedule.js'
 import { KIND_OPTIONS } from './schedule-meta.js'
 import { t as $t } from '../../locales/index.js'
 
@@ -149,7 +150,9 @@ const intervalValue = ref(intervalUnit.value === 'hour' ? draft.interval_minutes
 function applyInterval() {
   draft.interval_minutes = Math.max(1, intervalValue.value || 1) * (intervalUnit.value === 'hour' ? 60 : 1)
 }
-const toLocalInput = (ms) => {
+// 草稿时间字段为 Unix 秒，datetime-local 输入需毫秒换算（S02）
+const toLocalInput = (sec) => {
+  const ms = secToMs(sec)
   if (!ms) return ''
   const d = new Date(ms), p = (v) => String(v).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
@@ -159,11 +162,11 @@ const runAtLocal = ref(toLocalInput(spec.value.schedule.run_at))
 const activeFromLocal = ref(spec.value.schedule.active_from ? toLocalInput(spec.value.schedule.active_from).slice(0, 10) : '')
 const activeToLocal = ref(spec.value.schedule.active_to ? toLocalInput(spec.value.schedule.active_to).slice(0, 10) : '')
 const timeLocal = ref(`${String(draft.hour).padStart(2, '0')}:${String(draft.minute).padStart(2, '0')}`)
-function applyAnchor() { draft.anchor_at = anchorLocal.value ? new Date(anchorLocal.value).getTime() : null }
-function applyRunAt() { spec.value.schedule.run_at = runAtLocal.value ? new Date(runAtLocal.value).getTime() : null }
+function applyAnchor() { draft.anchor_at = anchorLocal.value ? msToSec(new Date(anchorLocal.value).getTime()) : 0 }
+function applyRunAt() { spec.value.schedule.run_at = runAtLocal.value ? msToSec(new Date(runAtLocal.value).getTime()) : 0 }
 function applyActive() {
-  spec.value.schedule.active_from = activeFromLocal.value ? new Date(activeFromLocal.value + 'T00:00').getTime() : null
-  spec.value.schedule.active_to = activeToLocal.value ? new Date(activeToLocal.value + 'T23:59').getTime() : null
+  spec.value.schedule.active_from = activeFromLocal.value ? msToSec(new Date(activeFromLocal.value + 'T00:00').getTime()) : 0
+  spec.value.schedule.active_to = activeToLocal.value ? msToSec(new Date(activeToLocal.value + 'T23:59').getTime()) : 0
 }
 function applyTime() {
   const [h, m] = timeLocal.value.split(':').map(Number)

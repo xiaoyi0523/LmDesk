@@ -42,12 +42,12 @@
           <div class="sp-meta">
             <span>{{ scheduleSummary(task) }}</span>
             <span v-if="task.enabled && task.next_run_at" class="sp-next">
-              {{ $t('下次') }} <span class="sc-count">{{ fmtCountdown(task.next_run_at, now) }}</span>
+              {{ $t('下次') }} <span class="sc-count">{{ fmtCountdownSec(task.next_run_at, now) }}</span>
             </span>
             <span v-else-if="!task.enabled" class="sp-off">{{ $t('已停用') }}</span>
           </div>
           <div v-if="task.last_run_at" class="sp-meta">
-            <span>{{ $t('上次 {0}', [fmtTime(task.last_run_at)]) }}</span>
+            <span>{{ $t('上次 {0}', [fmtTimeSec(task.last_run_at)]) }}</span>
             <span :style="{color:statusOf(task.last_status).color}">{{ $t(statusOf(task.last_status).label) }}</span>
           </div>
         </div>
@@ -70,7 +70,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import './schedule.css'
 import { scheduleList, scheduleUpsert, scheduleMock, scheduleSummary,
-  fmtCountdown, fmtTime, normalizeSchedule } from '../../api/schedule.js'
+  fmtCountdownSec, fmtTimeSec, normalizeSchedule } from '../../api/schedule.js'
 import { statusOf, groupColor } from './schedule-meta.js'
 import { friendlyError } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'

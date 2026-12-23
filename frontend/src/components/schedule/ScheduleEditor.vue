@@ -75,18 +75,17 @@
         <div class="sc-section"><v-icon size="16">mdi-shield-outline</v-icon>{{ $t('可靠性策略') }}</div>
         <div class="sc-grid3">
           <LmField :label="$t('上次未跑完时')">
-            <select v-model="spec.policies.overlap" class="lm-input">
+            <select v-model="spec.policies.overlap" class="lm-input" @change="syncOverlap">
               <option value="skip">{{ $t('跳过本次') }}</option>
               <option value="queue">{{ $t('排队等待') }}</option>
               <option value="parallel">{{ $t('并行执行') }}</option></select></LmField>
           <LmField :label="$t('错过补跑')">
             <select v-model="spec.policies.miss" class="lm-input" @change="draft.missed=spec.policies.miss">
               <option value="skip">{{ $t('不补') }}</option>
-              <option value="latest">{{ $t('补最近一次') }}</option>
-              <option value="all">{{ $t('全部补（封顶）') }}</option></select></LmField>
+              <option value="run_once">{{ $t('补最近一次') }}</option>
+              <option value="run_all">{{ $t('全部补（封顶）') }}</option></select></LmField>
           <LmField :label="$t('目标并发上限')">
-            <input v-model.number="spec.policies.concurrency" type="number" min="1" class="lm-input"
-              @input="draft.concurrency=spec.policies.concurrency"></LmField>
+            <input v-model.number="spec.policies.concurrency" type="number" min="1" class="lm-input"></LmField>
           <LmField :label="$t('资源锁')" :hint="$t('同锁任务互斥，如同一库只跑一个备份')">
             <input v-model="spec.policies.lock_key" class="lm-input mono" :placeholder="$t('如：db:orders')"></LmField>
           <LmField :label="$t('请求限流 QPS')" :hint="$t('0 为不限')">
@@ -127,7 +126,9 @@
           <LmField v-if="spec.policies.notify.channels.includes('webhook')" :label="$t('Webhook 地址')">
             <input v-model="spec.policies.notify.webhook_url" class="lm-input mono" placeholder="https://…"></LmField>
           <LmField v-if="spec.policies.notify.channels.includes('email')" :label="$t('通知邮箱')">
-            <input v-model="spec.policies.notify.email" class="lm-input mono" placeholder="ops@example.com"></LmField>
+            <input v-model="spec.policies.notify.email.to" class="lm-input mono" placeholder="ops@example.com"></LmField>
+          <LmField v-if="spec.policies.notify.channels.includes('email')" :label="$t('SMTP 服务器')">
+            <input v-model="spec.policies.notify.email.host" class="lm-input mono" placeholder="smtp.example.com"></LmField>
         </div>
       </div>
 
@@ -208,6 +209,12 @@ const CHANNELS = [
 ]
 const groups = computed(() => [...new Set(props.tasks.map(t => t.payload?.spec?.group).filter(Boolean))])
 const otherTasks = computed(() => props.tasks.filter(t => t.id && t.id !== draft.id))
+// overlap 与顶层 concurrency 枚举是同一防重入策略的两种写法，保持同步；
+ // policies.concurrency 是目标并发数字，与之无关，不要混写（S01）
+function syncOverlap() {
+  draft.concurrency = { skip: 'skip_if_running', queue: 'queue',
+    parallel: 'allow_parallel' }[spec.value.policies.overlap] || 'skip_if_running'
+}
 function toggleChannel(v, on) {
   const list = spec.value.policies.notify.channels
   const at = list.indexOf(v)

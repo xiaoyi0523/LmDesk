@@ -15,13 +15,52 @@ pub const ACTIONS: &[&str] = &[
 pub const TARGET_TYPES: &[&str] = &["local", "ssh", "docker", "db", "redis", "ftp", "url"];
 pub const TRIGGER_TYPES: &[&str] = &[
     "time", "file", "conn", "metric", "feed", "webhook", "heartbeat", "manual", ];
-/// 写类动作（只读/生产预授权拦截口径）。
+/// 已知只读动作（无外部副作用，可安全重试未知结果）。
+pub const READ_ONLY_ACTIONS: &[&str] = &[
+    "slow_query", "disk_analysis", "health", "cert_check", "patrol",
+    "redis_bigkeys", "port_probe", "dns", "condition", "approval", "check", ];
+/// 写类动作（只读/生产预授权拦截口径，S07 保守分类）：
+/// 只有已知只读才算只读；url（方法未知可为 POST/PUT/DELETE）、
+/// report（写文件）、notify/remind（外部通知）、loop/subtask
+/// （可嵌套任意动作）与一切未知动作一律按写处理，禁止未知结果自动重试。
 pub fn is_write_action(action: &str) -> bool {
-    matches!(action, "local_command" | "ssh_command" | "docker_command"
-        | "terminal_script" | "sql" | "sync" | "cleanup_data" | "transfer"
-        | "compress" | "decompress" | "cleanup_files" | "restart_service"
-        | "js_script" | "python" | "script" | "backup_db" | "backup"
-        | "disk_cleanup_safe") }
+    !READ_ONLY_ACTIONS.contains(&action) }
+/// 步骤级递归写分类（S07）：结合 config 判断。
+/// - url：method 为 GET/HEAD/OPTIONS 才只读，其余/缺省按写；
+/// - loop/subtask/condition：递归看嵌套步骤（steps/items/inner/then/else
+///   等常见键），找不到嵌套步骤时保守按写；
+/// - 其余走 is_write_action 保守口径。
+pub fn is_write_step(step: &Value) -> bool {
+    let action = step.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let cfg = step.get("config").cloned().unwrap_or(Value::Null);
+    match action {
+        "url" => {
+            let method = cfg.get("method").and_then(|v| v.as_str())
+                .unwrap_or("").trim().to_ascii_uppercase();
+            !matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS") }
+        "loop" | "subtask" | "condition" => {
+            let nested = nested_steps(&cfg);
+            if nested.is_empty() {
+                // condition 本身无副作用；loop/subtask 无嵌套信息按写
+                action != "condition" }
+            else { nested.iter().any(|s| is_write_step(s)) } }
+        _ => is_write_action(action), } }
+fn nested_steps(cfg: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    for key in ["steps", "items", "inner", "then", "else", "body_steps"] {
+        match cfg.get(key) {
+            Some(Value::Array(a)) => out.extend(a.iter().cloned()),
+            Some(v @ Value::Object(_)) if v.get("action").is_some() => out.push(v.clone()),
+            _ => {} } }
+    if let Some(spec_steps) = cfg.pointer("/spec/steps").and_then(|v| v.as_array()) {
+        out.extend(spec_steps.iter().cloned()); }
+    if let Some(step) = cfg.get("step").filter(|v| v.get("action").is_some()) {
+        out.push(step.clone()); }
+    out }
+/// 整个 spec 是否含写步骤（递归口径，供 is_write 标记/预授权判断）。
+pub fn spec_is_write(spec: &Value) -> bool {
+    spec.get("steps").and_then(|v| v.as_array())
+        .map(|ss| ss.iter().any(is_write_step)).unwrap_or(true) }
 /// 危险等级：0 只读，1 普通写，2 敏感（删除/重启/清理），3 高危。
 pub fn danger_of(action: &str) -> u8 {
     match action {
@@ -58,12 +97,18 @@ fn parse_field(spec: &str, lo: u32, hi: u32, names: &[&str], base: u32)
                 if part.contains('/') { (v, hi) } else { (v, v) } };
         if a < lo || b > hi || a > b {
             return Err(format!("cron 字段越界：{part}（允许 {lo}-{hi}）")); }
+        // S16：大步长用 checked 加法，防 u32 overflow panic（如 */4294967295）
         let mut v = a;
-        while v <= b { out.insert(v); v += step; } }
+        loop {
+            out.insert(v);
+            match v.checked_add(step) {
+                Some(n) if n <= b => v = n,
+                _ => break, } } }
     if out.is_empty() { return Err(format!("cron 字段无有效值：{spec}")); }
     Ok((out, restricted)) }
 pub fn parse_cron(expr: &str) -> Result<CronExpr, String> {
     let expr = expr.trim();
+    if expr.len() > 512 { return Err("cron 表达式过长".into()); }
     let alias = match expr {
         "@yearly" | "@annually" => "0 0 1 1 *", "@monthly" => "0 0 1 * *",
         "@weekly" => "0 0 * * 0", "@daily" | "@midnight" => "0 0 * * *",
@@ -269,7 +314,37 @@ pub fn eval_expr(expr: &str, vars: &VarMap) -> Result<Value, String> {
     let v = p.expr()?;
     if p.pos != p.toks.len() { return Err("表达式尾部有多余内容".into()); }
     Ok(v) }
-/// 渲染 `{{expr}}` / `{{expr | default('x')}}` / `| upper|lower|len`。
+/// 按顶层单个 `|` 切分表达式与过滤器链（S16 tokenizer）：
+/// `||` 是逻辑或、引号/括号内的 `|` 不切，避免 `{{false || true}}`
+/// 被 split_once('|') 截断成 `false`。
+pub fn split_template_filters(inner: &str) -> Vec<String> {
+    let cs: Vec<char> = inner.chars().collect();
+    let mut parts = Vec::new();
+    let mut buf = String::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        if let Some(q) = quote {
+            buf.push(c);
+            if c == '\\' && i + 1 < cs.len() { buf.push(cs[i + 1]); i += 2; continue; }
+            if c == q { quote = None; }
+            i += 1; continue; }
+        match c {
+            '\'' | '"' => { quote = Some(c); buf.push(c); }
+            '(' => { depth += 1; buf.push(c); }
+            ')' => { depth -= 1; buf.push(c); }
+            '|' if depth == 0 => {
+                if cs.get(i + 1) == Some(&'|') {
+                    buf.push_str("||"); i += 2; continue; }
+                parts.push(buf.trim().to_string());
+                buf = String::new(); }
+            _ => buf.push(c), }
+        i += 1; }
+    parts.push(buf.trim().to_string());
+    parts }
+/// 渲染 `{{expr}}` / `{{expr | default('x')}}` / `| upper|lower|len`（可链式）。
 /// 未定义变量且无 default 时报错（避免拿空串拼出错误命令）。
 pub fn render_template(text: &str, vars: &VarMap) -> Result<String, String> {
     let mut out = String::new();
@@ -279,21 +354,26 @@ pub fn render_template(text: &str, vars: &VarMap) -> Result<String, String> {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
         let Some(end) = after.find("}}") else { return Err("模板 {{ 未闭合".into()); };
-        let inner = after[..end].trim();
-        let (expr, filter) = match inner.split_once('|') {
-            Some((e, f)) => (e.trim(), Some(f.trim())), None => (inner, None), };
-        let value = match eval_expr(expr, vars) {
+        let parts = split_template_filters(after[..end].trim());
+        let (expr, filters) = parts.split_first()
+            .map(|(e, f)| (e.as_str(), f)).unwrap_or(("", &[]));
+        let mut value = match eval_expr(expr, vars) {
             Ok(v) => v, Err(e) => {
-                if let Some(f) = filter {
-                    if let Some(arg) = f.strip_prefix("default(") .and_then(|x| x.strip_suffix(')')) {
-                        let arg = arg.trim().trim_matches(['\'', '"']);
-                        json!(arg) } else { return Err(e); } } else { return Err(e); } } };
-        let rendered = match filter {
-            Some("upper") => display(&value).to_uppercase(), Some("lower") => display(&value).to_lowercase(),
-            Some("len") => match &value {
-                Value::String(s) => s.chars().count().to_string(), Value::Array(a) => a.len().to_string(),
-                _ => display(&value).len().to_string(), }, _ => display(&value), };
-        out.push_str(&rendered);
+                match filters.iter().find_map(|f| f.strip_prefix("default(")
+                    .and_then(|x| x.strip_suffix(')'))) {
+                    Some(arg) => json!(arg.trim().trim_matches(['\'', '"'])),
+                    None => return Err(e), } } };
+        for f in filters {
+            value = match f.as_str() {
+                "upper" => json!(display(&value).to_uppercase()),
+                "lower" => json!(display(&value).to_lowercase()),
+                "len" => json!(match &value {
+                    Value::String(s) => s.chars().count(),
+                    Value::Array(a) => a.len(),
+                    _ => display(&value).len(), }),
+                _ if f.starts_with("default(") => value,
+                other => return Err(format!("未知模板过滤器：{other}")), }; }
+        out.push_str(&display(&value));
         rest = &after[end + 2..]; }
     Ok(out) }
 /// 递归渲染 JSON 里所有字符串（config 变量替换）。
@@ -310,7 +390,7 @@ pub fn template_vars(text: &str) -> Vec<String> {
     while let Some(s) = rest.find("{{") {
         let after = &rest[s + 2..];
         let Some(e) = after.find("}}") else { break; };
-        if let Ok(toks) = tokenize(after[..e].split('|').next().unwrap_or("")) {
+        if let Ok(toks) = tokenize(&split_template_filters(&after[..e])[0]) {
             for t in toks {
                 if let Tok::Ident(n) = t {
                     if !matches!(n.as_str(), "true" | "false" | "null") { out.insert(n); } } } }
@@ -390,15 +470,57 @@ pub fn in_hm_window(now_min: i64, from: &str, to: &str) -> bool {
     let (Some(f), Some(t)) = (hm_minutes(from), hm_minutes(to)) else { return false; };
     if f == t { return false; }
     if f < t { now_min >= f && now_min < t } else { now_min >= f || now_min < t } }
-/// 维护窗口：[{from,to}]，from/to 可为 epoch 秒或 "HH:MM"（每日）。
+/// 维护窗口（S12 双形态兼容）：后端 array [{from,to}] 与前端 object
+/// {enabled,from,to} 都认；enabled=false 的窗口不生效。
+/// from/to 可为 epoch 秒或 "HH:MM"（每日，支持跨午夜）。
 pub fn in_maintenance(windows: &Value, now: i64, now_min: i64) -> bool {
-    let Some(arr) = windows.as_array() else { return false; };
-    arr.iter().any(|w| {
+    fn one(w: &Value, now: i64, now_min: i64) -> bool {
+        if w.get("enabled").and_then(|v| v.as_bool()) == Some(false) { return false; }
         let (f, t) = (w.get("from"), w.get("to"));
         match (f.and_then(|v| v.as_i64()), t.and_then(|v| v.as_i64())) {
             (Some(a), Some(b)) => now >= a && now < b,
             _ => match (f.and_then(|v| v.as_str()), t.and_then(|v| v.as_str())) {
-                (Some(a), Some(b)) => in_hm_window(now_min, a, b), _ => false, }, } }) }
+                (Some(a), Some(b)) => in_hm_window(now_min, a, b), _ => false, }, } }
+    match windows {
+        Value::Array(arr) => arr.iter().any(|w| one(w, now, now_min)),
+        Value::Object(_) => one(windows, now, now_min),
+        _ => false, } }
+/// 任务变量双形态解析（S12）：前端 array [{key,value,secret}] 与
+/// 后端 object {name: value} 都认，统一成 VarMap；空键跳过，
+/// 后出现的同名覆盖先出现的。
+pub fn parse_variables(v: &Value) -> VarMap {
+    let mut out = Map::new();
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o {
+                if k.trim().is_empty() { continue; }
+                // {value,secret} 包装解包为真实值（前端 wire 形态）
+                let v = match x { Value::Object(w) if w.contains_key("value")
+                    && (w.contains_key("secret") || w.len() == 1) =>
+                    w.get("value").cloned().unwrap_or(Value::Null), _ => x.clone() };
+                out.insert(k.clone(), v); } }
+        Value::Array(a) => {
+            for item in a {
+                let key = item.get("key").and_then(|x| x.as_str()).unwrap_or("").trim();
+                if key.is_empty() { continue; }
+                let value = item.get("value").cloned().unwrap_or(Value::Null);
+                out.insert(key.to_string(), value); } }
+        _ => {} }
+    out }
+/// 变量中标记 secret:true（或键名敏感）的变量名，供输出掩码/不回显。
+pub fn secret_variable_keys(v: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(o) = v.as_object() {
+        for (k, x) in o {
+            if x.get("secret").and_then(|s| s.as_bool()) == Some(true)
+                || is_secret_key(k) { out.push(k.clone()); } } }
+    if let Some(a) = v.as_array() {
+        for item in a {
+            let key = item.get("key").and_then(|x| x.as_str()).unwrap_or("").trim();
+            if key.is_empty() { continue; }
+            if item.get("secret").and_then(|x| x.as_bool()) == Some(true)
+                || is_secret_key(key) { out.push(key.to_string()); } } }
+    out }
 /// 阈值回滞：active 表示已越界告警中；返回 (本次是否新触发, 新 active)。
 /// op ">"：value>threshold 触发，value<threshold-hysteresis 才复位；"<" 对称。
 pub fn threshold_edge(value: f64, threshold: f64, hysteresis: f64, op: &str, active: bool) -> (bool, bool) {
@@ -522,15 +644,29 @@ fn is_secret_key(key: &str) -> bool {
     SECRET_KEY_PARTS.iter().any(|p| k.contains(p))
         || k == "auth" || k.ends_with("_auth") || k == "bearer" || k == "basic" }
 /// 导出前剥离密钥：敏感键值置空，返回 (剥离后, 被剥离的键路径)。
+/// S08：除字段名外，还识别任务变量数组形式 {key,value,secret:true}
+/// （及 key 本身是敏感名），掩码其 value，不让明文进导出/落库 payload。
 pub fn strip_secrets(v: &Value) -> (Value, Vec<String>) {
+    fn nonempty(x: &Value) -> bool {
+        !x.is_null() && x.as_str().map(|s| !s.is_empty()).unwrap_or(true) }
     fn walk(v: &Value, path: &str, stripped: &mut Vec<String>) -> Value {
         match v {
-            Value::Object(o) => Value::Object(o.iter().map(|(k, x)| {
-                let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
-                if is_secret_key(k) && !x.is_null()
-                    && x.as_str().map(|s| !s.is_empty()).unwrap_or(true) {
-                    stripped.push(p);
-                    (k.clone(), json!("")) } else { (k.clone(), walk(x, &p, stripped)) } }).collect()),
+            Value::Object(o) => {
+                // {key, value, secret:true} 变量条目：掩码 value
+                let var_key = o.get("key").and_then(|x| x.as_str()).unwrap_or("");
+                let is_secret_var = o.contains_key("value") && !var_key.is_empty()
+                    && (o.get("secret").and_then(|x| x.as_bool()) == Some(true)
+                        || is_secret_key(var_key));
+                Value::Object(o.iter().map(|(k, x)| {
+                    let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                    if k == "value" && is_secret_var && nonempty(x) {
+                        stripped.push(format!("{path}.value({var_key})"));
+                        (k.clone(), json!("")) }
+                    else if is_secret_key(k) && nonempty(x)
+                        && !(k == "secret" && x.is_boolean()) {
+                        stripped.push(p);
+                        (k.clone(), json!("")) }
+                    else { (k.clone(), walk(x, &p, stripped)) } }).collect()) }
             Value::Array(a) => Value::Array(a.iter().enumerate()
                 .map(|(i, x)| walk(x, &format!("{path}[{i}]"), stripped)).collect()), other => other.clone(), } }
     let mut stripped = Vec::new();
@@ -562,7 +698,31 @@ pub fn parse_crontab(text: &str) -> Vec<(String, String, String)> {
         comment.clear(); }
     out }
 pub fn to_crontab_line(name: &str, cron: &str, command: &str) -> String {
-    format!("# LmDesk: {}\n{} {}\n", name.replace('\n', " "), cron, command) }
+    // S08：导出 crontab 不带原始 command 里的敏感内容，先脱敏再拼行
+    format!("# LmDesk: {}\n{} {}\n", name.replace('\n', " "), cron,
+        crate::guard::redact_str(command)) }
+/// UTF-8 边界安全的尾部截断（S19）：保留最后 max_bytes 字节，
+/// 起点落在多字节字符中间时向前对齐到字符边界，绝不 panic。
+pub fn truncate_utf8_tail(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes { return s.to_string(); }
+    let mut start = s.len() - max_bytes;
+    while start < s.len() && !s.is_char_boundary(start) { start += 1; }
+    s[start..].to_string() }
+/// 下一个版本号（S19）：按现有最大 version+1，不用 len+1
+/// （保留 20 项裁剪后 len+1 会重复，如已有 2..=21 时应给 22）。
+pub fn next_version_number(existing: &[Value]) -> u64 {
+    existing.iter().filter_map(|e| e.get("version").and_then(|v| v.as_u64()))
+        .max().unwrap_or(0) + 1 }
+/// 给版本列表追加一条（分配递增 version + UUID id）并裁剪到 keep 条，
+/// 返回分配的 version。id 保证回滚定位不靠可能重复的 version 数字。
+pub fn push_version_entry(list: &mut Vec<Value>, mut entry: Value, keep: usize) -> u64 {
+    let version = next_version_number(list);
+    if let Some(obj) = entry.as_object_mut() {
+        obj.insert("version".into(), json!(version));
+        obj.entry("id").or_insert_with(|| json!(uuid::Uuid::new_v4().to_string())); }
+    list.push(entry);
+    if keep > 0 && list.len() > keep { list.drain(..list.len() - keep); }
+    version }
 
 // ---------------- spec 校验 ----------------
 /// 校验 pipeline spec，返回错误列表（空 = 通过）。旧 payload 不走此函数。
@@ -593,7 +753,23 @@ pub fn validate_spec(spec: &Value) -> Vec<String> {
                 if !matches!(cond, "success" | "failure" | "always") {
                     errs.push(format!("步骤 {} condition 无效：{cond}", i + 1)); }
                 if s.get("config").map(|c| !c.is_object()).unwrap_or(false) {
-                    errs.push(format!("步骤 {} config 须为对象", i + 1)); } } } }
+                    errs.push(format!("步骤 {} config 须为对象", i + 1)); } }
+            // S05：审批是屏障步骤，禁止放进并行组（执行层只拦截单步组，
+            // 并行组里的审批会被当作已通过直接放行）
+            let mut group_sizes: HashMap<String, usize> = HashMap::new();
+            for s in ss {
+                let g = s.get("parallel_group").and_then(|v| v.as_str())
+                    .unwrap_or("").trim();
+                if !g.is_empty() { *group_sizes.entry(g.to_string()).or_default() += 1; } }
+            for (i, s) in ss.iter().enumerate() {
+                let g = s.get("parallel_group").and_then(|v| v.as_str())
+                    .unwrap_or("").trim();
+                if s.get("action").and_then(|v| v.as_str()) == Some("approval")
+                    && !g.is_empty()
+                    && group_sizes.get(g).copied().unwrap_or(0) > 1 {
+                    errs.push(format!(
+                        "步骤 {} 是审批步骤，不能放在并行组「{g}」中（审批须单独成组）",
+                        i + 1)); } } } }
     if let Some(ts) = spec.get("triggers").and_then(|v| v.as_array()) {
         for (i, t) in ts.iter().enumerate() {
             let ty = t.get("type").and_then(|v| v.as_str()).unwrap_or("");

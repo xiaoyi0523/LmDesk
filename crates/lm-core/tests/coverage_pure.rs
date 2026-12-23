@@ -615,7 +615,9 @@ fn task_center_schedule_validate_next() {
     s.anchor_at = 1000;
     assert_eq!(s.next_run(1000), Some(1600));
     assert_eq!(s.next_run(1599), Some(1600));
-    assert_eq!(s.next_run(0), Some(1600));
+    // S16 审计修复：锚点前查询返回锚点本身，不跳到 anchor+step
+    assert_eq!(s.next_run(0), Some(1000));
+    assert_eq!(s.next_run(999), Some(1000));
     s.anchor_at = 0;
     assert_eq!(s.next_run(1000), Some(1600));
     s.interval_minutes = 0;

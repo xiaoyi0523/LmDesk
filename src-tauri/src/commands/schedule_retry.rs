@@ -26,6 +26,8 @@ pub(crate) enum EffectClass {
     ConfirmedNoEffect,
     ConfirmedApplied,
     UnknownEffect,
+    /// 派发前被取消（S06）：确认未派发，但绝不自动重试。
+    Cancelled,
 }
 impl EffectClass {
     pub(crate) fn as_str(&self) -> &'static str {
@@ -34,6 +36,7 @@ impl EffectClass {
             Self::ConfirmedNoEffect => "confirmed_no_effect",
             Self::ConfirmedApplied => "confirmed_applied",
             Self::UnknownEffect => "unknown_effect",
+            Self::Cancelled => "cancelled",
         }
     }
     /// 本身可安全重试（与幂等性无关）。
@@ -65,6 +68,9 @@ impl ActionFailure {
     pub(crate) fn unknown(message: impl Into<String>) -> Self {
         Self::new(message, EffectClass::UnknownEffect)
     }
+    pub(crate) fn cancelled(message: impl Into<String>) -> Self {
+        Self::new(message, EffectClass::Cancelled)
+    }
 }
 impl std::fmt::Display for ActionFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -87,6 +93,9 @@ impl From<&str> for ActionFailure {
 /// 配置校验类错误发生在派发前；连接被拒绝意味着请求没送达。
 /// 其余（超时、断开、退出码、驱动错误…）一律 UnknownEffect。
 pub(crate) fn classify_message(message: &str) -> EffectClass {
+    if message.contains("已取消") && message.contains("未派发") {
+        return EffectClass::Cancelled;
+    }
     const NO_EFFECT: &[&str] = &[
         "未执行", "未删除任何", "中止不删", "未自动删除", "未假装成功",
         "不允许批量清理", "拒绝删除", "已拦截",
@@ -116,6 +125,67 @@ pub(crate) fn fail<T>(message: impl Into<String>) -> Result<T, ActionFailure> {
 
 /// 动作执行结果：(输出文本, 提取变量)。
 pub(crate) type ActionOut = Result<(String, Map<String, Value>), ActionFailure>;
+
+/// 取消检查回调（S06）：true = 已取消/状态读不到（保守），
+/// 引擎在批次、退避、每目标派发前都查，绝不靠内存标志猜。
+pub(crate) type CancelCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// S07 递归副作用分类：不能只看动作名。url 按 method、loop 按
+/// 内层、subtask 内部未知一律按写、report/notify/remind 有外部
+/// 副作用按写、未知动作按写。只有明确只读才返回 false，
+/// 未知结果据此决定能否自动重试。
+pub(crate) fn step_is_write(step: &Value) -> bool {
+    step_is_write_depth(step, 0)
+}
+fn step_is_write_depth(step: &Value, depth: u32) -> bool {
+    if depth > 8 { return true; }
+    let action = s(step, "action");
+    let cfg = step.get("config").unwrap_or(&Value::Null);
+    match action.as_str() {
+        "url" => {
+            let m = s(cfg, "method");
+            !matches!(m.to_uppercase().as_str(), "" | "GET" | "HEAD" | "OPTIONS")
+        }
+        "loop" => match cfg.get("step").or_else(|| cfg.get("inner")) {
+            Some(inner) => step_is_write_depth(inner, depth + 1),
+            None => true,
+        },
+        // 子任务内部步骤在本层不可见，保守按写（未知不重试）
+        "subtask" => true,
+        "notify" | "remind" | "report" => true,
+        // dns 会写变化检测状态，重跑语义不同，按写
+        "dns" => true,
+        "sql" => {
+            let body = ["sql", "command", "body", "script"].iter()
+                .map(|k| s(cfg, k)).find(|x| !x.is_empty()).unwrap_or_default();
+            let head = body.trim_start().to_uppercase();
+            !(head.starts_with("SELECT") || head.starts_with("SHOW")
+                || head.starts_with("DESCRIBE") || head.starts_with("DESC ")
+                || head.starts_with("EXPLAIN"))
+        }
+        "approval" | "condition" | "health" | "check" | "cert_check"
+        | "patrol" | "disk_analysis" | "slow_query" | "redis_bigkeys"
+        | "port_probe" => false,
+        a if sl::is_write_action(a) => true,
+        // 未知动作：按有副作用处理
+        _ => true,
+    }
+}
+
+/// S07 下层幂等键区分：loop 每项/子目标从父键确定性派生，
+/// 同一步重试轮次不变、不同项不同，服务端可逐项去重。
+pub(crate) fn derive_idempotency_key(parent: &str, suffix: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    parent.hash(&mut h);
+    suffix.hash(&mut h);
+    format!("{}-{:016x}", if parent.is_empty() { "lm" } else { parent }, h.finish())
+}
+
+/// S10 清理逐批额度：本批最多删 min(batch, max_rows-deleted)。
+pub(crate) fn cleanup_batch_limit(deleted: u64, max_rows: u64, batch: u64) -> u64 {
+    batch.min(max_rows.saturating_sub(deleted))
+}
 
 // ---------- 共享令牌桶限速（预约式） ----------
 // 桶容量 = max(1, rate)（允许 1 秒突发），之后按 rate 匀速放行。
@@ -177,6 +247,20 @@ fn target_label(target: &Value) -> String {
     let l = s(target, "label");
     if l.is_empty() { s(target, "type") } else { l }
 }
+fn is_cancelled(cancel: &Option<CancelCheck>) -> bool {
+    cancel.as_ref().map(|c| c()).unwrap_or(false)
+}
+/// 可取消睡眠（S06 退避/批间隔）：返回 true 表示中途已取消。
+pub(crate) async fn sleep_cancellable(
+    dur: std::time::Duration, cancel: &Option<CancelCheck>) -> bool {
+    let end = tokio::time::Instant::now() + dur;
+    loop {
+        if is_cancelled(cancel) { return true; }
+        let remaining = end.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() { return is_cancelled(cancel); }
+        tokio::time::sleep(remaining.min(std::time::Duration::from_millis(100))).await;
+    }
+}
 /// 对 pending 目标执行一轮：每目标独立套步骤截止时间，单目标超时
 /// 不丢弃同批已成功目标的结果。limiter 跨批次/跨重试轮共享。
 async fn run_targets_once<F, Fut>(
@@ -186,6 +270,7 @@ async fn run_targets_once<F, Fut>(
     timeout: std::time::Duration,
     retry_unknown: bool,
     limiter: Option<Arc<RateLimiter>>,
+    cancel: Option<CancelCheck>,
     exec: F,
 ) -> Vec<TargetOutcome>
 where
@@ -201,15 +286,16 @@ where
     } else { vec![pending] };
     for (ci, chunk) in chunks.into_iter().enumerate() {
         if ci > 0 {
-            // 批间间隔受截止约束：等满截止就让本批走未启动分支，
-            // 不许 sleep 越过 deadline 还继续派发。
+            // 批间间隔受截止约束且可取消（S06）：分片等，
+            // 取消后本批走未派发分支，绝不继续派发。
             let gap = std::time::Duration::from_secs(u(policies, "batch_gap_secs", 1));
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            tokio::time::sleep(gap.min(remaining)).await;
+            sleep_cancellable(gap.min(remaining), &cancel).await;
         }
         let mut set = tokio::task::JoinSet::new();
         for (idx, target) in chunk {
-            let (exec, sem, limiter) = (exec.clone(), sem.clone(), limiter.clone());
+            let (exec, sem, limiter, cancel) =
+                (exec.clone(), sem.clone(), limiter.clone(), cancel.clone());
             set.spawn(async move {
                 let label = target_label(&target);
                 let idem_key = target.get("_idempotency_key")
@@ -225,6 +311,13 @@ where
                         "effect_class": class.map(|c| c.as_str()),
                         "idempotency_key": idem_key })
                 };
+                if is_cancelled(&cancel) {
+                    return TargetOutcome {
+                        idx, extracted: Map::new(), retryable: false, started: false,
+                        result: base("cancelled", String::new(),
+                            "运行已取消，未派发".into(), false,
+                            Some(EffectClass::Cancelled)) };
+                }
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
                     // 已过截止：绝不启动执行（timeout(0) 仍会 poll 一次）
@@ -234,12 +327,18 @@ where
                             "步骤超时（{} 秒）前未开始执行", timeout.as_secs()),
                             true, Some(EffectClass::PreDispatchFailure)) };
                 }
-                // fut 返回 None = 限速令牌在截止前等不到，未派发
+                // fut 返回 None = 限速/取消/截止前未派发
+                let cancelled_flag = Arc::new(AtomicBool::new(false));
+                let cancelled2 = cancelled_flag.clone();
                 let fut = async move {
                     if let Some(limiter) = &limiter {
                         if !limiter.acquire(deadline).await { return None; }
                     }
                     let _permit = sem.acquire().await.ok();
+                    if is_cancelled(&cancel) {
+                        cancelled2.store(true, std::sync::atomic::Ordering::SeqCst);
+                        return None;
+                    }
                     if tokio::time::Instant::now() >= deadline { return None; }
                     started2.store(true, std::sync::atomic::Ordering::SeqCst);
                     Some(exec(target).await)
@@ -255,8 +354,8 @@ where
                         // R10 核心：按生效分类决定重试。未知/已生效的
                         // 非幂等写停住对账；只读/幂等（retry_unknown）
                         // 与明确未生效的失败才自动重试。
-                        let retryable = failure.class.inherently_retryable()
-                            || retry_unknown;
+                        let retryable = failure.class != EffectClass::Cancelled
+                            && (failure.class.inherently_retryable() || retry_unknown);
                         let note = match (failure.class, retryable) {
                             (EffectClass::UnknownEffect, false) =>
                                 "；是否已生效未知，非幂等写不自动重试，请核对目标状态后手动重跑",
@@ -266,10 +365,19 @@ where
                         };
                         TargetOutcome {
                             idx, extracted: Map::new(), retryable, started: true,
-                            result: base("failed", String::new(),
+                            result: base(
+                                if failure.class == EffectClass::Cancelled {
+                                    "cancelled" } else { "failed" },
+                                String::new(),
                                 trunc(&format!("{}{note}", failure.message), 2048),
                                 false, Some(failure.class)) }
                     }
+                    Ok(None) if cancelled_flag.load(std::sync::atomic::Ordering::SeqCst) =>
+                        TargetOutcome {
+                            idx, extracted: Map::new(), retryable: false, started: false,
+                            result: base("cancelled", String::new(),
+                                "运行已取消，未派发".into(), false,
+                                Some(EffectClass::Cancelled)) },
                     Ok(None) => TargetOutcome {
                         // 限速/并发排队到截止仍未派发：确认未生效，可重试
                         idx, extracted: Map::new(), retryable: true, started: false,
@@ -312,8 +420,9 @@ where
     outcomes
 }
 /// 步骤重试引擎：成功目标永不重跑；每轮只重试「未成功且可重试」
-/// 的目标；逐目标记录 attempts。fail_all=true 时任一成功即整步
-/// 成功（沿用旧 fail_policy=all 语义，不再重试其余目标）。
+/// 的目标；逐目标记录 attempts。fail_all=true（fail_policy=all）
+/// 只表示任一成功后不再重试其余目标，S15：只要有目标失败整步
+/// 就不标 ok（partial），不许误报成功。
 /// retry_unknown=true 表示只读或显式幂等：未知结果也可重试。
 pub(crate) async fn run_step_retry<F, Fut>(
     targets: Vec<Value>,
@@ -323,6 +432,24 @@ pub(crate) async fn run_step_retry<F, Fut>(
     backoff_base_secs: u64,
     retry_unknown: bool,
     fail_all: bool,
+    exec: F,
+) -> (bool, Value, Map<String, Value>)
+where
+    F: Fn(Value) -> Fut + Clone + Send + 'static,
+    Fut: std::future::Future<Output = ActionOut> + Send + 'static,
+{
+    run_step_retry_cancellable(targets, policies, retries, timeout,
+        backoff_base_secs, retry_unknown, fail_all, None, exec).await
+}
+pub(crate) async fn run_step_retry_cancellable<F, Fut>(
+    targets: Vec<Value>,
+    policies: &Value,
+    retries: u32,
+    timeout: std::time::Duration,
+    backoff_base_secs: u64,
+    retry_unknown: bool,
+    fail_all: bool,
+    cancel: Option<CancelCheck>,
     exec: F,
 ) -> (bool, Value, Map<String, Value>)
 where
@@ -346,6 +473,7 @@ where
     let mut retryable: StdHashMap<usize, bool> = StdHashMap::new();
     let mut attempts: StdHashMap<usize, u32> = StdHashMap::new();
     let mut extracted_all = Map::new();
+    let mut join_errors: Vec<String> = Vec::new();
     let mut attempt = 0u32;
     loop {
         attempt += 1;
@@ -358,10 +486,16 @@ where
         let deadline = tokio::time::Instant::now() + timeout;
         let outcomes = run_targets_once(
             pending, policies, deadline, timeout, retry_unknown,
-            limiter.clone(), exec.clone()).await;
+            limiter.clone(), cancel.clone(), exec.clone()).await;
         let mut seen: Vec<usize> = Vec::new();
         for outcome in outcomes {
-            if outcome.idx == usize::MAX { continue; }
+            // S15：JoinSet Err（panic）不忽略，记入 detail 并
+            // 由下面无结果目标补记 unknown，整步不得标 ok。
+            if outcome.idx == usize::MAX {
+                join_errors.push(outcome.result["error"].as_str()
+                    .unwrap_or("执行任务异常").to_string());
+                continue;
+            }
             seen.push(outcome.idx);
             if outcome.started {
                 *attempts.entry(outcome.idx).or_insert(0) += 1; }
@@ -387,19 +521,32 @@ where
             }
         }
         let failed = total - succeeded.len();
-        let ok = if fail_all { !succeeded.is_empty() } else { failed == 0 };
+        // S15：partial 绝不标 ok；fail_all 仅停止继续重试
+        let stop_retry = failed == 0
+            || (fail_all && !succeeded.is_empty());
         let any_retryable = (0..total).any(|idx| !succeeded.contains_key(&idx)
             && retryable.get(&idx).copied().unwrap_or(false));
-        if ok || attempt > retries || !any_retryable { break; }
-        tokio::time::sleep(std::time::Duration::from_secs(
-            sl::backoff_secs(backoff_base_secs, attempt, 300))).await;
+        if stop_retry || attempt > retries || !any_retryable { break; }
+        // S06：退避可取消，取消后不再派发下一轮
+        if sleep_cancellable(std::time::Duration::from_secs(
+            sl::backoff_secs(backoff_base_secs, attempt, 300)), &cancel).await {
+            break;
+        }
     }
     let failed = total - succeeded.len();
-    let ok = if fail_all { !succeeded.is_empty() } else { failed == 0 };
+    let ok = failed == 0 && join_errors.is_empty();
+    let has_unknown = latest.values().any(|r|
+        r["effect_class"] == json!(EffectClass::UnknownEffect.as_str())
+            && r["status"] != "success");
+    let has_cancelled = latest.values().any(|r| r["status"] == "cancelled");
     let all_timed_out = failed > 0 && succeeded.is_empty()
         && latest.values().all(|r| r["timed_out"] == json!(true));
+    // S15：unknown 在步骤级保留（无成功时 status=unknown，
+    // 有成功时 partial + has_unknown 标记，任务级据此落 Unknown）
     let status = if failed == 0 { "success" }
         else if !succeeded.is_empty() { "partial" }
+        else if has_unknown { "unknown" }
+        else if has_cancelled { "cancelled" }
         else if all_timed_out { "timeout" } else { "failed" };
     let mut results: Vec<Value> = (0..total).filter_map(|idx| {
         latest.get(&idx).cloned().map(|mut r| {
@@ -409,6 +556,8 @@ where
         })
     }).collect();
     results.sort_by_key(|r| r["target_index"].as_u64().unwrap_or(u64::MAX));
-    (ok, json!({ "status": status, "targets": results, "attempts": attempt }),
+    (ok, json!({ "status": status, "targets": results, "attempts": attempt,
+        "has_unknown": has_unknown, "has_cancelled": has_cancelled,
+        "join_errors": join_errors }),
         extracted_all)
 }

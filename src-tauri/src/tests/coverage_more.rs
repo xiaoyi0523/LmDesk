@@ -40,6 +40,10 @@ async fn schedule_crud_dry_run_calendar_templates_import_export() {
     // 回滚
     let rolled = schedule_rollback(state.clone(), saved.id.clone(), 1).unwrap();
     assert_eq!(rolled.name, "流水线一");
+    // S09 回滚落 disabled 草稿，审查后手动启用再进日历
+    assert!(!rolled.enabled);
+    let mut rolled = rolled; rolled.enabled = true;
+    let saved = schedule_upsert(state.clone(), rolled).unwrap();
     assert!(schedule_rollback(state.clone(), saved.id.clone(), 999).is_err());
     assert!(schedule_versions(state.clone(), "nope".into()).unwrap().is_empty());
     // dry-run：正常 + 目标缺失 + 坏 kind
@@ -155,8 +159,6 @@ async fn schedule_run_now_pipeline_and_legacy_actions() {
         ("提醒", serde_json::json!({"action": "remind"})),
         ("脚本", serde_json::json!({"action": "script", "body": "echo script-ok"})),
         ("坏脚本", serde_json::json!({"action": "script", "body": "exit 3"})),
-        ("空脚本", serde_json::json!({"action": "script", "body": "  "})),
-        ("未知", serde_json::json!({"action": "bogus-action"})),
         ("备份缺目录", serde_json::json!({"action": "backup"})),
         ("巡检空", serde_json::json!({"action": "check"})),
         ("同步空", serde_json::json!({"action": "sync"})),
@@ -174,6 +176,16 @@ async fn schedule_run_now_pipeline_and_legacy_actions() {
         let t = task_get(state.clone(), task.id).unwrap().unwrap();
         assert!(t.status.is_finished(), "{name}: {t:?}");
     }
+    // 未知动作保存期即被校验拒绝，不落库
+    assert!(schedule_upsert(state.clone(), sched(serde_json::json!({
+        "name": "未知", "kind": "interval", "interval_minutes": 60,
+        "payload": {"action": "bogus-action"}
+    }))).is_err());
+    // 空脚本保存期即被校验拒绝，不落库
+    assert!(schedule_upsert(state.clone(), sched(serde_json::json!({
+        "name": "空脚本", "kind": "interval", "interval_minutes": 60,
+        "payload": {"action": "script", "body": "  "}
+    }))).is_err());
     assert!(schedule_run_now(app.handle().clone(), state.clone(), "nope".into()).await.is_err());
     // 依赖环拒绝保存
     let a = schedule_upsert(state.clone(), {

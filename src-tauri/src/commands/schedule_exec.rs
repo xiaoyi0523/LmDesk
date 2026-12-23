@@ -61,6 +61,80 @@ impl<R: tauri::Runtime> Clone for Ctx<R> {
     fn clone(&self) -> Self { Self { app: self.app.clone(), state: self.state.clone(),
         schedule: self.schedule.clone(), spec: self.spec.clone(),
         run_id: self.run_id.clone(), depth: self.depth } } }
+/// S05/S14 运行期上下文登记表（按 run_id）：祖先已持资源锁 +
+/// 已批准审批步 id。Ctx 形状被 schedule.rs 构造处共用不便加字段，
+/// 故登记在此，运行结束由 execute_pipeline 清理。
+fn run_contexts() -> &'static StdMutex<StdHashMap<String, (Vec<String>, Option<String>)>> {
+    static M: OnceLock<StdMutex<StdHashMap<String, (Vec<String>, Option<String>)>>> =
+        OnceLock::new();
+    M.get_or_init(|| StdMutex::new(StdHashMap::new()))
+}
+fn set_run_held_locks(run_id: &str, locks: Vec<String>) {
+    if let Ok(mut m) = run_contexts().lock() {
+        m.entry(run_id.to_string()).or_default().0 = locks;
+    }
+}
+fn run_held_locks(run_id: &str) -> Vec<String> {
+    run_contexts().lock().ok()
+        .and_then(|m| m.get(run_id).map(|v| v.0.clone())).unwrap_or_default()
+}
+fn set_run_approved_step(run_id: &str, step_id: Option<String>) {
+    if let Ok(mut m) = run_contexts().lock() {
+        m.entry(run_id.to_string()).or_default().1 = step_id;
+    }
+}
+fn run_approved_step(run_id: &str) -> Option<String> {
+    run_contexts().lock().ok()
+        .and_then(|m| m.get(run_id).and_then(|v| v.1.clone()))
+}
+fn clear_run_context(run_id: &str) {
+    if let Ok(mut m) = run_contexts().lock() { m.remove(run_id); }
+}
+impl<R: tauri::Runtime> Ctx<R> {
+    /// S06 取消检查回调（查库中状态，读失败保守按已取消）
+    fn cancel_check(&self) -> CancelCheck {
+        let (state, run_id) = (self.state.clone(), self.run_id.clone());
+        Arc::new(move || run_cancelled(&state, &run_id))
+    }
+    fn cancelled(&self) -> bool { run_cancelled(&self.state, &self.run_id) }
+    fn held_locks(&self) -> Vec<String> { run_held_locks(&self.run_id) }
+    fn approved_step_id(&self) -> Option<String> { run_approved_step(&self.run_id) }
+}
+/// S05 spec 快照指纹：审批暂停时绑定，恢复时校验，步骤被编辑
+/// 过（hash 不符）拒绝按旧下标继续。只存 hash 不存明文 spec。
+pub(crate) fn spec_fingerprint(spec: &Value) -> String {
+    use std::hash::{Hash, Hasher};
+    let canonical = json!({
+        "steps": spec.get("steps").cloned().unwrap_or(Value::Null),
+        "targets": spec.get("targets").cloned().unwrap_or(Value::Null),
+        "policies": spec.get("policies").cloned().unwrap_or(Value::Null),
+    }).to_string();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    canonical.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+/// S05 恢复校验：resume 必须带 spec_hash/step_id 且与当前一致、
+/// 未过期（7 天）；旧版无快照的等待审批一律拒绝，需重新运行。
+pub(crate) fn validate_approval_resume(
+    resume_json: &Value, spec: &Value, step_index: usize) -> Result<(), String> {
+    let expected = resume_json.get("spec_hash").and_then(|v| v.as_str())
+        .ok_or("等待审批记录无 spec 快照（旧版），拒绝恢复，请重新运行任务")?;
+    if expected != spec_fingerprint(spec) {
+        return Err("任务步骤已在等待审批期间被编辑，批准的不是当前版本，拒绝恢复，请重新运行".into());
+    }
+    let step_id = resume_json.get("step_id").and_then(|v| v.as_str())
+        .ok_or("等待审批记录无 step_id，拒绝恢复，请重新运行任务")?;
+    let current_id = spec.pointer(&format!("/steps/{step_index}/id"))
+        .and_then(|v| v.as_str()).unwrap_or("");
+    if current_id != step_id {
+        return Err("审批步已变化，拒绝按旧下标恢复，请重新运行任务".into());
+    }
+    let issued = resume_json.get("issued_at").and_then(|v| v.as_i64()).unwrap_or(0);
+    if issued <= 0 || now_secs() - issued > 7 * 86400 {
+        return Err("审批已过期（超过 7 天），拒绝恢复，请重新运行任务".into());
+    }
+    Ok(())
+}
 fn step_targets(spec: &Value, step: &Value) -> Vec<Value> {
     if let Some(ts) = step.pointer("/config/targets").and_then(|v| v.as_array()) {
         if !ts.is_empty() { return ts.clone(); } }
@@ -83,7 +157,9 @@ async fn run_step<R: tauri::Runtime>(ctx: &Ctx<R>, step: &Value, vars: &Map<Stri
     // AUTO-01：超时后结果未知。只读动作或显式声明 idempotent 的写
     // 动作可自动重试；其余写动作超时不自动重试，防重复生效。
     let cfg = step.get("config").unwrap_or(&Value::Null);
-    let retry_unknown = !sl::is_write_action(&s(step, "action"))
+    // S07 递归分类：url 写方法/loop 内层写/subtask/report/notify
+    // 都算写，未知结果不自动重试（显式 idempotent 除外）
+    let retry_unknown = !step_is_write(step)
         || b(cfg, "idempotent") || b(step, "idempotent");
     let t0 = now_secs();
     let (ctx2, step2, vars2) = (ctx.clone(), step.clone(), vars.clone());
@@ -91,10 +167,10 @@ async fn run_step<R: tauri::Runtime>(ctx: &Ctx<R>, step: &Value, vars: &Map<Stri
         let (ctx, step, vars) = (ctx2.clone(), step2.clone(), vars2.clone());
         async move { run_action(ctx, step, target, vars).await }
     };
-    let (ok, mut detail, extracted) = run_step_retry(
+    let (ok, mut detail, extracted) = run_step_retry_cancellable(
         targets, &policies, retries,
         std::time::Duration::from_secs(timeout_secs), base,
-        retry_unknown, fail_all, exec).await;
+        retry_unknown, fail_all, Some(ctx.cancel_check()), exec).await;
     detail["step_id"] = json!(s(step, "id"));
     detail["name"] = json!(s(step, "name"));
     detail["action"] = json!(s(step, "action"));
@@ -106,21 +182,25 @@ async fn run_step<R: tauri::Runtime>(ctx: &Ctx<R>, step: &Value, vars: &Map<Stri
     }).collect());
     (ok, detail, extracted)
 }
-fn persist_run(state: &AppState, task: &mut lm_core::TaskRecord, results: &[Value], vars: &Map<String, Value>, waiting: Value) {
+fn persist_run(state: &AppState, task: &mut lm_core::TaskRecord, results: &[Value], vars: &Map<String, Value>, waiting: Value) -> bool {
     if let Some(obj) = task.payload.as_object_mut() {
         let detail = obj.entry("run_detail").or_insert_with(|| json!({})); detail["steps"] = json!(results);
         // 提取变量落库前脱敏截断（密钥不进运行记录）
         detail["variables"] = Value::Object(vars.iter() .filter(|(k, _)| !matches!(k.as_str(),
                 "now" | "date" | "timestamp" | "env" | "task" | "run" | "trigger"))
             .map(|(k, v)| (k.clone(), json!(trunc(&v.to_string(), 512)))) .collect()); detail["waiting_approval"] = waiting; }
-    let _ = save_task(state, task); }
+    // S06：save_task 先读状态防覆盖 Cancelled/Unknown；读失败不盲写
+    save_task(state, task).is_ok() && !run_cancelled(state, &task.id) }
 /// 库中任务是否已被取消/落未知（等待期间用户取消）：是则不得再
 /// 用内存状态覆盖它，更不得继续派发后续步骤。
-fn run_cancelled(state: &AppState, run_id: &str) -> bool {
-    with_store_state(state, |st| st.task_get(run_id).map_err(friendly))
-        .ok().flatten().map(|t| matches!(t.status,
-            lm_core::TaskStatus::Cancelled | lm_core::TaskStatus::Unknown))
-        .unwrap_or(false) }
+pub(crate) fn run_cancelled(state: &AppState, run_id: &str) -> bool {
+    // S06：读失败/记录不存在一律按已取消保守处理，绝不裸派发
+    match with_store_state(state, |st| st.task_get(run_id).map_err(friendly)) {
+        Ok(Some(t)) => matches!(t.status,
+            lm_core::TaskStatus::Cancelled | lm_core::TaskStatus::Unknown),
+        Ok(None) => true,
+        Err(_) => true,
+    } }
 pub(crate) async fn execute_pipeline<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
     task: lm_core::TaskRecord, schedule: lm_core::Schedule, trigger: String,
     extra: Value, resume: Option<Resume>, depth: u32, recheck_enabled: bool) {
@@ -134,16 +214,41 @@ pub(crate) async fn execute_pipeline<R: tauri::Runtime>(app: tauri::AppHandle<R>
             RUN_HEARTBEAT_SECS)).await;
             heartbeat_run(&hb_state, &hb_run, &hb_sched); } });
     execute_pipeline_inner(app, state.clone(), task.clone(), schedule,
-        trigger, extra, resume, depth, recheck_enabled).await;
+        trigger, extra, resume, depth, recheck_enabled, Vec::new()).await;
+    clear_run_context(&task.id);
+    heartbeat.abort();
+    release_run_lease(&state, &task.id);
+}
+/// S14 子任务入口：带祖先持锁信息，同步等待期间不重复申请
+/// 全局 permit（父已持有），同资源锁重入直接借用不自阻塞。
+pub(crate) async fn execute_pipeline_child<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>, state: AppState,
+    task: lm_core::TaskRecord, schedule: lm_core::Schedule, trigger: String,
+    extra: Value, depth: u32, parent_held_locks: Vec<String>) {
+    heartbeat_run(&state, &task.id, &schedule.id);
+    let (hb_state, hb_run, hb_sched) =
+        (state.clone(), task.id.clone(), schedule.id.clone());
+    let heartbeat = tauri::async_runtime::spawn(async move {
+        loop { tokio::time::sleep(std::time::Duration::from_secs(
+            RUN_HEARTBEAT_SECS)).await;
+            heartbeat_run(&hb_state, &hb_run, &hb_sched); } });
+    execute_pipeline_inner(app, state.clone(), task.clone(), schedule,
+        trigger, extra, None, depth, false, parent_held_locks).await;
+    clear_run_context(&task.id);
     heartbeat.abort();
     release_run_lease(&state, &task.id);
 }
 async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
     mut task: lm_core::TaskRecord, schedule: lm_core::Schedule, trigger: String,
-    extra: Value, resume: Option<Resume>, depth: u32, recheck_enabled: bool) {
+    extra: Value, resume: Option<Resume>, depth: u32, recheck_enabled: bool,
+    parent_held_locks: Vec<String>) {
     let spec = spec_of(&schedule);
     let policies = spec.get("policies").cloned().unwrap_or_else(|| json!({}));
-    let _permit = global_semaphore().acquire().await.ok();
+    // S14：子任务（depth>0）由父同步等待，父已持 permit，
+    // 子任务不再申请，避免 8 个父任务等待子任务耗尽全局并发。
+    let _permit = if depth == 0 {
+        global_semaphore().acquire().await.ok()
+    } else { None };
     // 资源锁：lock_key 显式或自动（目标+动作类别），等待超时则失败不假跑
     let lock_key = {
         let k = s(&policies, "lock_key");
@@ -152,10 +257,15 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
             format!("auto:{first_target}") } };
     let lock_wait = u(&policies, "lock_wait_secs", 30);
     let lock_deadline = now_secs() + lock_wait as i64;
-    let mut locked = false;
-    loop {
+    // S14 同锁重入：祖先已持同一把锁时借用（owns_lock=false，
+    // 结束时不释放祖先的锁），不再等到超时自阻塞。
+    let reentrant = parent_held_locks.contains(&lock_key);
+    let mut locked = reentrant;
+    let mut owns_lock = false;
+    while !locked {
+        if run_cancelled(&state, &task.id) { break; }
         if let Ok(mut locks) = resource_locks().lock() {
-            if !locks.contains_key(&lock_key) { locks.insert(lock_key.clone(), task.id.clone()); locked = true; break; } }
+            if !locks.contains_key(&lock_key) { locks.insert(lock_key.clone(), task.id.clone()); locked = true; owns_lock = true; break; } }
         if now_secs() >= lock_deadline { break; }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await; }
     // R11：jitter/信号量/资源锁等待结束后复查取消与启用状态，
@@ -163,16 +273,16 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
     let abort_reason = if run_cancelled(&state, &task.id) {
         Some("运行已在等待期间被取消，未执行".to_string())
     } else if recheck_enabled {
+        // S04：一次性任务 advance 后 enabled=false 是正常消费，
+        // 凭消费标记（==本 run_id）与用户停用区分，不误判禁用。
         match with_store_state(&state, |st| st.schedule_list().map_err(friendly))
             .map(|list| list.into_iter().find(|x| x.id == schedule.id)) {
-            Ok(Some(f)) if f.enabled => None,
-            Ok(Some(_)) => Some("任务已在等待期间被禁用，取消本次运行".into()),
-            Ok(None) => Some("任务已在等待期间被删除，取消本次运行".into()),
+            Ok(fresh) => recheck_decision(fresh.as_ref(), &task.id).err(),
             Err(e) => Some(format!("复查任务状态失败，取消本次运行：{e}")),
         }
     } else { None };
     if let Some(reason) = abort_reason {
-        if locked { if let Ok(mut locks) = resource_locks().lock() {
+        if owns_lock { if let Ok(mut locks) = resource_locks().lock() {
             if locks.get(&lock_key) == Some(&task.id) { locks.remove(&lock_key); } } }
         if !run_cancelled(&state, &task.id) {
             task.status = lm_core::TaskStatus::Cancelled;
@@ -192,18 +302,38 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
         task.error = format!("资源锁 {lock_key} 被占用，等待 {lock_wait} 秒后放弃"); let _ = save_task(&state, &task);
         finish_run(&app, &state, &task, &schedule, &spec).await;
         return; }
+    let mut held_locks = parent_held_locks.clone();
+    if locked && !held_locks.contains(&lock_key) { held_locks.push(lock_key.clone()); }
+    set_run_held_locks(&task.id, held_locks);
     let ctx = Ctx { app: app.clone(), state: state.clone(), schedule: schedule.clone(), spec: spec.clone(),
         run_id: task.id.clone(), depth };
     let steps = spec.get("steps").and_then(|v| v.as_array()) .cloned().unwrap_or_default();
     let (mut vars, mut results, mut prev_ok, mut any_failed, start_index, approved) = match resume {
             Some(r) => (r.vars, r.results, r.prev_ok, r.any_failed, r.start_index, r.approved_step), None => {
                 let mut vars = global_vars(&state);
-                if let Some(v) = spec.get("variables").and_then(|x| x.as_object()) {
-                    for (k, val) in v { vars.insert(k.clone(), val.clone()); } }
+                if let Some(v) = spec.get("variables") {
+                    for (k, val) in sl::parse_variables(v) { vars.insert(k, val); } }
                 if let Some(v) = extra.as_object() {
                     for (k, val) in v { vars.insert(k.clone(), val.clone()); } }
                 for (k, val) in builtin_vars(&schedule, &task.id, &trigger) { vars.insert(k, val); }
                 (vars, Vec::new(), true, false, 0, None) } };
+    // S05 恢复校验：审批票据绑定 spec 快照/step_id/有效期，
+    // 等待期间步骤被编辑则拒绝按旧下标继续（schedule_approve
+    // 只传下标，快照从 task payload 的 resume 里取）。
+    if let Some(approved_idx) = approved {
+        let resume_json = task.payload.pointer("/run_detail/resume")
+            .cloned().unwrap_or_else(|| json!({}));
+        if let Err(reason) = validate_approval_resume(&resume_json, &spec, approved_idx) {
+            if owns_lock { if let Ok(mut locks) = resource_locks().lock() {
+                if locks.get(&lock_key) == Some(&task.id) { locks.remove(&lock_key); } } }
+            task.status = lm_core::TaskStatus::Failed;
+            task.finished_at = now_secs(); task.error = reason;
+            persist_run(&state, &mut task, &results, &vars, Value::Null);
+            finish_run(&app, &state, &task, &schedule, &spec).await;
+            return;
+        }
+        set_run_approved_step(&task.id, Some(s(&steps[approved_idx], "id")));
+    }
     let mut completed: Vec<usize> = Vec::new();
     let mut i = start_index;
     let mut waiting = false;
@@ -222,15 +352,39 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
             let cond = s(&steps[i], "condition");
             let cond_ok = cond == "always" || (cond == "failure") != prev_ok;
             if cond_ok { task.status = lm_core::TaskStatus::Paused; task.detail = format!("等待审批：{}", s(&steps[i], "name"));
-                let resume_json = json!({ "step_index": i, "prev_ok": prev_ok, "any_failed": any_failed, "results": results,
+                // S05 票据绑定：spec 指纹 + step_id + 签发时间
+                let resume_json = json!({ "step_index": i, "step_id": s(&steps[i], "id"),
+                    "spec_hash": spec_fingerprint(&spec), "issued_at": now_secs(),
+                    "prev_ok": prev_ok, "any_failed": any_failed, "results": results,
                     "vars": Value::Object(vars.iter() .map(|(k, v)| (k.clone(), v.clone())).collect()) });
                 if let Some(obj) = task.payload.as_object_mut() { obj["run_detail"]["resume"] = resume_json; }
                 persist_run(&state, &mut task, &results, &vars, json!({ "step_index": i, "step_id": s(&steps[i], "id"),
+                    "spec_hash": spec_fingerprint(&spec),
                     "name": s(&steps[i], "name"), "since": now_secs() }));
                 let _ = app.emit("schedule-approval", json!({ "run_id": task.id, "schedule_id": schedule.id,
                     "name": schedule.name, "step": s(&steps[i], "name") }));
                 audit_event(&state, "schedule", "schedule_wait_approval",
                     lm_core::AuditResult::Unknown, &task.id, &format!("任务「{}」等待审批", schedule.name)); waiting = true; break; } }
+        // S05：审批步在并行组明确拒绝（不许直接放行成「已通过」），
+        // 整组不派发，记失败进回滚/后续 failure 步。
+        if group_idx.len() > 1 && group_idx.iter()
+            .any(|idx| s(&steps[*idx], "action") == "approval") {
+            for idx in &group_idx {
+                results.push(json!({ "step_id": s(&steps[*idx], "id"),
+                    "name": s(&steps[*idx], "name"), "action": s(&steps[*idx], "action"),
+                    "status": "failed", "attempts": 0, "has_unknown": false,
+                    "targets": [{ "target": "本机", "status": "failed",
+                        "effect_class": "pre_dispatch_failure",
+                        "error": "审批步不允许放在并行组，未执行；请把审批步单独成组" }],
+                    "started_at": now_secs(), "finished_at": now_secs() }));
+            }
+            prev_ok = false; any_failed = true;
+            persist_run(&state, &mut task, &results, &vars, Value::Null);
+            i += group_idx.len();
+            let has_handler = steps[i..].iter().any(|st| { matches!(s(st, "condition").as_str(), "failure" | "always") });
+            if !has_handler { break; }
+            continue;
+        }
         let mut set = tokio::task::JoinSet::new();
         for idx in &group_idx {
             let step = steps[*idx].clone();
@@ -246,6 +400,17 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
         let mut group_ok = true;
         let mut group_ran = false;
         while let Some(joined) = set.join_next().await {
+            // S15：JoinSet Err 不忽略，记 unknown 失败，整组不标 ok
+            if let Err(e) = &joined {
+                group_ran = true; group_ok = false;
+                results.push(json!({ "step_id": "", "name": "并行组",
+                    "action": "", "status": "unknown", "attempts": 0,
+                    "has_unknown": true,
+                    "targets": [{ "target": "?", "status": "failed",
+                        "effect_class": "unknown_effect",
+                        "error": format!("步骤执行任务异常，结果未知：{e}") }],
+                    "started_at": now_secs(), "finished_at": now_secs() }));
+            }
             if let Ok((idx, (ok, detail, extracted))) = joined { group_ran = true;
                 if ok { completed.push(idx); } else { group_ok = false; }
                 // 提取变量合并 + steps.<名> 上下文（后写覆盖）
@@ -268,12 +433,17 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
             let has_handler = steps[i..].iter().any(|st| { matches!(s(st, "condition").as_str(), "failure" | "always") });
             let cont = group_idx.iter().any(|idx| b( steps[*idx].get("config").unwrap_or(&Value::Null), "continue_on_failure"));
             if !has_handler && !cont { break; } } }
-    if let Ok(mut locks) = resource_locks().lock() {
-        if locks.get(&lock_key) == Some(&task.id) { locks.remove(&lock_key); } }
-    if waiting { return; }
+    // S14：等待审批才释放锁（长暂停不占锁）；正常/失败路径
+    // 补偿在锁内串行执行完才释放，不与别的任务并发补偿。
+    let release_lock = |owns: bool| {
+        if owns { if let Ok(mut locks) = resource_locks().lock() {
+            if locks.get(&lock_key) == Some(&task.id) { locks.remove(&lock_key); } } }
+    };
+    if waiting { release_lock(owns_lock); return; }
     // 等待/执行期间被取消：保留库中 cancelled/unknown 记录，
     // 不回滚、不覆盖终态、不触发依赖与结果通知。
     if aborted || run_cancelled(&state, &task.id) {
+        release_lock(owns_lock);
         audit_event(&state, "schedule", "schedule_cancelled",
             lm_core::AuditResult::Cancelled, &task.id,
             &format!("定时任务「{}」已取消，后续步骤未执行", schedule.name));
@@ -286,18 +456,25 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
             let Some(rb) = steps[*idx].get("rollback").cloned() else { continue; };
             let rb_step = if let Some(id) = rb.as_str() { steps.iter().find(|st| s(st, "id") == id).cloned()
             } else if rb.is_object() { Some(rb) } else { None };
+            if run_cancelled(&state, &task.id) { break; }
             if let Some(rb_step) = rb_step {
                 let (ok, mut detail, _) = run_step(&ctx, &rb_step, &vars).await;
                 detail["rollback_for"] = json!(s(&steps[*idx], "id")); detail["status"] = json!(if ok { "rollback_success" }
                     else { "rollback_failed" }); results.push(detail); } } }
+    release_lock(owns_lock);
     task.finished_at = now_secs();
     let partial = results.iter().any(|r| r["status"] == "partial");
+    // S15：任一步骤结果未知，任务级保留 Unknown 供核对，
+    // 不落 failed/partial 掩盖（partial+unknown 也优先 Unknown）
+    let has_unknown = results.iter().any(|r|
+        r["status"] == "unknown" || r["has_unknown"] == json!(true));
     task.status = if !any_failed { lm_core::TaskStatus::Completed }
+        else if has_unknown { lm_core::TaskStatus::Unknown }
         else if partial || completed.len() > 0 { lm_core::TaskStatus::Partial }
         else { lm_core::TaskStatus::Failed }; task.progress = 1.0;
     if any_failed { task.error = results.iter().rev() .find(|r| matches!(r["status"].as_str(),
-                Some("failed" | "partial" | "timeout"))) .and_then(|r| r["targets"].as_array())
-            .and_then(|ts| ts.iter().find(|t| t["status"] == "failed"))
+                Some("failed" | "partial" | "timeout" | "unknown" | "cancelled"))) .and_then(|r| r["targets"].as_array())
+            .and_then(|ts| ts.iter().find(|t| matches!(t["status"].as_str(), Some("failed" | "cancelled"))))
             .map(|t| t["error"].as_str().unwrap_or("步骤失败").to_string()) .unwrap_or_else(|| "流水线执行失败".into()); }
     task.log = results.iter().map(|r| format!("[{}] {} {}",
         r["status"].as_str().unwrap_or(""), r["name"].as_str().unwrap_or(""),
@@ -311,11 +488,14 @@ async fn finish_run<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppSta
         "run_id": task.id, "schedule_id": schedule.id, "status": task.status.as_str(), "error": task.error }));
     audit_event(state, "schedule", "schedule_execute", match task.status {
             lm_core::TaskStatus::Completed => lm_core::AuditResult::Completed,
-            lm_core::TaskStatus::Partial => lm_core::AuditResult::Partial, _ => lm_core::AuditResult::Failed,
+            lm_core::TaskStatus::Partial => lm_core::AuditResult::Partial,
+            lm_core::TaskStatus::Unknown => lm_core::AuditResult::Unknown,
+            _ => lm_core::AuditResult::Failed,
         }, &task.id, &format!("定时任务「{}」{}：{}", schedule.name, task.status.label(), trunc(&task.error, 300)));
     notify_result(app, state, schedule, spec, task).await;
     // 依赖触发：依赖本任务且 on 匹配的任务随即启动
-    let ok = matches!(task.status, lm_core::TaskStatus::Completed | lm_core::TaskStatus::Partial);
+    // S15：Partial/Unknown 不算成功，依赖 success 不触发
+    let ok = task.status == lm_core::TaskStatus::Completed;
     if let Ok(schedules) = with_store_state(state, |st| st.schedule_list().map_err(friendly)) {
         for dep in schedules.iter().filter(|d| d.enabled && d.id != schedule.id) {
             let Some(dspec) = dep.spec() else { continue; };
@@ -367,12 +547,15 @@ fn danger_gate<R: tauri::Runtime>(ctx: &Ctx<R>, step: &Value, cfg: &Value, asset
     -> Result<(), String> {
     let action = s(step, "action");
     if action == "disk_cleanup_safe" { return Ok(()); } // 自带预授权门禁
-    if !sl::is_write_action(&action) { return Ok(()); }
+    // S07 递归分类：url 写方法/loop 内层/subtask/report/notify 按写
+    if !step_is_write(step) { return Ok(()); }
     let preauthorized = b(cfg, "preauthorized") || b(&ctx.spec, "preauthorized")
         || ctx.schedule.payload.get("preauthorized") .and_then(|v| v.as_bool()).unwrap_or(false);
     let level = {
         let d = s(&ctx.spec, "danger_level");
-        match d.as_str() { "high" | "critical" => 3, "medium" => 2, "low" => 1, _ => sl::danger_of(&action) } };
+        match d.as_str() { "high" | "critical" => 3, "medium" => 2, "low" => 1,
+            // 递归判写但动作名危险级为 0 的（url POST/loop 等）至少按普通写
+            _ => sl::danger_of(&action).max(1) } };
     if let Some(asset) = asset {
         let env = lm_core::safety::env_of_extra(&asset.extra);
         if env.needs_protection() && level >= 2 && !preauthorized {
@@ -388,6 +571,10 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
     -> std::pin::Pin<Box<dyn std::future::Future<Output = ActionOut> + Send>> {
     Box::pin(async move {
     let (ctx, step, target, vars) = (&ctx_o, &step_o, &target_o, &vars_o);
+    // S06：每目标派发前查取消（含 loop/subtask 内层），已取消不派发
+    if ctx.cancelled() {
+        return Err(ActionFailure::cancelled("运行已取消，未派发"));
+    }
     let action = s(step, "action");
     let raw_cfg = step.get("config").cloned().unwrap_or_else(|| json!({}));
     // 目标变量注入后渲染 config（密钥渲染后只进执行、不进日志：输出统一脱敏）
@@ -431,6 +618,10 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
             // 逐行发送并等每行完成（非交互 PTY 提示符等待，交互式程序请用命令类）
             let mut lines_out = Vec::new();
             for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                if ctx.cancelled() {
+                    return Err(ActionFailure::applied(
+                        "终端脚本已取消：后续行未执行（已执行行见运行记录）"));
+                }
                 let r = match &asset { Some(a) if a.kind == AssetKind::Ssh => ssh_cmd(&ctx.state, a, line).await,
                     _ => local_cmd(line, &cfg, &[]).await, };
                 match r { Ok(o) => lines_out.push(format!("$ {line}\n{o}")), Err(e) => {
@@ -510,27 +701,56 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
             let driver = driver_for(a.kind)?;
             let params = resolve_db_params(&ctx.state, &a).await?;
             let cond = if where_clause.is_empty() { "1=1".into() } else { where_clause };
+            // S10：不能可靠限行的数据库直接拒绝，不走整条 DELETE
+            if !matches!(a.kind, AssetKind::Mysql | AssetKind::Doris
+                | AssetKind::Starrocks | AssetKind::Postgres | AssetKind::Sqlite) {
+                return Err(ActionFailure::pre_dispatch(format!(
+                    "{} 不支持限行删除，拒绝执行清理（未删除任何行）", a.kind.as_str())));
+            }
             let count_sql = format!("SELECT COUNT(*) FROM {table} WHERE {cond}");
-            let preview = driver.execute(&params, &count_sql).await.map_err(friendly)?
+            // S10：COUNT 失败/结果无法解析一律拒绝，不默认 0 放行
+            let preview = driver.execute(&params, &count_sql).await
+                .map_err(|e| ActionFailure::pre_dispatch(format!(
+                    "清理前 COUNT 失败，拒绝执行：{}", friendly(e))))?
                 .first().and_then(|r| r.rows.first()).and_then(|r| r.first())
-                .and_then(|x| x.as_u64().or_else(|| x.as_i64().map(|i| i.max(0) as u64))) .unwrap_or(0);
+                .and_then(|x| x.as_u64()
+                    .or_else(|| x.as_i64().filter(|i| *i >= 0).map(|i| i as u64))
+                    .or_else(|| x.as_str().and_then(|s| s.parse::<u64>().ok())))
+                .ok_or_else(|| ActionFailure::pre_dispatch(
+                    "清理前 COUNT 结果无法解析，拒绝执行（未删除任何行）"))?;
             let max_rows = u(&cfg, "max_rows", 100_000);
             if preview > max_rows {
                 return fail(format!("预览影响 {preview} 行，超过上限 {max_rows}，未执行")); }
             let batch = u(&cfg, "batch_size", 1000).clamp(1, 100_000);
             let mut deleted = 0u64;
-            for _ in 0..1000 {
+            loop {
+                // S10 硬上限：逐批按剩余额度限行，deleted 不得超 max_rows
+                let limit = cleanup_batch_limit(deleted, max_rows, batch);
+                if limit == 0 { break; }
+                if ctx.cancelled() {
+                    return Err(ActionFailure::applied(format!(
+                        "清理已取消：已删除 {deleted} 行（上限 {max_rows}），后续批次未执行")));
+                }
                 let sql = match a.kind { AssetKind::Mysql | AssetKind::Doris | AssetKind::Starrocks =>
-                        format!("DELETE FROM {table} WHERE {cond} LIMIT {batch}"),
+                        format!("DELETE FROM {table} WHERE {cond} LIMIT {limit}"),
                     AssetKind::Postgres => format!( "DELETE FROM {table} WHERE ctid IN \
-                         (SELECT ctid FROM {table} WHERE {cond} LIMIT {batch})"), AssetKind::Sqlite => format!(
+                         (SELECT ctid FROM {table} WHERE {cond} LIMIT {limit})"), AssetKind::Sqlite => format!(
                         "DELETE FROM {table} WHERE rowid IN \
-                         (SELECT rowid FROM {table} WHERE {cond} LIMIT {batch})"),
-                    _ => format!("DELETE FROM {table} WHERE {cond}"), };
-                let affected = driver.execute(&params, &sql).await.map_err(friendly)? .iter().map(|r| r.affected).sum::<u64>();
+                         (SELECT rowid FROM {table} WHERE {cond} LIMIT {limit})"),
+                    _ => unreachable!("已在上方拒绝不支持限行的数据库"), };
+                let affected = driver.execute(&params, &sql).await
+                    .map_err(|e| ActionFailure::unknown(format!(
+                        "清理批次失败（已删除 {deleted} 行，本批是否生效未知）：{}",
+                        friendly(e))))?
+                    .iter().map(|r| r.affected).sum::<u64>();
+                if affected > limit {
+                    return Err(ActionFailure::applied(format!(
+                        "清理实际删除 {affected} 行超过本批额度 {limit}（累计 {} 行），已停止后续批次，请核对",
+                        deleted + affected)));
+                }
                 deleted += affected;
-                if affected < batch { break; } }
-            done(format!("清理完成：预览 {preview} 行，实际删除 {deleted} 行")) }
+                if affected < limit { break; } }
+            done(format!("清理完成：预览 {preview} 行，实际删除 {deleted} 行（上限 {max_rows}）")) }
         "slow_query" => {
             let a = need_asset("慢查询采集")?;
             let limit = u(&cfg, "limit", 20).clamp(1, 200);
@@ -736,6 +956,9 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
             let mut lines = Vec::new();
             let mut offline = 0usize;
             for a in &assets {
+                if ctx.cancelled() {
+                    return Err(ActionFailure::cancelled("巡检已取消，未继续派发"));
+                }
                 match health_check_one_state(&ctx.state, a).await { Ok(h) => {
                         if h.status != "online" { offline += 1; }
                         lines.push(format!("{} {} {}ms", a.name, h.status, h.latency_ms.unwrap_or(0))); }
@@ -758,6 +981,9 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
             let mut big: Vec<Value> = Vec::new();
             let mut scanned = 0u64;
             for _ in 0..max_chunks {
+                if ctx.cancelled() {
+                    return Err(ActionFailure::cancelled("大 key 分析已取消，未继续派发"));
+                }
                 let chunk = redis_big_keys_chunk(ctx.app.state::<AppState>(), a.clone(), pattern.clone(), cursor, 500).await?;
                 cursor = chunk.get("cursor").and_then(|x| x.as_u64())
                     .or_else(|| chunk.get("next_cursor").and_then(|x| x.as_u64())) .unwrap_or(0);
@@ -846,8 +1072,8 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
         "report" => {
             let runs = with_store_state(&ctx.state, |st| st.task_list(None, None, 500).map_err(friendly)) .unwrap_or_default();
             let mine: Vec<&lm_core::TaskRecord> = runs.iter() .filter(|t| t.schedule_id == ctx.schedule.id).collect();
-            let ok = mine.iter().filter(|t| matches!(t.status,
-                lm_core::TaskStatus::Completed | lm_core::TaskStatus::Partial)).count();
+            // S15：Partial/Unknown 不计成功
+            let ok = mine.iter().filter(|t| t.status == lm_core::TaskStatus::Completed).count();
             let health = with_store_state(&ctx.state, |st| st.health_list().map_err(friendly)).unwrap_or_default();
             let offline = health.iter().filter(|h| h.status != "online").count();
             let title = { let t = s(&cfg, "title");
@@ -863,7 +1089,16 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                 std::fs::write(&p, &text).map_err(|e| format!("写报告失败：{e}"))?; }
             let _ = ctx.app.emit("schedule-feed", json!({ "title": title, "text": text, "level": "info",
                 "schedule_id": ctx.schedule.id, "at": now_secs() })); done(text) }
-        "approval" => done("审批已通过".into()), // 引擎层已拦截等待，此处为批准后放行
+        "approval" => {
+            // S05：只有引擎层批准过的那一步才放行；并行组/未批准
+            // 直接到达动作层一律拒绝，不假装「审批已通过」
+            if ctx.approved_step_id().as_deref() == Some(s(step, "id").as_str())
+                && !s(step, "id").is_empty() {
+                done("审批已通过".into())
+            } else {
+                Err(ActionFailure::pre_dispatch(
+                    "审批步未获批准（或位于并行组），未执行"))
+            } }
         "condition" => {
             let expr = { let e = s(&cfg, "expr");
                 if e.is_empty() { s(&cfg, "expression") } else { e } };
@@ -883,8 +1118,19 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
             if items.len() > 100 { return Err("循环次数上限 100".into()); }
             let mut outputs = Vec::new();
             for (idx, item) in items.iter().enumerate() {
+                // S06/S07：每项派发前查取消；内层幂等键逐项派生区分
+                if ctx.cancelled() {
+                    return Err(ActionFailure::applied(format!(
+                        "循环已取消：已完成 {} 项，后续未执行", outputs.len())));
+                }
                 let mut iv = v.clone(); iv.insert("item".into(), item.clone()); iv.insert("index".into(), json!(idx));
-                let (out, _) = run_action(ctx.clone(), inner.clone(), target.clone(), iv).await
+                let mut inner_target = target.clone();
+                if let Some(obj) = inner_target.as_object_mut() {
+                    obj.insert("_idempotency_key".into(), json!(
+                        derive_idempotency_key(&s(target, "_idempotency_key"),
+                            &format!("loop:{idx}"))));
+                }
+                let (out, _) = run_action(ctx.clone(), inner.clone(), inner_target, iv).await
                     .map_err(|e| ActionFailure::new(
                         format!("循环第 {} 项失败：{}", idx + 1, e.message),
                         e.class))?; outputs.push(out); }
@@ -899,15 +1145,44 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                 .into_iter().find(|x| x.id == sub_id) .ok_or_else(|| format!("子任务不存在：{sub_id}"))?;
             if !is_pipeline(&sub) {
                 return Err("子任务须为流水线任务（旧格式任务请先升级）".into()); }
+            // S14：子任务统一 enabled 检查 + 原子 claim（防重入），
+            // 不再 save_task 裸跑；父取消则不派发子任务。
+            if !sub.enabled {
+                return Err(ActionFailure::pre_dispatch(format!(
+                    "子任务「{}」已禁用，未执行", sub.name)));
+            }
+            if ctx.cancelled() {
+                return Err(ActionFailure::cancelled("运行已取消，子任务未派发"));
+            }
             let mut sub_task = make_task(&sub, &format!("subtask:{}", ctx.run_id)); sub_task.parent_id = ctx.run_id.clone();
-            let _ = save_task(&ctx.state, &sub_task);
-            let sub_id2 = sub_task.id.clone(); Box::pin(execute_pipeline(ctx.app.clone(), ctx.state.clone(),
+            sub_task.status = lm_core::TaskStatus::Queued;
+            let sub_policies = spec_of(&sub).get("policies").cloned().unwrap_or_else(|| json!({}));
+            match try_claim_run(&ctx.state, &sub_task,
+                s(&sub_policies, "overlap") == "parallel") {
+                Ok(lm_core::ScheduleClaim::Claimed) => {}
+                Ok(lm_core::ScheduleClaim::ActiveExists(_)) =>
+                    return Err(ActionFailure::no_effect(format!(
+                        "子任务「{}」已有运行在进行，按防重入未重复执行", sub.name))),
+                Err(e) => return Err(ActionFailure::pre_dispatch(format!(
+                    "子任务启动占位持久化失败，拒绝启动：{e}"))),
+            }
+            let sub_id2 = sub_task.id.clone();
+            // S14：带祖先持锁进子任务（同锁重入借用、不重复占 permit）
+            Box::pin(execute_pipeline_child(ctx.app.clone(), ctx.state.clone(),
                 sub_task, sub, format!("subtask:{}", ctx.run_id),
-                cfg.get("variables").cloned().unwrap_or_else(|| json!({})), None, ctx.depth + 1, false)).await;
+                cfg.get("variables").cloned().unwrap_or_else(|| json!({})),
+                ctx.depth + 1, ctx.held_locks())).await;
             let finished = with_store_state(&ctx.state, |st| st.task_get(&sub_id2).map_err(friendly))?.unwrap_or_default_task();
-            if matches!(finished.status, lm_core::TaskStatus::Completed
-                | lm_core::TaskStatus::Partial) {
-                done(format!("子任务完成（{}）：{}", finished.status.as_str(), trunc(&finished.log, 2048))) } else {
+            // S15：只有 Completed 算子任务成功；Partial/Unknown 不标 ok
+            if finished.status == lm_core::TaskStatus::Completed {
+                done(format!("子任务完成（{}）：{}", finished.status.as_str(), trunc(&finished.log, 2048)))
+            } else if finished.status == lm_core::TaskStatus::Paused {
+                Err(ActionFailure::applied(format!(
+                    "子任务等待审批，父任务终止；批准子任务后请手动重跑（子运行 {sub_id2}）")))
+            } else if finished.status == lm_core::TaskStatus::Unknown {
+                Err(ActionFailure::unknown(format!(
+                    "子任务结果未知，请核对：{}", finished.error)))
+            } else {
                 fail(format!("子任务{}：{}", finished.status.label(), finished.error)) } }
         "js_script" | "python" => {
             // 真解释器执行（node/python3），隔离环境+变量经 LM_VARS 传入；

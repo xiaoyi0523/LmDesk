@@ -51,7 +51,7 @@
 // 日历月视图：任务色块（按分组色）、点击看当天、拖拽改期一次性任务、扎堆提示。
 import { computed, onMounted, ref, watch } from 'vue'
 import './schedule.css'
-import { scheduleCalendar, scheduleUpsert, normalizeSchedule } from '../../api/schedule.js'
+import { scheduleCalendar, scheduleUpsert, normalizeSchedule, msToSec } from '../../api/schedule.js'
 import { groupColor, KIND_OPTIONS } from './schedule-meta.js'
 import { friendlyError } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
@@ -113,8 +113,9 @@ async function dropOn(cell) {
   next.setHours(old.getHours(), old.getMinutes(), 0, 0)
   if (dayKey(next) === dayKey(old)) return
   const draft = normalizeSchedule(task)
-  draft.payload.spec.schedule.run_at = next.getTime()
-  draft.anchor_at = next.getTime()
+  // 日历 entry.at 为毫秒，任务 run_at/anchor_at 为秒（S02）
+  draft.payload.spec.schedule.run_at = msToSec(next.getTime())
+  draft.anchor_at = msToSec(next.getTime())
   try {
     await scheduleUpsert(draft)
     emit('toast', $t('「{0}」已改期到 {1}', [entry.name, dayKey(next)]))

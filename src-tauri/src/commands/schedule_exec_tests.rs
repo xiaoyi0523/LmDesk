@@ -1,9 +1,12 @@
 //! AUTO-01/AUTO-02 回归测试（从 schedule_exec 拆出，单文件规范）。
 use super::*;
 use crate::{
-    ack_pending_run, active_count, claim_pending_queue, purge_pending_queue,
-    queue_pending_run, run_step_retry, ActionFailure, AppState, AssetStore,
-    EffectClass,
+    ack_pending_run, active_count, append_query, claim_pending_queue,
+    cleanup_batch_limit, derive_idempotency_key, is_sensitive_header,
+    origin_of, percent_encode, purge_pending_queue, queue_pending_run,
+    recheck_decision, resolve_redirect, run_step_retry,
+    run_step_retry_cancellable, step_is_write, ActionFailure, AppState,
+    AssetStore, CancelCheck, EffectClass,
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -344,4 +347,178 @@ async fn r10_rate_limiter_token_bucket_timing() {
         "第 11 个应等令牌 {:?}", started.elapsed());
     let tight = tokio::time::Instant::now() + std::time::Duration::from_millis(10);
     assert!(!limiter.acquire(tight).await, "截止前等不到令牌应拒绝派发");
+}
+
+// ---------- 定时任务专项审计 S04/S05/S06/S07/S10/S14/S15/S18 ----------
+#[test]
+fn audit_s04_consumed_once_not_mistaken_for_user_disable() {
+    let mut sch: lm_core::Schedule = serde_json::from_value(json!({
+        "id": "once1", "name": "一次性", "kind": "once", "enabled": false,
+        "payload": { "action": "pipeline", "spec": { "steps": [] },
+            "_occurrence_consumed_run": "run-1" }
+    })).unwrap();
+    // 已被本 run 消费：放行
+    assert!(recheck_decision(Some(&sch), "run-1").is_ok());
+    // 别的 run / 无标记的用户停用：拦截
+    assert!(recheck_decision(Some(&sch), "run-2").is_err());
+    sch.payload.as_object_mut().unwrap().remove("_occurrence_consumed_run");
+    assert!(recheck_decision(Some(&sch), "run-1").is_err());
+    sch.enabled = true;
+    assert!(recheck_decision(Some(&sch), "run-2").is_ok());
+    assert!(recheck_decision(None, "run-1").is_err());
+}
+
+#[test]
+fn audit_s05_approval_resume_bound_to_spec_snapshot() {
+    let spec = json!({ "steps": [{ "id": "a1", "action": "approval" },
+        { "id": "s2", "action": "local_command" }],
+        "targets": [], "policies": {} });
+    let resume = json!({ "step_id": "a1", "spec_hash": spec_fingerprint(&spec),
+        "issued_at": now_secs() });
+    assert!(validate_approval_resume(&resume, &spec, 0).is_ok());
+    // 等待期间编辑步骤：hash 不符拒绝
+    let edited = json!({ "steps": [{ "id": "a1", "action": "approval" },
+        { "id": "s2", "action": "ssh_command" }], "targets": [], "policies": {} });
+    assert!(validate_approval_resume(&resume, &edited, 0).is_err());
+    // 下标漂移/step_id 不符拒绝
+    assert!(validate_approval_resume(&resume, &spec, 1).is_err());
+    // 旧版无快照拒绝；过期拒绝
+    assert!(validate_approval_resume(&json!({}), &spec, 0).is_err());
+    let old = json!({ "step_id": "a1", "spec_hash": spec_fingerprint(&spec),
+        "issued_at": now_secs() - 8 * 86400 });
+    assert!(validate_approval_resume(&old, &spec, 0).is_err());
+}
+
+#[test]
+fn audit_s06_persist_never_overwrites_cancelled_and_read_fail_conservative() {
+    let (state, dir) = temp_state("s06");
+    let mut task = lm_core::TaskRecord::new("pipeline", "取消防覆盖");
+    task.status = lm_core::TaskStatus::Cancelled;
+    save_task(&state, &task).unwrap();
+    // 内存旧状态 Running 不得覆盖已落库 Cancelled
+    let mut stale = task.clone();
+    stale.status = lm_core::TaskStatus::Running;
+    save_task(&state, &stale).unwrap();
+    let got = with_store_state(&state, |st| st.task_get(&task.id).map_err(friendly))
+        .unwrap().unwrap();
+    assert_eq!(got.status, lm_core::TaskStatus::Cancelled);
+    assert!(run_cancelled(&state, &task.id));
+    // 记录不存在 / 库未解锁：保守按已取消
+    assert!(run_cancelled(&state, "no-such-run"));
+    assert!(run_cancelled(&AppState::new(), &task.id));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn audit_s06_cancel_stops_backoff_and_batches() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // 退避中取消：第一轮失败后不再派发第二轮
+    let flag = Arc::new(AtomicBool::new(false));
+    let flag2 = flag.clone();
+    let cancel: CancelCheck = Arc::new(move || flag2.load(Ordering::SeqCst));
+    let c = counter(); let c2 = c.clone(); let flag3 = flag.clone();
+    let exec = move |target: Value| { let (c, f) = (c2.clone(), flag3.clone());
+        async move {
+            bump(&c, &s(&target, "label"));
+            f.store(true, Ordering::SeqCst);
+            Err(ActionFailure::pre_dispatch("连接被拒绝"))
+        } };
+    let (ok, detail, _) = run_step_retry_cancellable(
+        vec![json!({ "type": "local", "label": "A" })], &json!({}), 3,
+        std::time::Duration::from_secs(5), 5, false, false, Some(cancel), exec).await;
+    assert!(!ok, "{detail}");
+    assert_eq!(count(&c, "A"), 1, "取消后退避不得再派发第二轮");
+    // 派发前已取消：一个目标都不执行
+    let c = counter(); let c2 = c.clone();
+    let exec = move |target: Value| { let c = c2.clone(); async move {
+        bump(&c, &s(&target, "label")); Ok(("ok".into(), Map::new())) } };
+    let cancel: CancelCheck = Arc::new(|| true);
+    let (ok, detail, _) = run_step_retry_cancellable(targets(),
+        &json!({ "batch_size": 1, "batch_gap_secs": 0 }), 0,
+        std::time::Duration::from_secs(5), 0, false, false, Some(cancel), exec).await;
+    assert!(!ok, "{detail}");
+    assert_eq!(detail["status"], "cancelled");
+    assert_eq!(count(&c, "A") + count(&c, "B"), 0);
+}
+
+#[test]
+fn audit_s07_recursive_write_classification() {
+    let w = |v: Value| step_is_write(&v);
+    assert!(w(json!({ "action": "url", "config": { "method": "POST" } })));
+    assert!(w(json!({ "action": "url", "config": { "method": "delete" } })));
+    assert!(!w(json!({ "action": "url", "config": { "method": "GET" } })));
+    assert!(!w(json!({ "action": "url", "config": {} })));
+    assert!(w(json!({ "action": "loop", "config": { "step":
+        { "action": "url", "config": { "method": "PUT" } } } })));
+    assert!(!w(json!({ "action": "loop", "config": { "inner":
+        { "action": "health", "config": {} } } })));
+    assert!(w(json!({ "action": "loop", "config": {} })), "内层缺失按写");
+    assert!(w(json!({ "action": "subtask", "config": {} })));
+    assert!(w(json!({ "action": "report", "config": {} })));
+    assert!(w(json!({ "action": "notify", "config": {} })));
+    assert!(w(json!({ "action": "unknown_thing", "config": {} })));
+    assert!(!w(json!({ "action": "sql", "config": { "sql": "SELECT 1" } })));
+    assert!(w(json!({ "action": "sql", "config": { "sql": "DELETE FROM t" } })));
+    // 幂等键下层区分：同父不同项不同、同项稳定
+    assert_ne!(derive_idempotency_key("k", "loop:0"),
+        derive_idempotency_key("k", "loop:1"));
+    assert_eq!(derive_idempotency_key("k", "loop:0"),
+        derive_idempotency_key("k", "loop:0"));
+}
+
+#[test]
+fn audit_s10_cleanup_batch_hard_limit() {
+    assert_eq!(cleanup_batch_limit(0, 100, 1000), 100);
+    assert_eq!(cleanup_batch_limit(90, 100, 1000), 10);
+    assert_eq!(cleanup_batch_limit(100, 100, 1000), 0);
+    assert_eq!(cleanup_batch_limit(150, 100, 1000), 0);
+    assert_eq!(cleanup_batch_limit(0, 100_000, 1000), 1000);
+}
+
+#[tokio::test]
+async fn audit_s15_fail_policy_all_partial_not_ok_and_unknown_kept() {
+    // fail_policy=all：一成一败不再重试，但整步 partial 且 ok=false
+    let c = counter(); let c2 = c.clone();
+    let exec = move |target: Value| { let c = c2.clone(); async move {
+        let label = s(&target, "label"); bump(&c, &label);
+        if label == "B" { Err(ActionFailure::pre_dispatch("连接被拒绝")) }
+        else { Ok((format!("{label} ok"), Map::new())) } } };
+    let (ok, detail, _) = run_step_retry(targets(), &json!({}), 3,
+        std::time::Duration::from_secs(5), 0, false, true, exec).await;
+    assert!(!ok, "partial 不得标 ok: {detail}");
+    assert_eq!(detail["status"], "partial");
+    assert_eq!(count(&c, "B"), 1, "fail_all 任一成功后停重试");
+    // unknown 保留：无成功时 status=unknown + has_unknown
+    let exec = move |target: Value| async move {
+        let _ = target;
+        Err(ActionFailure::unknown("响应未收到"))
+    };
+    let (ok, detail, _) = run_step_retry(targets(), &json!({}), 2,
+        std::time::Duration::from_secs(5), 0, false, false, exec).await;
+    assert!(!ok, "{detail}");
+    assert_eq!(detail["status"], "unknown");
+    assert_eq!(detail["has_unknown"], true);
+}
+
+#[test]
+fn audit_s18_url_encoding_origin_and_sensitive_headers() {
+    assert_eq!(percent_encode("a b&c=d/中文"), "a%20b%26c%3Dd%2F%E4%B8%AD%E6%96%87");
+    let q = json!({ "q": "a&b", "page": 2 }).as_object().unwrap().clone();
+    let url = append_query("https://example.com/x?z=1", &q);
+    assert!(url.contains("q=a%26b"), "{url}");
+    assert!(url.starts_with("https://example.com/x?z=1&"), "{url}");
+    assert_eq!(origin_of("https://Example.com/a"),
+        origin_of("https://example.com:443/b"));
+    assert_ne!(origin_of("https://example.com/a"),
+        origin_of("https://evil.example.com/a"));
+    assert_ne!(origin_of("https://example.com/a"),
+        origin_of("http://example.com/a"));
+    assert!(is_sensitive_header("Authorization"));
+    assert!(is_sensitive_header("cookie"));
+    assert!(is_sensitive_header("X-Api-Key"));
+    assert!(!is_sensitive_header("x-request-id"));
+    assert_eq!(resolve_redirect("https://a.com/x/y", "../z").unwrap(),
+        "https://a.com/z");
+    assert_eq!(resolve_redirect("https://a.com/x", "https://b.com/y").unwrap(),
+        "https://b.com/y");
 }

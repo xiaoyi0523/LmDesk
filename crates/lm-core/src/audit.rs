@@ -84,7 +84,8 @@ pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
            payload TEXT NOT NULL DEFAULT '{}', enabled INTEGER NOT NULL DEFAULT 1,
            updated_at INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS schedule_queue(
-           schedule_id TEXT PRIMARY KEY, trigger TEXT NOT NULL DEFAULT 'time',
+           occurrence_id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL DEFAULT '',
+           trigger TEXT NOT NULL DEFAULT 'time',
            extra_enc TEXT NOT NULL DEFAULT '', queued_at INTEGER NOT NULL DEFAULT 0,
            claim_token TEXT NOT NULL DEFAULT '', claimed_at INTEGER NOT NULL DEFAULT 0,
            lease_until INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0);
@@ -113,6 +114,32 @@ pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_tasks_schedule_status \
          ON task_records(schedule_id, status);")?;
+    // S17：旧队列以 schedule_id 为主键（一任务一行、不同 payload 被合并丢弃），
+    // 迁移为逐 occurrence 一行，保留已有排队项不丢。
+    let has_occurrence: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('schedule_queue') \
+         WHERE name='occurrence_id'", [], |r| r.get(0)).unwrap_or(0);
+    if has_occurrence == 0 {
+        conn.execute_batch(
+            "BEGIN IMMEDIATE;
+             CREATE TABLE schedule_queue_new(
+               occurrence_id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL DEFAULT '',
+               trigger TEXT NOT NULL DEFAULT 'time',
+               extra_enc TEXT NOT NULL DEFAULT '', queued_at INTEGER NOT NULL DEFAULT 0,
+               claim_token TEXT NOT NULL DEFAULT '', claimed_at INTEGER NOT NULL DEFAULT 0,
+               lease_until INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO schedule_queue_new(occurrence_id,schedule_id,trigger,extra_enc,\
+               queued_at,claim_token,claimed_at,lease_until,attempts)
+               SELECT schedule_id || ':legacy:' || rowid, schedule_id, trigger, extra_enc,\
+                 queued_at, claim_token, claimed_at, lease_until, attempts
+               FROM schedule_queue;
+             DROP TABLE schedule_queue;
+             ALTER TABLE schedule_queue_new RENAME TO schedule_queue;
+             COMMIT;")?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_schedule_queue_schedule \
+         ON schedule_queue(schedule_id, queued_at);")?;
     Ok(())
 }
 

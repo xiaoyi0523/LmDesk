@@ -74,8 +74,8 @@
             </div>
             <div class="sv-card-line">
               <span v-if="task.enabled && task.next_run_at">
-                {{ $t('下次') }} {{ fmtTime(task.next_run_at) }}
-                <span class="sc-count">{{ fmtCountdown(task.next_run_at, now) }}</span></span>
+                {{ $t('下次') }} {{ fmtTimeSec(task.next_run_at) }}
+                <span class="sc-count">{{ fmtCountdownSec(task.next_run_at, now) }}</span></span>
               <span v-else class="muted">{{ task.enabled ? $t('无下次排期') : $t('已停用') }}</span>
               <span v-if="task.last_run_at" class="sv-last">
                 {{ $t('上次') }} <span :style="{color:statusOf(task.last_status).color}">
@@ -132,7 +132,7 @@ import ScheduleHealth from './ScheduleHealth.vue'
 import ScheduleDialogs from './ScheduleDialogs.vue'
 import { scheduleList, scheduleUpsert, scheduleDelete, scheduleRunNow, scheduleDryRun,
   scheduleExport, scheduleTemplateSave, scheduleMock, scheduleSummary, newSchedule,
-  normalizeSchedule, fmtTime, fmtCountdown } from '../../api/schedule.js'
+  normalizeSchedule, fmtTimeSec, fmtCountdownSec, runNowToast } from '../../api/schedule.js'
 import { statusOf, groupColor, actionOf, diffSchedules } from './schedule-meta.js'
 import { friendlyError } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
@@ -248,8 +248,7 @@ async function toggle(task, enabled) {
 async function runNow(task) {
   try {
     const run = await scheduleRunNow(task.id)
-    emit('toast', run?.status === 'awaiting_approval'
-      ? $t('「{0}」等待审批', [task.name]) : $t('「{0}」已执行', [task.name]))
+    emit('toast', runNowToast(run, task.name))
     load()
   } catch (e) { emit('toast', friendlyError(e)) }
 }

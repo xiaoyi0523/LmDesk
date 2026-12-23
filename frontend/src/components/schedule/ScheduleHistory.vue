@@ -80,7 +80,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import './schedule.css'
 import Sparkline from '../home/Sparkline.vue'
 import { scheduleRuns, scheduleRunNow, scheduleReplay, scheduleApprove,
-  fmtTime, fmtDuration } from '../../api/schedule.js'
+  fmtTime, fmtDuration, runNowToast } from '../../api/schedule.js'
 import { statusOf, actionOf, TRIGGER_LABEL } from './schedule-meta.js'
 import { friendlyError } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
@@ -89,7 +89,7 @@ const props = defineProps({ tasks: { type: Array, default: () => [] },
   initialTaskId: { type: String, default: '' } })
 const emit = defineEmits(['toast', 'refresh'])
 const STATUS_FILTERS = [
-  { v: '', label: '全部状态' }, { v: 'success', label: '成功' }, { v: 'failed', label: '失败' },
+  { v: '', label: '全部状态' }, { v: 'completed', label: '成功' }, { v: 'failed', label: '失败' },
   { v: 'partial', label: '部分失败' }, { v: 'awaiting_approval', label: '等待审批' },
   { v: 'cancelled', label: '已取消' },
 ]
@@ -100,7 +100,7 @@ watch(() => props.initialTaskId, v => { if (v) { taskId.value = v; load() } })
 const filtered = computed(() => runs.value.filter(r => !status.value || r.status === status.value))
 const finished = computed(() => filtered.value.filter(r => r.status !== 'awaiting_approval' && r.status !== 'running'))
 const successRate = computed(() => finished.value.length
-  ? Math.round(finished.value.filter(r => r.status === 'success').length / finished.value.length * 100) : 100)
+  ? Math.round(finished.value.filter(r => r.status === 'completed').length / finished.value.length * 100) : 100)
 const avgMs = computed(() => finished.value.length
   ? finished.value.reduce((a, r) => a + (r.duration_ms || 0), 0) / finished.value.length : null)
 const durations = computed(() => finished.value.slice(0, 30).reverse().map(r => r.duration_ms || 0))
@@ -114,11 +114,13 @@ async function load() {
   finally { loading.value = false }
 }
 async function act(fn, okMsg) {
-  try { await fn(); emit('toast', okMsg); await load(); emit('refresh') }
+  try { const r = await fn()
+    emit('toast', typeof okMsg === 'function' ? okMsg(r) : okMsg)
+    await load(); emit('refresh') }
   catch (e) { emit('toast', friendlyError(e)) }
 }
-const retry = (run) => act(() => scheduleRunNow(run.task_id), $t('已重新执行「{0}」', [run.task_name]))
-const replay = (run) => act(() => scheduleReplay(run.id), $t('已回放「{0}」', [run.task_name]))
+const retry = (run) => act(() => scheduleRunNow(run.task_id), (r) => runNowToast(r, run.task_name))
+const replay = (run) => act(() => scheduleReplay(run.id), (r) => runNowToast(r, run.task_name))
 const approve = (run, ok) => act(() => scheduleApprove(run.id, ok),
   ok ? $t('已批准「{0}」', [run.task_name]) : $t('已拒绝「{0}」', [run.task_name]))
 onMounted(load)

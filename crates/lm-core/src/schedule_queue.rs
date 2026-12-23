@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueuedScheduleRun {
+    /// 逐 occurrence 唯一 id（S17）：同任务不同 payload 各占一行不合并丢失。
+    #[serde(default)] pub occurrence_id: String,
     pub schedule_id: String,
     pub trigger: String,
     pub extra: serde_json::Value,
@@ -90,17 +92,38 @@ impl AssetStore {
             params![id, from.as_str(), to.as_str()])? > 0)
     }
 
-    /// 入队：同一任务最多一行（主键唯一约束），已有行则合并返回
-    /// false，不覆盖先到的 trigger/extra。extra 加密落盘（webhook
-    /// 载荷可能含敏感字段，沿用旧 KV 的加密口径）。
+    /// 入队（S17 逐 occurrence）：同任务不同 trigger/payload 各占一行，
+    /// 不再合并丢弃（webhook 不同事件 payload 全部保留）；仅当已有
+    /// 未领取行与本次 trigger+extra 完全相同时才合并返回 false。
+    /// extra 加密落盘（webhook 载荷可能含敏感字段）。
     pub fn schedule_queue_enqueue(&self, schedule_id: &str, trigger: &str,
         extra: &serde_json::Value) -> Result<bool> {
+        self.schedule_queue_enqueue_occurrence(schedule_id, trigger, extra)
+            .map(|id| id.is_some())
+    }
+    /// 入队并返回 occurrence_id；与已有未领取行完全相同而合并时返回 None。
+    pub fn schedule_queue_enqueue_occurrence(&self, schedule_id: &str,
+        trigger: &str, extra: &serde_json::Value) -> Result<Option<String>> {
         ensure_safety_tables(&self.conn)?;
-        let enc = encrypt_with(&self.cipher, &serde_json::to_string(extra)?)?;
-        Ok(self.conn.execute(
-            "INSERT OR IGNORE INTO schedule_queue(schedule_id,trigger,extra_enc,queued_at) \
-             VALUES(?1,?2,?3,?4)",
-            params![schedule_id, trigger, enc, now_secs()])? > 0)
+        let plain = serde_json::to_string(extra)?;
+        // 相同 payload 判定须比明文（加密含随机 nonce，密文不可比）
+        let mut stmt = self.conn.prepare(
+            "SELECT extra_enc FROM schedule_queue \
+             WHERE schedule_id=?1 AND trigger=?2 AND claim_token=''")?;
+        let rows = stmt.query_map(params![schedule_id, trigger],
+            |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        for enc in rows {
+            if decrypt_with(&self.cipher, &enc).ok().as_deref() == Some(&plain) {
+                return Ok(None); } }
+        let occurrence_id = uuid::Uuid::new_v4().to_string();
+        let enc = encrypt_with(&self.cipher, &plain)?;
+        self.conn.execute(
+            "INSERT INTO schedule_queue(occurrence_id,schedule_id,trigger,extra_enc,queued_at) \
+             VALUES(?1,?2,?3,?4,?5)",
+            params![occurrence_id, schedule_id, trigger, enc, now_secs()])?;
+        Ok(Some(occurrence_id))
     }
     /// 原子领取至多 limit 项：事务内挑未领取或租约已过期的行，
     /// 打上本次 claim_token + 租约后才返回。领取后崩溃未 ack 的行
@@ -111,37 +134,37 @@ impl AssetStore {
         let cipher = self.cipher.clone();
         self.immediate_tx(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT schedule_id,trigger,extra_enc,queued_at,attempts \
+                "SELECT occurrence_id,schedule_id,trigger,extra_enc,queued_at,attempts \
                  FROM schedule_queue WHERE claim_token='' OR lease_until<?1 \
-                 ORDER BY queued_at ASC LIMIT ?2")?;
+                 ORDER BY queued_at ASC, rowid ASC LIMIT ?2")?;
             let rows = stmt.query_map(
                 params![now, limit.max(1) as i64],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?, r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?)))?
+                    r.get::<_, String>(2)?, r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?, r.get::<_, i64>(5)?)))?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             drop(stmt);
             let mut out = Vec::new();
-            for (id, trigger, enc, queued_at, attempts) in rows {
+            for (occurrence_id, id, trigger, enc, queued_at, attempts) in rows {
                 let extra = decrypt_with(&cipher, &enc).ok()
                     .and_then(|raw| serde_json::from_str(&raw).ok());
                 let Some(extra) = extra else {
                     // 毒丸行：死信标记 + 远期租约，留库可查，不再重领
                     conn.execute(
                         "UPDATE schedule_queue SET claim_token='dead:decrypt',\
-                         lease_until=?2,attempts=attempts+1 WHERE schedule_id=?1",
-                        params![id, now + 365 * 86400])?;
+                         lease_until=?2,attempts=attempts+1 WHERE occurrence_id=?1",
+                        params![occurrence_id, now + 365 * 86400])?;
                     continue;
                 };
                 let token = uuid::Uuid::new_v4().to_string();
                 let changed = conn.execute(
                     "UPDATE schedule_queue SET claim_token=?2,claimed_at=?3,\
                      lease_until=?4,attempts=attempts+1 \
-                     WHERE schedule_id=?1 AND (claim_token='' OR lease_until<?3)",
-                    params![id, token, now, now + lease_secs.max(1)])?;
+                     WHERE occurrence_id=?1 AND (claim_token='' OR lease_until<?3)",
+                    params![occurrence_id, token, now, now + lease_secs.max(1)])?;
                 if changed > 0 {
-                    out.push(QueuedScheduleRun { schedule_id: id, trigger,
-                        extra, queued_at, claim_token: token,
+                    out.push(QueuedScheduleRun { occurrence_id, schedule_id: id,
+                        trigger, extra, queued_at, claim_token: token,
                         attempts: attempts + 1 });
                 }
             }
@@ -149,20 +172,39 @@ impl AssetStore {
         })
     }
     /// 启动成功/明确丢弃后确认删除；令牌不符（已被别人重领）不删。
+    /// 返回值可感知（S17）：true=确实删掉本 occurrence，false=令牌已失效，
+    /// 调用方不应假装已确认。claim_token 全局唯一，只删对应一行。
     pub fn schedule_queue_ack(&self, schedule_id: &str, token: &str) -> Result<bool> {
         ensure_safety_tables(&self.conn)?;
         Ok(self.conn.execute(
             "DELETE FROM schedule_queue WHERE schedule_id=?1 AND claim_token=?2",
             params![schedule_id, token])? > 0)
     }
+    /// 按 occurrence_id 精确 ack（S17）。
+    pub fn schedule_queue_ack_occurrence(&self, occurrence_id: &str,
+        token: &str) -> Result<bool> {
+        ensure_safety_tables(&self.conn)?;
+        Ok(self.conn.execute(
+            "DELETE FROM schedule_queue WHERE occurrence_id=?1 AND claim_token=?2",
+            params![occurrence_id, token])? > 0)
+    }
     /// 领取后发现还不能跑（上次仍活跃）：立即释放回未领取状态，
-    /// 不等租约过期。令牌不符不释放别人的领取。
+    /// 不等租约过期。令牌不符不释放别人的领取，返回 false 可感知。
     pub fn schedule_queue_release(&self, schedule_id: &str, token: &str) -> Result<bool> {
         ensure_safety_tables(&self.conn)?;
         Ok(self.conn.execute(
             "UPDATE schedule_queue SET claim_token='',lease_until=0 \
              WHERE schedule_id=?1 AND claim_token=?2",
             params![schedule_id, token])? > 0)
+    }
+    /// 按 occurrence_id 精确 release（S17）。
+    pub fn schedule_queue_release_occurrence(&self, occurrence_id: &str,
+        token: &str) -> Result<bool> {
+        ensure_safety_tables(&self.conn)?;
+        Ok(self.conn.execute(
+            "UPDATE schedule_queue SET claim_token='',lease_until=0 \
+             WHERE occurrence_id=?1 AND claim_token=?2",
+            params![occurrence_id, token])? > 0)
     }
     /// 禁用/删除任务清队（含已被领取但尚未 ack 的行；启动路径还会
     /// 复查 enabled，领取方随后 ack 只会无-op，不会误跑）。
@@ -196,8 +238,10 @@ impl AssetStore {
                             &serde_json::to_string(&extra)?)?;
                         moved += conn.execute(
                             "INSERT OR IGNORE INTO schedule_queue\
-                             (schedule_id,trigger,extra_enc,queued_at) VALUES(?1,?2,?3,?4)",
-                            params![id, trigger, enc, queued_at])?;
+                             (occurrence_id,schedule_id,trigger,extra_enc,queued_at) \
+                             VALUES(?1,?2,?3,?4,?5)",
+                            params![uuid::Uuid::new_v4().to_string(), id, trigger,
+                                enc, queued_at])?;
                     }
                 }
             }
@@ -275,13 +319,13 @@ impl AssetStore {
                 OR schedule_active_runs.lease_until<?4",
             params![run_id, schedule_id, owner, now, now + lease_secs.max(1)])? > 0)
     }
-    /// 运行结束释放租约（只删自己持有的）。
-    pub fn schedule_run_release_lease(&self, run_id: &str, owner: &str) -> Result<()> {
+    /// 运行结束释放租约（只删自己持有的）。返回是否确实删掉（S17 可感知：
+    /// false 说明租约已被别人接管/已不存在，旧 worker 不应假装仍持有）。
+    pub fn schedule_run_release_lease(&self, run_id: &str, owner: &str) -> Result<bool> {
         ensure_safety_tables(&self.conn)?;
-        self.conn.execute(
+        Ok(self.conn.execute(
             "DELETE FROM schedule_active_runs WHERE run_id=?1 AND owner_token=?2",
-            params![run_id, owner])?;
-        Ok(())
+            params![run_id, owner])? > 0)
     }
 }
 
@@ -332,12 +376,21 @@ mod tests {
         let now = now_secs();
         assert!(store.schedule_queue_enqueue("s1", "time",
             &serde_json::json!({ "k": 1 })).unwrap());
-        // 同任务合并，不堆积、不覆盖
-        assert!(!store.schedule_queue_enqueue("s1", "time",
+        // S17：同任务不同 payload 逐 occurrence 保留，不合并丢失；
+        // 完全相同的 payload 才合并
+        assert!(store.schedule_queue_enqueue("s1", "time",
             &serde_json::json!({ "k": 2 })).unwrap());
-        let claimed = store.schedule_queue_claim(10, 60, now).unwrap();
+        assert!(!store.schedule_queue_enqueue("s1", "time",
+            &serde_json::json!({ "k": 1 })).unwrap());
+        // 先 ack 掉 k=2 那行，下面的租约流程只看 k=1
+        let both = store.schedule_queue_claim(10, 60, now).unwrap();
+        assert_eq!(both.len(), 2);
+        let k2 = both.iter().find(|q| q.extra["k"] == 2).unwrap();
+        assert!(store.schedule_queue_ack_occurrence(
+            &k2.occurrence_id, &k2.claim_token).unwrap());
+        let claimed: Vec<_> = both.into_iter()
+            .filter(|q| q.extra["k"] == 1).collect();
         assert_eq!(claimed.len(), 1);
-        assert_eq!(claimed[0].extra["k"], 1);
         assert_eq!(claimed[0].attempts, 1);
         // 租约内别人领不到
         assert!(store.schedule_queue_claim(10, 60, now + 10).unwrap().is_empty());
@@ -425,6 +478,31 @@ mod tests {
         assert_eq!(store.schedule_try_claim_run(&p2, true, "a", 30, now).unwrap(),
             ScheduleClaim::Claimed);
         assert_eq!(store.task_active_count("par").unwrap(), 2);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn old_queue_schema_migrates_keeping_rows() {
+        // S17：旧库 schedule_id 主键表迁移为逐 occurrence，已有行不丢
+        let (store, path) = temp_store("oldschema");
+        crate::audit::ensure_safety_tables(&store.conn).unwrap();
+        let enc = encrypt_with(&store.cipher, "{\"k\":9}").unwrap();
+        store.conn.execute_batch(&format!(
+            "DROP TABLE schedule_queue;
+             CREATE TABLE schedule_queue(
+               schedule_id TEXT PRIMARY KEY, trigger TEXT NOT NULL DEFAULT 'time',
+               extra_enc TEXT NOT NULL DEFAULT '', queued_at INTEGER NOT NULL DEFAULT 0,
+               claim_token TEXT NOT NULL DEFAULT '', claimed_at INTEGER NOT NULL DEFAULT 0,
+               lease_until INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO schedule_queue(schedule_id,trigger,extra_enc,queued_at)
+               VALUES('legacy','webhook','{enc}',123);")).unwrap();
+        // 任一队列操作触发 ensure 迁移
+        assert!(store.schedule_queue_enqueue("legacy", "webhook",
+            &serde_json::json!({ "k": 10 })).unwrap());
+        let claimed = store.schedule_queue_claim(10, 60, now_secs()).unwrap();
+        assert_eq!(claimed.len(), 2);
+        assert!(claimed.iter().any(|q| q.extra["k"] == 9));
+        assert!(claimed.iter().any(|q| q.extra["k"] == 10));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

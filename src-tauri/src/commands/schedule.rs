@@ -6,13 +6,240 @@
 use crate::*; use lm_core::schedule_logic as sl; use serde_json::{json, Map, Value};
 use std::collections::HashMap as StdHashMap; use std::sync::{Mutex as StdMutex, OnceLock};
 
+// S03 前后端契约（Tauri 默认 camelCase 映射，前端按此传参）：
+// schedule_import{jsonText}、schedule_global_vars_set{variables}、
+// schedule_runs{taskId,limit}（taskId 空串=全部，不传 null）、
+// schedule_approve{runId,approved}、schedule_replay{runId}、
+// schedule_template_save{taskId,name}、schedule_rollback{id,version}、
+// schedule_calendar{from,to}、schedule_next_runs{expr,n}。
+/// 区分「任务不存在」与「存储读取失败」：队列消费（S17）不能把
+/// 读取失败一律当删除 ack 掉。
+pub(crate) fn find_schedule_opt(state: &AppState, id: &str)
+    -> Result<Option<lm_core::Schedule>, String> {
+    Ok(with_store_state(state, |st| st.schedule_list().map_err(friendly))?
+        .into_iter().find(|x| x.id == id)) }
 fn find_schedule(state: &AppState, id: &str) -> Result<lm_core::Schedule, String> {
-    with_store_state(state, |st| st.schedule_list().map_err(friendly))? .into_iter().find(|x| x.id == id)
-        .ok_or_else(|| "定时任务不存在".to_string()) }
+    find_schedule_opt(state, id)?.ok_or_else(|| "定时任务不存在".to_string()) }
+/// S20：task_list 无 schedule_id 参数且单查上限 1000，全局取 1000
+/// 再过滤会让低频任务历史消失。按 8 种状态分别下推查询（每状态
+/// 最近 1000）再合并去重排序，窗口扩大到至多 8000 且走状态过滤；
+/// 真正的 SQL schedule_id 下推需 lm-core 新接口（不在本文件范围）。
+pub(crate) fn all_schedule_runs(state: &AppState) -> Vec<lm_core::TaskRecord> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for status in ["queued", "running", "paused", "completed", "partial",
+        "failed", "cancelled", "unknown"] {
+        let rows = with_store_state(state, |st| {
+            st.task_list(None, Some(status), 1000).map_err(friendly)
+        }).unwrap_or_default();
+        for r in rows {
+            if r.source == "schedule" && seen.insert(r.id.clone()) {
+                out.push(r);
+            }
+        }
+    }
+    out.sort_by(|a, b| b.started_at.cmp(&a.started_at)
+        .then_with(|| b.id.cmp(&a.id)));
+    out }
+pub(crate) fn filter_schedule_runs(runs: Vec<lm_core::TaskRecord>,
+    schedule_id: &str, limit: usize) -> Vec<lm_core::TaskRecord> {
+    runs.into_iter().filter(|t| t.source == "schedule"
+        && (schedule_id.is_empty() || t.schedule_id == schedule_id))
+        .take(limit.max(1)).collect() }
 fn schedule_runs_of(state: &AppState, schedule_id: &str, limit: usize)
-    -> Vec<lm_core::TaskRecord> { with_store_state(state, |st| st.task_list(None, None, 1000).map_err(friendly))
-        .unwrap_or_default().into_iter() .filter(|t| t.source == "schedule"
-            && (schedule_id.is_empty() || t.schedule_id == schedule_id)) .take(limit.max(1)).collect() }
+    -> Vec<lm_core::TaskRecord> {
+    filter_schedule_runs(all_schedule_runs(state), schedule_id, limit) }
+// ---------- schedule_state 原子按键更新（S13/S11/S17/S18 共用） ----------
+// 旧实现整份 KV 读-改-写 + 进程内缓存，fire_trigger 写 cooldown
+// 会被 trigger_tick 尾部旧 kv 整体覆盖。现在每次只改目标键路径，
+// 用 guard_state 的 expected_version 做 CAS（冲突重读重试），
+// 进程内再加一把锁串行化本进程更新；失败把 Err 抛给调用方感知。
+fn schedule_state_lock() -> &'static StdMutex<()> {
+    static LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| StdMutex::new(())) }
+pub(crate) fn update_schedule_state<T>(state: &AppState,
+    mut f: impl FnMut(&mut Value) -> T) -> Result<T, String> {
+    let _guard = schedule_state_lock().lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut last_err = String::new();
+    for _ in 0..8 {
+        let cur = with_store_state(state, |st| {
+            st.guard_state_get("schedule_state").map_err(friendly) })?;
+        let (mut root, version) = match cur {
+            Some(g) => (g.value, g.version),
+            None => (json!({}), 0),
+        };
+        if !root.is_object() { root = json!({}); }
+        let out = f(&mut root);
+        match with_store_state(state, |st| {
+            st.guard_state_set("schedule_state", root, Some(version))
+                .map_err(friendly) }) {
+            Ok(_) => return Ok(out),
+            Err(e) if e.contains("已被其他窗口修改") => { last_err = e; }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(format!("schedule_state CAS 重试耗尽：{last_err}")) }
+/// 只写一个键路径（如 ["metric","{id}:0"]），不覆盖其他键。
+pub(crate) fn state_set_path(state: &AppState, path: &[&str], value: Value)
+    -> Result<(), String> {
+    update_schedule_state(state, |root| set_path_value(root, path, value.clone())) }
+pub(crate) fn set_path_value(root: &mut Value, path: &[&str], value: Value) {
+    if path.is_empty() { *root = value; return; }
+    if !root.is_object() { *root = json!({}); }
+    let mut cur = root;
+    for key in &path[..path.len() - 1] {
+        let obj = cur.as_object_mut().expect("object");
+        cur = obj.entry((*key).to_string()).or_insert_with(|| json!({}));
+        if !cur.is_object() { *cur = json!({}); }
+    }
+    cur.as_object_mut().expect("object")
+        .insert(path[path.len() - 1].to_string(), value); }
+// ---------- S09 导入消毒 / S11 occurrence 唯一键（纯函数可测） ----------
+pub(crate) fn strip_preauthorized(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            map.remove("preauthorized");
+            for child in map.values_mut() { strip_preauthorized(child); }
+        }
+        Value::Array(arr) => {
+            for child in arr { strip_preauthorized(child); }
+        }
+        _ => {}
+    } }
+/// 导入一律落 disabled 草稿且不继承预授权：外部模板不能自带
+/// 可执行授权，用户审查后手动启用才生效。
+pub(crate) fn sanitize_imported(mut sch: lm_core::Schedule)
+    -> lm_core::Schedule {
+    sch.enabled = false;
+    sch.last_run_at = 0;
+    sch.next_run_at = 0;
+    strip_preauthorized(&mut sch.payload);
+    // 旧式导入无动作字段时补「仅提醒」草稿，不静默丢任务
+    if sch.payload.get("action").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+        if !sch.payload.is_object() { sch.payload = json!({}); }
+        sch.payload["action"] = json!("remind");
+    }
+    sch }
+/// occurrence 唯一键 (schedule_id, scheduled_at)：已登记返回
+/// false（同一 slot 不重复执行），新登记返回 true 并推进 cursor。
+/// skip 也登记，重启后 cursor/slots 都在，不会重算已跳过 slot。
+pub(crate) fn claim_occurrence_value(root: &mut Value, schedule_id: &str,
+    scheduled_at: i64, status: &str, now: i64) -> bool {
+    if !root.is_object() { *root = json!({}); }
+    let occ = root.as_object_mut().expect("object")
+        .entry("occurrences".to_string()).or_insert_with(|| json!({}));
+    if !occ.is_object() { *occ = json!({}); }
+    let entry = occ.as_object_mut().expect("object")
+        .entry(schedule_id.to_string())
+        .or_insert_with(|| json!({ "cursor": 0, "slots": {} }));
+    if !entry.is_object() { *entry = json!({ "cursor": 0, "slots": {} }); }
+    let obj = entry.as_object_mut().expect("object");
+    let cursor = obj.get("cursor").and_then(|v| v.as_i64()).unwrap_or(0);
+    let slots = obj.entry("slots".to_string())
+        .or_insert_with(|| json!({}));
+    if !slots.is_object() { *slots = json!({}); }
+    let key = scheduled_at.to_string();
+    if slots.as_object().map(|m| m.contains_key(&key)).unwrap_or(false) {
+        return false;
+    }
+    slots.as_object_mut().expect("object").insert(key,
+        json!({ "status": status, "at": now }));
+    // 槽位表有界：保留最近 500 个，更旧的靠 cursor 挡住重算
+    if let Some(map) = slots.as_object_mut() {
+        if map.len() > 500 {
+            let mut keys: Vec<i64> = map.keys()
+                .filter_map(|k| k.parse().ok()).collect();
+            keys.sort_unstable();
+            for k in keys.into_iter().take(map.len() - 500) {
+                map.remove(&k.to_string());
+            }
+        }
+    }
+    if scheduled_at > cursor {
+        entry.as_object_mut().expect("object")
+            .insert("cursor".into(), json!(scheduled_at));
+    }
+    true }
+pub(crate) fn claim_occurrence(state: &AppState, schedule_id: &str,
+    scheduled_at: i64, status: &str) -> Result<bool, String> {
+    let now = now_secs();
+    update_schedule_state(state, |root| {
+        claim_occurrence_value(root, schedule_id, scheduled_at, status, now)
+    }) }
+pub(crate) fn occurrence_cursor(state: &AppState, schedule_id: &str) -> i64 {
+    trigger_state(state)
+        .pointer(&format!("/occurrences/{schedule_id}/cursor"))
+        .and_then(|v| v.as_i64()).unwrap_or(0) }
+pub(crate) fn mark_occurrence_status(state: &AppState, schedule_id: &str,
+    scheduled_at: i64, status: &str) {
+    if scheduled_at <= 0 { return; }
+    let now = now_secs();
+    let _ = update_schedule_state(state, |root| {
+        let path = format!("/occurrences/{schedule_id}/slots/{scheduled_at}");
+        if root.pointer(&path).is_some() {
+            set_path_value(root,
+                &["occurrences", schedule_id, "slots",
+                    &scheduled_at.to_string()],
+                json!({ "status": status, "at": now }));
+        }
+    }); }
+/// 枚举 (base, now] 内全部计划时刻（保留 scheduled_at 身份），
+/// cap 截断时返回 truncated=true 供调用方按 missed 策略收敛。
+pub(crate) fn enumerate_slots(schedule: &lm_core::Schedule, base: i64,
+    now: i64, cap: usize) -> (Vec<i64>, bool) {
+    let mut slots = Vec::new();
+    let mut cursor = base;
+    loop {
+        match schedule.next_run(cursor) {
+            Some(t) if t <= now => {
+                if slots.len() >= cap { return (slots, true); }
+                slots.push(t);
+                cursor = t;
+            }
+            _ => return (slots, false),
+        }
+    } }
+pub(crate) fn missed_policy_of(schedule: &lm_core::Schedule) -> &'static str {
+    let miss = schedule.spec()
+        .and_then(|sp| sp.pointer("/policies/miss"))
+        .and_then(|v| v.as_str()).unwrap_or("");
+    match miss {
+        "skip" => "skip",
+        "latest" => "latest",
+        "all" => "all",
+        _ => match schedule.missed {
+            lm_core::task_center::MissedPolicy::Skip => "skip",
+            lm_core::task_center::MissedPolicy::RunOnce => "latest",
+            lm_core::task_center::MissedPolicy::RunAll => "all",
+        },
+    } }
+/// 把到期 slot 分成要跑/要跳过：正常 tick 全跑（上限 100，超出
+/// 合并跳过并登记）；missed（启动/睡眠恢复/陈旧 slot）按策略
+/// skip 全跳、latest 只跑最后一个、all 跑最近 100 个。
+pub(crate) fn select_slots(slots: Vec<i64>, missed_mode: bool,
+    policy: &str) -> (Vec<i64>, Vec<i64>) {
+    const MAX_RUN: usize = 100;
+    if slots.is_empty() { return (Vec::new(), Vec::new()); }
+    if !missed_mode {
+        if slots.len() <= MAX_RUN { return (slots, Vec::new()); }
+        let skip = slots[..slots.len() - MAX_RUN].to_vec();
+        return (slots[slots.len() - MAX_RUN..].to_vec(), skip);
+    }
+    match policy {
+        "skip" => (Vec::new(), slots),
+        "all" => {
+            if slots.len() <= MAX_RUN { (slots, Vec::new()) }
+            else {
+                let skip = slots[..slots.len() - MAX_RUN].to_vec();
+                (slots[slots.len() - MAX_RUN..].to_vec(), skip)
+            }
+        }
+        _ => {
+            let last = *slots.last().expect("non-empty");
+            (vec![last], slots[..slots.len() - 1].to_vec())
+        }
+    } }
 // ---------- 版本 / 回收站钩子（schedule_upsert/delete 命令调用） ----------
 pub(crate) fn record_version_before_save(state: &AppState, incoming: &lm_core::Schedule) {
     if incoming.id.trim().is_empty() { return; }
@@ -125,11 +352,23 @@ pub(crate) fn schedule_calendar(state: State<'_, AppState>, from: i64, to: i64)
     for sch in schedules.iter().filter(|x| x.enabled) {
         let spec = spec_of(sch);
         let mut cursor = from_s - 1;
+        let mut mine = Vec::new();
         for _ in 0..200 {
-            match sch.next_run(cursor) { Some(t) if t < to_s => { events.push(json!({ "task_id": sch.id, "name": sch.name,
+            match sch.next_run(cursor) { Some(t) if t < to_s => { mine.push(json!({ "task_id": sch.id, "name": sch.name,
                         "at": t * 1000, "kind": sch.kind, "enabled": sch.enabled, "important": spec.get("important")
                             .and_then(|v| v.as_bool()).unwrap_or(false), "group": s(&spec, "group") })); cursor = t; }
-                _ => break, } } }
+                _ => break, } }
+        // S20：每任务 200 次上限截断必须带提示数据，前端据此
+        // 显示「高频任务仅展示前 200 次」，不能让月视图假装为空
+        let truncated = mine.len() >= 200
+            && sch.next_run(cursor).map(|t| t < to_s).unwrap_or(false);
+        for e in &mut mine {
+            e["truncated"] = json!(truncated);
+            e["notice"] = json!(if truncated {
+                "该任务在此范围内执行次数超过 200，仅展示前 200 次"
+            } else { "" });
+        }
+        events.extend(mine); }
     events.sort_by_key(|e| e["at"].as_i64().unwrap_or(0)); Ok(events) }
 #[tauri::command]
 pub(crate) fn schedule_next_runs(expr: String, n: usize)
@@ -206,12 +445,13 @@ pub(crate) fn schedule_import(state: State<'_, AppState>, json_text: String)
     let mut errors = Vec::new();
     let existing: Vec<String> = with_store_state(state.inner(), |st| st.schedule_list().map_err(friendly)).unwrap_or_default()
         .iter().map(|x| x.id.clone()).collect();
-    let save_one = |mut sch: lm_core::Schedule, imported: &mut Vec<Value>, errors: &mut Vec<String>| {
+    let save_one = |sch: lm_core::Schedule, imported: &mut Vec<Value>, errors: &mut Vec<String>| {
+        // S09：导入默认 disabled 草稿、不继承 preauthorized
+        let mut sch = sanitize_imported(sch);
         if sch.id.is_empty() || existing.contains(&sch.id) { sch.id = lm_core::TaskRecord::new("pipeline", "").id; }
-        sch.last_run_at = 0;
         match validate_dep_cycle(state.inner(), &sch) .and_then(|_| with_store_state(state.inner(),
                 |st| st.schedule_upsert(sch.clone()).map_err(friendly))) { Ok(saved) => imported.push(json!({ "id": saved.id,
-                "name": saved.name })), Err(e) => errors.push(format!("{}：{e}", sch.name)), } };
+                "name": saved.name, "enabled": saved.enabled, "draft": true })), Err(e) => errors.push(format!("{}：{e}", sch.name)), } };
     if text.starts_with('{') || text.starts_with('[') {
         let parsed: Value = serde_json::from_str(text) .map_err(|e| format!("导入 JSON 解析失败：{e}"))?;
         let items: Vec<Value> = if let Some(arr) = parsed.as_array() { arr.clone()
@@ -222,7 +462,7 @@ pub(crate) fn schedule_import(state: State<'_, AppState>, json_text: String)
         for (cron, command, name) in sl::parse_crontab(text) {
             let sch: lm_core::Schedule = serde_json::from_value(json!({ "name": if name.is_empty() {
                     command.chars().take(30).collect::<String>() } else { name },
-                "kind": "cron", "cron_expr": cron, "enabled": true, "payload": { "action": "pipeline", "spec": {
+                "kind": "cron", "cron_expr": cron, "enabled": false, "payload": { "action": "pipeline", "spec": {
                     "group": "crontab 导入", "targets": [{ "type": "local", "label": "本机" }],
                     "steps": [{ "id": "s1", "name": "本地命令", "action": "local_command", "config": { "command": command },
                         "condition": "success", "timeout_secs": 600, "retry_count": 0 }],
@@ -231,8 +471,9 @@ pub(crate) fn schedule_import(state: State<'_, AppState>, json_text: String)
             save_one(sch, &mut imported, &mut errors); }
         if imported.is_empty() && errors.is_empty() { errors.push("未识别到 crontab 行或 JSON 任务".into()); } }
     audit_event(state.inner(), "schedule", "schedule_import", lm_core::AuditResult::Completed, "",
-        &format!("导入 {} 个定时任务，失败 {} 个", imported.len(), errors.len()));
-    Ok(json!({ "imported": imported.len(), "tasks": imported, "errors": errors, "note": "导出时剥离的密钥需重新填写" })) }
+        &format!("导入 {} 个定时任务（均为 disabled 草稿、未继承预授权），失败 {} 个", imported.len(), errors.len()));
+    Ok(json!({ "imported": imported.len(), "tasks": imported, "errors": errors,
+        "note": "导入任务默认为已禁用草稿且不继承预授权，审查目标与动作后手动启用；导出时剥离的密钥需重新填写" })) }
 // ---------- 版本 / 回收站 / 审批 / 心跳 / 事件 / 健康 / 回放 / 全局变量 ----------
 #[tauri::command]
 pub(crate) fn schedule_versions(state: State<'_, AppState>, id: String)
@@ -246,11 +487,14 @@ pub(crate) fn schedule_rollback(state: State<'_, AppState>, id: String, version:
     let entry = kv.get(&id).and_then(|v| v.as_array()) .and_then(|arr| arr.iter()
             .find(|e| e["version"].as_u64() == Some(version))) .cloned().ok_or_else(|| format!("版本 {version} 不存在"))?;
     let mut sch: lm_core::Schedule = serde_json::from_value( entry["schedule"].clone()).map_err(|e| e.to_string())?;
-    sch.id = id.clone(); record_version_before_save(state.inner(), &sch);
+    sch.id = id.clone();
+    // S09：恢复历史版本不直接启用，落 disabled 待用户审查后开启
+    sch.enabled = false;
+    record_version_before_save(state.inner(), &sch);
     let saved = with_store_state(state.inner(), |st| st.schedule_upsert(sch).map_err(friendly))?;
-    if !saved.enabled { purge_pending_queue(state.inner(), &saved.id); }
+    purge_pending_queue(state.inner(), &saved.id);
     audit_event(state.inner(), "schedule", "schedule_rollback", lm_core::AuditResult::Completed, &id,
-        &format!("定时任务回滚到版本 {version}")); Ok(saved) }
+        &format!("定时任务回滚到版本 {version}（已禁用，审查后手动启用）")); Ok(saved) }
 #[tauri::command]
 pub(crate) fn schedule_trash_list(state: State<'_, AppState>)
     -> Result<Vec<Value>, String> {
@@ -260,16 +504,28 @@ pub(crate) fn schedule_trash_list(state: State<'_, AppState>)
 #[tauri::command]
 pub(crate) fn schedule_trash_restore(state: State<'_, AppState>, id: String)
     -> Result<lm_core::Schedule, String> {
-    let mut kv = kv_read(state.inner(), "schedule_trash");
-    let mut found: Option<lm_core::Schedule> = None;
-    if let Some(arr) = kv.get_mut("items").and_then(|v| v.as_array_mut()) {
-        if let Some(pos) = arr.iter().position(|e|
+    let kv = kv_read(state.inner(), "schedule_trash");
+    let entry = kv.get("items").and_then(|v| v.as_array())
+        .and_then(|arr| arr.iter().find(|e|
             e.pointer("/schedule/id").and_then(|v| v.as_str())
-                == Some(id.as_str())) {
-            let entry = arr.remove(pos); found = serde_json::from_value(entry["schedule"].clone()).ok(); } }
-    let sch = found.ok_or_else(|| "回收站中无此任务".to_string())?; kv_write(state.inner(), "schedule_trash", kv);
+                == Some(id.as_str())).cloned())
+        .ok_or_else(|| "回收站中无此任务".to_string())?;
+    let mut sch: lm_core::Schedule =
+        serde_json::from_value(entry["schedule"].clone())
+            .map_err(|e| e.to_string())?;
+    // S09：回收站恢复不直接启用；先落库成功再移出回收站，
+    // upsert 失败时回收站副本不丢
+    sch.enabled = false;
     let saved = with_store_state(state.inner(), |st| st.schedule_upsert(sch).map_err(friendly))?;
-    audit_event(state.inner(), "schedule", "schedule_trash_restore", lm_core::AuditResult::Completed, &id, "定时任务从回收站恢复");
+    let mut kv = kv_read(state.inner(), "schedule_trash");
+    if let Some(arr) = kv.get_mut("items").and_then(|v| v.as_array_mut()) {
+        arr.retain(|e| e.pointer("/schedule/id")
+            .and_then(|v| v.as_str()) != Some(id.as_str()));
+    }
+    kv_write(state.inner(), "schedule_trash", kv);
+    purge_pending_queue(state.inner(), &saved.id);
+    audit_event(state.inner(), "schedule", "schedule_trash_restore", lm_core::AuditResult::Completed, &id,
+        "定时任务从回收站恢复（已禁用，审查后手动启用）");
     Ok(saved) }
 fn save_task_pub(state: &AppState, task: &lm_core::TaskRecord) {
     let _ = with_store_state(state, |st| st.task_upsert(task.clone()).map_err(friendly)); }
@@ -285,7 +541,13 @@ pub(crate) fn schedule_approve<R: tauri::Runtime>(app: tauri::AppHandle<R>, stat
         if approved { lm_core::AuditResult::Completed }
         else { lm_core::AuditResult::Cancelled }, &run_id, &format!("任务「{}」审批{}", schedule.name,
             if approved { "通过" } else { "拒绝" }));
-    if !approved { task.status = lm_core::TaskStatus::Failed; task.finished_at = now_secs(); task.error = "审批被拒绝，流水线终止".into();
+    if !approved {
+        // S05 拒绝也走 CAS：与另一窗口的批准竞争时只有一个生效
+        let claimed = with_store_state(state.inner(), |st| st.task_transition_status(
+            &run_id, lm_core::TaskStatus::Paused, lm_core::TaskStatus::Failed)
+            .map_err(friendly))?;
+        if !claimed { return Err("该运行已被其他窗口处理，不再等待审批".into()); }
+        task.status = lm_core::TaskStatus::Failed; task.finished_at = now_secs(); task.error = "审批被拒绝，流水线终止".into();
         task.detail = String::new();
         if let Some(obj) = task.payload.as_object_mut() { obj["run_detail"]["waiting_approval"] = Value::Null; }
         save_task_pub(state.inner(), &task);
@@ -319,11 +581,12 @@ pub(crate) fn schedule_heartbeat(state: State<'_, AppState>, id: String, token: 
         .map(|t| s(t.get("config").unwrap_or(&Value::Null), "token")) .unwrap_or_default();
     if !expected.is_empty() && token != expected {
         return Err("心跳 token 不匹配".into()); }
-    let mut kv = trigger_state(state.inner());
-    if let Some(obj) = kv.as_object_mut() {
-        let hb = obj.entry("heartbeat").or_insert_with(|| json!({}));
-        hb[&id] = json!({ "last_ping": now_secs(), "alerted_for": 0 }); }
-    save_trigger_state(state.inner(), kv); Ok(json!({ "ok": true, "id": id, "at": now_secs() * 1000 })) }
+    // S17：心跳落盘失败要感知并报错，不能假装已记录
+    let now = now_secs();
+    state_set_path(state.inner(), &["heartbeat", &id],
+        json!({ "last_ping": now, "alerted_for": 0, "registered_at": now }))
+        .map_err(|e| format!("心跳记录失败：{e}"))?;
+    Ok(json!({ "ok": true, "id": id, "at": now * 1000 })) }
 #[tauri::command]
 pub(crate) fn schedule_trigger_event<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: State<'_, AppState>, kind: String, payload: Value)
     -> Result<Value, String> {
@@ -335,8 +598,10 @@ pub(crate) fn schedule_health(state: State<'_, AppState>)
     let mut per_task = Vec::new();
     let mut all_stats = Vec::new();
     let mut scores = Vec::new();
+    // S20：一次按状态合并取回再按任务分组，不再每任务重复读全局列表
+    let all_runs = all_schedule_runs(state.inner());
     for sch in &schedules {
-        let runs = schedule_runs_of(state.inner(), &sch.id, 100);
+        let runs = filter_schedule_runs(all_runs.clone(), &sch.id, 100);
         let stats: Vec<sl::RunStat> = runs.iter().map(|r| sl::RunStat {
             status: r.status.as_str().into(), started_at: r.started_at,
             finished_at: r.finished_at, error: r.error.clone() }).collect(); all_stats.extend(stats.clone());
@@ -349,21 +614,31 @@ pub(crate) fn schedule_health(state: State<'_, AppState>)
             "last_error": health["last_error"], "enabled": sch.enabled })); }
     let now = now_secs();
     let mut heat: std::collections::BTreeMap<(i64, i64), u64> = std::collections::BTreeMap::new();
+    let mut heat_truncated: Vec<String> = Vec::new();
     for sch in schedules.iter().filter(|x| x.enabled) {
         let off = i64::from(sch.tz_offset_minutes) * 60;
         let mut cursor = now;
+        let mut counted = 0usize;
         for _ in 0..200 {
             match sch.next_run(cursor) { Some(t) if t < now + 7 * 86400 => {
                     let local = t + off;
                     let day = (local.div_euclid(86400) + 4).rem_euclid(7);
-                    let hour = local.rem_euclid(86400) / 3600; *heat.entry((day, hour)).or_default() += 1; cursor = t; }
-                _ => break, } } }
+                    let hour = local.rem_euclid(86400) / 3600; *heat.entry((day, hour)).or_default() += 1; cursor = t; counted += 1; }
+                _ => break, } }
+        if counted >= 200 && sch.next_run(cursor)
+            .map(|t| t < now + 7 * 86400).unwrap_or(false) {
+            heat_truncated.push(sch.id.clone());
+        } }
     let clusters: Vec<Value> = sl::failure_clusters(&all_stats).iter()
         .map(|c| json!({ "kind": c["category"], "label": c["category"],
             "count": c["count"], "sample": c["sample"] })).collect(); Ok(json!({ "score": if scores.is_empty() { Value::Null }
             else { json!((scores.iter().sum::<f64>()
                 / scores.len() as f64).round()) }, "tasks": per_task, "heatmap": heat.iter().map(|((day, hour), count)| json!({
-            "day": day, "hour": hour, "count": count })).collect::<Vec<_>>(), "clusters": clusters })) }
+            "day": day, "hour": hour, "count": count })).collect::<Vec<_>>(), "clusters": clusters,
+        "heatmap_notice": if heat_truncated.is_empty() { "" }
+            else { "部分高频任务热力图仅统计未来 7 天内前 200 次" },
+        "heatmap_truncated": !heat_truncated.is_empty(),
+        "heatmap_truncated_tasks": heat_truncated })) }
 #[tauri::command]
 pub(crate) fn schedule_replay<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: State<'_, AppState>, run_id: String)
     -> Result<lm_core::TaskRecord, String> {
@@ -509,31 +784,191 @@ pub(crate) async fn notify_result<R: tauri::Runtime>(app: &tauri::AppHandle<R>, 
     if let Err(e) = send_channels(&ctx, &channels, &notify, &title, &text, level).await {
         audit_event(state, "schedule", "schedule_notify_failed", lm_core::AuditResult::Failed, &task.id, &e); } }
 // ---------- 触发器运行时 ----------
-fn trigger_cache() -> &'static StdMutex<Option<Value>> { static CACHE: OnceLock<StdMutex<Option<Value>>> = OnceLock::new();
-    CACHE.get_or_init(|| StdMutex::new(None)) }
-fn trigger_state(state: &AppState) -> Value {
-    if let Ok(mut guard) = trigger_cache().lock() {
-        if guard.is_none() { *guard = Some(kv_read(state, "schedule_state")); }
-        return guard.clone().unwrap_or_else(|| json!({})); }
+/// 触发状态每次读最新落盘值，不再用进程内缓存整份覆盖（S13）：
+/// 缓存旧值 + 尾部整份 save 会把 fire_trigger 刚写的 cooldown
+/// 和其他键的更新一起抹掉。写一律走 update_schedule_state 的
+/// CAS 按键更新。
+pub(crate) fn trigger_state(state: &AppState) -> Value {
     kv_read(state, "schedule_state") }
-fn save_trigger_state(state: &AppState, value: Value) {
-    if let Ok(mut guard) = trigger_cache().lock() { *guard = Some(value.clone()); }
-    kv_write(state, "schedule_state", value); }
 fn fire_trigger<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState, schedule: &lm_core::Schedule, trigger_name: &str, cfg: &Value,
     extra: Value) -> bool {
     if !schedule.enabled { return false; }
     let cooldown = cfg.get("cooldown_sec").and_then(|v| v.as_i64()).unwrap_or(60);
     if cooldown > 0 {
-        let kv = trigger_state(state);
-        let last = kv.pointer(&format!("/cooldown/{}", schedule.id)) .and_then(|v| v.as_i64()).unwrap_or(0);
-        if now_secs() - last < cooldown { return false; }
-        let mut kv = kv;
-        if let Some(obj) = kv.as_object_mut() {
-            let cd = obj.entry("cooldown").or_insert_with(|| json!({})); cd[&schedule.id] = json!(now_secs()); }
-        save_trigger_state(state, kv); }
+        // cooldown 检查与登记在同一次 CAS 更新里原子完成，
+        // 并发触发只有一个能通过；落盘失败不假装已触发
+        let now = now_secs();
+        let id = schedule.id.clone();
+        match update_schedule_state(state, |root| {
+            let last = root.pointer(&format!("/cooldown/{id}"))
+                .and_then(|v| v.as_i64()).unwrap_or(0);
+            if now - last < cooldown { false }
+            else {
+                set_path_value(root, &["cooldown", &id], json!(now));
+                true
+            }
+        }) {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(e) => {
+                audit_event(state, "schedule", "schedule_trigger_failed",
+                    lm_core::AuditResult::Failed, &schedule.id,
+                    &format!("触发器 {trigger_name} cooldown 登记失败，未触发：{e}"));
+                return false;
+            }
+        } }
     audit_event(state, "schedule", "schedule_trigger", lm_core::AuditResult::Completed, &schedule.id,
         &format!("触发器 {trigger_name} 触发任务「{}」", schedule.name));
     start_pipeline_run(app.clone(), state.clone(), schedule, trigger_name, extra, false); true }
+// ---------- S13 指标持续阈值 / 心跳状态机（纯函数） ----------
+/// Pending(since>0,fired=false) -> Active(fired=true) -> Recovered
+/// (回落到迟滞带外才重置)。持续越界满 duration 才 fire 且只
+/// fire 一次；旧实现只有首次 edge 能 fire，duration>0 时首次
+/// 未满时长、后续 edge=false，永远不触发。
+pub(crate) fn metric_step(entry: &Value, value: f64, threshold: f64,
+    hysteresis: f64, op: &str, duration: i64, now: i64) -> (Value, bool) {
+    let h = hysteresis.abs();
+    let breached = if op == "<" { value < threshold }
+        else { value > threshold };
+    let recovered = if op == "<" { value > threshold + h }
+        else { value < threshold - h };
+    let mut since = entry["since"].as_i64().unwrap_or(0);
+    let mut fired = entry["fired"].as_bool().unwrap_or(false);
+    let mut active = entry["active"].as_bool().unwrap_or(false);
+    let mut fire = false;
+    if recovered {
+        since = 0; fired = false; active = false;
+    } else if breached {
+        active = true;
+        if since == 0 { since = now; }
+        if !fired && now - since >= duration.max(0) {
+            fire = true; fired = true;
+        }
+    } else {
+        // 迟滞带内：不算持续越界，持续计时清零但 episode 不重置
+        since = 0;
+    }
+    (json!({ "active": active, "since": since, "fired": fired,
+        "value": value }), fire) }
+/// 心跳：last_ping=0（从未 ping）时首次见到先登记 registered_at
+/// 起始点，之后超过 interval 仍无 ping 才超时触发一次；旧实现
+/// last_ping=0 永不判超时。返回 (需落盘的新状态, 是否触发)。
+pub(crate) fn heartbeat_step(hb: &Value, now: i64, interval: i64)
+    -> (Option<Value>, bool) {
+    let last_ping = hb["last_ping"].as_i64().unwrap_or(0);
+    let alerted = hb["alerted_for"].as_i64().unwrap_or(0);
+    let registered = hb["registered_at"].as_i64().unwrap_or(0);
+    if last_ping > 0 {
+        if now - last_ping > interval && alerted != last_ping {
+            return (Some(json!({ "last_ping": last_ping,
+                "alerted_for": last_ping, "registered_at": registered })),
+                true);
+        }
+        return (None, false);
+    }
+    if registered <= 0 {
+        return (Some(json!({ "last_ping": 0, "alerted_for": 0,
+            "registered_at": now })), false);
+    }
+    if now - registered > interval && alerted != registered {
+        return (Some(json!({ "last_ping": 0, "alerted_for": registered,
+            "registered_at": registered })), true);
+    }
+    (None, false) }
+/// 连接状态迁移是否触发：同 asset 多任务共用同一 prev 判断
+/// （扇出），状态推进在全部任务判断完后统一做。
+pub(crate) fn conn_transition_fires(prev: &str, status: &str,
+    on: &str) -> bool {
+    !prev.is_empty() && prev != status && status == on }
+// ---------- S17 队列 ack/release 失败感知 + dead-letter ----------
+pub(crate) const QUEUE_MAX_FAILURES: i64 = 30;
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum QueueOutcome { Ack, Release, DeadLetter }
+/// 启动结果分类：已排队/持久化或读取失败留队列重试（失败次数
+/// 达上限进 dead-letter），策略性跳过（禁用/维护/配额等）才 ack。
+pub(crate) fn queue_start_outcome(status: lm_core::TaskStatus,
+    error: &str, failures: i64) -> QueueOutcome {
+    if status != lm_core::TaskStatus::Cancelled {
+        return QueueOutcome::Ack;
+    }
+    let retryable = error.contains("已排队等待")
+        || error.contains("持久化失败")
+        || error.contains("读取任务状态失败")
+        || error.contains("防重入状态读取失败");
+    if !retryable { return QueueOutcome::Ack; }
+    if error.contains("已排队等待") { return QueueOutcome::Release; }
+    if failures >= QUEUE_MAX_FAILURES {
+        QueueOutcome::DeadLetter
+    } else { QueueOutcome::Release } }
+fn ack_pending_checked(state: &AppState, item: &lm_core::QueuedScheduleRun)
+    -> Result<bool, String> {
+    with_store_state(state, |st| {
+        st.schedule_queue_ack(&item.schedule_id, &item.claim_token)
+            .map_err(friendly) }) }
+fn release_pending_checked(state: &AppState,
+    item: &lm_core::QueuedScheduleRun) -> Result<bool, String> {
+    with_store_state(state, |st| {
+        st.schedule_queue_release(&item.schedule_id, &item.claim_token)
+            .map_err(friendly) }) }
+/// ack 失败必须感知：审计留痕，行还在库里靠租约过期重领，
+/// 不能假装已消费。Ok(false)=令牌已失效（别人重领）同样留痕。
+fn ack_or_audit(state: &AppState, item: &lm_core::QueuedScheduleRun) {
+    match ack_pending_checked(state, item) {
+        Ok(true) => {
+            let _ = state_set_path(state,
+                &["queue_failures", &item.schedule_id], json!(0));
+        }
+        Ok(false) => audit_event(state, "schedule",
+            "schedule_queue_ack_failed", lm_core::AuditResult::Failed,
+            &item.schedule_id,
+            "排队项 ack 未生效（领取令牌已失效），将靠租约过期重领核对"),
+        Err(e) => audit_event(state, "schedule",
+            "schedule_queue_ack_failed", lm_core::AuditResult::Failed,
+            &item.schedule_id,
+            &format!("排队项 ack 失败，保留待租约过期重领：{e}")),
+    } }
+fn release_or_audit(state: &AppState, item: &lm_core::QueuedScheduleRun) {
+    match release_pending_checked(state, item) {
+        Ok(true) => {}
+        Ok(false) => audit_event(state, "schedule",
+            "schedule_queue_release_failed", lm_core::AuditResult::Failed,
+            &item.schedule_id,
+            "排队项 release 未生效（领取令牌已失效），将靠租约过期重领"),
+        Err(e) => audit_event(state, "schedule",
+            "schedule_queue_release_failed", lm_core::AuditResult::Failed,
+            &item.schedule_id,
+            &format!("排队项 release 失败，保留待租约过期重领：{e}")),
+    } }
+/// 记一次队列处理失败并返回累计次数（持久化，重启不归零）。
+fn bump_queue_failure(state: &AppState, schedule_id: &str) -> i64 {
+    let id = schedule_id.to_string();
+    update_schedule_state(state, |root| {
+        let n = root.pointer(&format!("/queue_failures/{id}"))
+            .and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+        set_path_value(root, &["queue_failures", &id], json!(n));
+        n
+    }).unwrap_or(1) }
+/// 进 dead-letter：先落标记（原因/次数/时间）成功才 ack，
+/// 标记失败则 release 保留，不静默丢弃。
+fn dead_letter_or_release(state: &AppState,
+    item: &lm_core::QueuedScheduleRun, reason: &str, failures: i64) {
+    let mark = state_set_path(state, &["dead_letter", &item.schedule_id],
+        json!({ "reason": reason, "failures": failures, "at": now_secs(),
+            "trigger": item.trigger, "queued_at": item.queued_at }));
+    match mark {
+        Ok(()) => {
+            audit_event(state, "schedule", "schedule_queue_dead_letter",
+                lm_core::AuditResult::Failed, &item.schedule_id,
+                &format!("排队运行连续失败 {failures} 次进 dead-letter：{reason}"));
+            ack_or_audit(state, item);
+        }
+        Err(e) => {
+            audit_event(state, "schedule", "schedule_queue_dead_letter",
+                lm_core::AuditResult::Failed, &item.schedule_id,
+                &format!("dead-letter 标记落盘失败，排队项保留：{e}"));
+            release_or_audit(state, item);
+        }
+    } }
 pub(crate) fn fire_feed_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState, kind: &str, payload: &Value) -> usize {
     let schedules = with_store_state(state, |st| st.schedule_list().map_err(friendly)).unwrap_or_default();
     let mut fired = 0;
@@ -579,51 +1014,98 @@ pub(crate) async fn trigger_tick<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
         Ok(items) => for item in items {
             let (id, trigger, extra) =
                 (&item.schedule_id, &item.trigger, item.extra.clone());
-            match find_schedule(&state, id) {
-                Err(_) => { audit_event(&state, "schedule", "schedule_queue_drop",
+            // S17：区分任务真删除（ack）与读取失败（留重试/
+            // dead-letter），find_schedule 的 Err 不再一律当删除
+            match find_schedule_opt(&state, id) {
+                Err(e) => {
+                    let failures = bump_queue_failure(&state, id);
+                    if failures >= QUEUE_MAX_FAILURES {
+                        dead_letter_or_release(&state, &item,
+                            &format!("读取任务失败：{e}"), failures);
+                    } else {
+                        audit_event(&state, "schedule",
+                            "schedule_queue_retry",
+                            lm_core::AuditResult::Failed, id,
+                            &format!("读取任务失败（第 {failures} 次），排队项保留待重试：{e}"));
+                        release_or_audit(&state, &item);
+                    } }
+                Ok(None) => { audit_event(&state, "schedule", "schedule_queue_drop",
                     lm_core::AuditResult::Cancelled, id,
                     "排队运行已取消：任务已被删除");
-                    ack_pending_run(&state, &item); }
-                Ok(sch) if !sch.enabled => {
+                    ack_or_audit(&state, &item); }
+                Ok(Some(sch)) if !sch.enabled => {
                     audit_event(&state, "schedule", "schedule_queue_drop",
                         lm_core::AuditResult::Cancelled, id,
                         &format!("排队运行已取消：任务「{}」已被禁用", sch.name));
-                    ack_pending_run(&state, &item); }
-                Ok(sch) => match active_count(&state, id) {
+                    ack_or_audit(&state, &item); }
+                Ok(Some(sch)) => match active_count(&state, id) {
                     Ok(0) => { let started = start_pipeline_run(app.clone(),
                         state.clone(), &sch, trigger, extra, false);
-                        // 启动竞态下被重新排队（合并进本行）：释放回
-                        // 队列等下一轮，ack 会把这次排队误删掉
-                        if started.status == lm_core::TaskStatus::Cancelled
-                            && started.error.contains("已排队等待") {
-                            release_pending_run(&state, &item);
-                        } else { ack_pending_run(&state, &item); } }
-                    Ok(_) => release_pending_run(&state, &item),
-                    Err(e) => { audit_event(&state, "schedule",
-                        "schedule_queue_drop", lm_core::AuditResult::Failed, id,
-                        &format!("防重入状态读取失败，排队项保留待重试：{e}"));
-                        release_pending_run(&state, &item); }
+                        // S17：启动失败（持久化/读取失败）不 ack，
+                        // 留队列重试，达上限进 dead-letter；已排队
+                        // 等待 release；策略跳过/真启动才 ack
+                        let failures = if started.status
+                            == lm_core::TaskStatus::Cancelled
+                            && !started.error.contains("已排队等待") {
+                            bump_queue_failure(&state, id)
+                        } else { 0 };
+                        match queue_start_outcome(started.status,
+                            &started.error, failures) {
+                            QueueOutcome::Ack => ack_or_audit(&state, &item),
+                            QueueOutcome::Release =>
+                                release_or_audit(&state, &item),
+                            QueueOutcome::DeadLetter =>
+                                dead_letter_or_release(&state, &item,
+                                    &started.error, failures),
+                        } }
+                    Ok(_) => release_or_audit(&state, &item),
+                    Err(e) => {
+                        let failures = bump_queue_failure(&state, id);
+                        if failures >= QUEUE_MAX_FAILURES {
+                            dead_letter_or_release(&state, &item,
+                                &format!("防重入状态读取失败：{e}"), failures);
+                        } else {
+                            audit_event(&state, "schedule",
+                                "schedule_queue_retry",
+                                lm_core::AuditResult::Failed, id,
+                                &format!("防重入状态读取失败（第 {failures} 次），排队项保留待重试：{e}"));
+                            release_or_audit(&state, &item);
+                        } }
                 }
             }
         }
     }
     let schedules = with_store_state(&state, |st| st.schedule_list().map_err(friendly)).unwrap_or_default();
     let pipelines: Vec<&lm_core::Schedule> = schedules.iter() .filter(|x| x.enabled && is_pipeline(x)).collect();
-    if pipelines.is_empty() { return; }
+    // S18：无启用流水线也要卸载全部 webhook 监听，不能直接 return
     ensure_webhook_listeners(&app, &state, &pipelines);
+    if pipelines.is_empty() { return; }
+    // 本 tick 只读快照做判断；写一律按键 CAS 落盘（S13），
+    // 不再整份覆盖。本地镜像同步更新供同 tick 后续判断。
     let mut kv = trigger_state(&state);
-    let mut dirty = false;
     let health = with_store_state(&state, |st| st.health_list().map_err(friendly)).unwrap_or_default();
     let has_metric = pipelines.iter().any(|sch| spec_of(sch) .get("triggers").and_then(|v| v.as_array())
         .map(|ts| ts.iter().any(|t| s(t, "type") == "metric")).unwrap_or(false));
     let metric_sample = if has_metric {
-        let last = kv.pointer("/metric_last_sample") .and_then(|v| v.as_i64()).unwrap_or(0);
-        if now_secs() - last >= 15 {
-            if let Some(obj) = kv.as_object_mut() { obj.insert("metric_last_sample".into(), json!(now_secs())); }
-            dirty = true;
+        // 采样名额 CAS 领取，多实例只有一个采样
+        let now = now_secs();
+        let claimed = update_schedule_state(&state, |root| {
+            let last = root.pointer("/metric_last_sample")
+                .and_then(|v| v.as_i64()).unwrap_or(0);
+            if now - last >= 15 {
+                set_path_value(root, &["metric_last_sample"], json!(now));
+                true
+            } else { false }
+        }).unwrap_or(false);
+        if claimed {
             let monitor = state.monitor.clone(); tokio::task::spawn_blocking(move || monitor.sample_local(
                 lm_monitor::SampleOptions { include_processes: false, ..Default::default() })).await.ok().and_then(|r| r.ok())
         } else { None } } else { None };
+    // S13 同 asset 多任务扇出：prev 状态本 tick 只读一次，
+    // 每个任务都拿同一 prev 判断，循环结束才统一推进状态，
+    // 先扫描的任务不再把变化消费掉让后续任务错过
+    let mut conn_prev: StdHashMap<String, String> = StdHashMap::new();
+    let mut conn_current: StdHashMap<String, String> = StdHashMap::new();
     for sch in &pipelines {
         let spec = spec_of(sch);
         let Some(triggers) = spec.get("triggers").and_then(|v| v.as_array())
@@ -634,14 +1116,22 @@ pub(crate) async fn trigger_tick<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
             match s(t, "type").as_str() { "heartbeat" => {
                     let interval = cfg.get("interval_sec") .and_then(|v| v.as_i64()).unwrap_or(3600);
                     let hb = kv.pointer(&format!("/heartbeat/{}", sch.id)) .cloned().unwrap_or(Value::Null);
-                    let last_ping = hb["last_ping"].as_i64().unwrap_or(0);
-                    let alerted = hb["alerted_for"].as_i64().unwrap_or(0);
-                    if last_ping > 0 && now_secs() - last_ping > interval
-                        && alerted != last_ping {
-                        if let Some(obj) = kv.as_object_mut() {
-                            let map = obj.entry("heartbeat") .or_insert_with(|| json!({}));
-                            map[&sch.id] = json!({ "last_ping": last_ping, "alerted_for": last_ping }); }
-                        dirty = true; fire_trigger(&app, &state, sch, "heartbeat_timeout", &cfg, json!({ "last_ping": last_ping,
+                    let (new_hb, fire) = heartbeat_step(&hb, now_secs(), interval);
+                    if let Some(new_hb) = new_hb {
+                        set_path_value(&mut kv, &["heartbeat", &sch.id],
+                            new_hb.clone());
+                        if let Err(e) = state_set_path(&state,
+                            &["heartbeat", &sch.id], new_hb) {
+                            audit_event(&state, "schedule",
+                                "schedule_trigger_state_failed",
+                                lm_core::AuditResult::Failed, &sch.id,
+                                &format!("心跳状态落盘失败：{e}"));
+                            continue;
+                        }
+                    }
+                    if fire {
+                        let last_ping = hb["last_ping"].as_i64().unwrap_or(0);
+                        fire_trigger(&app, &state, sch, "heartbeat_timeout", &cfg, json!({ "last_ping": last_ping,
                                 "interval_sec": interval })); } }
                 "conn" => {
                     let asset_id = s(&cfg, "asset_id");
@@ -649,13 +1139,14 @@ pub(crate) async fn trigger_tick<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
                     else { continue; };
                     let on = { let o = s(&cfg, "on");
                         if o.is_empty() { "offline".into() } else { o } };
-                    let prev = kv.pointer(&format!("/conn/{asset_id}")) .and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    if prev != h.status {
-                        if let Some(obj) = kv.as_object_mut() {
-                            let map = obj.entry("conn") .or_insert_with(|| json!({})); map[&asset_id] = json!(h.status); }
-                        dirty = true;
-                        if !prev.is_empty() && h.status == on { fire_trigger(&app, &state, sch, &format!("conn:{on}"), &cfg,
-                                json!({ "asset_id": asset_id, "status": h.status, "latency_ms": h.latency_ms })); } }
+                    let prev = conn_prev.entry(asset_id.clone())
+                        .or_insert_with(|| kv.pointer(&format!("/conn/{asset_id}"))
+                            .and_then(|v| v.as_str()).unwrap_or("").to_string())
+                        .clone();
+                    conn_current.insert(asset_id.clone(), h.status.clone());
+                    if conn_transition_fires(&prev, &h.status, &on) {
+                        fire_trigger(&app, &state, sch, &format!("conn:{on}"), &cfg,
+                            json!({ "asset_id": asset_id, "status": h.status, "latency_ms": h.latency_ms })); }
                     if on == "latency" {
                         let threshold = cfg.get("threshold_ms") .and_then(|v| v.as_f64()).unwrap_or(1000.0);
                         let hyst = cfg.get("hysteresis_ms") .and_then(|v| v.as_f64()).unwrap_or(100.0);
@@ -663,10 +1154,11 @@ pub(crate) async fn trigger_tick<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
                         let (edge, new_active) = sl::threshold_edge( h.latency_ms.unwrap_or(0) as f64, threshold, hyst,
                             ">", active);
                         if new_active != active {
-                            if let Some(obj) = kv.as_object_mut() {
-                                let map = obj.entry("conn_latency") .or_insert_with(|| json!({}));
-                                map[&key] = json!(new_active); }
-                            dirty = true; }
+                            set_path_value(&mut kv,
+                                &["conn_latency", &key], json!(new_active));
+                            let _ = state_set_path(&state,
+                                &["conn_latency", &key], json!(new_active));
+                        }
                         if edge { fire_trigger(&app, &state, sch, "conn:latency", &cfg, json!({ "asset_id": asset_id,
                                     "latency_ms": h.latency_ms })); } } }
                 "metric" => {
@@ -681,22 +1173,31 @@ pub(crate) async fn trigger_tick<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
                         if o.is_empty() { ">".into() } else { o } };
                     let duration = cfg.get("duration_sec") .and_then(|v| v.as_i64()).unwrap_or(0);
                     let entry = kv.pointer(&format!("/metric/{key}")) .cloned().unwrap_or_else(|| json!({}));
-                    let active = entry["active"].as_bool().unwrap_or(false);
-                    let since = entry["since"].as_i64().unwrap_or(0);
-                    let breached = if op == "<" { value < threshold }
-                        else { value > threshold };
-                    let (edge, new_active) = sl::threshold_edge( value, threshold, hyst, &op, active);
-                    let new_since = if breached && since == 0 { now_secs() }
-                        else if !breached { 0 } else { since };
-                    if new_active != active || new_since != since {
-                        if let Some(obj) = kv.as_object_mut() {
-                            let map = obj.entry("metric") .or_insert_with(|| json!({}));
-                            map[&key] = json!({ "active": new_active, "since": new_since, "value": value }); }
-                        dirty = true; }
-                    let sustained = duration <= 0
-                        || (new_since > 0 && now_secs() - new_since >= duration);
-                    if edge && sustained { fire_trigger(&app, &state, sch, &format!("metric:{metric}"), &cfg,
-                            json!({ "metric": metric, "value": value, "threshold": threshold })); } }
+                    // S13 持续阈值状态机：满时长才触发、只触发一次
+                    let (new_entry, fire) = metric_step(&entry, value,
+                        threshold, hyst, &op, duration, now_secs());
+                    if new_entry != entry {
+                        set_path_value(&mut kv, &["metric", &key],
+                            new_entry.clone());
+                        if let Err(e) = state_set_path(&state,
+                            &["metric", &key], new_entry.clone()) {
+                            audit_event(&state, "schedule",
+                                "schedule_trigger_state_failed",
+                                lm_core::AuditResult::Failed, &sch.id,
+                                &format!("指标触发状态落盘失败，未触发：{e}"));
+                            continue;
+                        }
+                    }
+                    if fire && !fire_trigger(&app, &state, sch, &format!("metric:{metric}"), &cfg,
+                            json!({ "metric": metric, "value": value, "threshold": threshold })) {
+                        // 被 cooldown 挡下不算已触发，下次采样重试
+                        let mut retry = new_entry.clone();
+                        retry["fired"] = json!(false);
+                        set_path_value(&mut kv, &["metric", &key],
+                            retry.clone());
+                        let _ = state_set_path(&state,
+                            &["metric", &key], retry);
+                    } }
                 "file" => {
                     let path = s(&cfg, "path");
                     if path.is_empty() { continue; }
@@ -726,55 +1227,316 @@ pub(crate) async fn trigger_tick<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
                         let was_over = entry["over"].as_bool().unwrap_or(false);
                         let over = size > size_threshold; new_entry["over"] = json!(over);
                         if over && !was_over { fire = Some("file_size"); } }
-                    if let Some(obj) = kv.as_object_mut() {
-                        let map = obj.entry("file") .or_insert_with(|| json!({})); map[&key] = new_entry; }
-                    dirty = true;
-                    if let Some(name) = fire { save_trigger_state(&state, kv.clone());
-                        fire_trigger(&app, &state, sch, name, &cfg, json!({ "path": path, "sig": sig }));
-                        kv = trigger_state(&state); } }
+                    set_path_value(&mut kv, &["file", &key],
+                        new_entry.clone());
+                    if let Err(e) = state_set_path(&state,
+                        &["file", &key], new_entry) {
+                        audit_event(&state, "schedule",
+                            "schedule_trigger_state_failed",
+                            lm_core::AuditResult::Failed, &sch.id,
+                            &format!("文件触发状态落盘失败，未触发：{e}"));
+                        continue;
+                    }
+                    if let Some(name) = fire {
+                        fire_trigger(&app, &state, sch, name, &cfg, json!({ "path": path, "sig": sig })); } }
                 _ => {} } } }
-    if dirty { save_trigger_state(&state, kv); } }
-fn webhook_ports() -> &'static StdMutex<std::collections::HashSet<u16>> {
-    static P: OnceLock<StdMutex<std::collections::HashSet<u16>>> = OnceLock::new();
-    P.get_or_init(|| StdMutex::new(std::collections::HashSet::new())) }
+    // conn 状态在所有任务都判断完后统一推进（扇出不互消费）
+    for (asset_id, status) in conn_current {
+        if conn_prev.get(&asset_id) != Some(&status) {
+            let _ = state_set_path(&state, &["conn", &asset_id],
+                json!(status));
+        }
+    } }
+// ---------- S18 Webhook 监听：完整读 body / 去重 / 卸载 / 状态区分 ----------
+pub(crate) const WEBHOOK_MAX_BODY: usize = 256 * 1024;
+pub(crate) const WEBHOOK_MAX_HEADER: usize = 16 * 1024;
+pub(crate) const WEBHOOK_READ_TIMEOUT_SECS: u64 = 10;
+#[derive(Debug, PartialEq)]
+pub(crate) enum WebhookParse {
+    NeedMore,
+    Error(u16, String),
+    Ok(WebhookRequest),
+}
+#[derive(Debug, PartialEq)]
+pub(crate) struct WebhookRequest {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub headers: StdHashMap<String, String>,
+    pub body: Vec<u8>,
+}
+/// 增量解析：header 上限、Content-Length 边界、chunked 解码、
+/// body 大小上限都在这里判定；数据不全返回 NeedMore 继续读，
+/// 不再一次 read(64KB) 就当完整请求。
+pub(crate) fn parse_webhook_request(buf: &[u8]) -> WebhookParse {
+    let header_end = match buf.windows(4)
+        .position(|w| w == b"\r\n\r\n") {
+        Some(pos) => pos + 4,
+        None => {
+            if buf.len() > WEBHOOK_MAX_HEADER {
+                return WebhookParse::Error(431, "请求头过大".into());
+            }
+            return WebhookParse::NeedMore;
+        }
+    };
+    if header_end > WEBHOOK_MAX_HEADER {
+        return WebhookParse::Error(431, "请求头过大".into());
+    }
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let mut lines = head.lines();
+    let first = lines.next().unwrap_or("");
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or("").to_ascii_uppercase();
+    let target = parts.next().unwrap_or("");
+    if method.is_empty() || target.is_empty() {
+        return WebhookParse::Error(400, "请求行无效".into());
+    }
+    if method != "POST" && method != "GET" {
+        return WebhookParse::Error(405, "仅支持 GET/POST".into());
+    }
+    let mut headers: StdHashMap<String, String> = StdHashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key == "content-length" {
+                if let Some(prev) = headers.get(&key) {
+                    if prev != &val {
+                        return WebhookParse::Error(400,
+                            "Content-Length 不一致".into());
+                    }
+                }
+            }
+            headers.insert(key, val);
+        }
+    }
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (target.to_string(), String::new()),
+    };
+    let raw_body = &buf[header_end..];
+    let chunked = headers.get("transfer-encoding")
+        .map(|v| v.to_ascii_lowercase().contains("chunked"))
+        .unwrap_or(false);
+    let body = if chunked {
+        match decode_chunked(raw_body) {
+            Ok(Some(b)) => b,
+            Ok(None) => return WebhookParse::NeedMore,
+            Err(e) => return WebhookParse::Error(400, e),
+        }
+    } else if let Some(cl) = headers.get("content-length") {
+        let Ok(len) = cl.parse::<usize>() else {
+            return WebhookParse::Error(400, "Content-Length 无效".into());
+        };
+        if len > WEBHOOK_MAX_BODY {
+            return WebhookParse::Error(413,
+                format!("请求体超过上限 {WEBHOOK_MAX_BODY} 字节"));
+        }
+        if raw_body.len() < len { return WebhookParse::NeedMore; }
+        raw_body[..len].to_vec()
+    } else if method == "POST" {
+        return WebhookParse::Error(411,
+            "缺少 Content-Length".into());
+    } else {
+        Vec::new()
+    };
+    if body.len() > WEBHOOK_MAX_BODY {
+        return WebhookParse::Error(413,
+            format!("请求体超过上限 {WEBHOOK_MAX_BODY} 字节"));
+    }
+    WebhookParse::Ok(WebhookRequest { method, path, query, headers, body })
+}
+fn decode_chunked(buf: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    loop {
+        let Some(line_end) = buf[pos..].windows(2)
+            .position(|w| w == b"\r\n").map(|i| pos + i) else {
+            return Ok(None);
+        };
+        let size_text = String::from_utf8_lossy(&buf[pos..line_end])
+            .into_owned();
+        let size = usize::from_str_radix(
+            size_text.split(';').next().unwrap_or("").trim(), 16)
+            .map_err(|_| "chunk 大小无效".to_string())?;
+        let data_start = line_end + 2;
+        if size == 0 {
+            // 终止 chunk 后可跟 trailer，以空行结束；数据不全先等
+            if buf.len() < data_start + 2 { return Ok(None); }
+            return Ok(Some(out));
+        }
+        if out.len() + size > WEBHOOK_MAX_BODY {
+            return Err(format!("请求体超过上限 {WEBHOOK_MAX_BODY} 字节"));
+        }
+        if buf.len() < data_start + size + 2 { return Ok(None); }
+        if &buf[data_start + size..data_start + size + 2] != b"\r\n" {
+            return Err("chunk 边界无效".into());
+        }
+        out.extend_from_slice(&buf[data_start..data_start + size]);
+        pos = data_start + size + 2;
+    }
+}
+/// 事件 ID：优先请求头，其次 payload 的 event_id/id 字段。
+pub(crate) fn webhook_event_id(req: &WebhookRequest,
+    payload: &Value) -> Option<String> {
+    for key in ["x-lmdesk-event-id", "x-event-id", "idempotency-key"] {
+        if let Some(v) = req.headers.get(key) {
+            if !v.trim().is_empty() { return Some(v.trim().to_string()); }
+        }
+    }
+    for key in ["event_id", "id"] {
+        if let Some(v) = payload.get(key) {
+            if let Some(s) = v.as_str() {
+                if !s.trim().is_empty() { return Some(s.trim().to_string()); }
+            } else if let Some(n) = v.as_i64() {
+                return Some(n.to_string());
+            }
+        }
+    }
+    None
+}
+/// 事件去重登记（纯函数）：同 schedule 同 event_id 第二次返回
+/// false；每任务保留最近 200 个事件 ID。
+pub(crate) fn claim_webhook_event_value(root: &mut Value,
+    schedule_id: &str, event_id: &str, now: i64) -> bool {
+    if !root.is_object() { *root = json!({}); }
+    let all = root.as_object_mut().expect("object")
+        .entry("webhook_events".to_string())
+        .or_insert_with(|| json!({}));
+    if !all.is_object() { *all = json!({}); }
+    let mine = all.as_object_mut().expect("object")
+        .entry(schedule_id.to_string()).or_insert_with(|| json!({}));
+    if !mine.is_object() { *mine = json!({}); }
+    let map = mine.as_object_mut().expect("object");
+    if map.contains_key(event_id) { return false; }
+    map.insert(event_id.to_string(), json!(now));
+    if map.len() > 200 {
+        let mut entries: Vec<(i64, String)> = map.iter()
+            .map(|(k, v)| (v.as_i64().unwrap_or(0), k.clone())).collect();
+        entries.sort();
+        for (_, k) in entries.into_iter().take(map.len() - 200) {
+            map.remove(&k);
+        }
+    }
+    true
+}
+fn webhook_listeners()
+    -> &'static StdMutex<StdHashMap<u16, tokio::task::AbortHandle>> {
+    static MAP: OnceLock<StdMutex<StdHashMap<u16, tokio::task::AbortHandle>>> =
+        OnceLock::new();
+    MAP.get_or_init(|| StdMutex::new(StdHashMap::new())) }
+/// 按启用任务的 webhook 端口对账监听器：新端口启动、已禁用/
+/// 删除任务的端口卸载（abort），不再只增不减。
 fn ensure_webhook_listeners<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState, pipelines: &[&lm_core::Schedule]) {
-    let mut ports = std::collections::HashSet::new();
+    let mut desired = std::collections::HashSet::new();
     for sch in pipelines {
         if let Some(triggers) = spec_of(sch).get("triggers") .and_then(|v| v.as_array()) {
             for t in triggers.iter().filter(|t| s(t, "type") == "webhook") {
                 let port = t.pointer("/config/port") .and_then(|v| v.as_u64()).unwrap_or(0) as u16;
-                if port > 0 { ports.insert(port); } } } }
-    for port in ports {
-        let fresh = webhook_ports().lock() .map(|mut set| set.insert(port)).unwrap_or(false);
-        if !fresh { continue; }
-        let (app, state) = (app.clone(), state.clone()); tauri::async_runtime::spawn(async move {
+                if port > 0 { desired.insert(port); } } } }
+    let mut to_start = Vec::new();
+    if let Ok(mut map) = webhook_listeners().lock() {
+        let stale: Vec<u16> = map.keys()
+            .filter(|p| !desired.contains(p)).copied().collect();
+        for port in stale {
+            if let Some(handle) = map.remove(&port) {
+                handle.abort();
+                audit_event(state, "schedule", "webhook_listen_stopped",
+                    lm_core::AuditResult::Completed, &port.to_string(),
+                    &format!("Webhook 监听 127.0.0.1:{port} 已卸载（无启用任务）"));
+            }
+        }
+        for port in &desired {
+            if !map.contains_key(port) { to_start.push(*port); }
+        }
+    }
+    for port in to_start {
+        let (app, state) = (app.clone(), state.clone());
+        // tokio::spawn 的 JoinHandle 有 abort_handle，禁用时卸载
+        let handle = tokio::spawn(async move {
             let listener = match tokio::net::TcpListener::bind( ("127.0.0.1", port)).await { Ok(l) => l, Err(e) => {
                     audit_event(&state, "schedule", "webhook_listen_failed", lm_core::AuditResult::Failed, &port.to_string(),
                         &format!("Webhook 监听 127.0.0.1:{port} 失败：{e}"));
-                    if let Ok(mut set) = webhook_ports().lock() { set.remove(&port); }
+                    if let Ok(mut map) = webhook_listeners().lock() {
+                        map.remove(&port);
+                    }
                     return; } }; loop {
-                let Ok((mut socket, _)) = listener.accept().await else { break; };
+                let Ok((socket, _)) = listener.accept().await else { break; };
                 let (app, state) = (app.clone(), state.clone()); tokio::spawn(async move {
-                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                    let mut buf = vec![0u8; 65536];
-                    let n = socket.read(&mut buf).await.unwrap_or(0);
-                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    let (status, body) = handle_webhook(&app, &state, port, &text);
-                    let resp = format!("HTTP/1.1 {status}\r\nContent-Type: \
-                        application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-                    let _ = socket.write_all(resp.as_bytes()).await; }); } }); } }
-fn handle_webhook<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState, port: u16, request: &str) -> (u16, String) {
-    let first = request.lines().next().unwrap_or("");
-    let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
-    let (path_only, query) = match path.split_once('?') { Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (path.clone(), String::new()), };
-    let token_header = request.lines() .find_map(|l| l.to_ascii_lowercase().strip_prefix("x-lmdesk-token:")
-            .map(|v| v.trim().to_string())) .unwrap_or_default();
-    let token_query = query.split('&').find_map(|kv| kv.strip_prefix("token=")) .unwrap_or("").to_string();
-    let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
-    let payload: Value = serde_json::from_str(body) .unwrap_or_else(|_| json!({ "raw": body }));
+                    handle_webhook_conn(&app, &state, port, socket).await;
+                }); } });
+        if let Ok(mut map) = webhook_listeners().lock() {
+            // 启动期间可能已被卸载对账移除，避免僵尸登记
+            if desired.contains(&port) {
+                map.insert(port, handle.abort_handle());
+            } else {
+                handle.abort();
+            }
+        } } }
+async fn handle_webhook_conn<R: tauri::Runtime>(app: &tauri::AppHandle<R>,
+    state: &AppState, port: u16, mut socket: tokio::net::TcpStream) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // 总时限内完整读到 Content-Length/chunked 边界
+    let read_all = async {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match parse_webhook_request(&buf) {
+                WebhookParse::Ok(req) => return Ok(req),
+                WebhookParse::Error(status, msg) => {
+                    return Err((status, msg));
+                }
+                WebhookParse::NeedMore => {}
+            }
+            if buf.len() > WEBHOOK_MAX_HEADER + WEBHOOK_MAX_BODY + 8192 {
+                return Err((413, "请求过大".to_string()));
+            }
+            match socket.read(&mut chunk).await {
+                Ok(0) => {
+                    // 对端关闭：再解析一次，不完整如实 400
+                    return match parse_webhook_request(&buf) {
+                        WebhookParse::Ok(req) => Ok(req),
+                        WebhookParse::Error(status, msg) => {
+                            Err((status, msg))
+                        }
+                        WebhookParse::NeedMore => Err((400,
+                            "请求不完整（body 未读满 Content-Length）"
+                                .to_string())),
+                    };
+                }
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(e) => return Err((400, format!("读取请求失败：{e}"))),
+            }
+        }
+    };
+    let (status, body) = match tokio::time::timeout(
+        std::time::Duration::from_secs(WEBHOOK_READ_TIMEOUT_SECS),
+        read_all).await {
+        Ok(Ok(req)) => handle_webhook(app, state, port, &req),
+        Ok(Err((status, msg))) => (status,
+            json!({ "ok": false, "status": "error", "error": msg })
+                .to_string()),
+        Err(_) => (408, json!({ "ok": false, "status": "error",
+            "error": "请求读取超时" }).to_string()),
+    };
+    let resp = format!("HTTP/1.1 {status}\r\nContent-Type: \
+        application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let _ = socket.write_all(resp.as_bytes()).await;
+    let _ = socket.shutdown().await;
+}
+fn handle_webhook<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState, port: u16, req: &WebhookRequest) -> (u16, String) {
+    let token_header = req.headers.get("x-lmdesk-token")
+        .cloned().unwrap_or_default();
+    let token_query = req.query.split('&')
+        .find_map(|kv| kv.strip_prefix("token=")) .unwrap_or("").to_string();
+    let body_text = String::from_utf8_lossy(&req.body).into_owned();
+    let payload: Value = serde_json::from_str(&body_text)
+        .unwrap_or_else(|_| json!({ "raw": body_text }));
+    let event_id = webhook_event_id(req, &payload);
     let schedules = with_store_state(state, |st| st.schedule_list().map_err(friendly)).unwrap_or_default();
-    for sch in schedules.iter().filter(|x| x.enabled && is_pipeline(x)) {
+    // 含已禁用任务一起匹配，才能把「禁用被跳过」与「无此触发器」
+    // 区分开返回，而不是一律 404 或假报 fired
+    for sch in schedules.iter().filter(|x| is_pipeline(x)) {
         let spec = spec_of(sch);
         if let Some(triggers) = spec.get("triggers").and_then(|v| v.as_array()) {
             for t in triggers.iter().filter(|t| s(t, "type") == "webhook") {
@@ -783,14 +1545,47 @@ fn handle_webhook<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState
                     != u64::from(port) { continue; }
                 let expect_path = { let p = s(&cfg, "path");
                     if p.is_empty() { format!("/hook/{}", sch.id) } else { p } };
-                if path_only != expect_path { continue; }
+                if req.path != expect_path { continue; }
                 let expect_token = s(&cfg, "token");
                 if !expect_token.is_empty() && token_header != expect_token
                     && token_query != expect_token {
-                    return (401, json!({ "ok": false, "error": "token 不匹配" }).to_string()); }
-                let fired = fire_trigger(app, state, sch, "webhook", &cfg, json!({ "webhook": payload }));
-                return (200, json!({ "ok": true, "fired": fired, "schedule_id": sch.id }).to_string()); } } }
-    (404, json!({ "ok": false, "error": "无匹配的 webhook 触发器" }).to_string()) }
+                    return (401, json!({ "ok": false, "status": "error",
+                        "error": "token 不匹配" }).to_string()); }
+                if !sch.enabled {
+                    return (200, json!({ "ok": true, "fired": false,
+                        "status": "skipped", "reason": "disabled",
+                        "schedule_id": sch.id,
+                        "event_id": event_id }).to_string());
+                }
+                // 事件去重：带 event_id 的重复投递不重复触发；
+                // 去重登记落盘失败 fail-closed 返回 503 不触发
+                if let Some(eid) = &event_id {
+                    let now = now_secs();
+                    let (sid, eid2) = (sch.id.clone(), eid.clone());
+                    match update_schedule_state(state, |root| {
+                        claim_webhook_event_value(root, &sid, &eid2, now)
+                    }) {
+                        Ok(true) => {}
+                        Ok(false) => return (200, json!({ "ok": true,
+                            "fired": false, "status": "duplicate",
+                            "duplicate": true, "schedule_id": sch.id,
+                            "event_id": eid }).to_string()),
+                        Err(e) => return (503, json!({ "ok": false,
+                            "status": "error",
+                            "error": format!("事件去重登记失败，未触发：{e}"),
+                            "schedule_id": sch.id,
+                            "event_id": eid }).to_string()),
+                    }
+                }
+                let fired = fire_trigger(app, state, sch, "webhook", &cfg,
+                    json!({ "webhook": payload, "event_id": event_id }));
+                return (200, json!({ "ok": true, "fired": fired,
+                    "status": if fired { "fired" } else { "skipped" },
+                    "reason": if fired { "" } else { "cooldown" },
+                    "schedule_id": sch.id,
+                    "event_id": event_id }).to_string()); } } }
+    (404, json!({ "ok": false, "status": "error",
+        "error": "无匹配的 webhook 触发器" }).to_string()) }
 // ---------- disk_cleanup_safe：只删知识库 safe 级垃圾 ----------
 // SSH 扫描候选文件 -> lm-monitor 磁盘知识库分级，只删 safe；
 // forbidden/caution/unknown 一律不删。未预授权只产出待确认清单进动态；
@@ -932,6 +1727,193 @@ mod tests {
         assert_eq!(shape["status"], "awaiting_approval");
         assert_eq!(shape["started_at"], 100_000);
         assert_eq!(shape["steps"][0]["target_label"], "服务器A");
+    }
+    fn test_schedule(kind: &str) -> lm_core::Schedule {
+        serde_json::from_value(json!({ "id": "s1", "name": "测试",
+            "kind": kind, "interval_minutes": 1, "anchor_at": 1000,
+            "enabled": true,
+            "payload": { "action": "remind" } })).unwrap()
+    }
+    #[test]
+    fn s09_import_sanitized_to_disabled_draft() {
+        let mut sch = test_schedule("interval");
+        sch.enabled = true;
+        sch.last_run_at = 123;
+        sch.payload = json!({ "action": "pipeline", "preauthorized": true,
+            "spec": { "preauthorized": true, "steps": [
+                { "action": "sql", "config": { "preauthorized": true } }] } });
+        let clean = sanitize_imported(sch);
+        assert!(!clean.enabled);
+        assert_eq!(clean.last_run_at, 0);
+        assert!(clean.payload.get("preauthorized").is_none());
+        assert!(clean.payload.pointer("/spec/preauthorized").is_none());
+        assert!(clean.payload
+            .pointer("/spec/steps/0/config/preauthorized").is_none());
+    }
+    #[test]
+    fn s11_occurrence_unique_and_skip_survives_restart() {
+        let mut root = json!({});
+        assert!(claim_occurrence_value(&mut root, "s1", 1060,
+            "skipped", 2000));
+        // 同一 slot 重复登记（重启重算/多实例）被唯一键挡住
+        assert!(!claim_occurrence_value(&mut root, "s1", 1060,
+            "claimed", 2001));
+        assert!(claim_occurrence_value(&mut root, "s1", 1120,
+            "claimed", 2002));
+        assert_eq!(root.pointer("/occurrences/s1/cursor")
+            .and_then(|v| v.as_i64()), Some(1120));
+        assert_eq!(root.pointer("/occurrences/s1/slots/1060/status")
+            .and_then(|v| v.as_str()), Some("skipped"));
+    }
+    #[test]
+    fn s11_enumerate_and_select_slots() {
+        let sch = test_schedule("interval");
+        let (slots, truncated) = enumerate_slots(&sch, 1000, 1300, 1000);
+        assert!(!truncated);
+        assert_eq!(slots, vec![1060, 1120, 1180, 1240, 1300]);
+        // 正常 tick 全跑；missed 按策略 skip/latest/all
+        assert_eq!(select_slots(slots.clone(), false, "skip").0.len(), 5);
+        let (run, skip) = select_slots(slots.clone(), true, "skip");
+        assert!(run.is_empty() && skip.len() == 5);
+        let (run, skip) = select_slots(slots.clone(), true, "latest");
+        assert_eq!(run, vec![1300]);
+        assert_eq!(skip.len(), 4);
+        let (run, skip) = select_slots(slots, true, "all");
+        assert_eq!(run.len(), 5);
+        assert!(skip.is_empty());
+    }
+    #[test]
+    fn s13_metric_sustained_threshold_fires_once() {
+        // 持续越界满 60 秒才触发（旧实现永不触发）
+        let (e, fire) = metric_step(&json!({}), 95.0, 90.0, 5.0,
+            ">", 60, 1000);
+        assert!(!fire);
+        let (e, fire) = metric_step(&e, 96.0, 90.0, 5.0, ">", 60, 1030);
+        assert!(!fire);
+        let (e, fire) = metric_step(&e, 96.0, 90.0, 5.0, ">", 60, 1060);
+        assert!(fire);
+        // 同一 episode 不重复触发
+        let (e, fire) = metric_step(&e, 97.0, 90.0, 5.0, ">", 60, 1120);
+        assert!(!fire);
+        // 回落到迟滞带外恢复，再越界重新计时
+        let (e, fire) = metric_step(&e, 80.0, 90.0, 5.0, ">", 60, 1180);
+        assert!(!fire);
+        assert_eq!(e["fired"], json!(false));
+        let (_e, fire) = metric_step(&e, 95.0, 90.0, 5.0, ">", 0, 1240);
+        assert!(fire);
+    }
+    #[test]
+    fn s13_heartbeat_first_registration_then_timeout() {
+        // last_ping=0 首次登记起始点，不立即触发
+        let (hb, fire) = heartbeat_step(&json!({}), 1000, 3600);
+        assert!(!fire);
+        let hb = hb.expect("registered");
+        assert_eq!(hb["registered_at"], json!(1000));
+        // interval 内不触发，超过后触发一次
+        let (none, fire) = heartbeat_step(&hb, 2000, 3600);
+        assert!(none.is_none() && !fire);
+        let (hb, fire) = heartbeat_step(&hb, 5000, 3600);
+        assert!(fire);
+        let hb = hb.expect("alerted");
+        let (_none, fire) = heartbeat_step(&hb, 6000, 3600);
+        assert!(!fire);
+        // 有 ping 后按 last_ping 判超时
+        let hb = json!({ "last_ping": 10000, "alerted_for": 0,
+            "registered_at": 1000 });
+        let (_hb, fire) = heartbeat_step(&hb, 14000, 3600);
+        assert!(fire);
+    }
+    #[test]
+    fn s13_conn_fanout_same_prev_for_all_tasks() {
+        // 同 asset 两个任务共用同一 prev，都能看到迁移
+        for _ in 0..2 {
+            assert!(conn_transition_fires("online", "offline",
+                "offline"));
+        }
+        assert!(!conn_transition_fires("", "offline", "offline"));
+        assert!(!conn_transition_fires("offline", "offline",
+            "offline"));
+    }
+    #[test]
+    fn s13_set_path_preserves_cooldown() {
+        let mut root = json!({ "cooldown": { "s1": 999 },
+            "metric": { "s1:0": { "active": true } } });
+        set_path_value(&mut root, &["metric", "s1:0"],
+            json!({ "active": false }));
+        // 按键更新不整体覆盖，cooldown 保留
+        assert_eq!(root.pointer("/cooldown/s1")
+            .and_then(|v| v.as_i64()), Some(999));
+        assert_eq!(root.pointer("/metric/s1:0/active"),
+            Some(&json!(false)));
+    }
+    #[test]
+    fn s17_queue_outcome_classification() {
+        use lm_core::TaskStatus;
+        assert_eq!(queue_start_outcome(TaskStatus::Queued, "", 0),
+            QueueOutcome::Ack);
+        assert_eq!(queue_start_outcome(TaskStatus::Cancelled,
+            "任务已禁用，取消本次运行", 1), QueueOutcome::Ack);
+        assert_eq!(queue_start_outcome(TaskStatus::Cancelled,
+            "上次未结束，已排队等待", 99), QueueOutcome::Release);
+        assert_eq!(queue_start_outcome(TaskStatus::Cancelled,
+            "启动占位持久化失败，拒绝启动：x", 1),
+            QueueOutcome::Release);
+        assert_eq!(queue_start_outcome(TaskStatus::Cancelled,
+            "启动占位持久化失败，拒绝启动：x", QUEUE_MAX_FAILURES),
+            QueueOutcome::DeadLetter);
+    }
+    #[test]
+    fn s18_webhook_parse_full_body_and_limits() {
+        // body 未读满 Content-Length -> NeedMore，不当完整请求
+        let partial = b"POST /hook/s1 HTTP/1.1\r\nContent-Length: 10\r\n\r\n{\"a\":";
+        assert_eq!(parse_webhook_request(partial), WebhookParse::NeedMore);
+        let full = b"POST /hook/s1?token=t HTTP/1.1\r\nContent-Length: 7\r\nX-LmDesk-Event-Id: e1\r\n\r\n{\"a\":1}";
+        match parse_webhook_request(full) {
+            WebhookParse::Ok(req) => {
+                assert_eq!(req.path, "/hook/s1");
+                assert_eq!(req.body, b"{\"a\":1}");
+                assert_eq!(webhook_event_id(&req, &json!({})),
+                    Some("e1".to_string()));
+            }
+            other => panic!("expected Ok, got {other:?}"),
+        }
+        // 超上限直接 413，不等读完
+        let big = format!("POST /hook/s1 HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            WEBHOOK_MAX_BODY + 1);
+        assert!(matches!(parse_webhook_request(big.as_bytes()),
+            WebhookParse::Error(413, _)));
+        // POST 无 Content-Length -> 411
+        let no_cl = b"POST /hook/s1 HTTP/1.1\r\nHost: x\r\n\r\n";
+        assert!(matches!(parse_webhook_request(no_cl),
+            WebhookParse::Error(411, _)));
+        // chunked 完整解码
+        let chunked = b"POST /hook/s1 HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        match parse_webhook_request(chunked) {
+            WebhookParse::Ok(req) => assert_eq!(req.body, b"hello"),
+            other => panic!("expected Ok, got {other:?}"),
+        }
+    }
+    #[test]
+    fn s18_webhook_event_dedupe() {
+        let mut root = json!({});
+        assert!(claim_webhook_event_value(&mut root, "s1", "e1", 100));
+        assert!(!claim_webhook_event_value(&mut root, "s1", "e1", 101));
+        assert!(claim_webhook_event_value(&mut root, "s2", "e1", 101));
+    }
+    #[test]
+    fn s03_s20_runs_filter_empty_task_id_means_all() {
+        let mk = |id: &str, sid: &str| {
+            let mut r = lm_core::TaskRecord::new("pipeline", "t");
+            r.id = id.into();
+            r.source = "schedule".into();
+            r.schedule_id = sid.into();
+            r
+        };
+        let runs = vec![mk("a", "s1"), mk("b", "s2"), mk("c", "s1")];
+        assert_eq!(filter_schedule_runs(runs.clone(), "", 10).len(), 3);
+        let only = filter_schedule_runs(runs, "s1", 10);
+        assert_eq!(only.len(), 2);
+        assert!(only.iter().all(|r| r.schedule_id == "s1"));
     }
 }
 

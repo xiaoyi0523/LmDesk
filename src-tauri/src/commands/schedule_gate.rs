@@ -116,19 +116,61 @@ pub(crate) fn make_task(schedule: &lm_core::Schedule, trigger: &str) -> lm_core:
     let (clean, _) = sl::strip_secrets(&schedule.payload); task.payload = clean;
     if let Some(obj) = task.payload.as_object_mut() { obj.insert("run_detail".into(), json!({
             "trigger": trigger, "steps": [], "variables": {}, "waiting_approval": null })); }
+    // S07：递归副作用分类（url method/loop 内层/subtask/report/notify）
     task.supports_retry = true; task.is_write = spec_of(schedule).get("steps").and_then(|v| v.as_array())
-        .map(|ss| ss.iter().any(|st| sl::is_write_action(&s(st, "action")))) .unwrap_or(false); task }
+        .map(|ss| ss.iter().any(step_is_write)) .unwrap_or(true); task }
+/// S06 persist 防覆盖：先读库中状态，已落库 Cancelled/Unknown
+/// 时内存旧状态不得覆盖（除非新状态同为 Cancelled/Unknown）；
+/// 读状态失败保守拒绝写入，不盲写。注：读-写之间仍有竞态窗口，
+/// 真 CAS 需 lm-core 提供带状态条件的 upsert（不在本次文件范围）。
 pub(crate) fn save_task(state: &AppState, task: &lm_core::TaskRecord) -> Result<(), String> {
+    if !task.id.is_empty() {
+        let existing = with_store_state(state, |st| st.task_get(&task.id).map_err(friendly))?;
+        if let Some(old) = existing {
+            if matches!(old.status, lm_core::TaskStatus::Cancelled
+                | lm_core::TaskStatus::Unknown)
+                && !matches!(task.status, lm_core::TaskStatus::Cancelled
+                    | lm_core::TaskStatus::Unknown) {
+                return Ok(());
+            }
+        }
+    }
     with_store_state(state, |st| st.task_upsert(task.clone()).map_err(friendly))
         .map(|_| ()) }
-fn advance_schedule(state: &AppState, schedule: &lm_core::Schedule, ran: bool) {
+/// S04 一次性 occurrence 消费标记键（写在 schedule.payload 顶层，
+/// 不进 spec）：advance 消费时记下消费它的 run_id，recheck 据此
+/// 区分「已被本 run 正常消费」与「用户停用」。
+pub(crate) const CONSUMED_RUN_KEY: &str = "_occurrence_consumed_run";
+/// S04 recheck 判定：enabled 直接放行；disabled 但消费标记 ==
+/// 本 run_id 放行（一次性任务已被本 run 消费）；其余拒绝。
+pub(crate) fn recheck_decision(fresh: Option<&lm_core::Schedule>, run_id: &str)
+    -> Result<(), String> {
+    match fresh {
+        None => Err("任务已在等待期间被删除，取消本次运行".into()),
+        Some(f) if f.enabled => Ok(()),
+        Some(f) if f.payload.get(CONSUMED_RUN_KEY)
+            .and_then(|v| v.as_str()) == Some(run_id) => Ok(()),
+        Some(_) => Err("任务已在等待期间被禁用，取消本次运行".into()),
+    }
+}
+fn advance_schedule(state: &AppState, schedule: &lm_core::Schedule, ran: bool,
+    run_id: &str) {
     // AUTO-02：以库中最新版本为基底推进，绝不用触发时的旧快照覆盖
     // 期间的禁用/删除/编辑（旧快照 upsert 会把已禁用任务复活）。
     let fresh = with_store_state(state, |st| st.schedule_list().map_err(friendly))
         .ok().and_then(|list| list.into_iter().find(|x| x.id == schedule.id));
     let Some(mut updated) = fresh else { return; };
     if ran { updated.last_run_at = now_secs(); }
-    if updated.kind == "once" && ran { updated.enabled = false; }
+    if updated.kind == "once" && ran {
+        // S04：仅当推进前仍 enabled 才算本 run 正常消费并打标记；
+        // 推进前已 disabled = 用户已停用，不打标记，recheck 将拦截。
+        if updated.enabled {
+            if let Some(obj) = updated.payload.as_object_mut() {
+                obj.insert(CONSUMED_RUN_KEY.into(), json!(run_id));
+            }
+        }
+        updated.enabled = false;
+    }
     updated.next_run_at = updated.next_run(now_secs()).unwrap_or(0);
     let _ = with_store_state(state, |st| st.schedule_upsert(updated).map_err(friendly)); }
 /// 启动一次流水线运行（含门禁）。manual=true 时绕过安静/维护/配额
@@ -213,11 +255,11 @@ pub(crate) fn start_pipeline_run<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
     if let Some(reason) = skip_reason { task.status = lm_core::TaskStatus::Cancelled; task.started_at = now_secs();
         task.finished_at = now_secs(); task.error = reason.clone();
         let _ = save_task(&state, &task);
-        advance_schedule(&state, schedule, false);
+        advance_schedule(&state, schedule, false, &task.id);
         audit_event(&state, "schedule", "schedule_skip", lm_core::AuditResult::Cancelled, &schedule.id,
             &format!("定时任务「{}」{reason}（触发：{trigger}）", schedule.name));
         return task; }
-    advance_schedule(&state, schedule, true);
+    advance_schedule(&state, schedule, true, &task.id);
     let jitter = if trigger == "time" || trigger == "miss" {
         let j = spec.pointer("/schedule/jitter_sec").and_then(|v| v.as_u64()) .unwrap_or(0).min(3600);
         sl::jitter_offset(&schedule.id, schedule.next_run_at.max(now_secs()), j) } else { 0 };
