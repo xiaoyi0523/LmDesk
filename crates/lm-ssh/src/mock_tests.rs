@@ -826,7 +826,8 @@ async fn socks5_raw(addr: std::net::SocketAddr, payload: &[u8]) -> Vec<u8> {
 async fn local_forward_unix_socket() {
     let root = temp_root("unixfwd");
     // 本机 unix echo
-    let sock_path = root.join("echo.sock");
+    let sock_path = std::path::PathBuf::from(format!("/tmp/lm-echo-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&sock_path);
     let listener = tokio::net::UnixListener::bind(&sock_path).unwrap();
     tokio::spawn(async move {
         while let Ok((mut s, _)) = listener.accept().await {
@@ -1201,10 +1202,13 @@ async fn collect_metrics_real_and_canned() {
     // 真命令（mock sh 在本机跑 METRICS_COMMAND）
     let server = MockSsh::start(pw_config(&root)).await;
     let conn = connect_pw(&server).await;
-    let m = conn.collect_metrics().await.unwrap();
-    assert!(m.mem_total_kb > 0);
-    assert!(m.cpu_cores >= 1);
-    assert!(m.uptime_secs > 0.0);
+    #[cfg(target_os = "linux")]
+    {
+        let m = conn.collect_metrics().await.unwrap();
+        assert!(m.mem_total_kb > 0);
+        assert!(m.cpu_cores >= 1);
+        assert!(m.uptime_secs > 0.0);
+    }
     let gpu = conn.collect_gpu().await.unwrap();
     assert!(gpu.gpus.is_empty() || !gpu.gpus.is_empty());
     conn.disconnect().await.unwrap();

@@ -1093,7 +1093,8 @@ pub async fn start_mock_agent(
     keys: Vec<PrivateKey>,
     fail_sign: bool,
 ) -> PathBuf {
-    let sock = dir.join(format!("agent-{}.sock", std::process::id()));
+    let _ = dir;
+    let sock = PathBuf::from(format!("/tmp/lm-agent-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&sock);
     let listener = tokio::net::UnixListener::bind(&sock).unwrap();
     tokio::spawn(async move {

@@ -594,7 +594,12 @@ mod tests {
 
         // 初始命令输出 + 手动 echo + pwd（Windows cmd 用 cd 显示当前目录）
         #[cfg(windows)]
-        session.write(b"echo lm-echo-ok\r\ncd\r\n").unwrap();
+        {
+            std::thread::sleep(Duration::from_secs(2));
+            session.write(b"echo lm-echo-ok\r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            session.write(b"cd\r\n").unwrap();
+        }
         #[cfg(not(windows))]
         session.write(b"echo lm-echo-ok\rpwd\r").unwrap();
 
