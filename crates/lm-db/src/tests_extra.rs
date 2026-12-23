@@ -258,6 +258,10 @@ fn sample_tree() -> Vec<TreeNode> {
         TreeNode::new("name", "column"),
     ]);
     users.comment = Some("用户表".into());
+    users.stats = TableStats::from_text_cells(
+        Some("128450"), Some("50528256"), Some("132120576"), Some("128451"),
+        Some("InnoDB".into()), Some("utf8mb4_general_ci".into()),
+        Some("2026-12-20 09:12:00".into()), Some("2025-08-14 10:20:00".into()));
     let orders = TreeNode::new("orders", "view").with_column_count(5);
     let mut schema = TreeNode::new("public", "schema").with_children(vec![users, orders]);
     schema.has_children = true;
@@ -282,6 +286,11 @@ fn tree_slices_databases_tables_columns() {
     assert_eq!(tables.len(), 2);
     assert_eq!(tables[0].name, "users");
     assert_eq!(tables[0].column_count, Some(2));
+    // 切片保留表统计（缓存路径不能把统计丢掉）
+    let st = tables[0].stats.as_ref().expect("切片应保留 stats");
+    assert_eq!(st.table_rows, Some(128450));
+    assert_eq!(st.engine.as_deref(), Some("InnoDB"));
+    assert_eq!(tables[1].stats, None);
     assert_eq!(tables[1].column_count, Some(5));
     // 过滤不匹配
     assert!(!slice_tables(&tree, Some("nope"), None).is_empty()); // 找不到库时回退全量
@@ -1301,4 +1310,32 @@ async fn transport_proxy_error_branches() {
         let _ = tokio::time::timeout(Duration::from_secs(2), client.read(&mut buf)).await;
         handle.stop();
     }
+}
+
+
+#[test]
+fn table_stats_text_cells_parse_and_empty() {
+    assert_eq!(TableStats::parse_u64_text(Some("123")), Some(123));
+    assert_eq!(TableStats::parse_u64_text(Some("123.0")), Some(123));
+    assert_eq!(TableStats::parse_u64_text(Some(" 0 ")), Some(0));
+    assert_eq!(TableStats::parse_u64_text(Some("")), None);
+    assert_eq!(TableStats::parse_u64_text(None), None);
+    assert_eq!(TableStats::parse_u64_text(Some("-1")), None);
+    // 全空（视图无统计）不组装 stats；空串文本列视为缺失
+    assert_eq!(
+        TableStats::from_text_cells(None, None, None, None, None, None, None, None),
+        None
+    );
+    let only_engine = TableStats::from_text_cells(
+        None, None, None, None,
+        Some(" InnoDB ".into()), Some("".into()), None, None,
+    )
+    .unwrap();
+    assert_eq!(only_engine.engine.as_deref(), Some("InnoDB"));
+    assert_eq!(only_engine.collation, None);
+    // serde：无 stats 时不输出该字段，旧 JSON 可反序列化
+    let json = serde_json::to_value(TreeNode::new("t", "table")).unwrap();
+    assert!(json.get("stats").is_none());
+    let old: TreeNode = serde_json::from_value(json!({"name":"t","kind":"table"})).unwrap();
+    assert_eq!(old.stats, None);
 }

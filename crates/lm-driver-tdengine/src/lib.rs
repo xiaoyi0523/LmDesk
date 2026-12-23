@@ -20,7 +20,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use lm_db::{
     normalize_page, page_offset, split_sql_statements, ConnectionParams, DbDriver, DbError,
-    QueryResult, Result, TablePage, TreeNode,
+    QueryResult, Result, TablePage, TableStats, TreeNode,
 };
 use serde_json::Value as Json;
 
@@ -377,20 +377,28 @@ fn first_column(result: &QueryResult) -> Vec<String> {
         .collect()
 }
 
-/// 库 → 表 → 列组树（输入已按库组织好）。
-fn build_tree(databases: Vec<(String, Vec<(String, Vec<String>)>)>) -> Vec<TreeNode> {
+/// 库 → 表 → 列组树（输入已按库组织好，kind 区分超级表/普通表）。
+fn build_tree(databases: Vec<(String, Vec<(String, String, Vec<String>)>)>) -> Vec<TreeNode> {
     databases
         .into_iter()
         .map(|(db, tables)| {
             TreeNode::new(db, "database").with_children(
                 tables
                     .into_iter()
-                    .map(|(table, cols)| {
-                        TreeNode::new(table, "table").with_children(
-                            cols.into_iter()
-                                .map(|c| TreeNode::new(c, "column"))
-                                .collect(),
-                        )
+                    .map(|(table, kind, cols)| {
+                        let engine = if kind == "stable" { "超级表" } else { "普通表" };
+                        let stats = TableStats {
+                            engine: Some(engine.to_string()),
+                            ..Default::default()
+                        };
+                        TreeNode::new(table, kind)
+                            .with_column_count(cols.len() as u64)
+                            .with_stats(Some(stats))
+                            .with_children(
+                                cols.into_iter()
+                                    .map(|c| TreeNode::new(c, "column"))
+                                    .collect(),
+                            )
                     })
                     .collect(),
             )
@@ -460,25 +468,25 @@ impl DbDriver for TdengineDriver {
     async fn metadata_tree(&self, p: &ConnectionParams) -> Result<Vec<TreeNode>> {
         let client = client(p)?;
         let databases = run_sql(&client, p, None, SHOW_DATABASES_SQL).await?;
-        let mut tree_input: Vec<(String, Vec<(String, Vec<String>)>)> = Vec::new();
+        let mut tree_input: Vec<(String, Vec<(String, String, Vec<String>)>)> = Vec::new();
         for db in first_column(&databases) {
             if SYSTEM_DATABASES.contains(&db.as_str()) {
                 continue;
             }
-            // 普通表/子表 + 超级表，合并去重（保持 SHOW 顺序）
-            let mut table_names: Vec<String> = Vec::new();
-            for show in [SHOW_TABLES_SQL, SHOW_STABLES_SQL] {
+            // 普通表/子表 + 超级表，合并去重（保持 SHOW 顺序，标注 kind）
+            let mut table_names: Vec<(String, String)> = Vec::new();
+            for (show, kind) in [(SHOW_TABLES_SQL, "table"), (SHOW_STABLES_SQL, "stable")] {
                 let result = run_sql(&client, p, Some(&db), show).await?;
                 for name in first_column(&result) {
-                    if !table_names.contains(&name) {
-                        table_names.push(name);
+                    if !table_names.iter().any(|(n, _)| n == &name) {
+                        table_names.push((name, kind.to_string()));
                     }
                 }
             }
-            let mut tables: Vec<(String, Vec<String>)> = Vec::new();
-            for table in table_names {
+            let mut tables: Vec<(String, String, Vec<String>)> = Vec::new();
+            for (table, kind) in table_names {
                 let desc = run_sql(&client, p, None, &describe_sql(&db, &table)).await?;
-                tables.push((table, first_column(&desc)));
+                tables.push((table, kind, first_column(&desc)));
             }
             tree_input.push((db, tables));
         }
@@ -557,40 +565,73 @@ impl DbDriver for TdengineDriver {
             .ok_or_else(|| DbError::Query("未指定数据库".to_string()))?;
         validate_ident(db)?;
         let client = client(p)?;
-        // 超级表与子表/普通表分开列：stable_name 非空为子表，kind 标注
-        let result = run_sql(
-            &client,
-            p,
-            None,
-            &format!(
-                "SELECT table_name, stable_name FROM information_schema.ins_tables \
-                 WHERE db_name = '{}' ORDER BY table_name",
-                db.replace('\'', "''")
-            ),
-        )
-        .await?;
-        let stables = run_sql(
-            &client,
-            p,
-            None,
-            &format!(
-                "SELECT stable_name FROM information_schema.ins_stables \
-                 WHERE db_name = '{}' ORDER BY stable_name",
-                db.replace('\'', "''")
-            ),
-        )
-        .await?;
-        let mut nodes: Vec<TreeNode> = first_column(&stables)
-            .into_iter()
-            .map(|name| TreeNode::new(name, "stable").lazy())
-            .collect();
+        let lit = db.replace('\'', "''");
+        // 超级表与子表/普通表分开列：stable_name 非空为子表。
+        // 注释/创建时间列个别版本缺失时回退基础查询，注释如实留空不拖垮列表。
+        let tables_full = format!(
+            "SELECT table_name, stable_name, table_comment, create_time \
+             FROM information_schema.ins_tables WHERE db_name = '{lit}' ORDER BY table_name");
+        let tables_basic = format!(
+            "SELECT table_name, stable_name FROM information_schema.ins_tables \
+             WHERE db_name = '{lit}' ORDER BY table_name");
+        let result = match run_sql(&client, p, None, &tables_full).await {
+            Ok(r) => r,
+            Err(_) => run_sql(&client, p, None, &tables_basic).await?,
+        };
+        let stables_full = format!(
+            "SELECT stable_name, table_comment, create_time \
+             FROM information_schema.ins_stables WHERE db_name = '{lit}' ORDER BY stable_name");
+        let stables_basic = format!(
+            "SELECT stable_name FROM information_schema.ins_stables \
+             WHERE db_name = '{lit}' ORDER BY stable_name");
+        let stables = match run_sql(&client, p, None, &stables_full).await {
+            Ok(r) => r,
+            Err(_) => run_sql(&client, p, None, &stables_basic).await?,
+        };
+        // 字段数：ins_columns 按表聚合（含超级表时一并带上）
+        let col_counts: std::collections::HashMap<String, u64> = run_sql(
+            &client, p, None,
+            &format!("SELECT table_name, COUNT(*) FROM information_schema.ins_columns \
+                      WHERE db_name = '{lit}' GROUP BY table_name"),
+        ).await.map(|r| r.rows.iter().filter_map(|row| {
+            let name = row.first()?.as_str()?.to_string();
+            let n = row.get(1).and_then(|v| v.as_u64()
+                .or_else(|| v.as_str().and_then(|t| t.parse().ok())))?;
+            Some((name, n))
+        }).collect()).unwrap_or_default();
+        let text = |row: &Vec<Json>, i: usize| row.get(i).and_then(Json::as_str)
+            .map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        let mut nodes: Vec<TreeNode> = Vec::new();
+        for row in &stables.rows {
+            let Some(name) = text(row, 0) else { continue };
+            let stats = TableStats {
+                engine: Some("超级表".to_string()),
+                create_time: text(row, 2),
+                ..Default::default()
+            };
+            let mut node = TreeNode::new(name.clone(), "stable").lazy()
+                .with_stats(Some(stats));
+            if let Some(n) = col_counts.get(&name) { node.column_count = Some(*n); }
+            node.comment = text(row, 1);
+            nodes.push(node);
+        }
         for row in &result.rows {
-            let name = row.first().and_then(Json::as_str).unwrap_or_default();
-            let stable = row.get(1).and_then(Json::as_str).unwrap_or_default();
-            let mut node = TreeNode::new(name, "table").lazy();
-            if !stable.is_empty() {
-                node.comment = Some(format!("子表（超级表 {stable}）"));
-            }
+            let Some(name) = text(row, 0) else { continue };
+            let stable = text(row, 1).unwrap_or_default();
+            let engine = if stable.is_empty() {
+                "普通表".to_string()
+            } else {
+                format!("子表（超级表 {stable}）")
+            };
+            let stats = TableStats {
+                engine: Some(engine),
+                create_time: text(row, 3),
+                ..Default::default()
+            };
+            let mut node = TreeNode::new(name.clone(), "table").lazy()
+                .with_stats(Some(stats));
+            if let Some(n) = col_counts.get(&name) { node.column_count = Some(*n); }
+            node.comment = text(row, 2);
             nodes.push(node);
         }
         Ok(nodes)
@@ -1001,13 +1042,15 @@ mod tests {
             "power".to_string(),
             vec![(
                 "meters".to_string(),
+                "stable".to_string(),
                 vec!["ts".to_string(), "current".to_string()],
             )],
         )]);
         assert_eq!(tree[0].name, "power");
         assert_eq!(tree[0].kind, "database");
         assert_eq!(tree[0].children[0].name, "meters");
-        assert_eq!(tree[0].children[0].kind, "table");
+        assert_eq!(tree[0].children[0].kind, "stable");
+        assert_eq!(tree[0].children[0].column_count, Some(2));
         assert_eq!(tree[0].children[0].children[1].name, "current");
         assert_eq!(tree[0].children[0].children[1].kind, "column");
     }

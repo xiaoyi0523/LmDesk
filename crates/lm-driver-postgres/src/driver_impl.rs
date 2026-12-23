@@ -1,5 +1,55 @@
 use super::*;
 
+/// 表/视图目录行：(schema, name, relkind, 列数, 预估行数, 注释, 所有者,
+/// 表空间, 数据字节, 索引字节, 主键列, 索引数, 外键数, 触发器数)。
+type TableRow = (String, String, String, i64, Option<i64>, Option<String>,
+    Option<String>, Option<String>, Option<i64>, Option<i64>, Option<String>,
+    i64, i64, i64);
+
+const TABLE_SELECT: &str = "SELECT n.nspname, c.relname, c.relkind::text, \
+    (SELECT count(*) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped), \
+    CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::bigint END, \
+    obj_description(c.oid, 'pg_class'), pg_get_userbyid(c.relowner), \
+    COALESCE(ts.spcname, 'pg_default'), \
+    CASE WHEN c.relkind IN ('r','m','p') THEN pg_table_size(c.oid) END, \
+    CASE WHEN c.relkind IN ('r','m','p') THEN pg_indexes_size(c.oid) END, \
+    (SELECT string_agg(a.attname, ', ' ORDER BY k.ord) FROM pg_index ix \
+       JOIN unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true \
+       JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.attnum \
+      WHERE ix.indrelid=c.oid AND ix.indisprimary), \
+    (SELECT count(*) FROM pg_index ix WHERE ix.indrelid=c.oid), \
+    (SELECT count(*) FROM pg_constraint con WHERE con.conrelid=c.oid AND con.contype='f'), \
+    (SELECT count(*) FROM pg_trigger tr WHERE tr.tgrelid=c.oid AND NOT tr.tgisinternal) \
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace \
+    LEFT JOIN pg_tablespace ts ON ts.oid=c.reltablespace \
+    WHERE c.relkind IN ('r','v','m','p','f')";
+
+fn u64_of(v: Option<i64>) -> Option<u64> { v.filter(|n| *n >= 0).map(|n| n as u64) }
+
+fn table_node(row: TableRow) -> (String, TreeNode) {
+    let (schema, name, relkind, cols, rows, comment, owner, tablespace,
+        data, index, pk, index_count, fk_count, trigger_count) = row;
+    let kind = if relkind == "v" || relkind == "m" { "view" } else { "table" };
+    let stats = TableStats {
+        table_rows: u64_of(rows),
+        data_length: u64_of(data),
+        index_length: u64_of(index),
+        owner: TableStats::clean_text(owner),
+        tablespace: TableStats::clean_text(tablespace),
+        primary_key: TableStats::clean_text(pk),
+        index_count: Some(index_count.max(0) as u64),
+        fk_count: Some(fk_count.max(0) as u64),
+        trigger_count: Some(trigger_count.max(0) as u64),
+        ..Default::default()
+    };
+    let mut node = TreeNode::new(name, kind)
+        .with_column_count(cols.max(0) as u64)
+        .with_stats(Some(stats));
+    node.comment = TableStats::clean_text(comment);
+    (schema, node)
+}
+
+
 #[async_trait]
 impl DbDriver for PostgresDriver {
 fn kind(&self) -> &'static str {
@@ -27,10 +77,9 @@ ORDER BY schema_name"
 .fetch_all(&mut *conn)
 .await
 .map_err(query_err)?;
-let tables: Vec<(String, String, String)> = sqlx::query_as(&format!(
-"SELECT table_schema, table_name, table_type FROM information_schema.tables \
-WHERE table_schema NOT IN {SYSTEM_SCHEMAS} \
-ORDER BY table_schema, table_name"
+let tables: Vec<TableRow> = sqlx::query_as(&format!(
+"{TABLE_SELECT} AND n.nspname NOT IN {SYSTEM_SCHEMAS} \
+ORDER BY n.nspname, c.relname"
 ))
 .fetch_all(&mut *conn)
 .await
@@ -44,21 +93,17 @@ ORDER BY table_schema, table_name, ordinal_position"
 .await
 .map_err(query_err)?;
 
-// schema -> table -> (kind, columns)
-let mut tree: BTreeMap<String, BTreeMap<String, (String, Vec<String>)>> = BTreeMap::new();
+// schema -> table -> (node, columns)
+let mut tree: BTreeMap<String, BTreeMap<String, (TreeNode, Vec<String>)>> = BTreeMap::new();
 for (schema,) in schemas {
 tree.entry(schema).or_default();
 }
-for (schema, table, table_type) in tables {
-let kind = if table_type.eq_ignore_ascii_case("VIEW") {
-"view"
-} else {
-"table"
-};
+for row in tables {
+let (schema, node) = table_node(row);
 tree.entry(schema)
 .or_default()
-.entry(table)
-.or_insert_with(|| (kind.to_string(), Vec::new()));
+.entry(node.name.clone())
+.or_insert_with(|| (node, Vec::new()));
 }
 for (schema, table, column) in columns {
 if let Some(entry) = tree.get_mut(&schema).and_then(|t| t.get_mut(&table)) {
@@ -72,12 +117,12 @@ Ok(tree
 TreeNode::new(schema, "schema").with_children(
 tables
 .into_iter()
-.map(|(table, (kind, cols))| {
-TreeNode::new(table, kind).with_children(
-cols.into_iter()
+.map(|(_table, (mut node, cols))| {
+node.has_children = !cols.is_empty();
+node.children = cols.into_iter()
 .map(|c| TreeNode::new(c, "column"))
-.collect(),
-)
+.collect();
+node
 })
 .collect(),
 )
@@ -96,13 +141,10 @@ Ok(rows.into_iter().map(|(n,)| TreeNode::new(n, "schema").lazy()).collect())
 async fn list_tables(&self, p: &ConnectionParams, _database: Option<&str>, schema: Option<&str>) -> Result<Vec<TreeNode>> {
 let schema = schema.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("public");
 let mut conn = connect(p).await?;
-let rows: Vec<(String, String, i64)> = sqlx::query_as(
-"SELECT t.table_name, t.table_type, COUNT(c.column_name) FROM information_schema.tables t \
-LEFT JOIN information_schema.columns c ON c.table_schema=t.table_schema AND c.table_name=t.table_name \
-WHERE t.table_schema=$1 GROUP BY t.table_name, t.table_type ORDER BY t.table_name")
+let rows: Vec<TableRow> = sqlx::query_as(&format!(
+"{TABLE_SELECT} AND n.nspname=$1 ORDER BY c.relname"))
 .bind(schema).fetch_all(&mut *conn).await.map_err(query_err)?;
-Ok(rows.into_iter().map(|(name, ty, cols)| TreeNode::new(name,
-if ty.eq_ignore_ascii_case("VIEW") { "view" } else { "table" }).with_column_count(cols.max(0) as u64)).collect())
+Ok(rows.into_iter().map(|row| table_node(row).1).collect())
 }
 async fn list_columns(&self, p: &ConnectionParams, _database: Option<&str>, schema: Option<&str>, table: &str) -> Result<Vec<TreeNode>> {
 let schema = schema.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("public");

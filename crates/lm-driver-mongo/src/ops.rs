@@ -203,14 +203,22 @@ let names = db.list_collection_names().await
 let mut out = Vec::new();
 for name in names {
 match db.run_command(doc! { "collStats": &name }).await {
-Ok(doc) => out.push(serde_json::json!({
+Ok(doc) => {
+// 采样一篇文档的字段名供列表「采样字段」列（空集合如实留空）
+let sample_fields = db.collection::<Document>(&name)
+.find_one(doc! {}).await.ok().flatten()
+.map(|d| d.keys().cloned().collect::<Vec<_>>().join(", "))
+.filter(|v| !v.is_empty());
+out.push(serde_json::json!({
 "name": name,
+"sample_fields": sample_fields,
 "count": doc.get_i64("count").or_else(|_| doc.get_i32("count").map(i64::from)).ok(),
 "size": doc.get_i64("size").or_else(|_| doc.get_i32("size").map(i64::from)).ok(),
 "storage_size": doc.get_i64("storageSize").or_else(|_| doc.get_i32("storageSize").map(i64::from)).ok(),
 "total_index_size": doc.get_i64("totalIndexSize").or_else(|_| doc.get_i32("totalIndexSize").map(i64::from)).ok(),
 "nindexes": doc.get_i64("nindexes").or_else(|_| doc.get_i32("nindexes").map(i64::from)).ok(),
-})),
+}))
+},
 Err(e) => out.push(serde_json::json!({ "name": name, "error": e.to_string() })),
 }
 }

@@ -26,7 +26,7 @@ impl DbDriver for CassandraDriver {
         .await?;
         let tables = run_cql(
             &session,
-            "SELECT keyspace_name, table_name FROM system_schema.tables",
+            "SELECT keyspace_name, table_name, comment FROM system_schema.tables",
         )
         .await?;
         let views = run_cql(
@@ -41,8 +41,8 @@ impl DbDriver for CassandraDriver {
         )
         .await?;
 
-        // keyspace -> table -> (kind, [(sort_key, column)])
-        type TableEntry = (String, Vec<((u8, i64), String)>);
+        // keyspace -> table -> (kind, comment, [(sort_key, column, is_pk)])
+        type TableEntry = (String, String, Vec<((u8, i64), String, bool)>);
         let mut tree: BTreeMap<String, BTreeMap<String, TableEntry>> = BTreeMap::new();
         for i in 0..keyspaces.rows.len() {
             let ks = text_cell(&keyspaces, i, 0);
@@ -56,18 +56,21 @@ impl DbDriver for CassandraDriver {
                 if SYSTEM_KEYSPACES.contains(&ks.as_str()) {
                     continue;
                 }
+                let comment = if kind == "table" { text_cell(result, i, 2) } else { String::new() };
                 tree.entry(ks)
                     .or_default()
                     .entry(text_cell(result, i, 1))
-                    .or_insert_with(|| (kind.to_string(), Vec::new()));
+                    .or_insert_with(|| (kind.to_string(), comment, Vec::new()));
             }
         }
         for i in 0..columns.rows.len() {
             let ks = text_cell(&columns, i, 0);
             let table = text_cell(&columns, i, 1);
             if let Some(entry) = tree.get_mut(&ks).and_then(|t| t.get_mut(&table)) {
-                let sort_key = column_sort_key(&text_cell(&columns, i, 3), int_cell(&columns, i, 4));
-                entry.1.push((sort_key, text_cell(&columns, i, 2)));
+                let col_kind = text_cell(&columns, i, 3);
+                let sort_key = column_sort_key(&col_kind, int_cell(&columns, i, 4));
+                let is_pk = col_kind == "partition_key" || col_kind == "clustering";
+                entry.2.push((sort_key, text_cell(&columns, i, 2), is_pk));
             }
         }
 
@@ -77,13 +80,26 @@ impl DbDriver for CassandraDriver {
                 TreeNode::new(ks, "database").with_children(
                     tables
                         .into_iter()
-                        .map(|(table, (kind, mut cols))| {
+                        .map(|(table, (kind, comment, mut cols))| {
                             cols.sort();
-                            TreeNode::new(table, kind).with_children(
-                                cols.into_iter()
-                                    .map(|(_, c)| TreeNode::new(c, "column"))
-                                    .collect(),
-                            )
+                            let pk: Vec<&str> = cols.iter()
+                                .filter(|(_, _, is_pk)| *is_pk)
+                                .map(|(_, c, _)| c.as_str()).collect();
+                            let stats = TableStats {
+                                primary_key: if pk.is_empty() { None }
+                                    else { Some(pk.join(", ")) },
+                                ..Default::default()
+                            };
+                            let mut node = TreeNode::new(table, kind)
+                                .with_column_count(cols.len() as u64)
+                                .with_stats(Some(stats))
+                                .with_children(
+                                    cols.into_iter()
+                                        .map(|(_, c, _)| TreeNode::new(c, "column"))
+                                        .collect(),
+                                );
+                            node.comment = TableStats::clean_text(Some(comment));
+                            node
                         })
                         .collect(),
                 )
@@ -110,31 +126,39 @@ impl DbDriver for CassandraDriver {
         let views = run_cql(&session, &format!(
             "SELECT view_name FROM system_schema.views WHERE keyspace_name='{lit}'")).await?;
         let cols = run_cql(&session, &format!(
-            "SELECT table_name, column_name, kind FROM system_schema.columns WHERE keyspace_name='{lit}'")).await?;
+            "SELECT table_name, column_name, kind, position FROM system_schema.columns WHERE keyspace_name='{lit}'")).await?;
         let mut counts: std::collections::HashMap<String, u64> = Default::default();
-        let mut pks: std::collections::HashMap<String, Vec<String>> = Default::default();
+        // 主键列按 (分区键在前, position) 排序，与元数据树一致
+        let mut pks: std::collections::HashMap<String, Vec<((u8, i64), String)>> = Default::default();
         for i in 0..cols.rows.len() {
             *counts.entry(text_cell(&cols, i, 0)).or_default() += 1;
             let kind = text_cell(&cols, i, 2);
             if kind == "partition_key" || kind == "clustering" {
-                pks.entry(text_cell(&cols, i, 0)).or_default().push(text_cell(&cols, i, 1));
+                let sort_key = column_sort_key(&kind, int_cell(&cols, i, 3));
+                pks.entry(text_cell(&cols, i, 0)).or_default()
+                    .push((sort_key, text_cell(&cols, i, 1)));
             }
         }
+        let pk_of = |name: &str| pks.get(name).map(|v| {
+            let mut v = v.clone(); v.sort();
+            v.into_iter().map(|(_, c)| c).collect::<Vec<_>>().join(", ")
+        });
         let mut out = Vec::new();
         for i in 0..tables.rows.len() {
             let name = text_cell(&tables, i, 0);
+            let stats = TableStats { primary_key: pk_of(&name), ..Default::default() };
             let mut n = TreeNode::new(name.clone(), "table")
-                .with_column_count(*counts.get(&name).unwrap_or(&0));
-            let comment = text_cell(&tables, i, 1);
-            // 主键（分区+聚簇）借 comment 通道带给前端 pk 列，无注释时不覆盖
-            n.comment = if !comment.is_empty() { Some(comment) }
-                else { pks.get(&name).map(|v| format!("pk:{}", v.join(", "))) };
+                .with_column_count(*counts.get(&name).unwrap_or(&0))
+                .with_stats(Some(stats));
+            n.comment = TableStats::clean_text(Some(text_cell(&tables, i, 1)));
             out.push(n);
         }
         for i in 0..views.rows.len() {
             let name = text_cell(&views, i, 0);
+            let stats = TableStats { primary_key: pk_of(&name), ..Default::default() };
             out.push(TreeNode::new(name.clone(), "view")
-                .with_column_count(*counts.get(&name).unwrap_or(&0)));
+                .with_column_count(*counts.get(&name).unwrap_or(&0))
+                .with_stats(Some(stats)));
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)

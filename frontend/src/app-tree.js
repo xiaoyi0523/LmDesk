@@ -5,38 +5,18 @@ import { prefetchComponent } from './registry.js'
 import { inTauriEnv } from './api/tauri.js'
 import { t as $t } from './locales/index.js'
 import { objPinsVersion, isObjPinned, toggleObjPin, sortObjsByPin } from './app-obj-pins.js'
+import { buildFlatRows } from './tree-rows.js'
 
 export function useAppTree({ density, filteredGroups, navMode, collapsed, dbTrees, healthTip, healthLabel, keyword, realGroups, loadRealAssets, groups }){
 const ROW_H = computed(()=> density.value==='loose' ? { group:40, asset:40 } : density.value==='comfortable' ? { group:34, asset:34 } : { group:30, asset:30 })
 const treeEl = ref(null); const treeScrollTop = ref(0); const treeViewportH = ref(600)
 const flatRows = computed(()=>{
-  const rows=[]
-  for(const g of filteredGroups.value){
-    rows.push({kind:'group',key:'g:'+g.name,name:g.name,count:g.assets.length,h:ROW_H.value.group})
-    if(!navMode.value && !collapsed[g.name]) for(const asset of g.assets){
-      rows.push({kind:'asset',key:'a:'+asset.id,asset,h:ROW_H.value.asset})
-      const tree=dbTrees.value[asset.id]
-      const canExpand = !!(tree && ((tree.treeRows&&tree.treeRows.length) || (tree.dbs&&tree.dbs.length)))
-      if(canExpand && tree?.expanded && tree.treeRows) for(const n of tree.treeRows)
-        rows.push({kind:'tnode',key:'tn:'+asset.id+':'+n.key,assetId:asset.id,h:ROW_H.value.asset,...n})
-      else if(canExpand && tree?.expanded) for(const db of tree.dbs||[]){
-        const dbExpanded=(tree.expandedDbs||[]).includes(db)
-        rows.push({kind:'db',key:'db:'+asset.id+':'+db,assetId:asset.id,db,current:tree.db===db,catCurrent:tree.db===db&&!!tree.cat,expanded:dbExpanded,h:ROW_H.value.asset})
-        if(dbExpanded) for(const cat of tree.cats||[]){
-          const catKey=db+':'+cat.label
-          const catExpanded=(tree.expandedCats||[]).includes(catKey)
-          // 选中互斥：打开具体表时只高亮 obj，分类列表态才高亮 cat
-          rows.push({kind:'cat',key:'cat:'+asset.id+':'+db+':'+cat.label,assetId:asset.id,db,cat,current:tree.db===db&&tree.cat===cat.label&&!tree.table,expanded:catExpanded,expandable:!!cat.expandable||!!(cat.objects&&cat.objects.length),h:ROW_H.value.asset})
-          if(catExpanded){
-            void objPinsVersion.value
-            for(const obj of sortObjsByPin(cat.objects||[], asset.id, db, cat.label))
-              rows.push({kind:'obj',key:'obj:'+asset.id+':'+db+':'+cat.label+':'+obj.name,assetId:asset.id,db,cat:cat.label,name:obj.name,icon:obj.icon||'mdi-table',color:obj.color||'#3E9B8F',objKind:obj.objKind||'table',current:tree.db===db&&tree.table===obj.name,pinned:isObjPinned(asset.id,db,cat.label,obj.name),h:ROW_H.value.asset})
-          }
-        }
-      }
-    }
-  }
-  return rows
+  void objPinsVersion.value
+  return buildFlatRows({
+    filteredGroups: filteredGroups.value, navMode: navMode.value, collapsed,
+    dbTrees: dbTrees.value, rowH: ROW_H.value,
+    sortObjs: sortObjsByPin, isPinned: isObjPinned,
+  })
 })
 const treeTotalH = computed(()=> flatRows.value.reduce((n,r)=>n+r.h,0))
 const treeWindow = computed(()=>{

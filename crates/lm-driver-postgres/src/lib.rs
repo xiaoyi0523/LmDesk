@@ -15,7 +15,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use lm_db::{
 is_read_query, normalize_page, page_offset, qualified_name, split_sql_statements,
 ConnCache, ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, SslVerify,
-TablePage, TreeNode,
+TablePage, TableStats, TreeNode,
 };
 use serde_json::{json, Value as Json};
 use sqlx::pool::PoolConnection;

@@ -23,7 +23,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use lm_db::{
     is_read_query, normalize_page, page_offset, split_sql_statements, ConnectionParams, DbDriver,
-    DbError, QueryResult, Result, TablePage, TreeNode,
+    DbError, QueryResult, Result, TablePage, TableStats, TreeNode,
 };
 use serde_json::Value as Json;
 
@@ -315,11 +315,50 @@ fn databases_sql() -> String {
     )
 }
 
+/// 表目录列：database, name, engine, sorting_key, partition_key, primary_key,
+/// storage_policy, is_temporary, total_rows, total_bytes, comment。
+const TABLE_COLUMNS: &str = "database, name, engine, sorting_key, partition_key, \
+    primary_key, storage_policy, is_temporary, total_rows, total_bytes, comment";
+
 fn tables_sql() -> String {
     format!(
-        "SELECT database, name, engine FROM system.tables \
+        "SELECT {TABLE_COLUMNS} FROM system.tables \
          WHERE database NOT IN {SYSTEM_DATABASES} ORDER BY database, name"
     )
+}
+
+/// system.tables 行 -> (database, 带统计的表节点)。
+fn table_nodes(result: &QueryResult) -> Vec<(String, TreeNode)> {
+    let text = |r: &Vec<Json>, i: usize| {
+        r.get(i).and_then(Json::as_str).map(str::trim)
+            .filter(|v| !v.is_empty()).map(str::to_string)
+    };
+    let num = |r: &Vec<Json>, i: usize| {
+        r.get(i).and_then(|v| v.as_u64()
+            .or_else(|| v.as_str().and_then(|t| TableStats::parse_u64_text(Some(t)))))
+    };
+    result.rows.iter().filter_map(|r| {
+        let db = text(r, 0)?;
+        let name = text(r, 1)?;
+        let engine = text(r, 2).unwrap_or_default();
+        let kind = if engine.to_ascii_lowercase().contains("view") { "view" } else { "table" };
+        let stats = TableStats {
+            table_rows: num(r, 8),
+            data_length: num(r, 9),
+            engine: TableStats::clean_text(Some(engine)),
+            primary_key: text(r, 5),
+            sort_key: text(r, 3),
+            partition_key: text(r, 4),
+            storage_policy: text(r, 6),
+            is_temporary: r.get(7).and_then(|v| v.as_bool()
+                .or_else(|| v.as_u64().map(|n| n != 0))
+                .or_else(|| v.as_str().map(|t| t == "1" || t.eq_ignore_ascii_case("true")))),
+            ..Default::default()
+        };
+        let mut node = TreeNode::new(name, kind).lazy().with_stats(Some(stats));
+        node.comment = text(r, 10);
+        Some((db, node))
+    }).collect()
 }
 
 fn columns_sql() -> String {
@@ -394,24 +433,19 @@ fn parse_summary_affected(summary: Option<&str>) -> u64 {
 /// 元数据三组查询结果（库名 / (库,表,引擎) / (库,表,列)）组树。
 fn build_tree(
     databases: Vec<String>,
-    tables: Vec<(String, String, String)>,
+    tables: Vec<(String, TreeNode)>,
     columns: Vec<(String, String, String)>,
 ) -> Vec<TreeNode> {
-    // database -> table -> (kind, columns)
-    let mut tree: BTreeMap<String, BTreeMap<String, (String, Vec<String>)>> = BTreeMap::new();
+    // database -> table -> (node, columns)
+    let mut tree: BTreeMap<String, BTreeMap<String, (TreeNode, Vec<String>)>> = BTreeMap::new();
     for db in databases {
         tree.entry(db).or_default();
     }
-    for (db, table, engine) in tables {
-        let kind = if engine.to_ascii_lowercase().contains("view") {
-            "view"
-        } else {
-            "table"
-        };
+    for (db, node) in tables {
         tree.entry(db)
             .or_default()
-            .entry(table)
-            .or_insert_with(|| (kind.to_string(), Vec::new()));
+            .entry(node.name.clone())
+            .or_insert_with(|| (node, Vec::new()));
     }
     for (db, table, column) in columns {
         if let Some(entry) = tree.get_mut(&db).and_then(|t| t.get_mut(&table)) {
@@ -423,12 +457,13 @@ fn build_tree(
             TreeNode::new(db, "database").with_children(
                 tables
                     .into_iter()
-                    .map(|(table, (kind, cols))| {
-                        TreeNode::new(table, kind).with_children(
-                            cols.into_iter()
-                                .map(|c| TreeNode::new(c, "column"))
-                                .collect(),
-                        )
+                    .map(|(_table, (mut node, cols))| {
+                        node.has_children = !cols.is_empty();
+                        node.column_count = Some(cols.len() as u64);
+                        node.children = cols.into_iter()
+                            .map(|c| TreeNode::new(c, "column"))
+                            .collect();
+                        node
                     })
                     .collect(),
             )
@@ -837,7 +872,7 @@ impl DbDriver for ClickhouseDriver {
         let columns = runner.run(&columns_sql()).await?;
         Ok(build_tree(
             string_column(&databases, 0),
-            string_triples(&tables),
+            table_nodes(&tables),
             string_triples(&columns),
         ))
     }
@@ -855,7 +890,7 @@ impl DbDriver for ClickhouseDriver {
         validate_ident(db)?;
         let mut runner = Runner::open(p).await?;
         let tables = runner.run(&format!(
-            "SELECT name, engine FROM system.tables WHERE database = '{}' ORDER BY name",
+            "SELECT {TABLE_COLUMNS} FROM system.tables WHERE database = '{}' ORDER BY name",
             db.replace('\'', "\\'"))).await?;
         let cols = runner.run(&format!(
             "SELECT table, count() FROM system.columns WHERE database = '{}' GROUP BY table",
@@ -864,12 +899,10 @@ impl DbDriver for ClickhouseDriver {
             Some((r.first()?.as_str()?.to_string(),
                   r.get(1).and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))?))
         }).collect();
-        Ok(tables.rows.iter().filter_map(|r| {
-            let name = r.first()?.as_str()?.to_string();
-            let engine = r.get(1).and_then(|v| v.as_str()).unwrap_or_default();
-            let kind = if engine.to_ascii_lowercase().contains("view") { "view" } else { "table" };
-            Some(TreeNode::new(name.clone(), kind)
-                .with_column_count(*counts.get(&name).unwrap_or(&0)))
+        Ok(table_nodes(&tables).into_iter().map(|(_db, mut node)| {
+            node.column_count = Some(*counts.get(&node.name).unwrap_or(&0));
+            node.has_children = node.column_count.unwrap_or(0) > 0;
+            node
         }).collect())
     }
     async fn list_columns(&self, p: &ConnectionParams, database: Option<&str>, _schema: Option<&str>, table: &str) -> Result<Vec<TreeNode>> {
@@ -1189,8 +1222,8 @@ mod tests {
         let tree = build_tree(
             vec!["app".to_string(), "empty".to_string()],
             vec![
-                ("app".into(), "events".into(), "MergeTree".into()),
-                ("app".into(), "v_events".into(), "View".into()),
+                ("app".into(), TreeNode::new("events", "table")),
+                ("app".into(), TreeNode::new("v_events", "view")),
             ],
             vec![
                 ("app".into(), "events".into(), "id".into()),
@@ -1206,6 +1239,36 @@ mod tests {
         assert_eq!(tree[0].children[0].children[1].kind, "column");
         assert_eq!(tree[0].children[1].kind, "view");
         assert!(tree[1].children.is_empty());
+    }
+
+    #[test]
+    fn table_nodes_carry_system_tables_stats() {
+        let result = QueryResult::new(
+            vec![],
+            vec![vec![
+                Json::from("report_db"), Json::from("ods_orders"), Json::from("MergeTree"),
+                Json::from("(user_id, created_at)"), Json::from("toYYYYMM(created_at)"),
+                Json::from("user_id"), Json::from("default"), Json::from(0),
+                Json::from("12840220"), Json::from("4509715660"), Json::from("订单明细"),
+            ], vec![
+                Json::from("report_db"), Json::from("v_daily"), Json::from("View"),
+                Json::from(""), Json::from(""), Json::from(""), Json::from(""),
+                Json::from(0), Json::Null, Json::Null, Json::from(""),
+            ]],
+        );
+        let nodes = table_nodes(&result);
+        let stats = nodes[0].1.stats.as_ref().expect("stats");
+        assert_eq!(stats.engine.as_deref(), Some("MergeTree"));
+        assert_eq!(stats.table_rows, Some(12840220));
+        assert_eq!(stats.data_length, Some(4509715660));
+        assert_eq!(stats.primary_key.as_deref(), Some("user_id"));
+        assert_eq!(stats.sort_key.as_deref(), Some("(user_id, created_at)"));
+        assert_eq!(stats.partition_key.as_deref(), Some("toYYYYMM(created_at)"));
+        assert_eq!(stats.storage_policy.as_deref(), Some("default"));
+        assert_eq!(stats.is_temporary, Some(false));
+        assert_eq!(nodes[0].1.comment.as_deref(), Some("订单明细"));
+        assert_eq!(nodes[1].1.kind, "view");
+        assert_eq!(nodes[1].1.stats.as_ref().and_then(|s| s.table_rows), None);
     }
 
     #[tokio::test]

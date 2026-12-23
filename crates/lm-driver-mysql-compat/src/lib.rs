@@ -19,7 +19,7 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use lm_db::{
     is_read_query, normalize_page, page_offset, qualified_name, split_sql_statements,
     ConnCache, ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, SslVerify,
-    TablePage, TreeNode,
+    TablePage, TableStats, TreeNode,
 };
 use serde_json::{json, Value as Json};
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlRow, MySqlSslMode};

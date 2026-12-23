@@ -93,5 +93,38 @@ export function buildMysqlMock() {
       `2026-12-${String(1+(i%20)).padStart(2,'0')} ${10+(i%8)}:${String(i*3%60).padStart(2,'0')}:00`,
     ]),
   }
-  return { columns, rowsData, cats, metrics, procs, accounts, MOCK_USERS }
+  // 按库模拟表：左侧树展开不同库显示各自的表（与真模式 catsByDb 同形）
+  const tablesByDb = {
+    order_db: rowsData,
+    user_db: [
+      tbl('users',$t('用户表'),'128,450','48.2 MB','12.6 MB','128451','2026-12-20 09:12','2025-08-14 10:20'),
+      tbl('user_profiles',$t('用户资料'),'126,980','92 MB','8.4 MB','126981','2026-12-20 09:13','2025-08-14 10:21'),
+      tbl('user_addresses',$t('收货地址'),'95,620','18.4 MB','4.2 MB','95621','2026-12-20 08:55','2025-09-01 10:00'),
+      tbl('login_log',$t('登录日志'),'4,201,880','980 MB','210 MB','4201881','2026-12-20 12:05','2025-08-20 12:00'),
+      tbl('v_active_users',$t('活跃用户视图'),'—','—','—','—','2026-12-01 08:00','2025-11-01 08:00',{engine:'VIEW'}),
+    ],
+    report_db: [
+      tbl('daily_sales',$t('日销售额汇总'),'36,500','12 MB','2.1 MB','36501','2026-12-20 02:00','2025-09-01 08:00'),
+      tbl('monthly_report',$t('月度报表'),'1,200','640 KB','96 KB','1201','2026-12-01 02:00','2025-09-01 08:05'),
+      tbl('v_daily_sales',$t('日销售额视图'),'—','—','—','—','2026-12-01 08:00','2025-11-01 08:00',{engine:'VIEW'}),
+    ],
+    information_schema: [
+      tbl('TABLES',$t('表目录'),'—','—','—','—','—','—'),
+      tbl('COLUMNS',$t('列目录'),'—','—','—','—','—','—'),
+      tbl('SCHEMATA',$t('库目录'),'—','—','—','—','—','—'),
+    ],
+    mysql: [
+      tbl('user',$t('账号表'),'8','64 KB','16 KB','—','2026-12-18 15:30','2025-08-14 10:18'),
+      tbl('db',$t('库权限表'),'12','64 KB','16 KB','—','2026-12-18 15:30','2025-08-14 10:18'),
+    ],
+    performance_schema: [
+      tbl('events_statements_summary_by_digest',$t('语句摘要'),'—','—','—','—','—','—'),
+      tbl('threads',$t('线程表'),'—','—','—','—','—','—'),
+    ],
+    sys: [
+      tbl('host_summary',$t('主机汇总视图'),'—','—','—','—','—','—',{engine:'VIEW'}),
+      tbl('statement_analysis',$t('语句分析视图'),'—','—','—','—','—','—',{engine:'VIEW'}),
+    ],
+  }
+  return { columns, rowsData, tablesByDb, cats, metrics, procs, accounts, MOCK_USERS }
 }

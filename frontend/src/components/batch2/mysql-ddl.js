@@ -5,6 +5,7 @@ import { rawOf, quoteIdent } from '../../api/real.js'
 import { errText } from '../../utils/errors.js'
 import { tableColumns } from '../../mock/data.js'
 import { t as $t } from '../../locales/index.js'
+import { fmtMetaTime } from '../../utils/table-meta.js'
 
 function colLine(c) {
   const nullSql = c.nullable === 'NO' ? ' NOT NULL' : ''
@@ -89,8 +90,12 @@ export function useMysqlDdl({ props, real, db, sel, routineRows, cats, toast }) 
       {name:'fn_user_level',comment:$t('函数'),rows:'—',data:'—',index:'—',autoInc:'—',engine:'FUNCTION',charset:'utf8mb4',updated:'2026-12-01 08:00'}]
       const c=cats.value.find(x=>x.label===$t('存储过程/函数')); if(c) c.count=routineRows.value.length; return }
     try{ const res=await dbExecute(rawOf(props.asset),
-      "SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '"+String(db.value).replace(/'/g,"''")+"'")
-      routineRows.value=(res?.[0]?.rows||[]).map(r=>({name:r[0],comment:r[1]==='PROCEDURE'?$t('存储过程'):$t('函数'),rows:'—',data:'—',index:'—',autoInc:'—',engine:r[1],charset:'—',updated:'—'}))
+      "SELECT ROUTINE_NAME, ROUTINE_TYPE, DEFINER, CHARACTER_SET_CLIENT, CREATED, LAST_ALTERED, ROUTINE_COMMENT " +
+      "FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '"+String(db.value).replace(/'/g,"''")+"'")
+      routineRows.value=(res?.[0]?.rows||[]).map(r=>({name:r[0],
+        comment:r[6]||(r[1]==='PROCEDURE'?$t('存储过程'):$t('函数')),rows:'—',data:'—',index:'—',autoInc:'—',
+        engine:r[1],charset:r[3]||'—',owner:r[2]||'—',
+        created:fmtMetaTime(r[4]),updated:fmtMetaTime(r[5])}))
       const c=cats.value.find(x=>x.label===$t('存储过程/函数')); if(c) c.count=routineRows.value.length
     }catch(e){ routineRows.value=[]; toast($t('加载存储过程/函数失败：')+errText(e)) }
   }

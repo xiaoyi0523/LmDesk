@@ -106,12 +106,19 @@ function sshAction(action){ if(sshTab.value) dispatchEvent(new CustomEvent('lmde
 function onDbState(e){
   const d=e.detail; if(!d?.assetId) return
   const prev=dbTrees.value[d.assetId]||{}
-  dbTrees.value={...dbTrees.value,[d.assetId]:{...prev,...d,
+  const merged={...prev,...d,
     expanded: prev.expanded===false?false:true,
     expandedDbs: prev.expandedDbs?.length?prev.expandedDbs:(d.db?[d.db]:[]),
     // 分类展开态由面板维护，视图 emit 不覆盖
     expandedCats: prev.expandedCats||[],
-  }}
+  }
+  dbTrees.value={...dbTrees.value,[d.assetId]:merged}
+  // 已展开但还没有该库分类的库（刷新清缓存/首次展开）：让视图按库
+  // 后台加载回填 catsByDb，不切换右侧面板、不串用当前库的表。
+  if(d.catsByDb) for(const db of merged.expandedDbs||[]){
+    if(!Object.prototype.hasOwnProperty.call(d.catsByDb,db))
+      dispatchEvent(new CustomEvent('lmdesk:db-nav',{detail:{assetId:d.assetId,db,action:'loadDbTables'}}))
+  }
   const t=tabs.value.find(x=>x.assetId===d.assetId)
   if(t){
     t.label=d.tabLabel||null
@@ -176,8 +183,13 @@ function clearAssetTree(assetId){
 function toggleDbExpand(row){
   const tree=dbTrees.value[row.assetId]; if(!tree) return
   const set=new Set(tree.expandedDbs||[])
-  set.has(row.db)?set.delete(row.db):set.add(row.db)
+  const opening=!set.has(row.db)
+  opening?set.add(row.db):set.delete(row.db)
   dbTrees.value={...dbTrees.value,[row.assetId]:{...tree,expandedDbs:[...set]}}
+  // 展开即按库后台加载该库表列表（不切换右侧面板）；视图回填
+  // catsByDb 后该库下只显示自己的表。直派事件避免 dbNav 切标签。
+  if(opening && tree.catsByDb && !Object.prototype.hasOwnProperty.call(tree.catsByDb,row.db))
+    dispatchEvent(new CustomEvent('lmdesk:db-nav',{detail:{assetId:row.assetId,db:row.db,action:'loadDbTables'}}))
 }
 function toggleCatExpand(row){
   const tree=dbTrees.value[row.assetId]; if(!tree) return
@@ -186,8 +198,9 @@ function toggleCatExpand(row){
   const opening=!set.has(catKey)
   opening?set.add(catKey):set.delete(catKey)
   dbTrees.value={...dbTrees.value,[row.assetId]:{...tree,expandedCats:[...set]}}
-  // 展开时顺带加载该分类（序列/过程等需拉取）
-  if(opening) dbNav(row.assetId,{db:row.db,cat:row.cat.label})
+  // 当前库展开时顺带加载该分类（序列/过程等需拉取）；非当前库的
+  // 对象已按库加载，只展开查看，不切换右侧面板。
+  if(opening && row.db===tree.db) dbNav(row.assetId,{db:row.db,cat:row.cat.label})
 }
 function openDbMenu(e,row){
   // 参考实现补丁站实测：库节点右键为通用编辑菜单（操作/复制/粘贴/搜索/剪切/全选）

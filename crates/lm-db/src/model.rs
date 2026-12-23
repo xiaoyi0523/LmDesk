@@ -300,6 +300,126 @@ pub struct TreeNode {
     /// 表的列数（list_tables 顺带聚合，不拉列名时供列表展示）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_count: Option<u64>,
+    /// 表统计元数据（预估行数/长度/引擎等，驱动能取到时填；视图多为 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<TableStats>,
+}
+
+/// 表统计元数据（information_schema.TABLES 等目录视图）。
+/// 全部可选：查不到/不适用（如视图的引擎与长度）如实留 None，前端显示 —。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct TableStats {
+    /// 预估行数（TABLE_ROWS，估算值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_rows: Option<u64>,
+    /// 数据长度字节（DATA_LENGTH）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_length: Option<u64>,
+    /// 索引长度字节（INDEX_LENGTH）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_length: Option<u64>,
+    /// 自增当前值（AUTO_INCREMENT）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_increment: Option<u64>,
+    /// 存储引擎（ENGINE，如 InnoDB）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    /// 表排序规则（TABLE_COLLATION，如 utf8mb4_general_ci）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collation: Option<String>,
+    /// 更新时间（UPDATE_TIME，`YYYY-MM-DD HH:MM:SS` 文本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_time: Option<String>,
+    /// 创建时间（CREATE_TIME，`YYYY-MM-DD HH:MM:SS` 文本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_time: Option<String>,
+    /// 所有者（PG/SQLServer 等有表属主概念的驱动填；MySQL 无此概念留 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// 表空间（PG reltablespace，0 时为 pg_default）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tablespace: Option<String>,
+    /// 主键列（逗号分隔，如 `id` / `user_id, order_id`；无主键留 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_key: Option<String>,
+    /// 索引个数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_count: Option<u64>,
+    /// 外键个数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fk_count: Option<u64>,
+    /// 触发器个数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_count: Option<u64>,
+    /// 排序键（ClickHouse sorting_key 等）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_key: Option<String>,
+    /// 分区键（ClickHouse partition_key 等）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_key: Option<String>,
+    /// 储存策略（ClickHouse storage_policy 等）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_policy: Option<String>,
+    /// 是否临时表（ClickHouse/DuckDB）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_temporary: Option<bool>,
+    /// 主分片大小字节（ES pri.store.size；总大小走 data_length、文档数走 table_rows）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_size: Option<u64>,
+    /// 采样字段（Mongo 采样文档字段名，逗号分隔）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_fields: Option<String>,
+}
+
+impl TableStats {
+    pub fn is_empty(&self) -> bool {
+        self == &TableStats::default()
+    }
+
+    /// 目录视图文本单元格 -> u64（兼容 "123" 与 "123.0" 两种回法）。
+    pub fn parse_u64_text(text: Option<&str>) -> Option<u64> {
+        let t = text?.trim();
+        if t.is_empty() {
+            return None;
+        }
+        t.parse::<u64>()
+            .ok()
+            .or_else(|| t.parse::<f64>().ok().filter(|v| *v >= 0.0).map(|v| v as u64))
+    }
+
+    pub fn clean_text(text: Option<String>) -> Option<String> {
+        text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    }
+
+    /// 由 information_schema.TABLES 的文本列组装（驱动统一 CAST AS CHAR 后传入）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_text_cells(
+        table_rows: Option<&str>,
+        data_length: Option<&str>,
+        index_length: Option<&str>,
+        auto_increment: Option<&str>,
+        engine: Option<String>,
+        collation: Option<String>,
+        update_time: Option<String>,
+        create_time: Option<String>,
+    ) -> Option<TableStats> {
+        let stats = TableStats {
+            table_rows: Self::parse_u64_text(table_rows),
+            data_length: Self::parse_u64_text(data_length),
+            index_length: Self::parse_u64_text(index_length),
+            auto_increment: Self::parse_u64_text(auto_increment),
+            engine: Self::clean_text(engine),
+            collation: Self::clean_text(collation),
+            update_time: Self::clean_text(update_time),
+            create_time: Self::clean_text(create_time),
+            ..Default::default()
+        };
+        if stats.is_empty() {
+            None
+        } else {
+            Some(stats)
+        }
+    }
 }
 
 impl TreeNode {
@@ -311,6 +431,7 @@ impl TreeNode {
             has_children: false,
             comment: None,
             column_count: None,
+            stats: None,
         }
     }
 
@@ -328,6 +449,11 @@ impl TreeNode {
     pub fn with_column_count(mut self, count: u64) -> Self {
         self.column_count = Some(count);
         self.has_children = count > 0;
+        self
+    }
+
+    pub fn with_stats(mut self, stats: Option<TableStats>) -> Self {
+        self.stats = stats.filter(|s| !s.is_empty());
         self
     }
 

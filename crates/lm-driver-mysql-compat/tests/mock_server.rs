@@ -127,7 +127,33 @@ fn respond(sql: &str, params: &[Option<String>]) -> Resp {
         );
     }
     if sql.contains("CAST(t.TABLE_NAME") {
-        // compat list_tables：表名/类型/列数三列
+        // compat list_tables：带统计列优先；nostats_db 模拟缺列版本报错走回退
+        if sql.contains("TABLE_ROWS") && sql.contains("nostats_db") {
+            return Resp::Err(1054, "Unknown column 'TABLE_ROWS'".into());
+        }
+        if sql.contains("TABLE_ROWS") {
+            return rows(
+                vec![
+                    col("TABLE_NAME", T_VAR_STRING),
+                    col("TABLE_TYPE", T_VAR_STRING),
+                    col("COUNT(*)", T_LONGLONG),
+                    col("TABLE_COMMENT", T_VAR_STRING),
+                    col("TABLE_ROWS", T_VAR_STRING),
+                    col("DATA_LENGTH", T_VAR_STRING),
+                    col("INDEX_LENGTH", T_VAR_STRING),
+                    col("AUTO_INCREMENT", T_VAR_STRING),
+                    col("ENGINE", T_VAR_STRING),
+                    col("TABLE_COLLATION", T_VAR_STRING),
+                    col("UPDATE_TIME", T_VAR_STRING),
+                    col("CREATE_TIME", T_VAR_STRING),
+                ],
+                vec![
+                    vec![c("users"), c("BASE TABLE"), c("3"), c("用户表"), c("128450"), c("50528256"), c("132120576"), None, c("OLAP"), None, c("2026-12-20 09:12:00"), c("2025-08-14 10:20:00")],
+                    vec![c("v_users"), c("VIEW"), c("2"), None, None, None, None, None, None, None, None, None],
+                    vec![c("empty_t"), c("BASE TABLE"), c("2"), c(""), c("0"), c("0"), c("0"), None, c("OLAP"), None, None, c("2025-08-14 10:18:00")],
+                ],
+            );
+        }
         return rows(
             vec![
                 col("TABLE_NAME", T_VAR_STRING),
@@ -142,17 +168,34 @@ fn respond(sql: &str, params: &[Option<String>]) -> Resp {
         );
     }
     if sql.contains("information_schema.TABLES") {
+        // metadata_tree（含统计列；视图全 NULL）
+        let row = |schema: &str, name: &str, ty: &str, r: Option<&str>| {
+            let mut v = vec![c(schema), c(name), c(ty)];
+            match r {
+                Some(x) => v.extend([c(x), c("50528256"), c("132120576"), None, c("OLAP"), None, c("2026-12-20 09:12:00"), c("2025-08-14 10:20:00")]),
+                None => v.extend([None, None, None, None, None, None, None, None]),
+            }
+            v
+        };
         return rows(
             vec![
                 col("TABLE_SCHEMA", T_VAR_STRING),
                 col("TABLE_NAME", T_VAR_STRING),
                 col("TABLE_TYPE", T_VAR_STRING),
+                col("TABLE_ROWS", T_VAR_STRING),
+                col("DATA_LENGTH", T_VAR_STRING),
+                col("INDEX_LENGTH", T_VAR_STRING),
+                col("AUTO_INCREMENT", T_VAR_STRING),
+                col("ENGINE", T_VAR_STRING),
+                col("TABLE_COLLATION", T_VAR_STRING),
+                col("UPDATE_TIME", T_VAR_STRING),
+                col("CREATE_TIME", T_VAR_STRING),
             ],
             vec![
-                vec![c("app"), c("users"), c("BASE TABLE")],
-                vec![c("app"), c("v_users"), c("VIEW")],
-                vec![c("app"), c("empty_t"), c("BASE TABLE")],
-                vec![c("ghost_db"), c("orphan"), c("BASE TABLE")],
+                row("app", "users", "BASE TABLE", Some("128450")),
+                row("app", "v_users", "VIEW", None),
+                row("app", "empty_t", "BASE TABLE", Some("0")),
+                row("ghost_db", "orphan", "BASE TABLE", Some("1")),
             ],
         );
     }
@@ -645,7 +688,7 @@ fn decode_params(payload: &[u8], num_params: usize) -> Vec<Option<String>> {
             out.push(None);
             continue;
         }
-        let value = match ty {
+        let value = match *ty {
             T_TINY => {
                 let v = payload.get(pos).copied().unwrap_or(0);
                 pos += 1;
@@ -903,6 +946,20 @@ async fn mock_full_paths() {
     assert_eq!(tables[0].name, "users");
     assert_eq!(tables[0].column_count, Some(3));
     assert_eq!(tables[1].kind, "view");
+    // 表统计：能查的带回（自增/编码查不到如实为空），视图全空
+    let st = tables[0].stats.as_ref().expect("users 应有统计");
+    assert_eq!(st.table_rows, Some(128450));
+    assert_eq!(st.data_length, Some(50528256));
+    assert_eq!(st.engine.as_deref(), Some("OLAP"));
+    assert_eq!(st.auto_increment, None);
+    assert_eq!(st.collation, None);
+    assert_eq!(tables[0].comment.as_deref(), Some("用户表"));
+    assert_eq!(tables[1].stats, None);
+    assert_eq!(users.stats.as_ref().unwrap().table_rows, Some(128450));
+    // 缺统计列的版本回退基础查询，表清单不整页失败、统计留空
+    let fallback = d.list_tables(&p, Some("nostats_db"), None).await.unwrap();
+    assert_eq!(fallback.len(), 3);
+    assert!(fallback.iter().all(|t| t.stats.is_none()));
     // database 回退 p.database；无库报错
     assert_eq!(d.list_tables(&p, None, None).await.unwrap().len(), 3);
     let mut no_db = p.clone();

@@ -22,12 +22,12 @@ impl DbDriver for ElasticsearchDriver {
         let client = client(p)?;
         let indices_resp =
             request_json(p, client.get(url(p, &indices_path(p))?)).await?;
-        let indices = parse_indices(&indices_resp);
+        let indices = parse_index_nodes(&indices_resp);
         if indices.is_empty() {
             return Ok(Vec::new());
         }
         let mapping = request_json(p, client.get(url(p, &mapping_path(p))?)).await?;
-        Ok(build_tree(&indices, &mapping))
+        Ok(build_tree(indices, &mapping))
     }
 
     async fn list_databases(&self, _p: &ConnectionParams) -> Result<Vec<TreeNode>> {
@@ -36,8 +36,15 @@ impl DbDriver for ElasticsearchDriver {
     async fn list_tables(&self, p: &ConnectionParams, _database: Option<&str>, _schema: Option<&str>) -> Result<Vec<TreeNode>> {
         let client = client(p)?;
         let resp = request_json(p, client.get(url(p, &indices_path(p))?)).await?;
-        Ok(parse_indices(&resp).into_iter()
-            .map(|n| TreeNode::new(n, "index").lazy()).collect())
+        let mut nodes = parse_index_nodes(&resp);
+        // 字段数走 _mapping（best-effort：mapping 拉不到不拖垮索引列表，
+        // 字段数如实留空）
+        if let Ok(mapping) = request_json(p, client.get(url(p, &mapping_path(p))?)).await {
+            for node in &mut nodes {
+                node.column_count = Some(mapping_fields(&mapping, &node.name).len() as u64);
+            }
+        }
+        Ok(nodes)
     }
     async fn list_columns(&self, p: &ConnectionParams, _database: Option<&str>, _schema: Option<&str>, table: &str) -> Result<Vec<TreeNode>> {
         let index = Self::validate_index(table)?;

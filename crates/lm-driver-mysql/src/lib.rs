@@ -16,7 +16,7 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use lm_db::{
 is_read_query, normalize_page, page_offset, qualified_name, split_sql_statements,
 ConnCache, ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, SslVerify,
-TablePage, TreeNode,
+TablePage, TableStats, TreeNode,
 };
 use serde_json::{json, Value as Json};
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlRow, MySqlSslMode};
@@ -405,6 +405,38 @@ let rows = rows
 QueryResult::new(columns, rows)
 }
 
+/// 主键/索引数/外键数/触发器数标量子查询（别名 t 指 information_schema.TABLES）。
+const TABLE_PK_COL: &str = "(SELECT GROUP_CONCAT(s.COLUMN_NAME ORDER BY s.SEQ_IN_INDEX SEPARATOR ', ') \
+    FROM information_schema.STATISTICS s \
+    WHERE s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME \
+      AND s.INDEX_NAME='PRIMARY')";
+const TABLE_INDEX_COUNT_COL: &str = "CAST((SELECT COUNT(DISTINCT s.INDEX_NAME) \
+    FROM information_schema.STATISTICS s \
+    WHERE s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME) AS CHAR)";
+const TABLE_FK_COUNT_COL: &str = "CAST((SELECT COUNT(DISTINCT k.CONSTRAINT_NAME) \
+    FROM information_schema.KEY_COLUMN_USAGE k \
+    WHERE k.TABLE_SCHEMA=t.TABLE_SCHEMA AND k.TABLE_NAME=t.TABLE_NAME \
+      AND k.REFERENCED_TABLE_NAME IS NOT NULL) AS CHAR)";
+const TABLE_TRIGGER_COUNT_COL: &str = "CAST((SELECT COUNT(*) \
+    FROM information_schema.TRIGGERS tr \
+    WHERE tr.EVENT_OBJECT_SCHEMA=t.TABLE_SCHEMA \
+      AND tr.EVENT_OBJECT_TABLE=t.TABLE_NAME) AS CHAR)";
+
+fn enrich_stats(
+    stats: Option<TableStats>,
+    pk: Option<String>,
+    index_count: Option<String>,
+    fk_count: Option<String>,
+    trigger_count: Option<String>,
+) -> Option<TableStats> {
+    let mut stats = stats.unwrap_or_default();
+    stats.primary_key = TableStats::clean_text(pk);
+    stats.index_count = TableStats::parse_u64_text(index_count.as_deref());
+    stats.fk_count = TableStats::parse_u64_text(fk_count.as_deref());
+    stats.trigger_count = TableStats::parse_u64_text(trigger_count.as_deref());
+    if stats.is_empty() { None } else { Some(stats) }
+}
+
 #[async_trait]
 impl DbDriver for MysqlDriver {
 fn kind(&self) -> &'static str {
@@ -429,10 +461,14 @@ WHERE SCHEMA_NAME NOT IN {SYSTEM_SCHEMAS} ORDER BY SCHEMA_NAME"
 .fetch_all(&mut *conn)
 .await
 .map_err(query_err)?;
-let tables: Vec<(String, String, String)> = sqlx::query_as(&format!(
-"SELECT CAST(TABLE_SCHEMA AS CHAR), CAST(TABLE_NAME AS CHAR), CAST(TABLE_TYPE AS CHAR) FROM information_schema.TABLES \
-WHERE TABLE_SCHEMA NOT IN {SYSTEM_SCHEMAS} \
-ORDER BY TABLE_SCHEMA, TABLE_NAME"
+let tables: Vec<(String, String, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(&format!(
+"SELECT CAST(t.TABLE_SCHEMA AS CHAR), CAST(t.TABLE_NAME AS CHAR), CAST(t.TABLE_TYPE AS CHAR), \
+CAST(t.TABLE_ROWS AS CHAR), CAST(t.DATA_LENGTH AS CHAR), CAST(t.INDEX_LENGTH AS CHAR), CAST(t.AUTO_INCREMENT AS CHAR), \
+CAST(t.ENGINE AS CHAR), CAST(t.TABLE_COLLATION AS CHAR), CAST(t.UPDATE_TIME AS CHAR), CAST(t.CREATE_TIME AS CHAR), \
+{TABLE_PK_COL}, {TABLE_INDEX_COUNT_COL}, {TABLE_FK_COUNT_COL}, {TABLE_TRIGGER_COUNT_COL} \
+FROM information_schema.TABLES t \
+WHERE t.TABLE_SCHEMA NOT IN {SYSTEM_SCHEMAS} \
+ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME"
 ))
 .fetch_all(&mut *conn)
 .await
@@ -446,21 +482,24 @@ ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"
 .await
 .map_err(query_err)?;
 
-// schema -> table -> (kind, columns)
-let mut tree: BTreeMap<String, BTreeMap<String, (String, Vec<String>)>> = BTreeMap::new();
+// schema -> table -> (kind, columns, stats)
+let mut tree: BTreeMap<String, BTreeMap<String, (String, Vec<String>, Option<TableStats>)>> = BTreeMap::new();
 for (schema,) in schemas {
 tree.entry(schema).or_default();
 }
-for (schema, table, table_type) in tables {
+for (schema, table, table_type, trows, dlen, ilen, auto_inc, engine, collation, updated, created, pk, idx_cnt, fk_cnt, trg_cnt) in tables {
 let kind = if table_type.eq_ignore_ascii_case("VIEW") {
 "view"
 } else {
 "table"
 };
+let stats = enrich_stats(TableStats::from_text_cells(
+trows.as_deref(), dlen.as_deref(), ilen.as_deref(), auto_inc.as_deref(),
+engine, collation, updated, created), pk, idx_cnt, fk_cnt, trg_cnt);
 tree.entry(schema)
 .or_default()
 .entry(table)
-.or_insert_with(|| (kind.to_string(), Vec::new()));
+.or_insert_with(|| (kind.to_string(), Vec::new(), stats));
 }
 for (schema, table, column) in columns {
 if let Some(entry) = tree.get_mut(&schema).and_then(|t| t.get_mut(&table)) {
@@ -474,8 +513,8 @@ Ok(tree
 TreeNode::new(schema, "database").with_children(
 tables
 .into_iter()
-.map(|(table, (kind, cols))| {
-TreeNode::new(table, kind).with_children(
+.map(|(table, (kind, cols, stats))| {
+TreeNode::new(table, kind).with_stats(stats).with_children(
 cols.into_iter()
 .map(|c| TreeNode::new(c, "column"))
 .collect(),
@@ -499,15 +538,22 @@ let db = database.map(str::trim).filter(|s| !s.is_empty())
 .or_else(|| p.database.as_deref().map(str::trim).filter(|s| !s.is_empty()))
 .ok_or_else(|| DbError::Query("未指定数据库".to_string()))?;
 let mut conn = connect(p).await?;
-let rows: Vec<(String, String, i64, Option<String>)> = sqlx::query_as(
-"SELECT CAST(t.TABLE_NAME AS CHAR), CAST(t.TABLE_TYPE AS CHAR), COUNT(c.COLUMN_NAME), CAST(t.TABLE_COMMENT AS CHAR) \
+let rows: Vec<(String, String, i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(&format!(
+"SELECT CAST(t.TABLE_NAME AS CHAR), CAST(t.TABLE_TYPE AS CHAR), COUNT(c.COLUMN_NAME), CAST(t.TABLE_COMMENT AS CHAR), \
+MAX(CAST(t.TABLE_ROWS AS CHAR)), MAX(CAST(t.DATA_LENGTH AS CHAR)), MAX(CAST(t.INDEX_LENGTH AS CHAR)), \
+MAX(CAST(t.AUTO_INCREMENT AS CHAR)), MAX(CAST(t.ENGINE AS CHAR)), MAX(CAST(t.TABLE_COLLATION AS CHAR)), \
+MAX(CAST(t.UPDATE_TIME AS CHAR)), MAX(CAST(t.CREATE_TIME AS CHAR)), \
+MAX({TABLE_PK_COL}), MAX({TABLE_INDEX_COUNT_COL}), MAX({TABLE_FK_COUNT_COL}), MAX({TABLE_TRIGGER_COUNT_COL}) \
 FROM information_schema.TABLES t LEFT JOIN information_schema.COLUMNS c \
 ON c.TABLE_SCHEMA=t.TABLE_SCHEMA AND c.TABLE_NAME=t.TABLE_NAME \
-WHERE t.TABLE_SCHEMA=? GROUP BY t.TABLE_NAME, t.TABLE_TYPE, t.TABLE_COMMENT ORDER BY t.TABLE_NAME")
+WHERE t.TABLE_SCHEMA=? GROUP BY t.TABLE_NAME, t.TABLE_TYPE, t.TABLE_COMMENT ORDER BY t.TABLE_NAME"))
 .bind(db).fetch_all(&mut *conn).await.map_err(query_err)?;
-Ok(rows.into_iter().map(|(name, ty, cols, comment)| {
+Ok(rows.into_iter().map(|(name, ty, cols, comment, trows, dlen, ilen, auto_inc, engine, collation, updated, created, pk, idx_cnt, fk_cnt, trg_cnt)| {
+let stats = enrich_stats(TableStats::from_text_cells(
+trows.as_deref(), dlen.as_deref(), ilen.as_deref(), auto_inc.as_deref(),
+engine, collation, updated, created), pk, idx_cnt, fk_cnt, trg_cnt);
 let mut n = TreeNode::new(name, if ty.eq_ignore_ascii_case("VIEW") { "view" } else { "table" })
-.with_column_count(cols.max(0) as u64);
+.with_column_count(cols.max(0) as u64).with_stats(stats);
 n.comment = comment.filter(|c| !c.is_empty()); n
 }).collect())
 }

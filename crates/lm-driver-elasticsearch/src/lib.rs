@@ -28,7 +28,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use lm_db::{
     normalize_page, page_offset, sort_search_objects, split_sql_statements, ConnectionParams,
-    DbDriver, DbError, QueryResult, Result, SearchObject, TablePage, TreeNode,
+    DbDriver, DbError, QueryResult, Result, SearchObject, TablePage, TableStats, TreeNode,
 };
 use serde_json::{json, Value as Json};
 
@@ -65,7 +65,7 @@ mod tests {
     fn kind_and_url_building() {
         assert_eq!(ElasticsearchDriver.kind(), "elasticsearch");
         assert_eq!(base_url(&params()).unwrap(), "http://127.0.0.1:9200");
-        assert_eq!(indices_path(&params()), "/_cat/indices?format=json&h=index");
+        assert_eq!(indices_path(&params()), "/_cat/indices?format=json&h=index,docs.count,store.size,pri.store.size&bytes=b");
         assert_eq!(mapping_path(&params()), "/_mapping");
         assert_eq!(search_path("logs-2026.12"), "/logs-2026.12/_search");
         assert_eq!(search_path("logs-*"), "/logs-*/_search");
@@ -80,7 +80,7 @@ mod tests {
         assert_eq!(base_url(&p).unwrap(), "https://es.example.com:9243");
         assert_eq!(
             indices_path(&p),
-            "/_cat/indices/app%20logs?format=json&h=index"
+            "/_cat/indices/app%20logs?format=json&h=index,docs.count,store.size,pri.store.size&bytes=b"
         );
         assert_eq!(mapping_path(&p), "/app%20logs/_mapping");
 
@@ -263,9 +263,16 @@ mod tests {
     #[test]
     fn parse_metadata_responses() {
         let cat = json!([
-            {"index": "logs"}, {"index": ".kibana"}, {"index": "users"}
+            {"index": "logs", "docs.count": "8642", "store.size": "25794969", "pri.store.size": "12897484"},
+            {"index": ".kibana"}, {"index": "users", "docs.count": "12"}
         ]);
         assert_eq!(parse_indices(&cat), vec!["logs", "users"]);
+        let nodes = parse_index_nodes(&cat);
+        assert_eq!(nodes.len(), 2);
+        let stats = nodes[0].stats.as_ref().expect("logs 应带统计");
+        assert_eq!(stats.table_rows, Some(8642));
+        assert_eq!(stats.data_length, Some(25794969));
+        assert_eq!(stats.primary_size, Some(12897484));
 
         let mapping = json!({
             "logs": {"mappings": {"properties": {
@@ -275,7 +282,7 @@ mod tests {
             }}},
             "users": {"mappings": {"properties": {"id": {"type": "long"}}}}
         });
-        let tree = build_tree(&parse_indices(&cat), &mapping);
+        let tree = build_tree(parse_index_nodes(&cat), &mapping);
         assert_eq!(tree.len(), 2);
         assert_eq!(tree[0].name, "logs");
         assert_eq!(tree[0].kind, "table");
@@ -286,6 +293,7 @@ mod tests {
         assert!(fields.contains(&"user.name"), "{fields:?}");
         assert!(tree[0].children.iter().all(|c| c.kind == "column"));
         assert_eq!(tree[1].children[0].name, "id");
+        assert_eq!(tree[0].column_count, Some(tree[0].children.len() as u64));
     }
 
     #[test]

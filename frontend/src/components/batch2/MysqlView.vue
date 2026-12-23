@@ -249,6 +249,7 @@ import { parseDirs, createDir, toggleDirCollapsed,
   groupRows, PAGE_SIZES } from '../../utils/db-features.js'
 import { t as $t } from '../../locales/index.js'
 import { buildMysqlMock } from './mysql-mock.js'
+import { tableMetaCells } from '../../utils/table-meta.js'
 import { useMysqlDataWrite } from './mysql-data-write.js'
 import { rowIdsFor } from './table-draft.js'
 import { useMysqlMenus } from './mysql-menus.js'
@@ -376,6 +377,9 @@ const refreshedAt = ref($t('刷新于 12:40:08'))
 function refresh(){ if(real) return connectReal(true); refreshedAt.value=$t('刷新于 ')+new Date().toLocaleTimeString('zh-CN',{hour12:false}) }
 
 const cats=ref(mysqlMock.cats)
+// 左侧树按库分类缓存：db -> cats（objects/count 只属于该库，防串库）
+const treeCatsByDb = ref({})
+const treeLoadingDbs = new Set()
 const { metrics, procs, accounts } = mysqlMock
 
 
@@ -473,9 +477,9 @@ function openTab(t) {
 function logHook() {  }
 function syncRows() {
   const list = metaTables.value.filter(t => !db.value || t.db === db.value || !t.db)
-  rows.value = list.map(t => ({ name: t.name, comment: t.comment || (t.kind === 'view' ? $t('视图') : $t('表')), rows: '—', data: '—', index: '—',
-    autoInc: '—', engine: t.kind, charset: '—', updated: '—', created: '—', pri: '—',
-    fields: t.column_count ?? ((t.children || []).length || '—'), indexes: '—', fks: '—', triggers: '—', owner: '—',
+  rows.value = list.map(t => ({ name: t.name, comment: t.comment || (t.kind === 'view' ? $t('视图') : $t('表')),
+    ...tableMetaCells(t.stats),
+    fields: t.column_count ?? ((t.children || []).length || '—'),
     schema: t.schema || '—', _db: t.db, _kind: t.kind }))
   if (!sel.value || !rows.value.some(r => r.name === sel.value.name)) sel.value = rows.value[0] || null
   for (const c of cats.value) {
@@ -494,7 +498,8 @@ async function loadTablesFor(force) {
   if (!force && tablesCache.has(db.value)) { metaTables.value = tablesCache.get(db.value); syncRows(); return }
   const nodes = await dbListTables(rawOf(props.asset), db.value, null, force) || []
   const tables = nodes.map(n => ({ name: n.name, db: db.value, schema: db.value, kind: n.kind,
-    children: n.children || [], column_count: n.column_count ?? null, comment: n.comment || '' }))
+    children: n.children || [], column_count: n.column_count ?? null, comment: n.comment || '',
+    stats: n.stats || null }))
   tablesCache.set(db.value, tables)
   metaTables.value = tables
   syncRows()
@@ -519,7 +524,7 @@ async function connectReal(force) {
   try {
     const t = await dbTestConnection(rawOf(props.asset))
     if (t === false || t?.ok === false) throw new Error(t?.message || t?.error || $t('连接测试失败'))
-    if (force) { tablesCache.clear(); columnsCache.clear() }
+    if (force) { tablesCache.clear(); columnsCache.clear(); treeCatsByDb.value = {} }
     const nodes = await dbListDatabases(rawOf(props.asset), force) || []
     dbs.value = nodes.filter(n => n.kind === 'database').map(n => n.name)
     if (!dbs.value.length) dbs.value = [$t('(默认库)')]
@@ -561,7 +566,8 @@ function onHotkeyAction(e) {
 onMounted(() => addEventListener('lmdesk:hotkey', onHotkeyAction))
 onUnmounted(() => removeEventListener('lmdesk:hotkey', onHotkeyAction))
 async function pickDb(d) { db.value = d; rememberLastDb(props.asset, d); currentCat.value=''; tab.value=$t('表'); checked.value=new Set(); sel.value=null
-  if (real) { try { await loadTablesFor(false) } catch (e) { connErr.value = errText(e) } if (sel.value) loadPage(1) } }
+  if (real) { try { await loadTablesFor(false) } catch (e) { connErr.value = errText(e) } if (sel.value) loadPage(1) }
+  else rows.value = mysqlMock.tablesByDb[d] || mysqlMock.rowsData }
 function openQuery(){ currentCat.value=$t('查询'); tab.value=$t('查询') }
 function openData(r) {
   if (r?._dir) { saveDirs(toggleDirCollapsed(dirState.value, r.name)); return }
@@ -680,6 +686,47 @@ function objectsForCat(label){
     list=routineRows.value.map(r=>({name:r.name,objKind:'routine',icon:'mdi-function-variant',color:'#D9930D'}))
   return sortObjsByPin(list, props.asset?.id, db.value, label)
 }
+// 某库的树分类：当前库走 rows/routineRows 现算；非当前库只用该库
+// 已加载的表（tablesCache/mock 按库表），序列/过程等未加载类留空，
+// 点开分类时再切换加载，绝不拿当前库对象冒充。
+function buildCatsForDb(dbName){
+  if(dbName===db.value) return cats.value.map(c=>{
+    const objects=objectsForCat(c.label)
+    const count=c.label===$t('表')?rows.value.filter(r=>r._kind!=='view'&&r.engine!=='VIEW').length
+      :c.label===$t('视图')?rows.value.filter(r=>r._kind==='view'||r.engine==='VIEW').length
+      :(typeof c.count==='number'?c.count:objects.length)
+    return {label:c.label,icon:c.icon,color:c.color,count,objects,expandable:objects.length>0
+      ||[$t('表'),$t('视图'),$t('序列'),$t('存储过程/函数')].includes(c.label)}
+  })
+  const tables = real ? (tablesCache.get(dbName)||[])
+    : (mysqlMock.tablesByDb[dbName]||[]).map(r=>({name:r.name,kind:r.engine==='VIEW'?'view':'table'}))
+  const objs = kind => sortObjsByPin(
+    tables.filter(t=>kind==='view'?t.kind==='view':t.kind!=='view')
+      .map(t=>({name:t.name,objKind:kind,icon:kind==='view'?'mdi-view-dashboard-outline':'mdi-table',color:kind==='view'?'#7C5CD6':'#3E9B8F'})),
+    props.asset?.id, dbName, kind==='view'?$t('视图'):$t('表'))
+  return cats.value.map(c=>{
+    const objects = c.label===$t('表') ? objs('table') : c.label===$t('视图') ? objs('view') : []
+    return {label:c.label,icon:c.icon,color:c.color,count:objects.length,objects,
+      expandable:objects.length>0||[$t('表'),$t('视图'),$t('序列'),$t('存储过程/函数')].includes(c.label)}
+  })
+}
+// 展开非当前库时后台加载该库表列表（不切换 db/rows/sel）
+async function loadTreeDb(dbName){
+  if(!dbName || treeLoadingDbs.has(dbName)) return
+  if(!real){ treeCatsByDb.value={...treeCatsByDb.value,[dbName]:buildCatsForDb(dbName)}; emitState(); return }
+  if(tablesCache.has(dbName)){ treeCatsByDb.value={...treeCatsByDb.value,[dbName]:buildCatsForDb(dbName)}; emitState(); return }
+  treeLoadingDbs.add(dbName)
+  try{
+    const nodes = await dbListTables(rawOf(props.asset), dbName, null, false) || []
+    tablesCache.set(dbName, nodes.map(n=>({name:n.name,db:dbName,schema:dbName,kind:n.kind,
+      children:n.children||[],column_count:n.column_count??null,comment:n.comment||'',stats:n.stats||null})))
+    treeCatsByDb.value={...treeCatsByDb.value,[dbName]:buildCatsForDb(dbName)}
+  }catch(e){
+    // 失败留空标记防反复重试，收起再展开可重试；不串用别的库
+    treeCatsByDb.value={...treeCatsByDb.value,[dbName]:[]}
+    toast($t('加载表列表失败：')+errText(e))
+  }finally{ treeLoadingDbs.delete(dbName); emitState() }
+}
 function emitState(){
   if(!props.asset?.id) return
   const assetName=$t(props.asset.name)
@@ -693,14 +740,8 @@ function emitState(){
     assetId:props.asset.id, dbs:dbs.value, db:db.value, cat:currentCat.value,
     table: isData ? sel.value.name : null,
     connDetail,
-    cats:cats.value.map(c=>{
-      const objects=objectsForCat(c.label)
-      const count=c.label===$t('表')?rows.value.filter(r=>r._kind!=='view'&&r.engine!=='VIEW').length
-        :c.label===$t('视图')?rows.value.filter(r=>r._kind==='view'||r.engine==='VIEW').length
-        :(typeof c.count==='number'?c.count:objects.length)
-      return {label:c.label,icon:c.icon,color:c.color,count,objects,expandable:objects.length>0
-        ||[$t('表'),$t('视图'),$t('序列'),$t('存储过程/函数')].includes(c.label)}
-    }),
+    cats:buildCatsForDb(db.value),
+    catsByDb:{...treeCatsByDb.value,[db.value]:buildCatsForDb(db.value)},
     breadcrumb:[{icon:'mdi-database-outline',label:assetName},{icon:'mdi-database',label:db.value},
       ...(isData?[{icon:'mdi-table',label:sel.value.name}]:[])],
     tabLabel:label, tabHidden:isListTab.value,
@@ -718,13 +759,14 @@ function openSearchTable(d){
   tab.value = d.objKind==='view' ? $t('视图') : $t('表')
   const row = rows.value.find(r=>r.name===d.table)
     || { name:d.table, comment:d.objKind==='view'?$t('视图'):$t('表'), rows:'—', data:'—', index:'—',
-      autoInc:'—', engine:d.objKind||'table', charset:'—', updated:'—', created:'—', pri:'—',
+      autoInc:'—', engine:'—', charset:'—', updated:'—', created:'—', pri:'—',
       fields:'—', indexes:'—', fks:'—', triggers:'—', owner:'—',
       schema:d.db||db.value, _db:d.db||db.value, _kind:d.objKind||'table' }
   openData(row)
 }
 function onDbNav(e){
   const d=e.detail; if(!d||String(d.assetId)!==String(props.asset?.id)) return
+  if(d.action==='loadDbTables'){ loadTreeDb(d.db); return }
   if(d.table){ clearPendingDbNav(d.assetId); openSearchTable(d); return }
   if(d.db&&d.db!==db.value) pickDb(d.db)
   if(d.action){

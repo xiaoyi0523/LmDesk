@@ -1,5 +1,49 @@
 use super::*;
 
+/// 统计列文本单元格（空串/NULL -> None）。
+fn stats_text(row: &MySqlRow, idx: usize) -> Option<String> {
+    let v = text_cell(row, idx);
+    if v.trim().is_empty() {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+/// 自 base 起连续 8 列组装表统计（TABLE_ROWS/DATA_LENGTH/INDEX_LENGTH/
+/// AUTO_INCREMENT/ENGINE/TABLE_COLLATION/UPDATE_TIME/CREATE_TIME）。
+/// Doris/StarRocks 查不到的列由查询回退路径留空，不伪造。
+fn stats_from_row(row: &MySqlRow, base: usize) -> Option<TableStats> {
+    TableStats::from_text_cells(
+        stats_text(row, base).as_deref(),
+        stats_text(row, base + 1).as_deref(),
+        stats_text(row, base + 2).as_deref(),
+        stats_text(row, base + 3).as_deref(),
+        stats_text(row, base + 4),
+        stats_text(row, base + 5),
+        stats_text(row, base + 6),
+        stats_text(row, base + 7),
+    )
+}
+
+/// 带统计列的 information_schema.TABLES 列清单（prefix 为表别名前缀）。
+fn stats_columns(prefix: &str) -> String {
+    [
+        "TABLE_ROWS",
+        "DATA_LENGTH",
+        "INDEX_LENGTH",
+        "AUTO_INCREMENT",
+        "ENGINE",
+        "TABLE_COLLATION",
+        "UPDATE_TIME",
+        "CREATE_TIME",
+    ]
+    .iter()
+    .map(|c| format!("CAST({prefix}{c} AS CHAR)"))
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
 #[async_trait]
 impl<C: MysqlCompatConfig> DbDriver for MysqlCompatDriver<C> {
     fn kind(&self) -> &'static str {
@@ -26,15 +70,34 @@ impl<C: MysqlCompatConfig> DbDriver for MysqlCompatDriver<C> {
             ),
         )
         .await?;
-        let tables = fetch_all(
+        // 统计列优先；个别版本 information_schema 缺列时回退基础列，
+        // 表清单不能因统计查不到而整页失败（缺失如实留空）。
+        let tables_full = fetch_all(
             &mut conn,
             &format!(
-                "SELECT CAST(TABLE_SCHEMA AS CHAR), CAST(TABLE_NAME AS CHAR), CAST(TABLE_TYPE AS CHAR) FROM information_schema.TABLES \
+                "SELECT CAST(TABLE_SCHEMA AS CHAR), CAST(TABLE_NAME AS CHAR), CAST(TABLE_TYPE AS CHAR), {} \
+                 FROM information_schema.TABLES \
                  WHERE TABLE_SCHEMA NOT IN {system_schemas} \
-                 ORDER BY TABLE_SCHEMA, TABLE_NAME"
+                 ORDER BY TABLE_SCHEMA, TABLE_NAME",
+                stats_columns("")
             ),
         )
-        .await?;
+        .await;
+        let (tables, tables_have_stats) = match tables_full {
+            Ok(rows) => (rows, true),
+            Err(_) => (
+                fetch_all(
+                    &mut conn,
+                    &format!(
+                        "SELECT CAST(TABLE_SCHEMA AS CHAR), CAST(TABLE_NAME AS CHAR), CAST(TABLE_TYPE AS CHAR) FROM information_schema.TABLES \
+                         WHERE TABLE_SCHEMA NOT IN {system_schemas} \
+                         ORDER BY TABLE_SCHEMA, TABLE_NAME"
+                    ),
+                )
+                .await?,
+                false,
+            ),
+        };
         let columns = fetch_all(
             &mut conn,
             &format!(
@@ -45,8 +108,9 @@ impl<C: MysqlCompatConfig> DbDriver for MysqlCompatDriver<C> {
         )
         .await?;
 
-        // schema -> table -> (kind, columns)
-        let mut tree: BTreeMap<String, BTreeMap<String, (String, Vec<String>)>> = BTreeMap::new();
+        // schema -> table -> (kind, columns, stats)
+        let mut tree: BTreeMap<String, BTreeMap<String, (String, Vec<String>, Option<TableStats>)>> =
+            BTreeMap::new();
         for row in &schemas {
             tree.entry(text_cell(row, 0)).or_default();
         }
@@ -56,10 +120,15 @@ impl<C: MysqlCompatConfig> DbDriver for MysqlCompatDriver<C> {
             } else {
                 "table"
             };
+            let stats = if tables_have_stats {
+                stats_from_row(row, 3)
+            } else {
+                None
+            };
             tree.entry(text_cell(row, 0))
                 .or_default()
                 .entry(text_cell(row, 1))
-                .or_insert_with(|| (kind.to_string(), Vec::new()));
+                .or_insert_with(|| (kind.to_string(), Vec::new(), stats));
         }
         for row in &columns {
             if let Some(entry) = tree
@@ -76,8 +145,8 @@ impl<C: MysqlCompatConfig> DbDriver for MysqlCompatDriver<C> {
                 TreeNode::new(schema, "database").with_children(
                     tables
                         .into_iter()
-                        .map(|(table, (kind, cols))| {
-                            TreeNode::new(table, kind).with_children(
+                        .map(|(table, (kind, cols, stats))| {
+                            TreeNode::new(table, kind).with_stats(stats).with_children(
                                 cols.into_iter()
                                     .map(|c| TreeNode::new(c, "column"))
                                     .collect(),
@@ -123,20 +192,25 @@ impl<C: MysqlCompatConfig> DbDriver for MysqlCompatDriver<C> {
             .ok_or_else(|| DbError::Query("未指定数据库".to_string()))?;
         validate_ident(database)?;
         let mut conn = connect::<C>(p).await?;
-        // information_schema 分页语义：只查该库表与列数聚合，不拉列名
-        let rows = fetch_all(
-            &mut conn,
-            &format!(
-                "SELECT CAST(t.TABLE_NAME AS CHAR), CAST(t.TABLE_TYPE AS CHAR), \
-                        (SELECT COUNT(*) FROM information_schema.COLUMNS c \
-                         WHERE c.TABLE_SCHEMA = t.TABLE_SCHEMA \
-                           AND c.TABLE_NAME = t.TABLE_NAME) \
-                 FROM information_schema.TABLES t \
-                 WHERE t.TABLE_SCHEMA = {} ORDER BY t.TABLE_NAME",
-                string_literal(database)
-            ),
-        )
-        .await?;
+        // information_schema 分页语义：只查该库表与列数聚合，不拉列名。
+        // 统计/注释列优先，缺列版本回退基础列（统计如实留空）。
+        let base_sql = format!(
+            "SELECT CAST(t.TABLE_NAME AS CHAR), CAST(t.TABLE_TYPE AS CHAR), \
+                    (SELECT COUNT(*) FROM information_schema.COLUMNS c \
+                     WHERE c.TABLE_SCHEMA = t.TABLE_SCHEMA \
+                       AND c.TABLE_NAME = t.TABLE_NAME){{extra}} \
+             FROM information_schema.TABLES t \
+             WHERE t.TABLE_SCHEMA = {} ORDER BY t.TABLE_NAME",
+            string_literal(database)
+        );
+        let full_sql = base_sql.replace(
+            "{extra}",
+            &format!(", CAST(t.TABLE_COMMENT AS CHAR), {}", stats_columns("t.")),
+        );
+        let (rows, have_stats) = match fetch_all(&mut conn, &full_sql).await {
+            Ok(rows) => (rows, true),
+            Err(_) => (fetch_all(&mut conn, &base_sql.replace("{extra}", "")).await?, false),
+        };
         Ok(rows
             .iter()
             .map(|r| {
@@ -148,6 +222,10 @@ impl<C: MysqlCompatConfig> DbDriver for MysqlCompatDriver<C> {
                 let mut node = TreeNode::new(text_cell(r, 0), kind);
                 node.has_children = true;
                 node.column_count = r.try_get::<Option<i64>, _>(2).ok().flatten().map(|v| v as u64);
+                if have_stats {
+                    node.comment = stats_text(r, 3);
+                    node.stats = stats_from_row(r, 4);
+                }
                 node
             })
             .collect())

@@ -145,17 +145,48 @@ pub(crate) fn mapping_fields(mapping: &Json, index: &str) -> Vec<String> {
     out
 }
 
-/// 索引列表 + mapping 组树（索引=表、字段=列）。
-pub(crate) fn build_tree(indices: &[String], mapping: &Json) -> Vec<TreeNode> {
+/// `_cat/indices?h=index,docs.count,store.size,pri.store.size&bytes=b`
+/// 响应 -> 带统计的索引节点（文档数/存储大小/主分片大小，隐藏系统索引）。
+pub(crate) fn parse_index_nodes(v: &Json) -> Vec<TreeNode> {
+    let num = |item: &Json, key: &str| {
+        item.get(key).and_then(|x| x.as_u64()
+            .or_else(|| x.as_str().and_then(|t| TableStats::parse_u64_text(Some(t)))))
+    };
+    v.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let name = item.get("index").and_then(Json::as_str)?;
+                    if name.starts_with('.') {
+                        return None;
+                    }
+                    let stats = TableStats {
+                        table_rows: num(item, "docs.count"),
+                        data_length: num(item, "store.size"),
+                        primary_size: num(item, "pri.store.size"),
+                        ..Default::default()
+                    };
+                    Some(TreeNode::new(name, "index").lazy().with_stats(Some(stats)))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 索引节点 + mapping 组树（索引=表、字段=列，保留统计与字段数）。
+pub(crate) fn build_tree(indices: Vec<TreeNode>, mapping: &Json) -> Vec<TreeNode> {
     indices
-        .iter()
-        .map(|index| {
-            TreeNode::new(index.clone(), "table").with_children(
-                mapping_fields(mapping, index)
-                    .into_iter()
-                    .map(|f| TreeNode::new(f, "column"))
-                    .collect(),
-            )
+        .into_iter()
+        .map(|mut node| {
+            let fields = mapping_fields(mapping, &node.name);
+            node.column_count = Some(fields.len() as u64);
+            node.kind = "table".to_string();
+            node.has_children = !fields.is_empty();
+            node.children = fields
+                .into_iter()
+                .map(|f| TreeNode::new(f, "column"))
+                .collect();
+            node
         })
         .collect()
 }

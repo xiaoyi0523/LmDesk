@@ -31,7 +31,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use lm_db::{
     normalize_page, split_sql_statements, ConnCache, ConnectionParams, DbDriver, DbError, QueryResult,
-    Result, TablePage, TreeNode,
+    Result, TablePage, TableStats, TreeNode,
 };
 use scylla::client::session::Session;
 use scylla::client::session_builder::SessionBuilder;

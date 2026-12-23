@@ -245,6 +245,7 @@ import { useDbMock } from './db-generic-mock.js'
 import { useDbDataWrite } from './db-generic-write.js'
 import { rowIdsFor } from './table-draft.js'
 import { useDbConnect } from './db-generic-connect.js'
+import { tableMetaCells } from '../../utils/table-meta.js'
 import { useDbInfo } from './db-generic-info.js'
 import { useDbMenus } from './db-generic-menus.js'
 import { useDbGrid } from './db-generic-grid.js'
@@ -328,7 +329,7 @@ function clearDataSel(){ selData.value=null; selCell.value=null }
 function toast(msg){ dispatchEvent(new CustomEvent('lmdesk:toast',{detail:msg})) }
 async function copyText(t,msg){ try{ await navigator.clipboard.writeText(t); toast(msg||$t('已复制')) }catch{ toast($t('复制失败')) } }
 const refreshedAt = ref('')
-function refresh(){ if(real) return connectReal(true); refreshedAt.value=new Date().toLocaleTimeString('zh-CN',{hour12:false}); toast($t('已刷新')) }
+function refresh(){ if(real){ treeTablesByScope.value={}; return connectReal(true) } refreshedAt.value=new Date().toLocaleTimeString('zh-CN',{hour12:false}); toast($t('已刷新')) }
 function onNew(){
   if(cat.value===$t('查询')){ openQuery(); return }
   if(cfg.queryKind){ createObjPrompt(); return }
@@ -562,7 +563,7 @@ function onAddRow(){
 }
 const addRow = onAddRow // 右键菜单等入口统一走可滚动的新增
 // ---- 真连接与元数据懒加载（见 db-generic-connect.js） ----
-const { tablesCache, loadColumnsFor, connectReal, pickDb, pickSchema, pickCat } = useDbConnect({ props, cfg, type, real, db, schema, dbs, schemasByDb, schemas, expandedDbs, expandedSchemas, sel, checked, cat, mode, rows, metaTables, mockRow, toast, connecting, connErr, dataCols, dataRows, total, loadPage, routineRows, takePendingSearchNav: () => { const d = pendingSearchNav; pendingSearchNav = null; return d }, openSearchTable: (...a) => openSearchTable(...a) })
+const { tablesCache, fetchTablesForScope, loadColumnsFor, connectReal, pickDb, pickSchema, pickCat } = useDbConnect({ props, cfg, type, real, db, schema, dbs, schemasByDb, schemas, expandedDbs, expandedSchemas, sel, checked, cat, mode, rows, metaTables, mockRow, toast, connecting, connErr, dataCols, dataRows, total, loadPage, routineRows, takePendingSearchNav: () => { const d = pendingSearchNav; pendingSearchNav = null; return d }, openSearchTable: (...a) => openSearchTable(...a) })
 // ---- 实时信息 / 账号 / 索引 / 校验器 / 设计器 / DDL（见 db-generic-info.js） ----
 const { manageAccountProfiles, esIndexAction, copyRestTemplate, infoSets, infoKey, infoTitle, openInfo, validator, validatorErr, validatorLoadErr, validatorSaving, saveValidator, openValidator, designer, designerMsg, transfer, showSync, transferSchema, openDesigner, openDesignerSel, onDesignerDone, openTransfer, onTransferDone, ddlOpen, ddlText, fetchDdl, toggleDdl } = useDbInfo({ props, cfg, type, real, db, schema, sel, mode, toast, loadColumnsFor, refresh, qualName, connectReal })
 function openSync(){ showSync.value = true }
@@ -593,56 +594,104 @@ function onObjPin(e){
 }
 const { ctxMenu, openCtx, openDataCtx, ctxAction } = useDbMenus({ cfg, type, sel, db, schema, coords, checked, dirState, hotkeyLabel, selectCell, columnView, highlighted, lockedCols, pinned, pinRow, openData, openDesigner, openValidator, onNew, openQuery, createDirPrompt, saveDirs, toast, execObjPlan, real, execWrite, qualName, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, mode, rows, openInfo, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, onFillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs })
 // ---- 面板树 / 面包屑 / 页签同步（参考实现模型，treeRows） ----
-function catCount(label){
-  if(label===$t('表')) return rows.value.filter(r=>r._kind!=='view').length
-  if(label===$t('视图')||label===$t('物化视图')) return rows.value.filter(r=>r._kind==='view').length
-  if(label===$t('集合')||label===$t('索引')) return rows.value.length
+// 左侧树按库/schema 缓存表：展开非当前库后台加载该 scope 的表，
+// 只显示自己的对象，不切换右侧面板、不串用当前库的表。
+const treeTablesByScope = ref({})
+const treeLoadingScopes = new Set()
+const scopeKey = (d, s) => d + '|' + (cfg.schemaLevel ? (s || '') : '')
+const isCurrentScope = (d, s) => d === db.value && (!cfg.schemaLevel || s === schema.value)
+async function loadTreeScope(d, s){
+  const key = scopeKey(d, s)
+  if(treeLoadingScopes.has(key) || Object.prototype.hasOwnProperty.call(treeTablesByScope.value, key)) return
+  if(!real){
+    treeTablesByScope.value = { ...treeTablesByScope.value,
+      [key]: rowsData.map(r => ({ name: r.name, kind: r._kind || 'table' })) }
+    emitState(); return
+  }
+  treeLoadingScopes.add(key)
+  try{
+    const tables = await fetchTablesForScope(d, s, false)
+    treeTablesByScope.value = { ...treeTablesByScope.value, [key]: tables }
+  }catch(e){
+    treeTablesByScope.value = { ...treeTablesByScope.value, [key]: [] }
+    toast($t('加载表列表失败：') + errText(e))
+  }finally{ treeLoadingScopes.delete(key); emitState() }
+}
+// 已展开但未加载的 scope 触发后台加载（展开/刷新后回填）
+function ensureTreeScopes(){
+  if(cfg.topCats) return
+  for(const d of expandedDbs.value){
+    if(cfg.schemaLevel){
+      for(const s of (schemasByDb.value[d] || []))
+        if(expandedSchemas.value.has(d + '/' + s) && !isCurrentScope(d, s)) loadTreeScope(d, s)
+    } else if(d !== db.value) loadTreeScope(d, '')
+  }
+}
+function scopeItems(d, s){
+  // 当前 scope 用 rows 现算；非当前只用该 scope 已加载的表，未加载返回 null
+  if(cfg.topCats || isCurrentScope(d, s))
+    return rows.value.map(r => ({ name: r.name, kind: r._kind || 'table' }))
+  const key = scopeKey(d, s)
+  return Object.prototype.hasOwnProperty.call(treeTablesByScope.value, key)
+    ? treeTablesByScope.value[key] : null
+}
+function catCount(label, items, isCurrent){
+  if(label===$t('表')) return items.filter(r=>r.kind!=='view').length
+  if(label===$t('视图')||label===$t('物化视图')) return items.filter(r=>r.kind==='view').length
+  if(label===$t('集合')||label===$t('索引')) return items.length
+  if(!isCurrent) return 0 // 查询/序列/过程未按 scope 加载，点开时切换加载
   if(label===$t('查询')) return savedQueries.value.length
   if([$t('序列'),$t('存储过程/函数'),$t('函数')].includes(label)) return routineRows.value.length
   return 0
 }
-function objectsForCat(label){
+function objectsForCat(label, items, scopeDb, isCurrent){
   let list=[]
-  if(label===$t('表')) list=rows.value.filter(r=>r._kind!=='view')
+  if(label===$t('表')) list=items.filter(r=>r.kind!=='view')
     .map(r=>({name:r.name,objKind:'table',icon:'mdi-table',color:'#3E9B8F'}))
-  else if(label===$t('视图')||label===$t('物化视图')) list=rows.value.filter(r=>r._kind==='view')
+  else if(label===$t('视图')||label===$t('物化视图')) list=items.filter(r=>r.kind==='view')
     .map(r=>({name:r.name,objKind:'view',icon:'mdi-view-dashboard-outline',color:'#7C5CD6'}))
-  else if(label===$t('集合')||label===$t('索引')) list=rows.value
-    .map(r=>({name:r.name,objKind:r._kind||'table',icon:cfg.objIcon||'mdi-table',color:'#3E9B8F'}))
-  else if(label===$t('查询')) list=savedQueries.value
+  else if(label===$t('集合')||label===$t('索引')) list=items
+    .map(r=>({name:r.name,objKind:r.kind||'table',icon:cfg.objIcon||'mdi-table',color:'#3E9B8F'}))
+  else if(isCurrent && label===$t('查询')) list=savedQueries.value
     .map(r=>({name:r.name,objKind:'query',icon:'mdi-console-line',color:'#3671E8'}))
-  else if([$t('序列'),$t('存储过程/函数'),$t('函数')].includes(label)) list=routineRows.value
+  else if(isCurrent && [$t('序列'),$t('存储过程/函数'),$t('函数')].includes(label)) list=routineRows.value
     .map(r=>({name:r.name,objKind:'routine',icon:'mdi-function-variant',color:'#D9930D'}))
-  const scope=cfg.topCats?'':(navDbForCat()||db.value)
+  const scope=cfg.topCats?'':(scopeDb||db.value)
   return sortObjsByPin(list, props.asset?.id, scope, label)
 }
-function navDbForCat(){ return db.value }
 function catExpandable(label){
   return [$t('表'),$t('视图'),$t('物化视图'),$t('集合'),$t('索引'),$t('查询'),$t('序列'),$t('存储过程/函数'),$t('函数')].includes(label)
 }
-function pushCatChildren(out, catKey, depth, navBase){
-  const objs=objectsForCat(navBase.cat)
-  // objectsForCat 已按置顶排序；若带 db 再按该库键排一次
-  const ordered=navBase.db ? sortObjsByPin(objs, props.asset?.id, navBase.db, navBase.cat) : objs
-  for(const o of ordered) out.push({
+function pushCatChildren(out, catKey, depth, navBase, items, isCurrent){
+  const objs=objectsForCat(navBase.cat, items, navBase.db, isCurrent)
+  for(const o of objs) out.push({
     key:'obj:'+catKey+'/'+o.name, depth, label:o.name, icon:o.icon, color:o.color,
-    current:mode.value==='data'&&sel.value?.name===o.name,
+    current:isCurrent&&mode.value==='data'&&sel.value?.name===o.name,
     nav:{...navBase, table:o.name, objKind:o.objKind, ...(o.objKind==='query'?{query:o.name}:{}), ...(navBase.cat===$t('索引')?{index:o.name}:{})},
   })
 }
+function pushCats(out, d, s, depth){
+  const items=scopeItems(d, s)
+  const isCurrent=cfg.topCats||isCurrentScope(d, s)
+  if(items===null){
+    out.push({key:'loading:'+scopeKey(d,s),depth,label:$t('加载中…'),icon:'mdi-loading',color:'#999999',hasChildren:false,expanded:false,nav:{db:d,schema:s}})
+    return
+  }
+  for(const c of cfg.cats){
+    const catKey=cfg.topCats?c.label:(cfg.schemaLevel?d+'/'+s+'/'+c.label:d+'/'+c.label)
+    const expanded=expandedCats.value.has(catKey)
+    const expandable=catExpandable(c.label)
+    const nav=cfg.topCats?{cat:c.label}:(cfg.schemaLevel?{db:d,schema:s,cat:c.label}:{db:d,cat:c.label})
+    out.push({key:'cat:'+catKey,depth,label:c.label,icon:c.icon,color:c.color,
+      count:catCount(c.label, items, isCurrent),
+      countOn:isCurrent&&cat.value===c.label&&mode.value==='list',
+      current:isCurrent&&cat.value===c.label&&mode.value==='list',hasChildren:expandable,expanded,nav})
+    if(expandable&&expanded) pushCatChildren(out, catKey, depth+1, nav, items, isCurrent)
+  }
+}
 function buildTreeRows(){
   const out=[]
-  if(cfg.topCats){
-    for(const c of cfg.cats){
-      const expanded=expandedCats.value.has(c.label)
-      const expandable=catExpandable(c.label)
-      out.push({key:'cat:'+c.label,depth:0,label:c.label,icon:c.icon,color:c.color,count:catCount(c.label),
-        countOn:cat.value===c.label,current:cat.value===c.label&&mode.value==='list',hasChildren:expandable,expanded,
-        nav:{cat:c.label}})
-      if(expandable&&expanded) pushCatChildren(out, c.label, 1, {cat:c.label})
-    }
-    return out
-  }
+  if(cfg.topCats){ pushCats(out, '', '', 0); return out }
   for(const d of dbs.value){
     const dbExp=expandedDbs.value.has(d)
     out.push({key:'db:'+d,depth:0,label:d,icon:'mdi-database',color:'#5B9E46',hasChildren:true,expanded:dbExp,
@@ -653,35 +702,15 @@ function buildTreeRows(){
         const sExp=expandedSchemas.value.has(d+'/'+s)
         out.push({key:'sch:'+d+'/'+s,depth:1,label:s,icon:'mdi-database-outline',color:'#5B9E46',hasChildren:true,expanded:sExp,
           current:d===db.value&&s===schema.value&&!cat.value&&mode.value==='list',nav:{db:d,schema:s}})
-        if(sExp&&d===db.value&&s===schema.value)
-          for(const c of cfg.cats){
-            const catKey=d+'/'+s+'/'+c.label
-            const expanded=expandedCats.value.has(catKey)
-            const expandable=catExpandable(c.label)
-            out.push({key:'cat:'+catKey,depth:2,label:c.label,icon:c.icon,color:c.color,
-              count:catCount(c.label),countOn:cat.value===c.label&&mode.value==='list',
-              current:cat.value===c.label&&mode.value==='list',hasChildren:expandable,expanded,
-              nav:{db:d,schema:s,cat:c.label}})
-            if(expandable&&expanded) pushCatChildren(out, catKey, 3, {db:d,schema:s,cat:c.label})
-          }
+        if(sExp) pushCats(out, d, s, 2)
       }
-    } else if(d===db.value){
-      for(const c of cfg.cats){
-        const catKey=d+'/'+c.label
-        const expanded=expandedCats.value.has(catKey)
-        const expandable=catExpandable(c.label)
-        out.push({key:'cat:'+catKey,depth:1,label:c.label,icon:c.icon,color:c.color,
-          count:catCount(c.label),countOn:cat.value===c.label&&mode.value==='list',
-          current:cat.value===c.label&&mode.value==='list',hasChildren:expandable,expanded,
-          nav:{db:d,cat:c.label}})
-        if(expandable&&expanded) pushCatChildren(out, catKey, 2, {db:d,cat:c.label})
-      }
-    }
+    } else pushCats(out, d, '', 1)
   }
   return out
 }
 function emitState(){
   if(!props.asset?.id) return
+  ensureTreeScopes()
   const assetName=$t(props.asset.name)
   const isData=mode.value==='data'&&sel.value
   const scope=cfg.topCats?(sel.value?.name||''):(cfg.schemaLevel?schema.value:db.value)
@@ -713,7 +742,7 @@ function emitState(){
   if (hp.kind !== 'conn' || String(hp.id) === String(props.asset.id))
     setAppHash(hashConn(props.asset.id, connDetail))
 }
-watch([db,schema,cat,mode,sel,dbs,rows,savedQueries,expandedDbs,expandedSchemas,expandedCats],emitState,{deep:true})
+watch([db,schema,cat,mode,sel,dbs,rows,savedQueries,expandedDbs,expandedSchemas,expandedCats,treeTablesByScope],emitState,{deep:true})
 /* 全局搜索点表定位：切到命中库/schema 后打开表数据。
    元数据还没连上时先存 pending，connectReal 结束时再定位（见 connectReal finally）。 */
 let pendingSearchNav=null
@@ -724,9 +753,10 @@ function openSearchTable(d){
   if(d.db && cfg.queryKind==='mongo' && d.db!==db.value) pickDb(d.db)
   cat.value=''
   const row = rows.value.find(r=>r.name===d.table && (!d.schema || !r.schema || r.schema===d.schema))
+    // 列表还没加载到该表时先打开数据页，统计字段如实全 —，不用 mock 默认值冒充
     || mockRow(d.table, d.objKind==='view'?$t('视图'):cfg.objLabel,
-      { schema:d.schema||schema.value, _db:d.db||db.value, _kind:d.objKind||'table',
-        rows:'—', data:'—', index:'—', engine:d.objKind||'table' })
+      { ...tableMetaCells(null), fields:'—', fieldCount:'—', type:'',
+        schema:d.schema||schema.value, _db:d.db||db.value, _kind:d.objKind||'table' })
   openData(row)
 }
 function onDbNav(e){

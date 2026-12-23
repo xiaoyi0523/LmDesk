@@ -72,11 +72,11 @@ fn conn_pure_branches() {
     // index_filter / paths
     let mut p = base_params(json!({}));
     assert_eq!(index_filter(&p), None);
-    assert_eq!(indices_path(&p), "/_cat/indices?format=json&h=index");
+    assert_eq!(indices_path(&p), "/_cat/indices?format=json&h=index,docs.count,store.size,pri.store.size&bytes=b");
     assert_eq!(mapping_path(&p), "/_mapping");
     p.database = Some(" logs-* ".into());
     assert_eq!(index_filter(&p), Some("logs-*"));
-    assert_eq!(indices_path(&p), "/_cat/indices/logs-*?format=json&h=index");
+    assert_eq!(indices_path(&p), "/_cat/indices/logs-*?format=json&h=index,docs.count,store.size,pri.store.size&bytes=b");
     assert_eq!(mapping_path(&p), "/logs-*/_mapping");
     assert_eq!(search_path("my index"), "/my%20index/_search");
     // status_err 全形状

@@ -203,6 +203,7 @@ import { takePendingFill } from '../../api/tools.js'
 import LmTable from '../shared/LmTable.vue'
 import LmDialog from '../shared/LmDialog.vue'
 import { t as $t } from '../../locales/index.js'
+import { tableMetaCells, fmtBytes } from '../../utils/table-meta.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
 const tabs = isReal(props.asset) ? [$t('概览'), $t('表'), $t('数据'), $t('视图'), $t('宏（Macro）'), $t('SQL 查询'), $t('实时信息'), $t('账号'), $t('索引'), $t('ER 图'), $t('查询历史')] : [$t('概览'), $t('表'), $t('视图'), $t('宏（Macro）'), $t('SQL 查询'), $t('ER 图'), $t('查询历史')]
 const tab = ref(tabs[0]); const kw = ref(''); const filter = ref(''); const msg = ref(''); const ran = ref('')
@@ -300,7 +301,7 @@ function walkMeta(nodes) {
     if (n.kind === 'database') { if (!dbs.includes(n.name)) dbs.push(n.name); walk(n.children, n.name, schema) }
     else if (n.kind === 'schema') walk(n.children, db, n.name)
     else if (n.kind === 'table' || n.kind === 'view' || n.kind === 'collection')
-      tables.push({ name: n.name, db: db || schema || '', schema: schema || db || '', kind: n.kind, children: n.children || [] })
+      tables.push({ name: n.name, db: db || schema || '', schema: schema || db || '', kind: n.kind, children: n.children || [], comment: n.comment || '', stats: n.stats || null, column_count: n.column_count ?? null })
     else walk(n.children, db, schema)
   } }
   walk(nodes, '', '')
@@ -331,8 +332,10 @@ async function connectReal() {
     } }
     walk(meta, 0, '', '')
     tree.value = nodes
-    /* DuckDB 列标题与真数据映射一致，不替换 */
-    rawRows.value = mt.map(t => [(t.schema?t.schema+'.':'')+t.name, t.kind==='view'?$t('视图'):$t('表'), '—', '—', [t.schema,t.db].filter(Boolean).join(' · ')||'—'])
+    /* DuckDB 列标题与真数据映射一致：行数走 estimated_size，大小目录无此数据如实 — */
+    rawRows.value = mt.map(t => { const c = tableMetaCells(t.stats)
+      return [(t.schema?t.schema+'.':'')+t.name, t.kind==='view'?$t('视图'):$t('表'), c.rows, c.data,
+        t.comment || [t.schema,t.db].filter(Boolean).join(' · ') || '—'] })
     const views = mt.filter(x => x.kind === 'view')
     cards.value = [[$t('表数量'), String(mt.filter(x => x.kind === 'table').length), $t('视图 ') + views.length + $t(' 个')],
       [$t('数据库'), String(md.length || new Set(mt.map(x => x.db).filter(Boolean)).size), md.join('、') || '—'],

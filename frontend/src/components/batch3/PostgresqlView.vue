@@ -208,6 +208,7 @@ import { askAiAboutError } from '../../api/ai.js'
 import LmTable from '../shared/LmTable.vue'
 import LmDialog from '../shared/LmDialog.vue'
 import { t as $t } from '../../locales/index.js'
+import { tableMetaCells, fmtBytes } from '../../utils/table-meta.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
 const tabs = isReal(props.asset) ? [$t('概览'), $t('表'), $t('数据'), $t('视图'), $t('物化视图'), $t('序列'), $t('函数'), $t('SQL 查询'), $t('实时信息'), $t('账号'), $t('索引'), $t('ER 图'), $t('查询历史')] : [$t('概览'), $t('表'), $t('视图'), $t('物化视图'), $t('序列'), $t('函数'), $t('SQL 查询'), $t('ER 图'), $t('查询历史')]
 const tab = ref(tabs[0]); const kw = ref(''); const filter = ref(''); const msg = ref(''); const ran = ref('')
@@ -305,7 +306,7 @@ function walkMeta(nodes) {
     if (n.kind === 'database') { if (!dbs.includes(n.name)) dbs.push(n.name); walk(n.children, n.name, schema) }
     else if (n.kind === 'schema') walk(n.children, db, n.name)
     else if (n.kind === 'table' || n.kind === 'view' || n.kind === 'collection')
-      tables.push({ name: n.name, db: db || schema || '', schema: schema || db || '', kind: n.kind, children: n.children || [] })
+      tables.push({ name: n.name, db: db || schema || '', schema: schema || db || '', kind: n.kind, children: n.children || [], comment: n.comment || '', stats: n.stats || null, column_count: n.column_count ?? null })
     else walk(n.children, db, schema)
   } }
   walk(nodes, '', '')
@@ -336,8 +337,11 @@ async function connectReal() {
     } }
     walk(meta, 0, '', '')
     tree.value = nodes
-    cols.value = [$t('名称'),$t('类型'),$t('模式'),$t('数据库'),$t('字段数'),$t('备注')].map((x,i)=>({key:'c'+i,title:x}))
-    rawRows.value = mt.map(t => [(t.schema?t.schema+'.':'')+t.name, t.kind==='view'?$t('视图'):$t('表'), t.schema||'—', t.db||'—', (t.children||[]).length||'—', t.kind])
+    cols.value = colNames.map((x,i)=>({key:'c'+i,title:x}))
+    rawRows.value = mt.map(t => { const c = tableMetaCells(t.stats)
+      const size = (t.stats?.data_length ?? 0) + (t.stats?.index_length ?? 0)
+      return [(t.schema?t.schema+'.':'')+t.name, t.comment||'—', c.owner, c.tablespace, c.rows,
+        t.stats?.data_length == null ? '—' : fmtBytes(size)] })
     const views = mt.filter(x => x.kind === 'view')
     cards.value = [[$t('表数量'), String(mt.filter(x => x.kind === 'table').length), $t('视图 ') + views.length + $t(' 个')],
       [$t('数据库'), String(md.length || new Set(mt.map(x => x.db).filter(Boolean)).size), md.join('、') || '—'],

@@ -65,17 +65,26 @@ const procs = computed(()=>real.value||inTauriEnv()?realProcs.value:mockProcs)
 const disks = computed(()=> real.value
   ? (met.value ? [{mount:'/',used:fmtKb(met.value.disk_used_kb),total:fmtKb(met.value.disk_total_kb),value:disk.value}] : [])
   : [{mount:'/',used:'28G',total:'40G',value:71},{mount:'/data',used:'46G',total:'100G',value:46}])
-let prevMet=null, fetching=false
+let prevMet=null, prevMetAt=0, fetching=false
+const fmtRate = bps => bps>=1048576 ? (bps/1048576).toFixed(1)+' MB/s'
+  : bps>=1024 ? (bps/1024).toFixed(1)+' KB/s' : Math.round(bps)+' B/s'
 async function refreshReal(){
   if(fetching) return; fetching=true
   try{
     const cur = await sshMetrics(rawOf(props.asset))
+    const now = Date.now()
     if(prevMet && cur.cpu_total_jiffies>prevMet.cpu_total_jiffies){
       const total=cur.cpu_total_jiffies-prevMet.cpu_total_jiffies
       const idle=cur.cpu_idle_jiffies-prevMet.cpu_idle_jiffies
       cpu.value=Math.max(0,Math.min(100,Math.round((total-idle)*1000/total)/10)); cpuReady.value=true
     }
-    prevMet=cur; met.value=cur
+    // 网速：/proc/net/dev 累计字节差分（后端 net_rx/tx_bytes），首帧无差分如实 —
+    if(prevMet && now>prevMetAt && cur.net_rx_bytes!=null && prevMet.net_rx_bytes!=null){
+      const secs=(now-prevMetAt)/1000
+      netIn.value=fmtRate(Math.max(0,cur.net_rx_bytes-prevMet.net_rx_bytes)/secs)
+      netOut.value=fmtRate(Math.max(0,(cur.net_tx_bytes||0)-(prevMet.net_tx_bytes||0))/secs)
+    }
+    prevMet=cur; prevMetAt=now; met.value=cur
     mem.value=Math.round((cur.mem_used_percent||0)*10)/10
     disk.value=Math.round((cur.disk_used_percent||0)*10)/10
     err.value=''
@@ -94,7 +103,7 @@ async function loadProcs(){
   }catch(e){ procErr.value=$t('进程读取失败：')+e }
 }
 watch(expanded, v=>{ if(v) loadProcs() })
-watch(()=>props.asset?.raw?.id, ()=>{ prevMet=null; met.value=null; cpuReady.value=false; realProcs.value=[]; if(real.value){ refreshReal(); if(expanded.value) loadProcs() } })
+watch(()=>props.asset?.raw?.id, ()=>{ prevMet=null; prevMetAt=0; netIn.value=real.value?'—':m.netIn; netOut.value=real.value?'—':m.netOut; met.value=null; cpuReady.value=false; realProcs.value=[]; if(real.value){ refreshReal(); if(expanded.value) loadProcs() } })
 let timer=null
 onMounted(()=>{
   if(real.value) refreshReal()

@@ -931,6 +931,33 @@ fn dispatch_query(cql: &str, page_size: Option<i32>, paging: Option<i32>) -> (u8
         );
     }
     if cql.contains("system_schema.tables") {
+        if cql.contains("comment") && !cql.contains("WHERE") {
+            // metadata_tree 全量表（带 comment）
+            let rows: Vec<RowData> = [
+                ("app_ks", "users", ""),
+                ("app_ks", "orders", "订单表"),
+                ("zeta_ks", "logs", ""),
+                ("system", "local", ""),
+            ]
+            .iter()
+            .map(|(ks, t, c)| vec![text_cell_bytes(ks), text_cell_bytes(t), text_cell_bytes(c)])
+            .collect();
+            return (
+                0x08,
+                paged(
+                    "system_schema",
+                    "tables",
+                    &[
+                        ("keyspace_name", Simple("varchar")),
+                        ("table_name", Simple("varchar")),
+                        ("comment", Simple("varchar")),
+                    ],
+                    rows,
+                    page_size,
+                    paging,
+                ),
+            );
+        }
         if cql.contains("comment") {
             let rows: Vec<RowData> = if cql.contains("'zeta_ks'") {
                 vec![vec![text_cell_bytes("logs"), None]]
@@ -1074,11 +1101,11 @@ fn dispatch_query(cql: &str, page_size: Option<i32>, paging: Option<i32>) -> (u8
         if cql.contains("WHERE") {
             // list_tables 列聚合
             let rows: Vec<RowData> = vec![
-                vec![text_cell_bytes("users"), text_cell_bytes("id"), text_cell_bytes("partition_key")],
-                vec![text_cell_bytes("users"), text_cell_bytes("name"), text_cell_bytes("regular")],
-                vec![text_cell_bytes("users"), text_cell_bytes("created"), text_cell_bytes("clustering")],
-                vec![text_cell_bytes("orders"), text_cell_bytes("id"), text_cell_bytes("partition_key")],
-                vec![text_cell_bytes("users_view"), text_cell_bytes("id"), text_cell_bytes("partition_key")],
+                vec![text_cell_bytes("users"), text_cell_bytes("created"), text_cell_bytes("clustering"), int_cell_bytes(0)],
+                vec![text_cell_bytes("users"), text_cell_bytes("id"), text_cell_bytes("partition_key"), int_cell_bytes(0)],
+                vec![text_cell_bytes("users"), text_cell_bytes("name"), text_cell_bytes("regular"), int_cell_bytes(-1)],
+                vec![text_cell_bytes("orders"), text_cell_bytes("id"), text_cell_bytes("partition_key"), int_cell_bytes(0)],
+                vec![text_cell_bytes("users_view"), text_cell_bytes("id"), text_cell_bytes("partition_key"), int_cell_bytes(0)],
             ];
             return (
                 0x08,
@@ -1089,6 +1116,7 @@ fn dispatch_query(cql: &str, page_size: Option<i32>, paging: Option<i32>) -> (u8
                         ("table_name", Simple("varchar")),
                         ("column_name", Simple("varchar")),
                         ("kind", Simple("varchar")),
+                        ("position", Simple("int")),
                     ],
                     rows,
                     page_size,
@@ -1387,8 +1415,14 @@ async fn mock_driver_full_paths() {
     assert_eq!(names, vec!["orders", "users", "users_view"]);
     let orders = tables.iter().find(|n| n.name == "orders").unwrap();
     assert_eq!(orders.comment.as_deref(), Some("订单表"));
+    // 有注释时主键也不丢（stats.primary_key，不再借 comment 通道）
+    assert_eq!(orders.stats.as_ref().and_then(|s| s.primary_key.as_deref()), Some("id"));
     let users_t = tables.iter().find(|n| n.name == "users").unwrap();
-    assert_eq!(users_t.comment.as_deref(), Some("pk:id, created"));
+    assert_eq!(users_t.comment, None);
+    assert_eq!(
+        users_t.stats.as_ref().and_then(|s| s.primary_key.as_deref()),
+        Some("id, created")
+    );
     assert_eq!(users_t.column_count, Some(3));
     // zeta: comment null 且无 pk 列聚合 → comment None；empty_ks 空
     let zeta = driver.list_tables(&p, Some("zeta_ks"), None).await.unwrap();

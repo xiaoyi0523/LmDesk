@@ -75,6 +75,7 @@ pub fn slice_tables(
                             .or_else(|| u64::try_from(n.children.len()).ok())
                             .filter(|c| *c > 0);
                         node.has_children = !n.children.is_empty() || n.has_children;
+                        node.stats = n.stats.clone();
                         out.push(node);
                     }
                 }

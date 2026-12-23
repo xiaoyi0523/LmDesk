@@ -1,5 +1,23 @@
 use super::*;
 
+/// 集合节点（区分普通集合/视图/时序集合，kind 供前端类型列展示）。
+async fn collection_nodes(db: &mongodb::Database) -> Result<Vec<TreeNode>> {
+let mut cursor = db.list_collections().await
+.map_err(|e| DbError::Query(format!("列出集合失败: {e}")))?;
+let mut nodes = Vec::new();
+while let Some(spec) = cursor.try_next().await
+.map_err(|e| DbError::Query(format!("列出集合失败: {e}")))? {
+let kind = match spec.collection_type {
+mongodb::results::CollectionType::View => "view",
+_ => "collection",
+};
+nodes.push(TreeNode::new(spec.name, kind).lazy());
+}
+nodes.sort_by(|a, b| a.name.cmp(&b.name));
+Ok(nodes)
+}
+
+
 #[async_trait]
 impl DbDriver for MongoDriver {
 fn kind(&self) -> &'static str {
@@ -33,15 +51,9 @@ None => client
 let mut tree = Vec::with_capacity(databases.len());
 for db in databases {
 // 个别库无权限列集合时不拖垮整棵树，该库子节点留空
-let collections = client
-.database(&db)
-.list_collection_names()
+let children = collection_nodes(&client.database(&db))
 .await
 .unwrap_or_default();
-let children = collections
-.into_iter()
-.map(|name| TreeNode::new(name, "collection"))
-.collect();
 tree.push(TreeNode::new(db, "database").with_children(children));
 }
 Ok(tree)
@@ -61,9 +73,7 @@ let db = database.map(str::trim).filter(|s| !s.is_empty())
 .or_else(|| p.database.as_deref().map(str::trim).filter(|s| !s.is_empty()))
 .ok_or_else(|| DbError::Query("未指定数据库".to_string()))?;
 let client = connect(p).await?;
-let names = client.database(db).list_collection_names().await
-.map_err(|e| DbError::Query(format!("列出集合失败: {e}")))?;
-Ok(names.into_iter().map(|n| TreeNode::new(n, "collection").lazy()).collect())
+collection_nodes(&client.database(db)).await
 }
 async fn list_columns(&self, p: &ConnectionParams, database: Option<&str>, _schema: Option<&str>, table: &str) -> Result<Vec<TreeNode>> {
 let db = database.map(str::trim).filter(|s| !s.is_empty())

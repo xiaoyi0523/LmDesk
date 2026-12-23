@@ -102,33 +102,69 @@ fn respond(sql: &str, params: &[Option<String>]) -> Resp {
         );
     }
     if sql.contains("COUNT(c.COLUMN_NAME)") {
-        // list_tables
+        // list_tables（含表统计列；视图统计为 NULL）
         return rows(
             vec![
                 col("TABLE_NAME", T_VAR_STRING),
                 col("TABLE_TYPE", T_VAR_STRING),
                 col("COUNT(c.COLUMN_NAME)", T_LONGLONG),
                 col("TABLE_COMMENT", T_VAR_STRING),
+                col("TABLE_ROWS", T_VAR_STRING),
+                col("DATA_LENGTH", T_VAR_STRING),
+                col("INDEX_LENGTH", T_VAR_STRING),
+                col("AUTO_INCREMENT", T_VAR_STRING),
+                col("ENGINE", T_VAR_STRING),
+                col("TABLE_COLLATION", T_VAR_STRING),
+                col("UPDATE_TIME", T_VAR_STRING),
+                col("CREATE_TIME", T_VAR_STRING),
+                col("PRIMARY_KEY", T_VAR_STRING),
+                col("INDEX_COUNT", T_VAR_STRING),
+                col("FK_COUNT", T_VAR_STRING),
+                col("TRIGGER_COUNT", T_VAR_STRING),
             ],
             vec![
-                vec![c("users"), c("BASE TABLE"), c("3"), c("用户表")],
-                vec![c("v_users"), c("VIEW"), c("2"), None],
-                vec![c("empty_t"), c("BASE TABLE"), c("2"), c("")],
+                vec![c("users"), c("BASE TABLE"), c("3"), c("用户表"), c("128450"), c("50528256"), c("132120576"), c("128451"), c("InnoDB"), c("utf8mb4_general_ci"), c("2026-12-20 09:12:00"), c("2025-08-14 10:20:00"), c("id"), c("3"), c("1"), c("2")],
+                vec![c("v_users"), c("VIEW"), c("2"), None, None, None, None, None, None, None, None, c("2025-11-01 08:00:00"), None, c("0"), c("0"), c("0")],
+                vec![c("empty_t"), c("BASE TABLE"), c("2"), c(""), c("0"), c("16384"), c("0"), None, c("InnoDB"), c("utf8mb4_bin"), None, c("2025-08-14 10:18:00"), None, c("0"), c("0"), c("0")],
             ],
         );
     }
     if sql.contains("information_schema.TABLES") {
+        // metadata_tree（含表统计列）
+        let stats = |rows_: Option<&str>| -> Vec<Cell> {
+            match rows_ {
+                Some(r) => vec![c(r), c("50528256"), c("132120576"), c("128451"), c("InnoDB"), c("utf8mb4_general_ci"), c("2026-12-20 09:12:00"), c("2025-08-14 10:20:00"), c("id"), c("3"), c("1"), c("2")],
+                None => vec![None, None, None, None, None, None, None, None, None, c("0"), c("0"), c("0")],
+            }
+        };
+        let row = |schema: &str, name: &str, ty: &str, r: Option<&str>| {
+            let mut v = vec![c(schema), c(name), c(ty)];
+            v.extend(stats(r));
+            v
+        };
         return rows(
             vec![
                 col("TABLE_SCHEMA", T_VAR_STRING),
                 col("TABLE_NAME", T_VAR_STRING),
                 col("TABLE_TYPE", T_VAR_STRING),
+                col("TABLE_ROWS", T_VAR_STRING),
+                col("DATA_LENGTH", T_VAR_STRING),
+                col("INDEX_LENGTH", T_VAR_STRING),
+                col("AUTO_INCREMENT", T_VAR_STRING),
+                col("ENGINE", T_VAR_STRING),
+                col("TABLE_COLLATION", T_VAR_STRING),
+                col("UPDATE_TIME", T_VAR_STRING),
+                col("CREATE_TIME", T_VAR_STRING),
+                col("PRIMARY_KEY", T_VAR_STRING),
+                col("INDEX_COUNT", T_VAR_STRING),
+                col("FK_COUNT", T_VAR_STRING),
+                col("TRIGGER_COUNT", T_VAR_STRING),
             ],
             vec![
-                vec![c("app"), c("users"), c("BASE TABLE")],
-                vec![c("app"), c("v_users"), c("VIEW")],
-                vec![c("app"), c("empty_t"), c("BASE TABLE")],
-                vec![c("ghost_db"), c("orphan"), c("BASE TABLE")],
+                row("app", "users", "BASE TABLE", Some("128450")),
+                row("app", "v_users", "VIEW", None),
+                row("app", "empty_t", "BASE TABLE", Some("0")),
+                row("ghost_db", "orphan", "BASE TABLE", Some("1")),
             ],
         );
     }
@@ -595,7 +631,7 @@ fn decode_params(payload: &[u8], num_params: usize) -> Vec<Option<String>> {
             out.push(None);
             continue;
         }
-        let value = match ty {
+        let value = match *ty {
             T_TINY => {
                 let v = payload.get(pos).copied().unwrap_or(0);
                 pos += 1;
@@ -845,6 +881,25 @@ async fn mock_full_paths() {
     assert_eq!(tables[0].comment.as_deref(), Some("用户表"));
     assert_eq!(tables[1].kind, "view");
     assert_eq!(tables[1].comment, None);
+    // 表统计元数据：真值带回，视图除创建时间外如实为空
+    let st = tables[0].stats.as_ref().expect("users 应有统计");
+    assert_eq!(st.table_rows, Some(128450));
+    assert_eq!(st.data_length, Some(50528256));
+    assert_eq!(st.index_length, Some(132120576));
+    assert_eq!(st.auto_increment, Some(128451));
+    assert_eq!(st.engine.as_deref(), Some("InnoDB"));
+    assert_eq!(st.collation.as_deref(), Some("utf8mb4_general_ci"));
+    assert_eq!(st.update_time.as_deref(), Some("2026-12-20 09:12:00"));
+    assert_eq!(st.create_time.as_deref(), Some("2025-08-14 10:20:00"));
+    assert_eq!(st.primary_key.as_deref(), Some("id"));
+    assert_eq!(st.index_count, Some(3));
+    assert_eq!(st.fk_count, Some(1));
+    assert_eq!(st.trigger_count, Some(2));
+    let vst = tables[1].stats.as_ref().expect("视图创建时间应保留");
+    assert_eq!(vst.table_rows, None);
+    assert_eq!(vst.engine, None);
+    assert_eq!(vst.create_time.as_deref(), Some("2025-11-01 08:00:00"));
+    assert_eq!(users.stats.as_ref().unwrap().table_rows, Some(128450));
     assert_eq!(tables[2].comment, None);
     // database 回退 p.database；无库报错
     assert_eq!(d.list_tables(&p, None, None).await.unwrap().len(), 3);

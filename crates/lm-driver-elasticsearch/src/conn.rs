@@ -111,10 +111,10 @@ pub(crate) fn index_filter(p: &ConnectionParams) -> Option<&str> {
 pub(crate) fn indices_path(p: &ConnectionParams) -> String {
     match index_filter(p) {
         Some(index) => format!(
-            "/_cat/indices/{}?format=json&h=index",
+            "/_cat/indices/{}?format=json&h=index,docs.count,store.size,pri.store.size&bytes=b",
             percent_encode(index)
         ),
-        None => "/_cat/indices?format=json&h=index".to_string(),
+        None => "/_cat/indices?format=json&h=index,docs.count,store.size,pri.store.size&bytes=b".to_string(),
     }
 }
 

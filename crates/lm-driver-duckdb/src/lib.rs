@@ -14,7 +14,8 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 use duckdb::types::{TimeUnit, Value as DuckValue};
 use lm_db::{
 normalize_page, page_offset, qualified_name, split_sql_statements, ConnCache,
-ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, TablePage, TreeNode,
+ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, TablePage, TableStats,
+TreeNode,
 };
 use serde_json::{json, Map, Value as Json};
 
@@ -346,6 +347,49 @@ other => other.to_string(),
 .collect())
 }
 
+/// 表/视图目录查询（文本行）：schema, name, type, 列数, 注释, 预估行数,
+/// 索引数, 是否临时, 主键列, 外键数。duckdb_tables/views/constraints 目录函数。
+const TABLE_SELECT: &str = "SELECT t.table_schema, t.table_name, t.table_type, \
+    CAST((SELECT count(*) FROM information_schema.columns c \
+           WHERE c.table_schema=t.table_schema AND c.table_name=t.table_name) AS VARCHAR), \
+    COALESCE(dt.comment, dv.comment, ''), \
+    COALESCE(CAST(dt.estimated_size AS VARCHAR), ''), \
+    COALESCE(CAST(dt.index_count AS VARCHAR), ''), \
+    COALESCE(CAST(COALESCE(dt.temporary, dv.temporary) AS VARCHAR), ''), \
+    COALESCE((SELECT array_to_string(con.constraint_column_names, ', ') \
+                FROM duckdb_constraints() con \
+               WHERE con.schema_name=t.table_schema AND con.table_name=t.table_name \
+                 AND con.constraint_type='PRIMARY KEY' LIMIT 1), ''), \
+    CAST((SELECT count(*) FROM duckdb_constraints() con \
+           WHERE con.schema_name=t.table_schema AND con.table_name=t.table_name \
+             AND con.constraint_type='FOREIGN KEY') AS VARCHAR) \
+    FROM information_schema.tables t \
+    LEFT JOIN duckdb_tables() dt ON dt.schema_name=t.table_schema AND dt.table_name=t.table_name \
+    LEFT JOIN duckdb_views() dv ON dv.schema_name=t.table_schema AND dv.view_name=t.table_name";
+
+fn table_node(r: &[String]) -> TreeNode {
+    let cell = |i: usize| r.get(i).map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v != "null");
+    let num = |i: usize| TableStats::parse_u64_text(cell(i).as_deref());
+    let kind = if r.get(2).map(|t| t.eq_ignore_ascii_case("VIEW")).unwrap_or(false) {
+        "view"
+    } else {
+        "table"
+    };
+    let stats = TableStats {
+        table_rows: num(5),
+        primary_key: TableStats::clean_text(cell(8)),
+        index_count: num(6),
+        fk_count: num(9),
+        is_temporary: cell(7).map(|v| v.eq_ignore_ascii_case("true")),
+        ..Default::default()
+    };
+    let mut node = TreeNode::new(r[1].clone(), kind)
+        .with_column_count(num(3).unwrap_or(0))
+        .with_stats(Some(stats));
+    node.comment = TableStats::clean_text(cell(4));
+    node
+}
+
 #[async_trait]
 impl DbDriver for DuckdbDriver {
 fn kind(&self) -> &'static str {
@@ -375,10 +419,8 @@ ORDER BY schema_name",
 )?;
 let tables = query_strings(
 conn,
-"SELECT table_schema, table_name, table_type \
-FROM information_schema.tables \
-WHERE table_schema NOT IN ('pg_catalog', 'information_schema') \
-ORDER BY table_schema, table_name",
+&format!("{TABLE_SELECT} WHERE t.table_schema NOT IN ('pg_catalog', 'information_schema') \
+ORDER BY t.table_schema, t.table_name"),
 )?;
 let columns = query_strings(
 conn,
@@ -388,8 +430,8 @@ WHERE table_schema NOT IN ('pg_catalog', 'information_schema') \
 ORDER BY table_schema, table_name, ordinal_position",
 )?;
 
-// schema -> table -> (kind, columns)
-let mut tree: BTreeMap<String, BTreeMap<String, (String, Vec<String>)>> =
+// schema -> table -> (node, columns)
+let mut tree: BTreeMap<String, BTreeMap<String, (TreeNode, Vec<String>)>> =
 BTreeMap::new();
 for s in schemas {
 if let Some(name) = s.into_iter().next() {
@@ -397,16 +439,12 @@ tree.entry(name).or_default();
 }
 }
 for t in tables {
-if t.len() == 3 {
-let kind = if t[2].eq_ignore_ascii_case("VIEW") {
-"view"
-} else {
-"table"
-};
+if t.len() >= 3 {
+let node = table_node(&t);
 tree.entry(t[0].clone())
 .or_default()
 .entry(t[1].clone())
-.or_insert_with(|| (kind.to_string(), Vec::new()));
+.or_insert_with(|| (node, Vec::new()));
 }
 }
 for c in columns {
@@ -426,12 +464,12 @@ Ok(tree
 TreeNode::new(schema, "schema").with_children(
 tables
 .into_iter()
-.map(|(table, (kind, cols))| {
-TreeNode::new(table, kind).with_children(
-cols.into_iter()
+.map(|(_table, (mut node, cols))| {
+node.has_children = !cols.is_empty();
+node.children = cols.into_iter()
 .map(|c| TreeNode::new(c, "column"))
-.collect(),
-)
+.collect();
+node
 })
 .collect(),
 )
@@ -455,15 +493,9 @@ let schema = schema.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("main").t
 validate_ident(&schema)?;
 run_blocking(p, move |conn| {
 let tables = query_strings(conn, &format!(
-"SELECT t.table_name, t.table_type, COUNT(c.column_name) FROM information_schema.tables t \
-LEFT JOIN information_schema.columns c ON c.table_schema=t.table_schema AND c.table_name=t.table_name \
-WHERE t.table_schema='{}' GROUP BY t.table_name, t.table_type ORDER BY t.table_name",
+"{TABLE_SELECT} WHERE t.table_schema='{}' ORDER BY t.table_name",
 schema.replace('\'', "''")))?;
-Ok(tables.into_iter().filter(|r| r.len() >= 2).map(|r| {
-let cols: u64 = r.get(2).and_then(|v| v.parse().ok()).unwrap_or(0);
-TreeNode::new(r[0].clone(),
-if r[1].eq_ignore_ascii_case("VIEW") { "view" } else { "table" }).with_column_count(cols)
-}).collect())
+Ok(tables.iter().filter(|r| r.len() >= 3).map(|r| table_node(r)).collect())
 }).await
 }
 async fn list_columns(&self, p: &ConnectionParams, _database: Option<&str>, schema: Option<&str>, table: &str) -> Result<Vec<TreeNode>> {
@@ -904,6 +936,15 @@ let page9 = driver.table_page(&p, None, "users", 9, 10).await.unwrap();
 assert_eq!(page9.total, 2);
 assert!(page9.rows.is_empty());
 assert_eq!(page9.columns.len(), 7);
+
+// 表列表带统计：注释/主键/索引数/临时标记（users 建表语句见上）
+let tables = driver.list_tables(&p, None, Some("main")).await.unwrap();
+let users_row = tables.iter().find(|t| t.name == "users").expect("users");
+assert_eq!(users_row.column_count, Some(7));
+let stats = users_row.stats.as_ref().expect("users 应带统计");
+assert_eq!(stats.is_temporary, Some(false));
+assert!(stats.index_count.is_some());
+assert_eq!(stats.primary_key.as_deref(), Some("id"));
 
 // 元数据树：main schema 下含 users 表与列
 let tree = driver.metadata_tree(&p).await.unwrap();

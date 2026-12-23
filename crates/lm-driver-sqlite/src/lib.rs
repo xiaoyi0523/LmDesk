@@ -10,7 +10,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use lm_db::{
 is_read_query, normalize_page, page_offset, qualified_name, split_sql_statements, ConnCache,
-ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, TablePage, TreeNode,
+ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, TablePage, TableStats,
+TreeNode,
 };
 use serde_json::{json, Value as Json};
 use sqlx::pool::PoolConnection;
@@ -290,6 +291,33 @@ let rows = rows
 QueryResult::new(columns, rows)
 }
 
+/// 表目录行：(type, name, 列数, 主键列, 索引数, 外键数, 触发器数)。
+/// pragma 表值函数单查询聚合，避免逐表 PRAGMA 的 N+1。
+type TableRow = (String, String, i64, Option<String>, i64, i64, i64);
+const TABLE_SELECT: &str = "SELECT m.type, m.name, \
+    (SELECT count(*) FROM pragma_table_info(m.name)), \
+    (SELECT group_concat(name, ', ') FROM \
+       (SELECT name FROM pragma_table_info(m.name) WHERE pk > 0 ORDER BY pk)), \
+    (SELECT count(*) FROM pragma_index_list(m.name)), \
+    (SELECT count(DISTINCT id) FROM pragma_foreign_key_list(m.name)), \
+    (SELECT count(*) FROM sqlite_master tr WHERE tr.type='trigger' AND tr.tbl_name=m.name) \
+    FROM sqlite_master m \
+    WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'";
+
+fn table_node(row: TableRow) -> TreeNode {
+    let (ty, name, cols, pk, index_count, fk_count, trigger_count) = row;
+    let stats = TableStats {
+        primary_key: TableStats::clean_text(pk),
+        index_count: Some(index_count.max(0) as u64),
+        fk_count: Some(fk_count.max(0) as u64),
+        trigger_count: Some(trigger_count.max(0) as u64),
+        ..Default::default()
+    };
+    TreeNode::new(name, if ty == "view" { "view" } else { "table" })
+        .with_column_count(cols.max(0) as u64)
+        .with_stats(Some(stats))
+}
+
 #[async_trait]
 impl DbDriver for SqliteDriver {
 fn kind(&self) -> &'static str {
@@ -334,6 +362,17 @@ tables
 }
 }
 
+// 表统计（主键/索引/外键/触发器）按表名并入树节点
+let stat_rows: Vec<TableRow> = sqlx::query_as(TABLE_SELECT)
+.fetch_all(&mut *conn).await.map_err(query_err)?;
+let stats_by_name: std::collections::HashMap<String, Option<TableStats>> = stat_rows
+.into_iter().map(|row| { let n = table_node(row); (n.name, n.stats) }).collect();
+for table in &mut tables {
+if let Some(stats) = stats_by_name.get(&table.name) {
+table.stats = stats.clone();
+table.column_count = Some(table.children.len() as u64);
+}
+}
 let root_name = match db_path(p).as_deref() {
 None | Some(":memory:") => ":memory:".to_string(),
 Some(path) => std::path::Path::new(path)
@@ -354,14 +393,9 @@ Ok(vec![TreeNode::new(root_name, "database").lazy()])
 }
 async fn list_tables(&self, p: &ConnectionParams, _database: Option<&str>, _schema: Option<&str>) -> Result<Vec<TreeNode>> {
 let mut conn = connect(p).await?;
-let rows: Vec<(String, String, i64)> = sqlx::query_as(
-"SELECT m.type, m.name, COUNT(p.name) FROM sqlite_master m \
-LEFT JOIN pragma_table_info(m.name) p ON 1 = 1 \
-WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
-GROUP BY m.type, m.name ORDER BY m.name")
+let rows: Vec<TableRow> = sqlx::query_as(&format!("{TABLE_SELECT} ORDER BY m.name"))
 .fetch_all(&mut *conn).await.map_err(query_err)?;
-Ok(rows.into_iter().map(|(ty, name, cols)| TreeNode::new(name,
-if ty == "view" { "view" } else { "table" }).with_column_count(cols.max(0) as u64)).collect())
+Ok(rows.into_iter().map(table_node).collect())
 }
 async fn list_columns(&self, p: &ConnectionParams, _database: Option<&str>, _schema: Option<&str>, table: &str) -> Result<Vec<TreeNode>> {
 validate_ident(table)?;
@@ -691,6 +725,33 @@ assert!(find_node(&tree, "users").is_some());
 let err = driver.execute(&p, "SELECT * FROM no_such_table").await;
 assert!(matches!(err, Err(DbError::Query(_))));
 
+cleanup(&path);
+}
+
+#[tokio::test]
+async fn list_tables_carries_pk_index_fk_trigger_stats() {
+let path = temp_db("stats");
+let p = params(&path);
+let driver = SqliteDriver;
+driver.execute(&p,
+"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT); \
+ CREATE TABLE orders (user_id INTEGER, order_id INTEGER, \
+   PRIMARY KEY (user_id, order_id), \
+   FOREIGN KEY (user_id) REFERENCES users(id)); \
+ CREATE INDEX idx_orders_user ON orders(user_id); \
+ CREATE VIEW v_users AS SELECT id FROM users;")
+.await.unwrap();
+let tables = driver.list_tables(&p, None, None).await.unwrap();
+let orders = tables.iter().find(|t| t.name == "orders").expect("orders");
+let stats = orders.stats.as_ref().expect("orders 应带统计");
+assert_eq!(stats.primary_key.as_deref(), Some("user_id, order_id"));
+assert_eq!(stats.index_count, Some(2)); // 主键自动索引 + idx_orders_user
+assert_eq!(stats.fk_count, Some(1));
+assert_eq!(stats.trigger_count, Some(0));
+assert_eq!(orders.column_count, Some(2));
+let view = tables.iter().find(|t| t.name == "v_users").expect("v_users");
+assert_eq!(view.kind, "view");
+assert_eq!(view.stats.as_ref().and_then(|s| s.primary_key.as_deref()), None);
 cleanup(&path);
 }
 

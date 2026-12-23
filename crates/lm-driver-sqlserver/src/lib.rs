@@ -14,7 +14,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use lm_db::{
 is_read_query, normalize_page, page_offset, qualified_name, split_sql_statements, ConnCache,
-ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, TablePage, TreeNode,
+ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, TablePage, TableStats,
+TreeNode,
 };
 use serde_json::{json, Value};
 use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, Row};
@@ -361,6 +362,63 @@ row.try_get::<&str, _>(idx)
 .to_string()
 }
 
+/// 表/视图目录查询（全部 CAST 成文本走 str_cell）：
+/// schema, name, type, 列数, 预估行数, 注释, 所有者, 创建时间, 修改时间,
+/// 数据字节, 索引字节, 主键列, 索引数, 外键数, 触发器数。
+const TABLE_SELECT: &str = "SELECT s.name, o.name, o.type, \
+    CAST((SELECT COUNT(*) FROM sys.columns c WHERE c.object_id=o.object_id) AS NVARCHAR(20)), \
+    CAST((SELECT SUM(p.rows) FROM sys.partitions p \
+           WHERE p.object_id=o.object_id AND p.index_id IN (0,1)) AS NVARCHAR(30)), \
+    CAST(ep.value AS NVARCHAR(4000)), dp.name, \
+    CONVERT(NVARCHAR(19), o.create_date, 120), \
+    CONVERT(NVARCHAR(19), o.modify_date, 120), \
+    CAST((SELECT SUM(a.total_pages) * 8192 FROM sys.partitions p \
+           JOIN sys.allocation_units a ON a.container_id=p.partition_id \
+          WHERE p.object_id=o.object_id AND p.index_id IN (0,1)) AS NVARCHAR(30)), \
+    CAST((SELECT SUM(a.total_pages) * 8192 FROM sys.partitions p \
+           JOIN sys.allocation_units a ON a.container_id=p.partition_id \
+          WHERE p.object_id=o.object_id AND p.index_id > 1) AS NVARCHAR(30)), \
+    STUFF((SELECT ', ' + c.name FROM sys.indexes i \
+           JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id \
+           JOIN sys.columns c ON c.object_id=ic.object_id AND c.column_id=ic.column_id \
+          WHERE i.object_id=o.object_id AND i.is_primary_key=1 \
+          ORDER BY ic.key_ordinal FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, ''), \
+    CAST((SELECT COUNT(*) FROM sys.indexes i \
+           WHERE i.object_id=o.object_id AND i.index_id > 0) AS NVARCHAR(20)), \
+    CAST((SELECT COUNT(*) FROM sys.foreign_keys fk \
+           WHERE fk.parent_object_id=o.object_id) AS NVARCHAR(20)), \
+    CAST((SELECT COUNT(*) FROM sys.triggers tr \
+           WHERE tr.parent_id=o.object_id) AS NVARCHAR(20)) \
+    FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id \
+    LEFT JOIN sys.database_principals dp ON dp.principal_id = s.principal_id \
+    LEFT JOIN sys.extended_properties ep ON ep.major_id=o.object_id \
+         AND ep.minor_id=0 AND ep.name='MS_Description' \
+    WHERE o.type IN ('U','V')";
+
+fn table_node(row: &Row) -> TreeNode {
+    let cell = |i: usize| { let v = str_cell(row, i); if v.trim().is_empty() { None } else { Some(v) } };
+    let num = |i: usize| TableStats::parse_u64_text(cell(i).as_deref());
+    let kind = if str_cell(row, 2).trim() == "V" { "view" } else { "table" };
+    let stats = TableStats {
+        table_rows: num(4),
+        data_length: num(9),
+        index_length: num(10),
+        owner: TableStats::clean_text(cell(6)),
+        primary_key: TableStats::clean_text(cell(11)),
+        index_count: num(12),
+        fk_count: num(13),
+        trigger_count: num(14),
+        update_time: TableStats::clean_text(cell(8)),
+        create_time: TableStats::clean_text(cell(7)),
+        ..Default::default()
+    };
+    let mut node = TreeNode::new(str_cell(row, 1), kind)
+        .with_column_count(num(3).unwrap_or(0))
+        .with_stats(Some(stats));
+    node.comment = TableStats::clean_text(cell(5));
+    node
+}
+
 #[async_trait]
 impl DbDriver for SqlServerDriver {
 fn kind(&self) -> &'static str {
@@ -381,25 +439,17 @@ let mut client = shared.lock().await;
 // 当前库的 schema → 表/视图
 let objects = query_all(
 &mut client,
-"SELECT s.name AS schema_name, o.name AS obj_name, o.type AS obj_type \
-FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id \
-WHERE o.type IN ('U', 'V') ORDER BY s.name, o.name",
+&format!("{TABLE_SELECT} ORDER BY s.name, o.name"),
 )
 .await?;
 let mut schemas: Vec<TreeNode> = Vec::new();
 for row in &objects {
 let schema = str_cell(row, 0);
-let name = str_cell(row, 1);
-let kind = if str_cell(row, 2).trim() == "V" {
-"view"
-} else {
-"table"
-};
+let node = table_node(row);
 match schemas.iter_mut().find(|n| n.name == schema) {
-Some(node) => node.add_child(TreeNode::new(name, kind)),
+Some(parent) => parent.add_child(node),
 None => schemas.push(
-TreeNode::new(schema, "schema")
-.with_children(vec![TreeNode::new(name, kind)]),
+TreeNode::new(schema, "schema").with_children(vec![node]),
 ),
 }
 }
@@ -455,15 +505,9 @@ validate_ident(schema)?;
 let shared = connect(p).await?;
 let mut client = shared.lock().await;
 let rows = query_all(&mut client, &format!(
-"SELECT o.name, o.type, COUNT(c.name) FROM sys.objects o \
-JOIN sys.schemas s ON s.schema_id = o.schema_id \
-LEFT JOIN sys.columns c ON c.object_id = o.object_id \
-WHERE o.type IN ('U','V') AND s.name = '{}' GROUP BY o.name, o.type ORDER BY o.name",
+"{TABLE_SELECT} AND s.name = '{}' ORDER BY o.name",
 schema.replace('\'', "''"))).await?;
-Ok(rows.iter().map(|r| {
-let kind = if str_cell(r, 1).trim() == "V" { "view" } else { "table" };
-TreeNode::new(str_cell(r, 0), kind)
-}).collect())
+Ok(rows.iter().map(table_node).collect())
 }
 async fn list_columns(&self, p: &ConnectionParams, _database: Option<&str>, schema: Option<&str>, table: &str) -> Result<Vec<TreeNode>> {
 let schema = schema.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("dbo");
