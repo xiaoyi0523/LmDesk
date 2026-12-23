@@ -645,7 +645,7 @@ fn decode_params(payload: &[u8], num_params: usize) -> Vec<Option<String>> {
             out.push(None);
             continue;
         }
-        let value = match *ty {
+        let value = match ty {
             T_TINY => {
                 let v = payload.get(pos).copied().unwrap_or(0);
                 pos += 1;

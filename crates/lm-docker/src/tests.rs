@@ -96,7 +96,7 @@ fn ssh_params_from_extra_and_asset_parts() {
     let p = DockerParams::from_asset_parts(Some("192.168.1.21"), None, &serde_json::json!({}));
     assert!(matches!(&p.endpoint, DockerEndpoint::Tcp { addr } if addr == "192.168.1.21:2375"));
     let p = DockerParams::from_asset_parts(None, None, &serde_json::json!({}));
-    assert!(if cfg!(windows) { matches!(p.endpoint, DockerEndpoint::NamedPipe { .. }) } else { matches!(p.endpoint, DockerEndpoint::UnixSocket { .. }) });
+    assert!(matches!(p.endpoint, DockerEndpoint::UnixSocket { .. }));
 }
 
 #[test]
@@ -364,14 +364,10 @@ p.ssh = Some(DockerSshParams {
 });
 assert!(p.validate().is_err(), "无凭证跳板应失败");
 // 默认 endpoint 是本机 socket
-assert!(if cfg!(windows) {
-    matches!(DockerEndpoint::default(), DockerEndpoint::NamedPipe { .. })
-} else {
-    matches!(
-        DockerEndpoint::default(),
-        DockerEndpoint::UnixSocket { ref path } if path == "/var/run/docker.sock"
-    )
-});
+assert!(matches!(
+    DockerEndpoint::default(),
+    DockerEndpoint::UnixSocket { ref path } if path == "/var/run/docker.sock"
+));
 let p = DockerParams::default();
 assert_eq!(p.timeout_secs, 30);
 assert!(p.ssh.is_none());
@@ -454,7 +450,7 @@ assert!(matches!(&p.endpoint, DockerEndpoint::Ssh { addr } if addr == "ssh://roo
 assert!(matches!(p.effective_ssh().unwrap(), Some(ref s) if s.host == "jump" && s.port == 2222));
 // 空白 host -> 默认本机 socket；effective_ssh 为 None
 let p = DockerParams::from_asset_parts(Some("  "), None, &serde_json::json!({}));
-assert!(if cfg!(windows) { matches!(p.endpoint, DockerEndpoint::NamedPipe { .. }) } else { matches!(p.endpoint, DockerEndpoint::UnixSocket { .. }) });
+assert!(matches!(p.endpoint, DockerEndpoint::UnixSocket { .. }));
 assert!(p.effective_ssh().unwrap().is_none());
 // extra 显式 remote_* 时连接 host 不覆盖
 let extra = serde_json::json!({"ssh": {
@@ -523,42 +519,24 @@ assert!(resolve_compose_file("/tmp/lm-no-such-dir-xyz").is_err());
 let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn run_compose_without_docker_cli_is_err() {
-    // 无 docker CLI 时 run_compose 必须真实 Err，不假装成功。不能假设
-    // 本机/CI 没装 docker（装了且守护进程在跑时空 services 的 ps/up/down
-    // 都能成功），也不能只靠当前 PATH（cov_compose_cli 并行时会前置假
-    // docker）。故持共享锁把 PATH 隔离到一个空目录，人为制造“无 CLI”
-    // 环境，与机器上装没装 docker 无关。
-    let _guard = PATH_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("lm-compose-run-{}", std::process::id()));
-    let empty_bin = dir.join("empty-bin");
-    std::fs::create_dir_all(&empty_bin).unwrap();
-    std::fs::write(dir.join("docker-compose.yml"), "services: {}\n").unwrap();
-    let params = ComposeParams {
-        compose_file: dir.to_string_lossy().into_owned(),
-        project_name: None,
-        detach: true,
-        remove_volumes: false,
-        services: vec![],
-        ..Default::default()
-    };
-    let old_path = std::env::var_os("PATH");
-    std::env::set_var("PATH", &empty_bin);
-    // 先收集结果、恢复 PATH 再断言，断言失败也不会把隔离的 PATH 留给
-    // 其他并行测试。
-    let ps = run_compose(&params, ComposeAction::Ps).await;
-    let up = compose_up(&params).await;
-    let down = compose_down(&params).await;
-    match old_path {
-        Some(path) => std::env::set_var("PATH", path),
-        None => std::env::remove_var("PATH"),
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(ps.is_err(), "无 docker CLI 时 ps 应 Err，实际 {ps:?}");
-    assert!(up.is_err(), "无 docker CLI 时 up 应 Err，实际 {up:?}");
-    assert!(down.is_err(), "无 docker CLI 时 down 应 Err，实际 {down:?}");
+// 本机无 docker CLI：run_compose 必须真实 Err，不假装成功
+let dir = std::env::temp_dir().join(format!("lm-compose-run-{}", std::process::id()));
+std::fs::create_dir_all(&dir).unwrap();
+std::fs::write(dir.join("docker-compose.yml"), "services: {}\n").unwrap();
+let params = ComposeParams {
+    compose_file: dir.to_string_lossy().into_owned(),
+    project_name: None,
+    detach: true,
+    remove_volumes: false,
+    services: vec![],
+    ..Default::default()
+};
+assert!(run_compose(&params, ComposeAction::Ps).await.is_err());
+assert!(compose_up(&params).await.is_err());
+assert!(compose_down(&params).await.is_err());
+let _ = std::fs::remove_dir_all(&dir);
 }
 
 

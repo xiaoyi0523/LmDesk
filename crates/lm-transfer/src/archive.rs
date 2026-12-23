@@ -574,9 +574,19 @@ pub fn compress_local_multi(
     let mut cmd = match format {
         ArchiveFormat::Zip => {
             // python3 zipfile 跨平台统一（Windows 无 zip 命令也可），条目名=文件名
-            // 注意：不能用 Rust 字符串行续接（\ 换行会吃掉下一行前导
-            // 空格，Python 缩进全丢、脚本必 IndentationError）。
-            let script = "import os,sys,zipfile\ndest,lvl=sys.argv[1],int(sys.argv[2])\nz=zipfile.ZipFile(dest,'w',zipfile.ZIP_DEFLATED,compresslevel=lvl)\nfor src in sys.argv[3:]:\n    base=os.path.basename(src.rstrip('/'))\n    if os.path.isdir(src):\n        for r,ds,fs in os.walk(src):\n            for f in fs:\n                p=os.path.join(r,f)\n                z.write(p,os.path.join(base,os.path.relpath(p,src)))\n    else:\n        z.write(src,base)\nz.close()";
+            let script = "import os,sys,zipfile\n\
+dest,lvl=sys.argv[1],int(sys.argv[2])\n\
+z=zipfile.ZipFile(dest,'w',zipfile.ZIP_DEFLATED,compresslevel=lvl)\n\
+for src in sys.argv[3:]:\n\
+    base=os.path.basename(src.rstrip('/'))\n\
+    if os.path.isdir(src):\n\
+        for r,ds,fs in os.walk(src):\n\
+            for f in fs:\n\
+                p=os.path.join(r,f)\n\
+                z.write(p,os.path.join(base,os.path.relpath(p,src)))\n\
+    else:\n\
+        z.write(src,base)\n\
+z.close()";
             let mut c = std::process::Command::new("python3");
             c.arg("-c").arg(script).arg(dest).arg(level.unwrap_or(6).to_string());
             for p in paths { c.arg(p); }

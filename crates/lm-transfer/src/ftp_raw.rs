@@ -102,13 +102,8 @@ pub(crate) async fn tcp_connect_via(
                 let mut req = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n");
                 if let Some(user) = p.username.as_deref().filter(|u| !u.is_empty()) {
                     let cred = format!("{user}:{}", p.password.clone().unwrap_or_default());
-                    // Basic 认证是标准带填充 base64（RFC 7617）；无填充
-                    // 形式会被严格的代理直接 407。
-                    let mut encoded = lm_ssh::base64_encode_nopad(cred.as_bytes());
-                    while encoded.len() % 4 != 0 {
-                        encoded.push('=');
-                    }
-                    req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
+                    req.push_str(&format!("Proxy-Authorization: Basic {}\r\n",
+                        lm_ssh::base64_encode_nopad(cred.as_bytes())));
                 }
                 req.push_str("\r\n");
                 s.write_all(req.as_bytes()).await?;
@@ -135,9 +130,6 @@ pub struct RawFtp {
     pub(crate) reader: BufReader<BoxStream>,
     pub(crate) params: FtpParams,
     pub(crate) features: Vec<String>,
-    /// 控制连接本地地址：主动模式 EPRT/PORT 要宣告这个 IP，
-    /// 宣告 0.0.0.0 服务器回连不上。
-    pub(crate) local_addr: Option<std::net::SocketAddr>,
 }
 
 async fn read_response_from(
@@ -213,7 +205,6 @@ impl RawFtp {
         params.validate()?;
         let timeout = std::time::Duration::from_secs(params.connect_timeout_secs);
         let tcp = tcp_connect_via(params.proxy.as_ref(), &params.host, params.port, timeout).await?;
-        let local_addr = tcp.local_addr().ok();
         let stream: BoxStream = match params.tls_mode {
             FtpTlsMode::Implicit => {
                 let connector = build_rustls_connector(params)?;
@@ -245,7 +236,6 @@ impl RawFtp {
             reader: BufReader::new(stream),
             params: params.clone(),
             features: Vec::new(),
-            local_addr,
         };
         client.read_response(&[220], "欢迎语").await?;
         if params.tls_mode == FtpTlsMode::Implicit {
@@ -275,26 +265,50 @@ impl RawFtp {
         self.features.iter().any(|f| f.contains("MLST") || f.contains("MLSD"))
     }
 
-    /// 被动模式建数据 TCP 连接（EPSV 优先回退 PASV）。只建 TCP，
-    /// TLS 握手在传输命令发出、读到 150 之后（见 data_command）：
-    /// 多数服务器在收到传输命令后才 accept 数据连接，先握手会与
-    /// 等命令的服务器互相死等到超时。
-    async fn data_connect(&mut self) -> Result<TcpStream> {
+    async fn data_connect(&mut self) -> Result<BoxStream> {
         let timeout = self.io_timeout();
-        let mut target: Option<(String, u16)> = None;
-        if let Ok((_, text)) = self.cmd(b"EPSV", &[229], "EPSV").await {
-            if let Some(port) = parse_epsv(&text) {
-                target = Some((self.params.host.clone(), port));
+        let tcp = match self.params.mode {
+            FtpMode::Active => {
+                let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await?;
+                let addr = listener.local_addr()?;
+                // EPRT 优先，失败回退 PORT（IPv4）
+                let eprt = format!("EPRT |1|{}|{}|", addr.ip(), addr.port());
+                if self.cmd(eprt.as_bytes(), &[200], "EPRT").await.is_err() {
+                    let ip = match addr.ip() {
+                        std::net::IpAddr::V4(v4) => v4.octets(),
+                        _ => return Err(TransferError::Ftp("主动模式 PORT 仅支持 IPv4 本地地址".into())),
+                    };
+                    let port_cmd = format!(
+                        "PORT {},{},{},{},{},{}",
+                        ip[0], ip[1], ip[2], ip[3], addr.port() >> 8, addr.port() & 0xff
+                    );
+                    self.cmd(port_cmd.as_bytes(), &[200], "PORT").await?;
+                }
+                // 数据连接在传输命令发出后由服务器回连：把 listener 存入
+                // 一次性槽，open_data 在命令后 accept。此处先返回占位错误路径
+                // 不适用——改由 data_command 统一处理主动模式。
+                drop(listener);
+                return Err(TransferError::Ftp("内部错误：主动模式应走 data_command".into()));
             }
-        }
-        if target.is_none() {
-            let (_, text) = self.cmd(b"PASV", &[227], "PASV").await?;
-            target = Some(parse_pasv(&text).ok_or_else(|| {
-                TransferError::Ftp(format!("PASV 响应无法解析: {text}"))
-            })?);
-        }
-        let (host, port) = target.unwrap();
-        tcp_connect_via(self.params.proxy.as_ref(), &host, port, timeout).await
+            _ => {
+                // EPSV 优先，失败回退 PASV
+                let mut target: Option<(String, u16)> = None;
+                if let Ok((_, text)) = self.cmd(b"EPSV", &[229], "EPSV").await {
+                    if let Some(port) = parse_epsv(&text) {
+                        target = Some((self.params.host.clone(), port));
+                    }
+                }
+                if target.is_none() {
+                    let (_, text) = self.cmd(b"PASV", &[227], "PASV").await?;
+                    target = Some(parse_pasv(&text).ok_or_else(|| {
+                        TransferError::Ftp(format!("PASV 响应无法解析: {text}"))
+                    })?);
+                }
+                let (host, port) = target.unwrap();
+                tcp_connect_via(self.params.proxy.as_ref(), &host, port, timeout).await?
+            }
+        };
+        self.wrap_data_tls(tcp).await
     }
 
     async fn wrap_data_tls(&self, tcp: TcpStream) -> Result<BoxStream> {
@@ -313,24 +327,11 @@ impl RawFtp {
     /// 发数据命令并返回数据流（处理主动模式 accept 时序）。
     async fn data_command(&mut self, bytes: &[u8], stage: &str) -> Result<BoxStream> {
         if self.params.mode == FtpMode::Active {
-            // 监听并宣告控制连接的本地 IP；绑 0.0.0.0 宣告出去
-            // 服务器无法回连（0.0.0.0 不是可达地址）。
-            let bind_ip = self
-                .local_addr
-                .map(|a| a.ip())
-                .filter(|ip| !ip.is_unspecified())
-                .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
-            let listener = tokio::net::TcpListener::bind((bind_ip, 0)).await?;
+            let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await?;
             let addr = listener.local_addr()?;
-            let advertise_ip = if addr.ip().is_unspecified() { bind_ip } else { addr.ip() };
-            let eprt = format!(
-                "EPRT |{}|{}|{}|",
-                if advertise_ip.is_ipv6() { 2 } else { 1 },
-                advertise_ip,
-                addr.port()
-            );
+            let eprt = format!("EPRT |1|{}|{}|", addr.ip(), addr.port());
             if self.cmd(eprt.as_bytes(), &[200], "EPRT").await.is_err() {
-                let ip = match advertise_ip {
+                let ip = match addr.ip() {
                     std::net::IpAddr::V4(v4) => v4.octets(),
                     _ => return Err(TransferError::Ftp("主动模式 PORT 仅支持 IPv4".into())),
                 };
@@ -349,14 +350,13 @@ impl RawFtp {
                 .map_err(|e| TransferError::Ftp(format!("主动模式 accept 失败: {e}")))?;
             return self.wrap_data_tls(tcp).await;
         }
-        let tcp = self.data_connect().await?;
+        let data = self.data_connect().await?;
         let w = self.reader.get_mut();
         w.write_all(bytes).await?;
         w.write_all(b"\r\n").await?;
         w.flush().await?;
         self.read_response(&[150, 125], stage).await?;
-        // 150 之后再做数据连接 TLS 握手（服务器此时才 accept）。
-        self.wrap_data_tls(tcp).await
+        Ok(data)
     }
 
     async fn finish_data(&mut self, data: BoxStream, stage: &str) -> Result<()> {

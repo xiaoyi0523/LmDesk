@@ -313,9 +313,8 @@ impl FtpClient {
     }
 
     /// 同 [`Self::download_with_progress`]，带取消信号：中止后删除本地
-    /// 半成品、返回 [`TransferError::Cancelled`]。取消时关数据连接并
-    /// 读掉服务器收尾响应，客户端可继续复用；服务器不收尾（超时）时
-    /// 控制连接可能错乱，应丢弃本客户端。
+    /// 半成品、返回 [`TransferError::Cancelled`]。注意取消后数据连接未
+    /// 排空、控制连接可能错乱，调用方应丢弃本客户端（命令层每次新建）。
     pub async fn download_cancellable(
         &mut self,
         remote: &str,
@@ -374,17 +373,7 @@ impl FtpClient {
                     finalize.map(|_| n)
                 }
                 Err(e) => {
-                    // 取消/读错误也要收尾：关数据连接并读掉服务器的
-                    // 226/426 收尾响应，否则响应留在控制连接里与下一条
-                    // 命令错位、suppaftp 还记着数据连接未关，后续所有
-                    // 数据命令都报 Data connection is already open。
-                    // finalize 本身失败（如服务器回 426）不掩盖原始错误；
-                    // 带读超时，服务器不收尾时不无限等（此时客户端应丢弃）。
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_secs(self.params.read_timeout_secs),
-                        self.suppa().finalize_retr_stream(data),
-                    )
-                    .await;
+                    drop(data);
                     Err(map_copy_err(e))
                 }
             }
@@ -624,8 +613,7 @@ impl FtpClient {
 
     /// 目录递归下载：先 LIST 递归扫描算总字节（LIST 无大小时 total
     /// 可能偏小/为 0，transferred 仍真实累计），再逐文件下载。
-    /// 取消时删正在下载的本地半成品，已完成保留；取消后客户端可复用
-    /// （服务器不收尾超时时除外，见 download_cancellable）。
+    /// 取消时删正在下载的本地半成品，已完成保留；取消后客户端应丢弃。
     pub async fn download_dir_with_progress(
         &mut self,
         remote_dir: &str,

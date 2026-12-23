@@ -163,30 +163,7 @@ pub fn copy_local(from: &Path, to: &Path) -> Result<()> {
             std::os::unix::fs::symlink(target, to)?;
             Ok(())
         }
-        #[cfg(windows)]
-        {
-            // Windows 按目标类型重建链接；无建链权限（未开开发者模式）时
-            // 回退复制目标内容，保证复制本身可用
-            let target = std::fs::read_link(from)?;
-            let target_abs = if target.is_absolute() {
-                target.clone()
-            } else {
-                from.parent().map(|p| p.join(&target)).unwrap_or_else(|| target.clone())
-            };
-            let linked = if target_abs.is_dir() {
-                std::os::windows::fs::symlink_dir(&target, to)
-            } else {
-                std::os::windows::fs::symlink_file(&target, to)
-            };
-            match linked {
-                Ok(()) => Ok(()),
-                Err(_) => {
-                    std::fs::copy(from, to)?;
-                    Ok(())
-                }
-            }
-        }
-        #[cfg(not(any(unix, windows)))]
+        #[cfg(not(unix))]
         {
             std::fs::copy(from, to)?;
             Ok(())

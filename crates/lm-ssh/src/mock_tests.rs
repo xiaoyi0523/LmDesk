@@ -20,27 +20,6 @@ fn temp_root(tag: &str) -> PathBuf {
     dir
 }
 
-/// 跨平台建符号链接：Unix 直接 symlink；Windows 按目标类型选
-/// symlink_dir / symlink_file（相对目标按链接父目录解析，断链按文件）。
-fn symlink_any(target: impl AsRef<Path>, link: impl AsRef<Path>) {
-    let (target, link) = (target.as_ref(), link.as_ref());
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, link).unwrap();
-    #[cfg(windows)]
-    {
-        let target_abs = if target.is_absolute() {
-            target.to_path_buf()
-        } else {
-            link.parent().map(|p| p.join(target)).unwrap_or_else(|| target.to_path_buf())
-        };
-        if target_abs.is_dir() {
-            std::os::windows::fs::symlink_dir(target, link).unwrap();
-        } else {
-            std::os::windows::fs::symlink_file(target, link).unwrap();
-        }
-    }
-}
-
 fn pw_params(server: &MockSsh) -> SshParams {
     let mut p = SshParams::new("127.0.0.1", "tester");
     p.port = server.port();
@@ -305,7 +284,6 @@ async fn keyboard_interactive_and_partial() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn agent_auth_and_forwarding() {
     let root = temp_root("agent");
@@ -821,13 +799,11 @@ async fn socks5_raw(addr: std::net::SocketAddr, payload: &[u8]) -> Vec<u8> {
     buf[..n].to_vec()
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn local_forward_unix_socket() {
     let root = temp_root("unixfwd");
     // 本机 unix echo
-    let sock_path = std::path::PathBuf::from(format!("/tmp/lm-echo-{}.sock", std::process::id()));
-    let _ = std::fs::remove_file(&sock_path);
+    let sock_path = root.join("echo.sock");
     let listener = tokio::net::UnixListener::bind(&sock_path).unwrap();
     tokio::spawn(async move {
         while let Ok((mut s, _)) = listener.accept().await {
@@ -897,7 +873,7 @@ async fn sftp_file_ops() {
     // list / stat
     std::fs::write(root.join("up/c.txt"), "ccc").unwrap();
     std::fs::create_dir(root.join("up/sub")).unwrap();
-    symlink_any("c.txt", root.join("up/link"));
+    std::os::unix::fs::symlink("c.txt", root.join("up/link")).unwrap();
     let entries = conn.sftp_list("/up").await.unwrap();
     let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
     assert!(names.contains(&"a.bin") && names.contains(&"c.txt"));
@@ -1077,8 +1053,8 @@ async fn sftp_dir_transfer() {
     std::fs::write(src.join("a.txt"), "aaa").unwrap();
     std::fs::write(src.join("sub/b.txt"), "bbbb").unwrap();
     std::fs::write(src.join("sub/deep/c.txt"), "cc").unwrap();
-    symlink_any(src.join("a.txt"), src.join("link-file"));
-    symlink_any(src.join("sub"), src.join("link-dir"));
+    std::os::unix::fs::symlink(src.join("a.txt"), src.join("link-file")).unwrap();
+    std::os::unix::fs::symlink(src.join("sub"), src.join("link-dir")).unwrap();
 
     let mut last = (0u64, 0u64);
     let stats = conn
@@ -1093,7 +1069,7 @@ async fn sftp_dir_transfer() {
     assert!(!root.join("tree/link-dir").exists());
 
     // 下载回来（符号链接跳过）
-    symlink_any("a.txt", root.join("tree/remote-link"));
+    std::os::unix::fs::symlink("a.txt", root.join("tree/remote-link")).unwrap();
     let dst = local.join("back");
     let stats = conn
         .sftp_download_dir_with_progress("/tree", &dst, |_, _| {})
@@ -1202,13 +1178,10 @@ async fn collect_metrics_real_and_canned() {
     // 真命令（mock sh 在本机跑 METRICS_COMMAND）
     let server = MockSsh::start(pw_config(&root)).await;
     let conn = connect_pw(&server).await;
-    #[cfg(target_os = "linux")]
-    {
-        let m = conn.collect_metrics().await.unwrap();
-        assert!(m.mem_total_kb > 0);
-        assert!(m.cpu_cores >= 1);
-        assert!(m.uptime_secs > 0.0);
-    }
+    let m = conn.collect_metrics().await.unwrap();
+    assert!(m.mem_total_kb > 0);
+    assert!(m.cpu_cores >= 1);
+    assert!(m.uptime_secs > 0.0);
     let gpu = conn.collect_gpu().await.unwrap();
     assert!(gpu.gpus.is_empty() || !gpu.gpus.is_empty());
     conn.disconnect().await.unwrap();
@@ -1746,7 +1719,7 @@ async fn transfer_cancel_and_copy_branches() {
     std::fs::write(&file, "x").unwrap();
     assert!(scan_local_dir(&file).is_err());
     assert!(scan_local_dir(&root.join("nope")).is_err());
-    symlink_any(root.join("gone"), root.join("broken"));
+    std::os::unix::fs::symlink(root.join("gone"), root.join("broken")).unwrap();
     let (dirs, files, total) = scan_local_dir(&root).unwrap();
     assert!(dirs.is_empty());
     assert_eq!(files.len(), 1);

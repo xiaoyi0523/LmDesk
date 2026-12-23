@@ -185,21 +185,7 @@ fn restore_from(entry: &LedgerEntry, backup: &str, existed: bool) -> Result<(), 
         if let Ok(text) = std::fs::read_to_string(src) {
             if let Some(target) = text.strip_prefix("link:") {
                 #[cfg(unix)] std::os::unix::fs::symlink(target, path).map_err(|e| e.to_string())?;
-                #[cfg(windows)]
-                {
-                    let target_path = Path::new(target);
-                    let target_abs = if target_path.is_absolute() {
-                        target_path.to_path_buf()
-                    } else {
-                        path.parent().map(|p| p.join(target_path)).unwrap_or_else(|| target_path.to_path_buf())
-                    };
-                    if target_abs.is_dir() {
-                        std::os::windows::fs::symlink_dir(target, path)
-                    } else {
-                        std::os::windows::fs::symlink_file(target, path)
-                    }
-                    .map_err(|e| e.to_string())?;
-                }
+                #[cfg(windows)] std::os::windows::fs::symlink_file(target, path).map_err(|e| e.to_string())?;
                 return Ok(());
             }
         }

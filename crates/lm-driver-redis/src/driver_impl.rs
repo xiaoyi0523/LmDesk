@@ -125,24 +125,14 @@ let page_keys: Vec<String> = keys
 .take(page_size as usize)
 .collect();
 
-// 本页键的 type + ttl 取回：单机/哨兵一次 pipeline；集群 pipeline
-// 跨槽会 CrossSlot，逐键发单键命令路由
+// 本页键的 type + ttl 一次 pipeline 取回
 let mut rows = Vec::with_capacity(page_keys.len());
 if!page_keys.is_empty() {
-let replies: Vec<RedisValue> = if matches!(conn, RedisConn::Cluster(_)) {
-let mut replies = Vec::with_capacity(page_keys.len() * 2);
-for key in &page_keys {
-replies.push(redis::cmd("TYPE").arg(key).query_async(&mut conn).await.map_err(query_err)?);
-replies.push(redis::cmd("TTL").arg(key).query_async(&mut conn).await.map_err(query_err)?);
-}
-replies
-} else {
 let mut pipe = redis::pipe();
 for key in &page_keys {
 pipe.cmd("TYPE").arg(key).cmd("TTL").arg(key);
 }
-pipe.query_async(&mut conn).await.map_err(query_err)?
-};
+let replies: Vec<RedisValue> = pipe.query_async(&mut conn).await.map_err(query_err)?;
 for (i, key) in page_keys.iter().enumerate() {
 let ty = replies
 .get(i * 2)

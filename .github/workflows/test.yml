@@ -36,14 +36,7 @@ jobs:
       - name: 缓存 Rust 构建
         uses: swatinem/rust-cache@v2
       - name: cargo test（SSH/传输/远程/Docker/Redis）
-        shell: bash
-        run: |
-          set -o pipefail
-          cargo test -p lm-ssh -p lm-transfer -p lm-remote -p lm-docker -p lm-driver-redis 2>&1 | tee test.log || {
-            summary=$(grep -E 'FAILED|panicked at|assertion|called `Result|called `Option' test.log | head -40 | sed 's/%/%25/g' | paste -sd'|' -)
-            echo "::error::$summary"
-            exit 1
-          }
+        run: cargo test -p lm-ssh -p lm-transfer -p lm-remote -p lm-docker -p lm-driver-redis
 
   frontend:
     name: 前端单测 (${{ matrix.os }})

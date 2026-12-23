@@ -1,9 +1,7 @@
 //! 覆盖率补强测试（纯函数分支 + RESP mock 服务器全路径）。
 
 use super::*;
-use crate::bigkeys::{length_cmd, sort_big_keys, value_as_i64, value_as_string, BigKeyItem};
 use crate::format::{decode_value, detect_format, encode_value, hex_decode, hex_dump, hex_encode, ValueFormat};
-use crate::session::reply_to_result;
 
 fn params(extra: Value) -> ConnectionParams {
     ConnectionParams {
@@ -31,7 +29,7 @@ fn cov_conn_pure() {
         ("sentinel", RedisMode::Sentinel),
         ("集群", RedisMode::Cluster),
         ("cluster", RedisMode::Cluster),
-        (" cluster ", RedisMode::Cluster),
+        (" CLUSTER ", RedisMode::Cluster),
     ] {
         let p = params(json!({"config": {"redisMode": raw}}));
         assert_eq!(redis_mode(&p).unwrap(), want, "{raw}");
@@ -39,8 +37,6 @@ fn cov_conn_pure() {
     assert_eq!(redis_mode(&params(json!({"mode": "sentinel"}))).unwrap(), RedisMode::Sentinel);
     assert_eq!(redis_mode(&params(json!({}))).unwrap(), RedisMode::Single);
     assert!(redis_mode(&params(json!({"mode": "weird"}))).is_err());
-    // 英文别名大小写敏感（UI 写入中文值，extra.mode 约定小写）
-    assert!(redis_mode(&params(json!({"mode": "CLUSTER"}))).is_err());
     // cfg_str
     let p = params(json!({"config": {"a": " x ", "b": "", "c": 3}}));
     assert_eq!(cfg_str(&p, "a").as_deref(), Some("x"));
@@ -67,22 +63,22 @@ fn cov_conn_pure() {
     assert!(nodes.contains(&("10.0.0.5".to_string(), DEFAULT_PORT)));
     assert_eq!(nodes.iter().filter(|n| n.0 == "10.0.0.2").count(), 1);
     let p = params(json!({"cluster_nodes": ["10.0.0.9:7000"], "nodes": ["10.0.0.10:7001"],
-        "config": {"clusterNodes": [{"host": "10.0.0.11", "port": "7002"}, {"host": "", "port": 1}]}}));
+        "config": {"clusterNodes": [{"name": "10.0.0.11", "value": "7002"}, {"name": "bad", "value": "xx"}]}}));
     let nodes = seed_nodes(&p).unwrap();
     assert!(nodes.contains(&("10.0.0.9".to_string(), 7000)));
     assert!(nodes.contains(&("10.0.0.10".to_string(), 7001)));
     assert!(nodes.contains(&("10.0.0.11".to_string(), 7002)));
-    // 主机/端口为第一种子节点，无 host 一律报错（节点表只是补充）
+    // 无 host 且无节点报错；只有节点可
     let mut p = params(json!({}));
     p.host = None;
     assert!(seed_nodes(&p).is_err());
     let mut p = params(json!({"nodes": ["10.0.0.1:6379"]}));
     p.host = Some("  ".into());
-    assert!(seed_nodes(&p).is_err());
+    assert_eq!(seed_nodes(&p).unwrap(), vec![("10.0.0.1".to_string(), 6379)]);
     // db_index 全来源
     assert_eq!(db_index(&params(json!({"db": 3}))), 3);
     assert_eq!(db_index(&params(json!({"db_index": 4}))), 4);
-    assert_eq!(db_index(&params(json!({"db": 300}))), 255); // 超 u8 钳到 255
+    assert_eq!(db_index(&params(json!({"db": 300}))), 0);
     assert_eq!(db_index(&params(json!({"config": {"params": [{"name": "db", "value": "5"}]}}))), 5);
     let mut p = params(json!({}));
     p.database = Some("db7".into());
@@ -96,26 +92,22 @@ fn cov_conn_pure() {
     // percent_encode
     assert_eq!(percent_encode("a b@c:d/e"), "a%20b%40c%3Ad%2Fe");
     assert_eq!(percent_encode("Az09-_.~"), "Az09-_.~");
-    // node_url 全组合（TLS/不校验由连接参数 ssl_config 决定）
-    let plain = params(json!({}));
-    assert_eq!(node_url(&plain, "h", 6379, None, None, Some(0), true), "redis://h:6379/0");
-    assert_eq!(node_url(&plain, "h", 6379, None, None, None, true), "redis://h:6379");
-    let tls = params(json!({"tls": true, "ssl_verify_mode": "verify_full"}));
+    // node_url 全组合
+    assert_eq!(node_url("h", 6379, None, None, 0, false, false, true), "redis://h:6379/0");
     assert_eq!(
-        node_url(&tls, "h", 6379, Some("u"), Some("p@ss"), Some(2), true),
+        node_url("h", 6379, Some("u"), Some("p@ss"), 2, true, false, true),
         "rediss://u:p%40ss@h:6379/2"
     );
     assert_eq!(
-        node_url(&plain, "h", 6379, None, Some("p"), Some(0), false),
+        node_url("h", 6379, None, Some("p"), 0, false, false, false),
         "redis://:******@h:6379/0"
     );
-    let insecure = params(json!({"ssl_mode": "require"}));
     assert_eq!(
-        node_url(&insecure, "::1", 6379, Some("u"), None, Some(0), true),
-        "rediss://u@[::1]:6379/0/#insecure"
+        node_url("::1", 6379, Some("u"), None, 0, false, true, true),
+        "redis://u@[::1]:6379/0#insecure"
     );
     assert_eq!(
-        node_url(&plain, "[::1]", 6379, None, None, Some(0), true),
+        node_url("[::1]", 6379, None, None, 0, false, false, true),
         "redis://[::1]:6379/0"
     );
     // build_url：extra.url 原样 / transport 拒绝 / 无 host
@@ -123,7 +115,7 @@ fn cov_conn_pure() {
     assert_eq!(build_url(&p, true).unwrap(), "redis://x:1/0");
     let p = params(json!({"uri": "redis://y:2/1"}));
     assert_eq!(build_url(&p, false).unwrap(), "redis://y:2/1");
-    let p = params(json!({"url": "redis://x:1/0", "config": {"proxyMode": "HTTP", "proxyHost": "127.0.0.1", "proxyPort": 8080}}));
+    let p = params(json!({"url": "redis://x:1/0", "proxyMode": "HTTP", "proxyHost": "127.0.0.1", "proxyPort": 8080}));
     assert!(matches!(build_url(&p, true), Err(DbError::Unsupported(_))));
     let mut p = params(json!({}));
     p.host = None;
@@ -141,11 +133,17 @@ fn cov_conn_pure() {
     let map = node_map(&p);
     assert_eq!(map.get("10.0.0.1:6379"), Some(&("127.0.0.1".to_string(), 16379)));
     assert_eq!(map.len(), 1);
-    assert_eq!(rewrite_node(&p, "10.0.0.1", 6379), ("127.0.0.1".to_string(), 16379));
-    assert_eq!(rewrite_node(&p, "10.0.0.9", 6379), ("10.0.0.9".to_string(), 6379));
+    assert_eq!(rewrite_node(&map, "10.0.0.1", 6379), ("127.0.0.1".to_string(), 16379));
+    assert_eq!(rewrite_node(&map, "10.0.0.9", 6379), ("10.0.0.9".to_string(), 6379));
     assert!(node_map(&params(json!({}))).is_empty());
-    // tls_certificates 分支（先校验证书文件存在，再查口令/成对）
+    // tls_certificates 分支
     assert!(tls_certificates(&params(json!({}))).unwrap().is_none());
+    let p = params(json!({"ssl_mode": "require", "config": {"sslKeyPassword": "pw", "sslCert": "/tmp/x", "sslKey": "/tmp/y"}}));
+    assert!(matches!(tls_certificates(&p), Err(DbError::Unsupported(_))));
+    let p = params(json!({"ssl_mode": "require", "config": {"sslCert": "/tmp/x"}}));
+    assert!(tls_certificates(&p).is_err());
+    let p = params(json!({"ssl_mode": "require"}));
+    assert!(tls_certificates(&p).unwrap().is_none());
     let dir = std::env::temp_dir().join(format!("lmdesk-redis-cov-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ca = dir.join("ca.pem");
@@ -154,13 +152,6 @@ fn cov_conn_pure() {
     std::fs::write(&ca, b"CA").unwrap();
     std::fs::write(&cert, b"CERT").unwrap();
     std::fs::write(&key, b"KEY").unwrap();
-    let p = params(json!({"ssl_mode": "require", "config": {"sslKeyPassword": "pw",
-        "sslCert": cert.to_string_lossy(), "sslKey": key.to_string_lossy()}}));
-    assert!(matches!(tls_certificates(&p), Err(DbError::Unsupported(_))));
-    let p = params(json!({"ssl_mode": "require", "config": {"sslCert": cert.to_string_lossy()}}));
-    assert!(tls_certificates(&p).is_err());
-    let p = params(json!({"ssl_mode": "require"}));
-    assert!(tls_certificates(&p).unwrap().is_none());
     let p = params(json!({"ssl_mode": "verify_ca", "config": {"sslCa": ca.to_string_lossy()}}));
     assert!(tls_certificates(&p).unwrap().is_some());
     let p = params(json!({"ssl_mode": "verify_ca", "config": {
@@ -208,11 +199,9 @@ fn cov_value_and_command() {
         }),
         json!("txt")
     );
-    // redis 0.32 未导出 BigInt/ServerError 类型，经 RESP3 线格式解析构造
-    let big = redis::parse_redis_value(b"(123456789012345678901234567890\r\n").unwrap();
-    assert!(matches!(big, V::BigNumber(_)));
+    let big: redis::BigNumber = "123456789012345678901234567890".parse().unwrap();
     assert_eq!(
-        redis_value_to_json(&big),
+        redis_value_to_json(&V::BigNumber(big)),
         json!("123456789012345678901234567890")
     );
     assert_eq!(
@@ -222,8 +211,10 @@ fn cov_value_and_command() {
         }),
         json!(["m"])
     );
-    let err = redis::parse_redis_value(b"-ERR boom\r\n").unwrap();
-    assert!(matches!(err, V::ServerError(_)));
+    let err = V::ServerError(redis::ServerError::ExtensionError {
+        code: "ERR".into(),
+        detail: Some("boom".into()),
+    });
     assert!(redis_value_to_json(&err).as_str().unwrap().contains("boom"));
     // parse_command
     assert_eq!(parse_command("PING").unwrap(), vec!["PING"]);
@@ -634,21 +625,11 @@ fn cov_format_msgpack_php_xml() {
     // java：错误与基本往返（字符串/null/数组/集合从零构造）
     assert!(decode_value(b"not java", Some(ValueFormat::Java)).is_err());
     assert!(decode_value(&[0xAC, 0xED, 0x00, 0x05], Some(ValueFormat::Java)).is_err());
-    for v in [json!("hello"), json!(null)] {
+    for v in [json!("hello"), json!(null), json!([1, "a", true])] {
         let bytes = encode_value(ValueFormat::Java, &v).unwrap();
         let back = decode_value(&bytes, Some(ValueFormat::Java)).unwrap();
         assert_eq!(back.value, v, "{v}");
     }
-    // 裸数组按 ArrayList 构造，解码保留 $java_class/items 结构（可再编码写回）
-    let bytes = encode_value(ValueFormat::Java, &json!([1, "a", true])).unwrap();
-    let back = decode_value(&bytes, Some(ValueFormat::Java)).unwrap();
-    assert_eq!(back.value["$java_class"], json!("java.util.ArrayList"));
-    assert_eq!(back.value["items"][0]["$java_number"], json!(1));
-    assert_eq!(back.value["items"][1], json!("a"));
-    assert_eq!(back.value["items"][2]["$java_number"], json!(true));
-    let bytes2 = encode_value(ValueFormat::Java, &back.value).unwrap();
-    let back2 = decode_value(&bytes2, Some(ValueFormat::Java)).unwrap();
-    assert_eq!(back2.value, back.value);
 }
 
 // ---------------------------------------------------------------------------
@@ -1346,24 +1327,12 @@ fn handle(db: &mut MockDb, cfg: &MockCfg, state: &mut ConnState, self_port: u16,
             Some(MVal::Stream(p)) => int_reply(p.len() as i64),
             _ => int_reply(0),
         },
-        "ROLE" => array_reply(vec![bulk(b"master"), int_reply(0), array_reply(vec![])]),
         "SENTINEL" => {
-            if a(1).eq_ignore_ascii_case("masters") {
-                // SentinelClient 走 SENTINEL MASTERS，校验 name/ip/port/flags
-                match &cfg.sentinel_master {
-                    Some((host, port)) => array_reply(vec![array_reply(vec![
-                        bulk(b"name"), bulk(b"mymaster"),
-                        bulk(b"ip"), bulk(host.as_bytes()),
-                        bulk(b"port"), bulk(port.to_string().as_bytes()),
-                        bulk(b"flags"), bulk(b"master"),
-                    ])]),
-                    None => array_reply(vec![]),
-                }
-            } else if a(1).eq_ignore_ascii_case("get-master-addr-by-name") {
+            if a(1).eq_ignore_ascii_case("get-master-addr-by-name") {
                 match a(2).as_str() {
                     "errname" => err_reply("ERR unknown sentinel"),
                     _ => match &cfg.sentinel_master {
-                        Some((host, port)) => array_reply(vec![bulk(host.as_bytes()), bulk(port.to_string().as_bytes())]), // 真实哨兵端口为 bulk string
+                        Some((host, port)) => array_reply(vec![bulk(host.as_bytes()), int_reply(*port as i64)]),
                         None => b"*-1\r\n".to_vec(),
                     },
                 }
@@ -1559,7 +1528,7 @@ async fn cov_mock_ops_full() {
     let imported = d.import_keys(&p, &exported).await.unwrap();
     assert_eq!(imported, 2);
     let dump_import = d
-        .import_keys(&p, r#"[{"key":"restored1","type":"weirdtype","ttl":60,"value":{"$dump_b64":"RFVNUA=="}}]"#)
+        .import_keys(&p, r#"[{"key":"restored1","type":"weirdtype","ttl":60,"value":{"$dump_b64":"RFVNU"}}]"#)
         .await
         .unwrap();
     assert_eq!(dump_import, 1);
@@ -1640,7 +1609,7 @@ async fn cov_mock_driver_session() {
     d.test_connection(&p).await.unwrap();
     let tree = d.metadata_tree(&p).await.unwrap();
     assert_eq!(tree.len(), 4);
-    assert_eq!(tree[0].name, "db0 · 42 keys");
+    assert_eq!(tree[0].name, "db0");
     let dbs = d.list_databases(&p).await.unwrap();
     assert_eq!(dbs.len(), 4);
     assert!(dbs[0].has_children);
@@ -1667,7 +1636,7 @@ async fn cov_mock_driver_session() {
     // search
     let found = d.search_objects(&p, "prefix", 5).await.unwrap();
     assert_eq!(found.len(), 5);
-    assert!(d.search_objects(&p, "", 5).await.is_err()); // 空关键词明确报错
+    assert!(d.search_objects(&p, "", 5).await.unwrap().is_empty());
     let found = d.search_objects(&p, "prefix:0?", 50).await.unwrap();
     assert!(found.is_empty());
     // execute
@@ -1778,7 +1747,7 @@ async fn cov_mock_variants_and_errors() {
     evict_cached_connection(&p);
     // transport 未解析
     let mut p = mock_params(port, "cov-redis-transport");
-    p.extra = json!({"config": {"proxyMode": "HTTP", "proxyHost": "127.0.0.1", "proxyPort": 18080}});
+    p.extra = json!({"proxyMode": "HTTP", "proxyHost": "127.0.0.1", "proxyPort": 18080});
     assert!(d.test_connection(&p).await.is_err());
     // 哨兵缺主节点名
     let mut p = mock_params(port, "cov-redis-sentinel-noname");
@@ -1792,7 +1761,7 @@ async fn cov_mock_variants_and_errors() {
     let mut p = mock_params(port, "cov-redis-cluster-transport");
     p.extra = json!({
         "mode": "cluster", "timeout_ms": 3000,
-        "config": {"proxyMode": "HTTP", "proxyHost": "127.0.0.1", "proxyPort": 18080},
+        "proxyMode": "HTTP", "proxyHost": "127.0.0.1", "proxyPort": 18080,
         "transport_resolved": true
     });
     assert!(matches!(d.test_connection(&p).await, Err(DbError::Unsupported(_))));
@@ -1802,7 +1771,7 @@ async fn cov_mock_variants_and_errors() {
     assert!(d.test_connection(&p).await.is_err());
     // 哨兵种子不可达
     let mut p = mock_params(1, "cov-redis-sentinel-dead");
-    p.extra = json!({"mode": "sentinel", "timeout_ms": 2000, "config": {"sentinelName": "mymaster"}});
+    p.extra = json!({"mode": "sentinel", "timeout_ms": 2000, "config": {"sentinelMaster": "mymaster"}});
     assert!(d.test_connection(&p).await.is_err());
 }
 
@@ -1822,14 +1791,14 @@ async fn cov_mock_sentinel_cluster() {
     });
     let d = RedisDriver;
     let mut p = mock_params(sentinel_port, "cov-redis-sentinel");
-    p.extra = json!({"mode": "sentinel", "timeout_ms": 5000, "config": {"sentinelName": "mymaster"}});
+    p.extra = json!({"mode": "sentinel", "timeout_ms": 5000, "config": {"sentinelMaster": "mymaster"}});
     d.test_connection(&p).await.unwrap();
     assert_eq!(d.get_string(&p, "name").await.unwrap().as_deref(), Some("alice"));
     evict_cached_connection(&p);
     // 哨兵查不到主节点
     let port = spawn_mock(MockCfg::default());
     let mut p = mock_params(port, "cov-redis-sentinel-unknown");
-    p.extra = json!({"mode": "sentinel", "timeout_ms": 3000, "config": {"sentinelName": "mymaster"}});
+    p.extra = json!({"mode": "sentinel", "timeout_ms": 3000, "config": {"sentinelMaster": "mymaster"}});
     assert!(d.test_connection(&p).await.is_err());
     // 集群正常
     let port = spawn_mock(MockCfg { config_databases: Some(2), ..Default::default() });
@@ -1874,7 +1843,7 @@ async fn cov_mock_sentinel_cluster() {
         "mode": "sentinel", "timeout_ms": 5000,
         "proxyMode": "HTTP", "proxyHost": "127.0.0.1", "proxyPort": 18080,
         "transport_resolved": true,
-        "config": {"sentinelName": "mymaster"},
+        "config": {"sentinelMaster": "mymaster"},
         "transport_node_map": {
             "10.0.0.1:26379": format!("127.0.0.1:{sentinel_port}"),
             "10.0.0.2:6379": format!("127.0.0.1:{master_port}")
@@ -1890,7 +1859,7 @@ async fn cov_mock_sentinel_cluster() {
         "mode": "sentinel", "timeout_ms": 5000,
         "proxyMode": "HTTP", "proxyHost": "127.0.0.1", "proxyPort": 18080,
         "transport_resolved": true,
-        "config": {"sentinelName": "mymaster"},
+        "config": {"sentinelMaster": "mymaster"},
         "transport_node_map": {
             "10.0.0.1:26379": format!("127.0.0.1:{sentinel_port}")
         }
@@ -1904,7 +1873,7 @@ async fn cov_mock_sentinel_cluster() {
         "proxyMode": "HTTP", "proxyHost": "127.0.0.1", "proxyPort": 18080,
         "transport_resolved": true,
         "sentinel_nodes": ["10.0.0.1:26379"],
-        "config": {"sentinelName": "mymaster"},
+        "config": {"sentinelMaster": "mymaster"},
         "transport_node_map": {
             "10.0.0.1:26379": format!("127.0.0.1:{sentinel_port}"),
             "10.0.0.2:6379": format!("127.0.0.1:{master_port}")

@@ -2,7 +2,7 @@
   "include": [
     {
       "label": "macOS arm64",
-      "os": "macos-15-intel",
+      "os": "macos-15",
       "target": "aarch64-apple-darwin",
       "duckdb_asset": "duckdb-shared-libs-osx-universal.tar.gz",
       "duckdb_dir": "vendor/duckdb/macos-arm64",
@@ -11,7 +11,7 @@
     },
     {
       "label": "macOS x64",
-      "os": "macos-15-intel",
+      "os": "macos-15",
       "target": "x86_64-apple-darwin",
       "duckdb_asset": "duckdb-shared-libs-osx-universal.tar.gz",
       "duckdb_dir": "vendor/duckdb/macos-x64",

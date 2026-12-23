@@ -144,7 +144,7 @@ async fn list_limited_and_complex_types() {
     .unwrap();
 
     let dbs = d.list_databases(&p).await.unwrap();
-    assert!(dbs.iter().any(|n| n.name == "main" && n.kind == "schema" && n.has_children));
+    assert!(dbs.iter().any(|n| n.name == "main" && n.kind == "schema" && n.lazy));
     let tables = d.list_tables(&p, None, Some("main")).await.unwrap();
     let users = tables.iter().find(|n| n.name == "users").unwrap();
     assert_eq!(users.kind, "table");

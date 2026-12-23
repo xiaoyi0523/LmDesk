@@ -168,20 +168,6 @@ pub fn parse_exported_keys(input: &str) -> Result<Vec<ExportedKey>> {
         let raw = obj
             .get("value")
             .ok_or_else(|| DbError::Query(format!("{ctx} 缺少 value")))?;
-        // $dump_b64 形状优先：模块类型与二进制 string 都走 DUMP/RESTORE
-        if let Some(b64) = raw.get("$dump_b64").and_then(Value::as_str) {
-            base64_decode(b64)
-                .map_err(|e| DbError::Query(format!("{ctx} $dump_b64 不合法: {e}")))?;
-            out.push(ExportedKey {
-                key,
-                ttl,
-                value: ExportedValue::Dump {
-                    type_name: kind.clone(),
-                    dump_b64: b64.to_string(),
-                },
-            });
-            continue;
-        }
         let value = match kind.as_str() {
             "string" => ExportedValue::String(json_str(raw, &ctx)?),
             "hash" => ExportedValue::Hash(json_pairs(raw, &ctx)?),

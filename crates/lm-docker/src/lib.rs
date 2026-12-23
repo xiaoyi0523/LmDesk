@@ -58,10 +58,3 @@ pub use advanced::*;
 mod tests;
 #[cfg(test)]
 mod cov_tests;
-
-/// 测试间串行化进程级 PATH 修改：cov_tests 往 PATH 前置假 docker CLI，
-/// tests 则把 PATH 隔离到空目录模拟无 docker CLI；不共用一把锁时两边
-/// 并行会互相污染（假 docker 让“无 CLI”用例假成功 / 空 PATH 让假
-/// docker 用例找不到命令）。
-#[cfg(test)]
-pub(crate) static PATH_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
