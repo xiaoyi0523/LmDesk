@@ -327,7 +327,7 @@ function seedMock() {
     }
   }
   runs.push({
-    id: `run-${++rid}`, task_id: 'mock-8', task_name: tasks[7].name, trigger: 'manual',
+    id: `run-${rid + 1}`, task_id: 'mock-8', task_name: tasks[7].name, trigger: 'manual',
     status: 'awaiting_approval', started_at: now - 12 * 60000, finished_at: null,
     duration_ms: null, summary: $t('模拟：等待审批'), error: '',
     steps: [{ id: 's-approval', name: '等待人工确认', action: 'approval',

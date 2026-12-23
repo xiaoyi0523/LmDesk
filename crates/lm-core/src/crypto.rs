@@ -69,3 +69,33 @@ pub(crate) fn decrypt_with(cipher: &Aes256Gcm, encoded: &str) -> Result<String> 
     String::from_utf8(plaintext).map_err(|_| CoreError::DecryptionFailed)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derive_and_roundtrip_and_tamper() {
+        assert!(now_secs() > 0 && now_millis() >= now_secs() * 1000);
+        // 盐太短派生失败
+        assert!(derive_key("pw", b"short").is_err());
+        let key = derive_key("pw", &[7u8; 16]).unwrap();
+        let key2 = derive_key("pw", &[7u8; 16]).unwrap();
+        assert_eq!(key, key2);
+        let enc = encrypt_str(&key, "秘密内容").unwrap();
+        assert_eq!(decrypt_str(&key, &enc).unwrap(), "秘密内容");
+        assert_eq!(decrypt_str(&key, &format!(" {enc} ")).unwrap(), "秘密内容");
+        // 坏 base64 / 太短 / 篡改 / 错钥
+        assert!(decrypt_str(&key, "!!!").is_err());
+        assert!(decrypt_str(&key, &BASE64.encode([0u8; 12])).is_err());
+        let mut blob = BASE64.decode(&enc).unwrap();
+        let last = blob.len() - 1;
+        blob[last] ^= 1;
+        assert!(decrypt_str(&key, &BASE64.encode(&blob)).is_err());
+        let other = derive_key("other", &[7u8; 16]).unwrap();
+        assert!(decrypt_str(&other, &enc).is_err());
+        // 空明文往返
+        let enc = encrypt_str(&key, "").unwrap();
+        assert_eq!(decrypt_str(&key, &enc).unwrap(), "");
+    }
+}

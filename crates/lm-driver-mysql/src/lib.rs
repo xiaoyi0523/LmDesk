@@ -924,7 +924,7 @@ let rows = d
 .unwrap();
 let row = &rows[0].rows[0];
 assert_eq!(row[0], json!(-9000000000i64));
-assert_eq!(row[1], json!(18000000000000000000u64));
+assert_eq!(row[1], json!({"$lm_bigint": "18000000000000000000"})); // DB-05
 assert_eq!(row[2], json!(1.5));
 assert_eq!(row[3], json!("123.45"));
 assert_eq!(row[4], json!({"k": 1}));

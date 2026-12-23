@@ -165,6 +165,7 @@ async function autoCheckOnce(){
 function startAutoUpdateCheck(){
   setTimeout(autoCheckOnce, 15000)
   const hours = Math.max(1, Number(appSettings['general/基本/更新检查间隔（小时）']) || 24)
+  clearInterval(autoUpdateTimer)
   autoUpdateTimer = setInterval(autoCheckOnce, hours * 3600000)
 }
 // 重启后新崩溃日志提示（审计四-28）

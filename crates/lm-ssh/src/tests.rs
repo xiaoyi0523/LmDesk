@@ -484,10 +484,19 @@ if std::env::var("LM_SSH_TEST").ok().as_deref() != Some("1") {
     eprintln!("跳过 SSH 集成测试：未设置 LM_SSH_TEST=1");
     return None;
 }
+// 默认连既有测试机；LM_SSH_HOST/PORT/USER/KEY 可覆盖到任意真 SSH 服务器
+// （矩阵见仓库根目录《真服务集成测试矩阵.md》）。
 let home = std::env::var("HOME").unwrap_or_default();
-let mut p = SshParams::new("sg-sgp06.altare.global", "root");
-p.port = 25540;
-p.private_key_path = Some(format!("{home}/.ssh/id_ed25519"));
+let host = std::env::var("LM_SSH_HOST").unwrap_or_else(|_| "sg-sgp06.altare.global".into());
+let user = std::env::var("LM_SSH_USER").unwrap_or_else(|_| "root".into());
+let mut p = SshParams::new(&host, &user);
+p.port = std::env::var("LM_SSH_PORT")
+    .ok()
+    .and_then(|v| v.parse().ok())
+    .unwrap_or(25540);
+p.private_key_path = Some(
+    std::env::var("LM_SSH_KEY").unwrap_or_else(|_| format!("{home}/.ssh/id_ed25519")),
+);
 Some(p)
 }
 
@@ -500,7 +509,7 @@ let conn = Arc::new(SshConnection::connect(&params).await.unwrap());
 assert!(conn.is_alive());
 let fingerprint = conn.host_key_fingerprint().expect("应记录主机密钥指纹");
 assert!(fingerprint.starts_with("SHA256:"), "{fingerprint}");
-assert_eq!(conn.params_host, "sg-sgp06.altare.global");
+assert_eq!(conn.params_host, params.host);
 
 // exec：stdout/stderr/退出码分开；空命令校验
 let out = conn.exec_command("echo lm-ssh-ok").await.unwrap();

@@ -36,6 +36,7 @@ export default {
  "撤销全部更改": "Revert all changes",
  "撤销失败：": "Revert failed: ",
  "撤销此文件更改": "Revert changes to this file",
+ "重做此文件更改": "Redo changes to this file",
  "操作集": "Operations",
  "收起": "Collapse",
  "暂无图表数据": "No chart data",

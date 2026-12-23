@@ -214,10 +214,9 @@ function submitFeedback(){
   showToast($t('已记录反馈（开发版未联网发送，正式版将提交到服务端）'))
 }
 function cleanInvalidData(){
-  let n=0
   try{
     for(const k of Object.keys(localStorage))
-      if(k.startsWith('lmdesk-cache')||k.startsWith('lmdesk-tmp')){ localStorage.removeItem(k); n++ }
+      if(k.startsWith('lmdesk-cache')||k.startsWith('lmdesk-tmp'))localStorage.removeItem(k)
     sessionStorage.clear()
   }catch{}
   confirmBox.value={title:$t('清除成功'),msg:$t('请选择是否重载页面'),plain:true,ok:()=>location.reload()}

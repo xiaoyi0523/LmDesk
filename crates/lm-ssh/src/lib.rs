@@ -47,3 +47,8 @@ pub use metrics::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[allow(dead_code)]
+mod mock_ssh;
+#[cfg(test)]
+mod mock_tests;

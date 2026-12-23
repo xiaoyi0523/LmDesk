@@ -4,9 +4,9 @@ import { ref } from 'vue'
 import { quoteIdent, sqlLiteral } from '../../api/real.js'
 import { renameDir, deleteDir, moveToDir, toggleDirCollapsed, nextLockedCols } from '../../utils/db-features.js'
 import { t as $t } from '../../locales/index.js'
-import { renameTableSql, optimizeTableSql, qualifiedTableName, canonicalKind } from './db-dialect.js'
+import { renameTableSql, optimizeTableSql } from './db-dialect.js'
 
-export function useDbMenus({ cfg, type, sel, db, schema, coords, checked, dirState, hotkeyLabel, selectCell, columnView, highlighted, lockedCols, pinned, pinRow, openData, openDesigner, openValidator, onNew, openQuery, createDirPrompt, saveDirs, toast, execObjPlan, real, execWrite, qualName, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, mode, rows, openInfo, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, onFillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs }) {
+export function useDbMenus({ cfg, type, sel, coords, checked, dirState, hotkeyLabel, selectCell, columnView, highlighted, lockedCols, pinned, pinRow, openData, openDesigner, openValidator, onNew, openQuery, createDirPrompt, saveDirs, toast, execObjPlan, real, execWrite, qualName, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, mode, rows, openInfo, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, onFillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs }) {
   const ctxMenu=ref(null)
   const TABLE_MENU=[
     {label:$t('打开数据'),icon:'mdi-table-eye',hotkey:'Enter',action:'openData'},

@@ -57,3 +57,8 @@ mod tests_compare;
 
 #[cfg(test)]
 mod tests_fetch_data;
+
+#[cfg(test)]
+mod tests_extra;
+#[cfg(test)]
+mod tests_fetch_extra;

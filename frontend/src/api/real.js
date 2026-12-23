@@ -3,7 +3,21 @@
 import { inTauriEnv } from './tauri.js'
 export const isReal = (asset) => inTauriEnv() && !!asset?.raw
 export const rawOf = (asset) => asset?.raw || asset
-export const fmtCell = (v) => v === null || v === undefined ? 'NULL' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+// DB-05：超 JS 安全范围的 64 位整数后端以 {"$lm_bigint":"<十进制>"} 传输，
+ // 显示/编辑/写回一律还原十进制文本，防 Number 丢精度选错行
+export const bigIntText = (v) => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const keys = Object.keys(v)
+  if (keys.length !== 1 || keys[0] !== '$lm_bigint') return null
+  const t = v.$lm_bigint
+  return typeof t === 'string' && /^-?(0|[1-9]\d*)$/.test(t) && t !== '-0' ? t : null
+}
+export const fmtCell = (v) => {
+  if (v === null || v === undefined) return 'NULL'
+  const big = bigIntText(v)
+  if (big !== null) return big
+  return typeof v === 'object' ? JSON.stringify(v, (k, x) => bigIntText(x) ?? x) : String(v)
+}
 // 元数据树拍平：[{name,kind,children}] -> 数据库名列表与表名列表
 export function flattenMeta(nodes) {
   const dbs = [], tables = []
@@ -26,6 +40,8 @@ export function quoteIdent(s, dialect) {
 /** 空字符串保留为 ''，仅 null/undefined 写成 NULL（调用方可再覆盖） */
 export const sqlLiteral = (v) => {
   if (v === null || v === undefined) return 'NULL'
+  const big = bigIntText(v)
+  if (big !== null) return big
   if (v === '') return "''"
   return "'" + String(v).replace(/'/g, "''") + "'"
 }

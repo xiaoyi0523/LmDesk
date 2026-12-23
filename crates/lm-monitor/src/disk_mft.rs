@@ -9,7 +9,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::disk::{entry, DiskEntry, DiskScan};
+use crate::disk::{finish, Acc, DiskScan};
 
 fn u16le(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o + 1]]) }
 fn u32le(b: &[u8], o: usize) -> u32 { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
@@ -147,45 +147,16 @@ pub fn try_scan(root: &Path, cancel: &AtomicBool, started: std::time::Instant) -
         for part in parts { p.push(part); }
         Some(p)
     };
-    let mut dir_alloc: HashMap<PathBuf, u64> = HashMap::new();
-    let mut files: Vec<DiskEntry> = Vec::new();
+    // 流式聚合与本地遍历共用 Acc：不驻留全部文件（Top200 堆+增量合计），
+    // records 表只为重建父子路径保留。keep_root_files 让 children 直属
+    // 文件用 MFT 的真实 allocated，而不是 finish 里的 stat 近似。
+    let root_buf = PathBuf::from(format!(r"{drive}:\"));
+    let mut acc = Acc::new(true);
     for (id, r) in &records {
         if r.is_dir { continue; }
         let Some(p) = path_of(*id, &records) else { continue };
-        let mut d = p.parent().map(|x| x.to_path_buf());
-        while let Some(dir) = d {
-            *dir_alloc.entry(dir.clone()).or_default() += r.allocated;
-            d = dir.parent().map(|x| x.to_path_buf());
-        }
-        files.push(entry(&p, false, r.allocated, r.apparent, 0, 1));
+        acc.add_file(&root_buf, &p, r.allocated, r.apparent, 0, 1);
     }
-    let root_buf = PathBuf::from(format!(r"{drive}:\"));
-    let mut children: Vec<DiskEntry> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&root_buf) {
-        for e in rd.flatten() {
-            let p = e.path();
-            let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            let alloc = if is_dir { dir_alloc.get(&p).copied().unwrap_or(0) }
-                else { files.iter().find(|f| f.path == p.to_string_lossy()).map(|f| f.allocated).unwrap_or(0) };
-            children.push(entry(&p, is_dir, alloc, alloc, 0, 1));
-        }
-    }
-    children.sort_by_key(|c| std::cmp::Reverse(c.allocated));
-    let scanned = files.len() as u64;
-    let total: u64 = files.iter().map(|f| f.allocated).sum();
-    let total_app: u64 = files.iter().map(|f| f.apparent).sum();
-    let mut cats: HashMap<String, u64> = HashMap::new();
-    for f in &files { *cats.entry(f.category.clone()).or_default() += f.allocated; }
-    let mut categories: Vec<(String, u64)> = cats.into_iter().collect();
-    categories.sort_by_key(|c| std::cmp::Reverse(c.1));
-    files.sort_by_key(|c| std::cmp::Reverse(c.allocated));
-    files.truncate(200);
-    Some(DiskScan {
-        root: root_buf.to_string_lossy().to_string(), engine: "NTFS MFT 直读".into(),
-        total_allocated: total, total_apparent: total_app, scanned,
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        children, largest: files, categories, unread: vec![], unread_count: 0,
-        notes: vec!["MFT 直读整卷（管理员），硬链接按记录计".into()],
-        reconcile: None, cancelled: false,
-    })
+    Some(finish(&root_buf, "NTFS MFT 直读", acc, started, false,
+        vec!["MFT 直读整卷（管理员），硬链接按记录计".into()]))
 }

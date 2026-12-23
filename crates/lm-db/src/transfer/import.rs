@@ -39,6 +39,14 @@ pub struct ImportSqlReport {
     pub succeeded: u64,
     pub failed: u64,
     pub errors: Vec<SqlImportError>,
+    /// DB-08：是否在单事务内执行（失败可整体回滚）。普通导入为 false；
+    /// 原子导入在事务型方言为 true，非事务方言如实为 false。
+    #[serde(default)]
+    pub atomic: bool,
+    /// DB-08：失败后是否已回滚整个事务（true 时 succeeded 的语句
+    /// 也不落库，目标库保持导入前状态）。
+    #[serde(default)]
+    pub rolled_back: bool,
 }
 
 /// 无 SQL 语义的种类不做 INSERT/SQL 导入，提前明确报错，
@@ -436,5 +444,148 @@ pub async fn import_sql(
     if let Some(session) = session.as_mut() {
         let _ = session.close().await;
     }
+    Ok(report)
+}
+
+/// DB-08：该方言的 DDL+DML 能否放进单事务整体回滚。
+/// SQLite/PostgreSQL/DuckDB/SQLServer 的 DDL 可事务化；MySQL 系
+/// DDL 隐式提交、ClickHouse/Cassandra/TDengine 无多语句事务，
+/// 如实返回 false，调用方必须明示「可能部分恢复」并备补偿备份，
+/// 不得把逐句执行包装成原子恢复。
+pub fn restore_is_transactional(kind: &str) -> bool {
+    matches!(
+        canonical_kind(kind),
+        Some("sqlite" | "postgres" | "duckdb" | "sql_server")
+    )
+}
+
+/// DB-08：备份恢复专用原子导入。与 [`import_sql`] 的区别：
+/// 1. 首条失败立即停止，绝不继续执行后续语句扩大半恢复范围；
+/// 2. 事务型方言在同一固定会话内 BEGIN…COMMIT，失败 ROLLBACK，
+///    报告 `atomic/rolled_back`；会话打不开或 BEGIN 失败直接报错，
+///    不退回逐句执行冒充原子；
+/// 3. 非事务方言（MySQL 系等）仍停在首错，但 `atomic=false`，
+///    已成功语句可能已落库，调用方须明示并提供恢复前备份补偿；
+/// 4. 脚本自带 BEGIN/COMMIT/ROLLBACK 时拒绝（会破坏外层事务边界，
+///    且提交后无法回滚），请先去掉事务控制语句再恢复。
+pub async fn import_sql_atomic(
+    driver: &dyn DbDriver,
+    params: &ConnectionParams,
+    content: &str,
+    progress: &mut (dyn FnMut(usize, usize) + Send),
+) -> Result<ImportSqlReport> {
+    ensure_import_supported(driver.kind())?;
+    if matches!(
+        canonical_kind(driver.kind()),
+        Some("mongo" | "elasticsearch" | "redis")
+    ) {
+        return Err(DbError::Unsupported(format!(
+            "{} 的原生脚本恢复不支持原子导入，未执行任何语句",
+            display_kind(driver.kind())
+        )));
+    }
+    let statements = split_sql_statements(content);
+    let total = statements.len();
+    let transactional = restore_is_transactional(driver.kind());
+    let mut report = ImportSqlReport {
+        total: total as u64,
+        atomic: transactional,
+        ..Default::default()
+    };
+    if statements.is_empty() {
+        progress(0, 0);
+        return Ok(report);
+    }
+    if transactional {
+        for stmt in &statements {
+            let head = stmt
+                .trim_start()
+                .trim_start_matches('(')
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(';')
+                .to_ascii_uppercase();
+            if matches!(head.as_str(), "BEGIN" | "COMMIT" | "ROLLBACK" | "START") {
+                return Err(DbError::Query(
+                    "备份脚本含事务控制语句（BEGIN/COMMIT/ROLLBACK），\
+                     无法保证原子恢复，已拒绝执行；请去掉后重试"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+    progress(0, total);
+    let mut session = driver.open_session(params).await.map_err(|e| {
+        DbError::Query(format!(
+            "恢复需要固定会话{}，打开失败未执行任何语句: {e}",
+            if transactional { "以保证单事务原子性" } else { "" }
+        ))
+    })?;
+    if transactional {
+        // SQLServer 须 BEGIN TRANSACTION（裸 BEGIN 只是语句块）；
+        // 与 workbench tx_statements 口径一致，不用默认 begin()
+        let begin_sql = if canonical_kind(driver.kind()) == Some("sql_server") {
+            "BEGIN TRANSACTION"
+        } else {
+            "BEGIN"
+        };
+        if let Err(e) = session.execute(begin_sql).await {
+            let _ = session.close().await;
+            return Err(DbError::Query(format!(
+                "开启恢复事务失败，未执行任何语句: {e}"
+            )));
+        }
+    }
+    let mut failure: Option<(usize, String, String)> = None;
+    for (i, stmt) in statements.iter().enumerate() {
+        match session.execute(stmt).await {
+            Ok(_) => report.succeeded += 1,
+            Err(e) => {
+                report.failed = 1;
+                failure = Some((i + 1, sql_summary(stmt), e.to_string()));
+                progress(i + 1, total);
+                break;
+            }
+        }
+        progress(i + 1, total);
+    }
+    if let Some((index, sql, error)) = failure {
+        report.errors.push(SqlImportError { index, sql, error });
+        if transactional {
+            match session.rollback().await {
+                Ok(()) => report.rolled_back = true,
+                Err(e) => report.errors.push(SqlImportError {
+                    index,
+                    sql: "ROLLBACK".to_string(),
+                    error: format!("回滚失败，目标库状态未知需人工核对: {e}"),
+                }),
+            }
+        }
+        let _ = session.close().await;
+        return Ok(report);
+    }
+    if transactional {
+        if let Err(e) = session.commit().await {
+            // 提交失败结局未知：尝试回滚并如实报告，不标成功。
+            report.failed = 1;
+            report.rolled_back = session.rollback().await.is_ok();
+            report.errors.push(SqlImportError {
+                index: total,
+                sql: "COMMIT".to_string(),
+                error: format!(
+                    "提交恢复事务失败{}: {e}",
+                    if report.rolled_back {
+                        "，已回滚"
+                    } else {
+                        "，回滚亦失败，目标库状态未知需人工核对"
+                    }
+                ),
+            });
+            let _ = session.close().await;
+            return Ok(report);
+        }
+    }
+    let _ = session.close().await;
     Ok(report)
 }

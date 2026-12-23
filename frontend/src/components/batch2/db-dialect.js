@@ -26,6 +26,9 @@ export function quoteIdent(name, kind) {
 
 export function sqlLiteral(v) {
   if (v === null || v === undefined) return 'NULL'
+  // DB-05：大整数标签写回裸十进制（与 real.js bigIntText 同口径）
+  if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 1
+    && typeof v.$lm_bigint === 'string' && /^-?(0|[1-9]\d*)$/.test(v.$lm_bigint) && v.$lm_bigint !== '-0') return v.$lm_bigint
   if (typeof v === 'number' || typeof v === 'bigint') return String(v)
   if (typeof v === 'boolean') return v ? 'true' : 'false'
   return "'" + String(v).replace(/'/g, "''") + "'"

@@ -122,6 +122,8 @@ import {
   loadPrivacy, savePrivacy, warmPrivacy, maskForCurrentExit, listSnapshots,
   updateSnapshot, deleteSnapshot, snapshotUsage, requestChangePreview,
 } from './safety-runtime.js'
+import { restorePlanOf, checkRestoreCounts, restoreTxSql, verifyRestoreAffected }
+  from '../batch2/table-write-safety.js'
 import '../roadmap-d/roadmap-d.css'
 
 const ENTRYPOINTS = ['sql', 'table', 'sync', 'redis', 'file', 'docker', 'ai', 'terminal', 'schedule']
@@ -250,14 +252,26 @@ async function restore(snap) {
     } else if (snap.kind === 'local-file') {
       const current = await tauri.localReadFile(snap.path).catch(() => null)
       conflicts = snapshotConflicts(snap, current)
-    } else if (snap.kind === 'table' && snap.checkSql?.length) {
+    } else if (snap.kind === 'table') {
+      // DB-04：逐条严格校验预期行数（更新/删新增恰 1、重插恰 0）；
+      // 查询失败/NaN/多行匹配一律冲突中止，不当成功、不标 restored
+      const plan = restorePlanOf(snap,
+        String(asset.type || asset.kind || '').toLowerCase().replace(/[\s_-]/g, ''))
+      if (!plan.length) throw new Error($t('该快照无恢复计划，无法自动恢复'))
       const counts = []
-      for (const sql of snap.checkSql) {
-        const res = await tauri.dbExecute(asset, sql).catch(() => null)
-        counts.push(Number(res?.[0]?.rows?.[0]?.[0] ?? NaN))
+      for (const p of plan) {
+        if (!p.checkSql) { counts.push(NaN); continue }
+        const res = await tauri.dbExecute(asset, p.checkSql)
+        const raw = res?.[0]?.rows?.[0]?.[0]
+        counts.push(raw === null || raw === undefined || raw === '' ? NaN : Number(raw))
       }
       checkNote = $t('当前匹配行数：{0}', [counts.join(', ')])
-      if (counts.some(n => n === 0)) conflicts = [snap.table || 'table']
+      const chk = checkRestoreCounts(plan, counts)
+      if (!chk.ok) {
+        throw new Error($t('恢复校验未通过（第 {0} 条预期行数不符，当前 {1}），已中止恢复，快照保留',
+          [chk.conflicts.map(i => i + 1).join(', '), counts.join(', ')]))
+      }
+      snap._restorePlan = plan
     }
     const preview = basePreview(asset, {
       assetName: snap.assetName || asset.name || '', database: snap.database || '',
@@ -289,8 +303,19 @@ async function restore(snap) {
         else await tauri.redisSet(asset, key, before, skip)
       }
     } else if (snap.kind === 'table') {
-      for (const sql of snap.restoreSql || []) {
-        await tauri.dbExecute(asset, sql, { entrypoint: 'table', ...skip })
+      // DB-04：整批一个事务执行（支持的方言），逐条核对 affected 严格等于预期；
+      // 任一不符抛错，快照不标 restored、保留待人工处理
+      const plan = snap._restorePlan || restorePlanOf(snap)
+      const rawKind = String(snap.dialect || asset.type || asset.kind || '')
+        .toLowerCase().replace(/[\s_-]/g, '')
+      const kind = { postgresql: 'postgres', mariadb: 'mysql', mssql: 'sql_server',
+        sqlserver: 'sql_server' }[rawKind] || rawKind
+      const tx = restoreTxSql(kind, plan)
+      const res = await tauri.dbExecute(asset, tx.sql, { entrypoint: 'table', ...skip })
+      const verify = verifyRestoreAffected(plan, res, tx.offset)
+      if (!verify.ok) {
+        throw new Error($t('恢复影响行数不符（第 {0} 条），未标记已恢复，请核对数据后重试',
+          [verify.bad.map(i => i + 1).join(', ')]))
       }
     } else if (snap.changes?.length) {
       // changeset 快照（39）：后端恢复计划 + 冲突检测 + 真执行

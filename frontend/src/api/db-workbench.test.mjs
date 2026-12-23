@@ -54,5 +54,7 @@ test('筛选值推断与任务终态', () => {
   assert.equal(parseFilterValue(''), null)
   assert.ok(isTaskTerminal('server_terminated'))
   assert.ok(isTaskTerminal('unknown'))
+  assert.ok(isTaskTerminal('cancelled')) // DB-06 排队取消为终态
+  assert.ok(!isTaskTerminal('queued'))
   assert.ok(!isTaskTerminal('running'))
 })

@@ -2,6 +2,7 @@
   <canvas ref="cv" class="spark" :width="w" :height="h"></canvas>
 </template>
 <script setup>
+defineOptions({ name: 'SparklineChart' })
 // Canvas sparkline：面积填充+折线+末点，入场从左到右描绘动画。
 import { ref, onMounted, watch } from 'vue'
 const props = defineProps({

@@ -22,6 +22,10 @@ pub fn ident_quote_style(kind: &str) -> IdentQuote {
 /// 字符串单引号转义（MySQL 系与 ClickHouse 另双写反斜杠）/
 /// 对象与数组转 JSON 字符串。
 pub fn sql_value_literal(kind: &str, value: &Value) -> String {
+    // DB-05：大整数标签写回为裸十进制字面量（不加引号、不丢位）
+    if let Some(text) = crate::bigint_text(value) {
+        return text.to_string();
+    }
     let canonical = canonical_kind(kind).unwrap_or_default();
     match value {
         Value::Null => "NULL".to_string(),

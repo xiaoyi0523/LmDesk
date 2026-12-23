@@ -671,7 +671,7 @@ async function rollbackApplied() {
   const m = joined.match(/([\w".`]+__lmdesk_old)/)
   if (!m) { applyErr.value = $t('已执行语句无保留的旧表备份，无法自动回滚，请按执行报告人工逆操作'); return }
   const backup = m[1]
-  const current = backup.replace(/__lmdesk_old([\"`]?)$/, '$1')
+  const current = backup.replace(/__lmdesk_old(["`]?)$/, '$1')
   const failed = current + '__lmdesk_failed'
   if (!confirm($t('将当前表改名为 {0} 并恢复旧表 {1}，继续？', [failed, backup]))) return
   const k = kind.value

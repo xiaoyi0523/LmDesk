@@ -115,7 +115,7 @@
         <button class="ctx-ic" :title="$t('剪切 Ctrl+X')" :disabled="!ctxSel.length" @click="ctxHead('cut')"><v-icon size="14">mdi-content-cut</v-icon></button>
         <button class="ctx-ic" :title="$t('复制 Ctrl+C')" :disabled="!ctxSel.length" @click="ctxHead('copy')"><v-icon size="14">mdi-content-copy</v-icon></button>
       </div>
-      <template v-for="(m,i) in ctxItems" :key="m.action">
+      <template v-for="m in ctxItems" :key="m.action">
         <div v-if="m.sepBefore" class="sep"></div>
         <div class="mi-wrap" @mouseenter="submenu=m.sub?m.action:null">
           <div class="mi" :class="{disabled:m.disabled,subon:submenu===m.action}" @click="m.sub?null:fileCtxAction(m.action)">
@@ -191,7 +191,7 @@ import { sshExec, sshSftpList, sftpUpload, sftpDownload, sftpUploadDir, sftpDown
 import { startTransfer, transferPanelOpen } from '../../api/transfers.js'
 import { loadTransferSettings } from '../../api/roadmap-c.js'
 import { getAppSetting, settingBool, setAppSetting, onSettingsChange } from '../../api/app-settings.js'
-import { formatFromSaveName, FORMAT_EXT, uniqueName, baseName, joinRemote, joinLocal,
+import { formatFromSaveName, uniqueName, baseName, joinRemote, joinLocal,
   copyText, pickLocalFile, pickLocalDir, pickDownloadDir, loadFavPaths, loadFavPathsRemote,
   saveFavPaths, mockTransferRun } from '../../api/fileops.js'
 import { t as $t } from '../../locales/index.js'
@@ -485,10 +485,10 @@ async function doCompress(items, saveName){
 }
 
 // ---- 传输（进传输面板，带 transferId 可真取消）----
-async function runTransfer(name_, direction, realRun, mockTotal){
+async function runTransfer(name_, direction, realRun, mockTotal, meta={}){ // meta: protocol/localPath/remotePath，重启恢复执行器靠它
   transferPanelOpen.open=true
   const ts=loadTransferSettings()
-  const task=await startTransfer({name:name_,assetName:props.asset?.name||name.value,direction,
+  const task=await startTransfer({name:name_,assetName:props.asset?.name||name.value,direction,asset:props.asset,...meta,
     concurrency:ts.concurrency,maxAutoRetries:ts.maxAutoRetries,
     run:(tid,t)=> real.value ? realRun(tid) : mockTransferRun(mockTotal)(tid,t)})
   return task
@@ -506,7 +506,7 @@ async function downloadItems(items){
     const remote=joinPath(filePath.value,f.name), local=joinLocal(picked.path,f.name)
     const task=await runTransfer(f.name,'download',
       tid=> f.dir ? sftpDownloadDir(rawOf(props.asset),remote,local,tid) : sftpDownload(rawOf(props.asset),remote,local,tid),
-      f.bytes)
+      f.bytes,{protocol:'sftp'+(f.dir?'-dir':''),localPath:local,remotePath:remote})
     flash(task.status==='done' ? $t('已下载 {0} 到 {1}', [f.name, picked.path]) : task.status==='paused' ? $t('已取消下载 {0}', [f.name]) : $t('下载失败 {0}：{1}', [f.name, task.error]))
   }
 }
@@ -520,7 +520,7 @@ async function uploadFile(){
     return
   }
   const nm=baseName(picked.path)
-  const task=await runTransfer(nm,'upload',tid=>sftpUpload(rawOf(props.asset),picked.path,joinPath(filePath.value,nm),tid))
+  const task=await runTransfer(nm,'upload',tid=>sftpUpload(rawOf(props.asset),picked.path,joinPath(filePath.value,nm),tid),0,{protocol:'sftp',localPath:picked.path,remotePath:joinPath(filePath.value,nm)})
   flash(task.status==='done'?$t('上传完成：')+nm:task.status==='paused'?$t('已取消上传 ')+nm:$t('上传失败：')+task.error)
   if(real.value) loadFiles(filePath.value,false)
 }
@@ -534,7 +534,7 @@ async function uploadDir(){
     return
   }
   const nm=baseName(picked.path)
-  const task=await runTransfer(nm,'upload',tid=>sftpUploadDir(rawOf(props.asset),picked.path,joinPath(filePath.value,nm),tid))
+  const task=await runTransfer(nm,'upload',tid=>sftpUploadDir(rawOf(props.asset),picked.path,joinPath(filePath.value,nm),tid),0,{protocol:'sftp-dir',localPath:picked.path,remotePath:joinPath(filePath.value,nm)})
   flash(task.status==='done'?$t('上传文件夹完成：{0}{1}', [nm, task.result?$t('（{0} 个文件）', [task.result.files]):'']):task.status==='paused'?$t('已取消上传 ')+nm:$t('上传失败：')+task.error)
   if(real.value) loadFiles(filePath.value,false)
 }
@@ -548,7 +548,7 @@ async function scpDownloadItem(f){
     return
   }
   const task=await runTransfer(f.name,'download',
-    tid=>scpDownload(rawOf(props.asset),joinPath(filePath.value,f.name),joinLocal(picked.path,f.name),false,tid),f.bytes)
+    tid=>scpDownload(rawOf(props.asset),joinPath(filePath.value,f.name),joinLocal(picked.path,f.name),false,tid),f.bytes,{protocol:'scp',localPath:joinLocal(picked.path,f.name),remotePath:joinPath(filePath.value,f.name)})
   flash(task.status==='done'?$t('SCP 下载完成：{0} 到 {1}', [f.name, picked.path]):task.status==='paused'?$t('已取消 SCP 下载'):$t('SCP 下载失败：')+task.error)
 }
 async function scpUploadFile(){
@@ -560,7 +560,7 @@ async function scpUploadFile(){
     return
   }
   const nm=baseName(picked.path)
-  const task=await runTransfer(nm,'upload',tid=>scpUpload(rawOf(props.asset),picked.path,joinPath(filePath.value,nm),tid))
+  const task=await runTransfer(nm,'upload',tid=>scpUpload(rawOf(props.asset),picked.path,joinPath(filePath.value,nm),tid),0,{protocol:'scp',localPath:picked.path,remotePath:joinPath(filePath.value,nm)})
   flash(task.status==='done'?$t('SCP 上传完成：')+nm:task.status==='paused'?$t('已取消 SCP 上传'):$t('SCP 上传失败：')+task.error)
   if(real.value) loadFiles(filePath.value,false)
 }

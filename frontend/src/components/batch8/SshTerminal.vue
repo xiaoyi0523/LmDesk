@@ -128,7 +128,6 @@ function banner(){
   term.writeln('Last login: Sun Dec 20 11:15:02 2026 from 192.168.1.2')
   writePrompt()
 }
-const files = ['app','logs','config.yaml','docker-compose.yml','backup-20261219.tar.gz','README.md','.bashrc','.ssh']
 function run(cmd){
   const [c,...args]=cmd.split(/\s+/); const arg=args.join(' ')
   switch(c){
@@ -166,7 +165,6 @@ async function execCmd(cmd){
 const lineTracker = createLineTracker()
 let dangerPending = false
 const inputBuffer = [] // 确认弹窗期间按键缓冲，确认/取消后顺序回放，不吞键
-let lastExitCode = null
 async function onRealData(d){
   if(!connected.value || !sessionId) return
   if(dangerPending){ inputBuffer.push(d); return }
@@ -203,7 +201,6 @@ async function openReal(){
       if(p.session_id===sessionId){
         for(const mark of parseOsc133(p.data)){
           if(mark.kind==='A'||mark.kind==='B') lineTracker.promptStart()
-          if(mark.kind==='D') lastExitCode = mark.exitCode
         }
         term?.write(p.data); logOutput(p.data)
         // B17: 仅识别读循环尾部结束标记，避免普通输出中的同名文字误清会话
@@ -365,6 +362,14 @@ function onBell(){
     o.start(); o.stop(ctx.currentTime+0.12); setTimeout(()=>ctx.close(),300)
   }catch{}
 }
+// 剥 ANSI CSI 转义（ESC [ 参数 字母），其余字符原样保留
+function stripAnsi(text){
+  return text.split('\x1b').map((seg, i) => {
+    if (i === 0) return seg
+    const m = seg.match(/^\[[0-9;?]*[a-zA-Z]/)
+    return m ? seg.slice(m[0].length) : '\x1b' + seg
+  }).join('')
+}
 // 会话日志：设置开启时输出真落盘 ~/.lmdesk/logs/（后端 terminal_log_append）
 function logOutput(text){
   // SSH06 终端录制：面板开启时把输出事件喂给全局录制缓冲（输入不录，脱敏在后端落盘时做）
@@ -375,7 +380,7 @@ function logOutput(text){
     const ts=new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')
     logFile=`ssh-${user.value}-${host.value}-${ts}.log`
   }
-  logBuf+=text.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g,'')
+  logBuf+=stripAnsi(text)
   if(logBuf.length>8192) flushLog()
   else { clearTimeout(logTimer); logTimer=setTimeout(flushLog,3000) }
 }
@@ -600,7 +605,7 @@ async function openMenu(e){
         return }
     }catch{ /* 无权限走菜单 */ }
   }
-  const r=hostRef.value.getBoundingClientRect(); menu.value={x:Math.min(e.clientX,innerWidth-280),y:Math.min(e.clientY,innerHeight-560)}; submenu.value=null
+  menu.value={x:Math.min(e.clientX,innerWidth-280),y:Math.min(e.clientY,innerHeight-560)}; submenu.value=null
 }
 function scan(){ hits.value=[]; if(!term||!keyword.value) return; const buf=term.buffer.active; for(let i=0;i<buf.length;i++){ const s=buf.getLine(i)?.translateToString()||''; if(s.includes(keyword.value)) hits.value.push(i) } hitIdx.value=0 }
 function findNext(){ scan(); if(hits.value.length){ term.scrollToLine(hits.value[hitIdx.value]); hitIdx.value=(hitIdx.value+1)%hits.value.length } }

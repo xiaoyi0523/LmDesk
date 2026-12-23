@@ -32,6 +32,8 @@ pub(crate) fn new_id(prefix: &str) -> String {
 pub(crate) struct SessionEntry {
     pub(crate) asset_id: String,
     pub(crate) kind: AssetKind,
+    /// 建会话时的连接配置指纹（DB-07），配置变更后不再复用。
+    pub(crate) fingerprint: String,
     pub(crate) params: ConnectionParams,
     pub(crate) session: Arc<tokio::sync::Mutex<Box<dyn lm_db::DbSession>>>,
     pub(crate) tx: Arc<Mutex<wb::TxState>>,
@@ -46,17 +48,67 @@ static TASKS: std::sync::LazyLock<wb::QueryTaskRegistry> =
 static TASK_META: std::sync::LazyLock<Mutex<HashMap<String, (Asset, ConnectionParams)>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// 任务终局后释放元数据（QUERY-01）：含连接参数（含凭据），
+/// 此前只删 cancel-accepted 标记，主条目无限驻留。
+/// 执行前取消哨兵（等会话锁时被停止，语句未发出）。
+const CANCELLED_BEFORE_EXECUTE: &str = "__lm_cancelled_before_execute__";
+
+/// task_id -> 排队取消唤醒（DB-06）：排队等许可时被取消立即
+/// 退出等待，不占队列位置等到许可轮到自己。
+static TASK_WAITS: std::sync::LazyLock<
+    Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn wake_task_wait(task_id: &str) {
+    if let Ok(guard) = TASK_WAITS.lock() {
+        if let Some(notify) = guard.get(task_id) {
+            notify.notify_one(); // 存许可：执行方尚未进入等待也不丢唤醒
+        }
+    }
+}
+
+fn forget_task_meta(task_id: &str) {
+    if let Ok(mut guard) = TASK_META.lock() {
+        guard.remove(task_id);
+        guard.remove(&format!("{task_id}:cancel-accepted"));
+    }
+}
+
+/// 连接被删除/彻底清除时失效其全部工作台会话（DB-07）；
+/// 配置变更走 session_for_tab 指纹校验（有未提交事务时先拦截，
+/// 不在此静默丢弃）。返回失效会话数。
+pub(crate) fn wb_evict_sessions_for_asset(asset_id: &str) -> usize {
+    if asset_id.trim().is_empty() {
+        return 0;
+    }
+    if let Ok(mut guard) = SESSIONS.lock() {
+        let before = guard.len();
+        guard.retain(|_, entry| entry.asset_id != asset_id);
+        return before - guard.len();
+    }
+    0
+}
+
 async fn session_for_tab(
     state: &AppState,
     asset: &Asset,
     tab_id: &str,
 ) -> Result<Arc<SessionEntry>, String> {
+    let driver = driver_for(asset.kind)?;
+    let params = resolve_db_params(state, asset).await?;
+    let fingerprint = params.session_fingerprint(asset.kind.as_str());
     if let Ok(guard) = SESSIONS.lock() {
         if let Some(entry) = guard.get(tab_id) {
-            if entry.asset_id == asset.id {
+            // DB-07：同连接且配置指纹未变才复用；改了主机/账号/
+            // 密码/默认库/SSL/隧道等配置，旧会话失效重建，
+            // 不拿旧连接继续执行新配置的查询
+            if entry.asset_id == asset.id
+                && entry.kind == asset.kind
+                && entry.fingerprint == fingerprint
+            {
                 return Ok(entry.clone());
             }
-            // 标签换了连接：有未提交事务时拒绝静默丢弃
+            // 换连接或配置变更：有未提交事务时拒绝静默丢弃
             let warning = entry
                 .tx
                 .lock()
@@ -64,17 +116,16 @@ async fn session_for_tab(
                 .and_then(|tx| tx.uncommitted_warning());
             if let Some(warning) = warning {
                 return Err(format!(
-                    "该标签在原连接上{warning}，请先提交/回滚再切换连接"
+                    "该标签在原连接上{warning}，请先提交/回滚再切换连接或应用新配置"
                 ));
             }
         }
     }
-    let driver = driver_for(asset.kind)?;
-    let params = resolve_db_params(state, asset).await?;
     let session = driver.open_session(&params).await.map_err(friendly)?;
     let entry = Arc::new(SessionEntry {
         asset_id: asset.id.clone(),
         kind: asset.kind,
+        fingerprint,
         params,
         session: Arc::new(tokio::sync::Mutex::new(session)),
         tx: Arc::new(Mutex::new(wb::TxState::new())),
@@ -173,6 +224,10 @@ pub(crate) async fn wb_query_start(
     if let Ok(mut guard) = TASK_META.lock() {
         guard.insert(task_id.clone(), (asset.clone(), entry.params.clone()));
     }
+    let wait_notify = Arc::new(tokio::sync::Notify::new());
+    if let Ok(mut guard) = TASK_WAITS.lock() {
+        guard.insert(task_id.clone(), wait_notify.clone());
+    }
 
     let app_state = state.inner().clone();
     let timeout_secs = parse_setting_u64(
@@ -192,28 +247,122 @@ pub(crate) async fn wb_query_start(
 
     tauri::async_runtime::spawn(async move {
         let started = std::time::Instant::now();
-        let _permit = match semaphore.acquire_owned().await {
-            Ok(permit) => permit,
-            Err(_) => {
+        // DB-06 排队阶段：取消唤醒 / 排队超时 / 许可三者竞速。
+        // 取消或超时都在语句发往服务端之前退出，状态确知未执行。
+        enum WaitOutcome {
+            Permit(tokio::sync::OwnedSemaphorePermit),
+            Cancelled,
+            QueueTimeout,
+            PoolClosed,
+        }
+        let wait = async move {
+            tokio::select! {
+                permit = semaphore.acquire_owned() => match permit {
+                    Ok(p) => WaitOutcome::Permit(p),
+                    Err(_) => WaitOutcome::PoolClosed,
+                },
+                _ = wait_notify.notified() => WaitOutcome::Cancelled,
+            }
+        };
+        let waited = if timeout_secs == 0 {
+            wait.await
+        } else {
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(timeout_secs),
+                wait,
+            )
+            .await
+            {
+                Ok(w) => w,
+                Err(_) => WaitOutcome::QueueTimeout,
+            }
+        };
+        let _permit = match waited {
+            WaitOutcome::Permit(permit) => permit,
+            WaitOutcome::Cancelled => {
+                // request_stop 已把排队任务终局为 Cancelled
+                forget_task_meta(&task_id);
+                if let Ok(mut guard) = TASK_WAITS.lock() {
+                    guard.remove(&task_id);
+                }
+                return;
+            }
+            WaitOutcome::QueueTimeout => {
+                TASKS.finish(
+                    &task_id,
+                    wb::QueryTaskState::Failed,
+                    format!("排队超过 {timeout_secs} 秒未获得连接许可，查询未执行"),
+                    wb::outcomes_from_batch(
+                        &sql,
+                        Err("排队超时，查询未执行".into()),
+                        started.elapsed().as_millis() as u64,
+                    ),
+                );
+                forget_task_meta(&task_id);
+                if let Ok(mut guard) = TASK_WAITS.lock() {
+                    guard.remove(&task_id);
+                }
+                return;
+            }
+            WaitOutcome::PoolClosed => {
                 TASKS.finish(
                     &task_id,
                     wb::QueryTaskState::Failed,
                     "连接池已关闭，查询未执行",
                     wb::outcomes_from_batch(&sql, Err("连接池已关闭".into()), 0),
                 );
+                forget_task_meta(&task_id);
+                if let Ok(mut guard) = TASK_WAITS.lock() {
+                    guard.remove(&task_id);
+                }
                 return;
             }
         };
+        if let Ok(mut guard) = TASK_WAITS.lock() {
+            guard.remove(&task_id);
+        }
         let server_id = {
             let session = entry.session.lock().await;
             session.server_id()
         };
-        TASKS.mark_running(&task_id, server_id);
+        // DB-06：许可到手与取消竞态——mark_running 只认排队态，
+        // 已取消/已请求停止则不执行（语句尚未发往服务端）
+        match TASKS.mark_running(&task_id, server_id) {
+            Some(snap) if snap.state == wb::QueryTaskState::Running => {}
+            Some(snap) if snap.state == wb::QueryTaskState::StopRequested => {
+                TASKS.finish(
+                    &task_id,
+                    wb::QueryTaskState::Cancelled,
+                    "已取消（执行前停止，未执行）",
+                    wb::outcomes_from_batch(
+                        &sql,
+                        Err("已取消，未执行".into()),
+                        started.elapsed().as_millis() as u64,
+                    ),
+                );
+                forget_task_meta(&task_id);
+                return;
+            }
+            _ => {
+                forget_task_meta(&task_id);
+                return;
+            }
+        }
 
         let entry_run = entry.clone();
         let sql_run = sql.clone();
+        let task_id_run = task_id.clone();
         let run = async move {
             let mut session = entry_run.session.lock().await;
+            // DB-06：等会话锁期间被请求停止则不再发语句（确知未执行，
+            // 哨兵错误由终局判定映射为 Cancelled 而非 Unknown）
+            if TASKS
+                .get(&task_id_run)
+                .map(|s| s.state == wb::QueryTaskState::StopRequested)
+                .unwrap_or(false)
+            {
+                return Err(CANCELLED_BEFORE_EXECUTE.to_string());
+            }
             // 切库（目标库与会话当前库不同时）
             if let Some(db) = database.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
                 let current = entry_run
@@ -284,17 +433,24 @@ pub(crate) async fn wb_query_start(
             })
             .unwrap_or(false);
         let error_text = result.as_ref().err().cloned();
-        let final_state = wb::classify_finish(
+        let cancelled_before_execute =
+            error_text.as_deref() == Some(CANCELLED_BEFORE_EXECUTE);
+        let final_state = if cancelled_before_execute {
+            wb::QueryTaskState::Cancelled
+        } else {
+            wb::classify_finish(
             stop_requested,
             cancel_accepted,
-            timed_out,
-            error_text.as_deref(),
-        );
+                timed_out,
+                error_text.as_deref(),
+            )
+        };
         let message = match final_state {
             wb::QueryTaskState::Completed => format!("执行完成 · {duration_ms} ms"),
             wb::QueryTaskState::ServerTerminated => {
                 "服务端已终止该查询".to_string()
             }
+            wb::QueryTaskState::Cancelled => "已取消（未执行）".to_string(),
             wb::QueryTaskState::Unknown => {
                 if timed_out {
                     "客户端超时，服务端状态未知（可能仍在执行）".to_string()
@@ -309,7 +465,15 @@ pub(crate) async fn wb_query_start(
                 lm_db::truncate_results(&mut results, row_limit);
                 wb::outcomes_from_batch(&sql, Ok(results), duration_ms)
             }
-            Err(e) => wb::outcomes_from_batch(&sql, Err(e), duration_ms),
+            Err(e) => wb::outcomes_from_batch(
+                &sql,
+                Err(if cancelled_before_execute {
+                    "已取消，未执行".to_string()
+                } else {
+                    e
+                }),
+                duration_ms,
+            ),
         };
         // 查询历史（与 db_execute 同口径）
         if let Ok(guard) = app_state.store.lock() {
@@ -335,9 +499,7 @@ pub(crate) async fn wb_query_start(
             }
         }
         TASKS.finish(&task_id, final_state, message, outcomes);
-        if let Ok(mut guard) = TASK_META.lock() {
-            guard.remove(&format!("{task_id}:cancel-accepted"));
-        }
+        forget_task_meta(&task_id);
     });
     Ok(snapshot)
 }
@@ -355,6 +517,13 @@ pub(crate) fn wb_query_status(task_id: String) -> Result<wb::QueryTaskSnapshot, 
 #[tauri::command]
 pub(crate) async fn wb_query_stop(task_id: String) -> Result<wb::QueryTaskSnapshot, String> {
     let snapshot = TASKS.request_stop(&task_id).map_err(friendly)?;
+    if snapshot.state == wb::QueryTaskState::Cancelled {
+        // DB-06：排队中取消，唤醒等许可的执行方立即退出，
+        // 不发服务端中止（语句从未发出）
+        wake_task_wait(&task_id);
+        forget_task_meta(&task_id);
+        return Ok(snapshot);
+    }
     let meta = TASK_META
         .lock()
         .ok()
@@ -396,17 +565,27 @@ pub(crate) fn wb_query_abandon(task_id: String) -> Result<wb::QueryTaskSnapshot,
     if snapshot.state.is_terminal() {
         return Ok(snapshot);
     }
+    if snapshot.state == wb::QueryTaskState::Queued {
+        // DB-06：排队中放弃等待 = 取消（确知未执行），不丢会话
+        let cancelled = TASKS.request_stop(&task_id).map_err(friendly)?;
+        wake_task_wait(&task_id);
+        forget_task_meta(&task_id);
+        return Ok(cancelled);
+    }
     if let Ok(mut guard) = SESSIONS.lock() {
         guard.remove(&snapshot.tab_id);
     }
-    Ok(TASKS
+    let finished = TASKS
         .finish(
             &task_id,
             wb::QueryTaskState::Unknown,
             "已放弃等待，服务端状态未知（可能仍在执行）",
             snapshot.outcomes.clone(),
         )
-        .unwrap_or(snapshot))
+        .unwrap_or(snapshot);
+    // 已终局，元数据（含凭据）立即释放；执行方迟到返回不会改终局
+    forget_task_meta(&task_id);
+    Ok(finished)
 }
 
 /// 导出选中结果集（DB05：用已返回结果，不重跑原脚本）。
@@ -440,7 +619,19 @@ pub(crate) fn wb_query_export_result(
             date_columns: Vec::new(),
         }])
         .map_err(friendly)?,
-        "json" => serde_json::to_string_pretty(&result.rows)
+        // DB-05：JSON 文件里大整数还原数字原文保精度
+        "json" => serde_json::to_string_pretty(
+            &result
+                .rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .cloned()
+                        .map(lm_db::untag_bigints)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>(),
+        )
             .map_err(friendly)?
             .into_bytes(),
         other => return Err(format!("导出格式 {other} 不支持（csv/xlsx/json）")),
@@ -560,7 +751,11 @@ pub(crate) async fn wb_table_filter(
         .first()
         .and_then(|r| r.rows.first())
         .and_then(|row| row.first())
-        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| lm_db::bigint_text(v).and_then(|s| s.parse().ok()))
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        })
         .unwrap_or(0);
     let page_result = results.get(1).cloned().unwrap_or_default();
     Ok(WbFilterResult {

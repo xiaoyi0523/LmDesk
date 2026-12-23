@@ -61,7 +61,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import LocalTerminalView from './LocalTerminalView.vue'
-import { isReal, rawOf } from '../../api/real.js'
+import { rawOf } from '../../api/real.js'
 import {
   localTerminalOpen, localTerminalWrite, localTerminalResize,
   localTerminalClose, localTerminalOpenDir, localListDir, onLocalTerminalData, inTauriEnv,

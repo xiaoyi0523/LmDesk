@@ -85,15 +85,16 @@
   </div>
 </template>
 <script setup>
+defineOptions({ name: 'FtpView' })
 import { friendlyError } from '../../utils/errors.js'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import FileBrowser from './FileBrowser.vue'
 import { isReal, rawOf } from '../../api/real.js'
-import { sshSftpList, ftpList, localListDir, localMkdir, localRemove, localRename, sshExec,
+import { sshSftpList, localListDir, localMkdir, localRemove, localRename, sshExec,
   ftpUpload, ftpDownload, ftpUploadDir, ftpDownloadDir, ftpMkdir, ftpRename, ftpRemove,
   sftpUpload, sftpDownload, sftpUploadDir, sftpDownloadDir, sftpMkdir, sftpRemove, sftpRename, onEvent,
   scpUpload, scpDownload,
-  localCopy, localCreateFile, localChmod, localCompress, localDecompress, remoteFileOp,
+  localCopy, localCreateFile, localChmod, localDecompress, remoteFileOp,
   localPathInfo, localReveal, localReadFile, localWriteFile, inTauriEnv } from '../../api/tauri.js'
 import { startTransfer, cancelTransfer, transferPanelOpen } from '../../api/transfers.js'
 import { compressMulti, ftpListEntries, sftpChmod } from '../../api/remote-ext.js'
@@ -174,16 +175,6 @@ async function loadLocal(path){
     localKey.value++ // FileBrowser 只在挂载时读 files/initialPath，重挂载同步真数据（失败时回到旧目录）
   }
 }
-function parseFtpLine(line){
-  // Unix LIST: drwxr-xr-x 2 user group 4096 Dec 20 11:15 name
-  let m = line.match(/^([dlcbps-][rwxstST-]{9})\s+\d+\s+(\S+)\s+(\S+)\s+(\d+)\s+(\w{3}\s+\d+\s+[\d:]+)\s+(.+)$/)
-  if(m) return { name:m[6].replace(/\s+->\s+.*$/,''), dir:m[1][0]==='d', link:m[1][0]==='l',
-    size:fmtSize(+m[4]), mtime:m[5], mode:m[1], userGroup:m[2]+':'+m[3] }
-  // Windows LIST: 12-20-26 11:15AM <DIR> name / 12-20-26 11:15AM 1234 name
-  m = line.match(/^(\d{2}-\d{2}-\d{2}\s+\d{2}:\d{2}[AP]M)\s+(<DIR>|\d+)\s+(.+)$/i)
-  if(m) return { name:m[3], dir:/<DIR>/i.test(m[2]), size:/<DIR>/i.test(m[2])?'—':fmtSize(+m[2]), mtime:m[1], userGroup:'—' }
-  return { name:line.trim(), dir:false, size:'—', mtime:'—', userGroup:'—' }
-}
 async function loadRemote(path, push=true){
   if(!real.value || remoteLoading.value) return
   const prevPath = remotePath.value
@@ -262,7 +253,7 @@ async function processQueue(){
     if(item.dir === 'upload'){
       const local = item.row.fullPath || joinPath(localPath.value, item.name)
       const remote = joinPath(item.destDir || remotePath.value, item.name)
-      task = await startTransfer({name:item.name,assetName:props.asset.name,direction:'upload',
+      task = await startTransfer({name:item.name,assetName:props.asset.name,direction:'upload',asset:props.asset,protocol:(isFtpKind.value?'ftp':'sftp')+(item.row.dir?'-dir':''),localPath:local,remotePath:remote,
         onTask:t=>item._task=t,
         run:tid=> item.row.dir ? (isFtpKind.value?ftpUploadDir(raw,local,remote,tid):sftpUploadDir(raw,local,remote,tid))
                                : (isFtpKind.value?ftpUpload(raw,local,remote,tid):sftpUpload(raw,local,remote,tid))})
@@ -271,7 +262,7 @@ async function processQueue(){
       if(!destDir) throw new Error($t('本地目录未知，请先打开一个本地目录'))
       const remote = item.row.fullPath || joinPath(remotePath.value, item.name)
       const local = joinPath(destDir, item.name)
-      task = await startTransfer({name:item.name,assetName:props.asset.name,direction:'download',
+      task = await startTransfer({name:item.name,assetName:props.asset.name,direction:'download',asset:props.asset,protocol:(isFtpKind.value?'ftp':'sftp')+(item.row.dir?'-dir':''),localPath:local,remotePath:remote,
         onTask:t=>item._task=t,
         run:tid=> item.row.dir ? (isFtpKind.value?ftpDownloadDir(raw,remote,local,tid):sftpDownloadDir(raw,remote,local,tid))
                                : (isFtpKind.value?ftpDownload(raw,remote,local,tid):sftpDownload(raw,remote,local,tid))})
@@ -316,7 +307,7 @@ async function saveEdit(){
     await localWriteFile(t.localPath, editText.value)
     if(t.side === 'remote'){
       const raw = rawOf(props.asset)
-      const task = await startTransfer({name:t.name, assetName:props.asset.name, direction:'upload',
+      const task = await startTransfer({name:t.name, assetName:props.asset.name, direction:'upload', asset:props.asset, protocol:isFtpKind.value?'ftp':'sftp', localPath:t.localPath, remotePath:t.remotePath,
         run:tid=> isFtpKind.value ? ftpUpload(raw, t.localPath, t.remotePath, tid)
           : sftpUpload(raw, t.localPath, t.remotePath, tid)})
       if(task.status !== 'done') throw new Error(task.error || $t('回传失败'))
@@ -340,7 +331,7 @@ async function pickerUpload(kind){ // kind: uploadFile|uploadDir|scpUpload（远
   if(picked.preview){ flash($t('浏览器预览拿不到本地真实路径，未上传（桌面版走选择器真上传）')); return }
   const nm=baseName(picked.path), remote=joinPath(remotePath.value,nm)
   transferPanelOpen.open=true
-  const task=await startTransfer({name:nm,assetName:props.asset.name,direction:'upload',
+  const task=await startTransfer({name:nm,assetName:props.asset.name,direction:'upload',asset:props.asset,protocol:kind==='scpUpload'?'scp':(isFtpKind.value?'ftp':'sftp')+(kind==='uploadDir'?'-dir':''),localPath:picked.path,remotePath:remote,
     run:tid=> kind==='scpUpload' ? scpUpload(raw,picked.path,remote,tid)
       : kind==='uploadDir' ? (isFtpKind.value?ftpUploadDir(raw,picked.path,remote,tid):sftpUploadDir(raw,picked.path,remote,tid))
       : (isFtpKind.value?ftpUpload(raw,picked.path,remote,tid):sftpUpload(raw,picked.path,remote,tid))})
@@ -426,7 +417,7 @@ async function realFileOp(a){
       if(!isLocal){
         if(!localPath.value){ flash($t('本地目录未知，请先打开本地目录再在线编辑远程文件')); return }
         local = joinPath(localPath.value, a.row.name)
-        const task = await startTransfer({name:a.row.name, assetName:props.asset.name, direction:'download',
+        const task = await startTransfer({name:a.row.name, assetName:props.asset.name, direction:'download', asset:props.asset, protocol:isFtpKind.value?'ftp':'sftp', localPath:local, remotePath:rowPath,
           run:tid=> isFtpKind.value ? ftpDownload(raw, rowPath, local, tid) : sftpDownload(raw, rowPath, local, tid)})
         if(task.status !== 'done') throw new Error(task.error || $t('下载失败'))
       }
@@ -441,7 +432,7 @@ async function realFileOp(a){
       if(picked.cancelled) return
       if(picked.preview){ flash($t('浏览器预览无法选择本地保存目录，未下载（桌面版真执行）')); return }
       transferPanelOpen.open=true
-      const task=await startTransfer({name:a.row.name,assetName:props.asset.name,direction:'download',
+      const task=await startTransfer({name:a.row.name,assetName:props.asset.name,direction:'download',asset:props.asset,protocol:'scp',localPath:joinPath(picked.path,a.row.name),remotePath:rowPath,
         run:tid=>scpDownload(raw,rowPath,joinPath(picked.path,a.row.name),false,tid)})
       flash(task.status==='done'?$t('SCP 下载完成：')+a.row.name:task.status==='paused'?$t('已取消 SCP 下载'):$t('SCP 下载失败：')+task.error)
       loadLocal(localPath.value); return
@@ -528,14 +519,14 @@ async function realFileOp(a){
           }
         }else if(clip.side === 'local'){
           transferPanelOpen.open=true
-          const task=await startTransfer({name:destName,assetName:props.asset.name,direction:'upload',
+          const task=await startTransfer({name:destName,assetName:props.asset.name,direction:'upload',asset:props.asset,protocol:(isFtpKind.value?'ftp':'sftp')+(r.dir?'-dir':''),localPath:from,remotePath:dest,
             run:tid=> r.dir ? (isFtpKind.value?ftpUploadDir(raw,from,dest,tid):sftpUploadDir(raw,from,dest,tid))
                              : (isFtpKind.value?ftpUpload(raw,from,dest,tid):sftpUpload(raw,from,dest,tid))})
           if(task.status!=='done') throw new Error(task.status==='paused'?$t('已取消粘贴上传'):$t('粘贴上传失败：')+task.error)
           if(clip.mode === 'cut') await localRemove(from, !!r.dir)
         }else{
           transferPanelOpen.open=true
-          const task=await startTransfer({name:destName,assetName:props.asset.name,direction:'download',
+          const task=await startTransfer({name:destName,assetName:props.asset.name,direction:'download',asset:props.asset,protocol:(isFtpKind.value?'ftp':'sftp')+(r.dir?'-dir':''),localPath:dest,remotePath:from,
             run:tid=> r.dir ? (isFtpKind.value?ftpDownloadDir(raw,from,dest,tid):sftpDownloadDir(raw,from,dest,tid))
                              : (isFtpKind.value?ftpDownload(raw,from,dest,tid):sftpDownload(raw,from,dest,tid))})
           if(task.status!=='done') throw new Error(task.status==='paused'?$t('已取消粘贴下载'):$t('粘贴下载失败：')+task.error)
@@ -556,7 +547,7 @@ async function realFileOp(a){
         if(!localPath.value){ flash($t('本地目录未知，请先打开一个本地目录再打开远程文件')); return }
         const local = joinPath(localPath.value, a.row.name)
         transferPanelOpen.open=true
-        const task=await startTransfer({name:a.row.name,assetName:props.asset.name,direction:'download',
+        const task=await startTransfer({name:a.row.name,assetName:props.asset.name,direction:'download',asset:props.asset,protocol:isFtpKind.value?'ftp':'sftp',localPath:local,remotePath:rowPath,
           run:tid=> isFtpKind.value?ftpDownload(raw,rowPath,local,tid):sftpDownload(raw,rowPath,local,tid)})
         if(task.status!=='done') throw new Error(task.status==='paused'?$t('已取消下载'):$t('下载失败：')+task.error)
         await openLocalPath(local)
@@ -656,7 +647,7 @@ async function handleDropOs(a){
       const remote = joinPath(destDir, nm)
       transferPanelOpen.open = true
       const task = await startTransfer({
-        name: nm, assetName: props.asset.name, direction: 'upload',
+        name: nm, assetName: props.asset.name, direction: 'upload', asset: props.asset, protocol: isFtpKind.value ? 'ftp' : 'sftp', localPath: src, remotePath: remote,
         run: tid => isFtpKind.value ? ftpUpload(raw, src, remote, tid) : sftpUpload(raw, src, remote, tid),
       })
       if (task.status !== 'done') throw new Error(task.status === 'paused' ? $t('已取消上传') : (task.error || $t('上传失败')))

@@ -35,7 +35,8 @@
       </div>
       <AgentFileChanges v-else-if="g.kind === 'fileChanges'" :block="g.block"
         @revert-file="(b, f) => $emit('revert-file', b, f)"
-        @revert-all="(b) => $emit('revert-all', b)" />
+        @revert-all="(b) => $emit('revert-all', b)"
+        @redo-file="(b, f) => $emit('redo-file', b, f)" />
       <AgentChart v-else-if="g.kind === 'chart'" :block="g.block" />
       <slot v-else-if="g.kind === 'text'" name="text" :block="g.block" />
     </template>
@@ -53,7 +54,7 @@ import { groupBlocks, opSummary, formatDurationParts, hasProcess } from './agent
 import { t as $t } from '../../../locales/index.js'
 
 const props = defineProps({ state: { type: Object, required: true } })
-defineEmits(['revert-file', 'revert-all'])
+defineEmits(['revert-file', 'revert-all', 'redo-file'])
 
 const expanded = ref(props.state.status === 'running')
 const closedThinking = ref(new Set())

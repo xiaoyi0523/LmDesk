@@ -159,8 +159,8 @@ pub struct SyncExecuteFailure {
 
 /// 执行用户勾选的同步项（逐条执行、失败收集继续、进度事件 sync-progress）。
 #[tauri::command]
-pub(crate) async fn db_sync_execute(
-    app: tauri::AppHandle,
+pub(crate) async fn db_sync_execute<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     target: Asset,
     items: Vec<lm_db::sync::SyncItem>,

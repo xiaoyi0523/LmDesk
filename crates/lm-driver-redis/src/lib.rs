@@ -55,6 +55,8 @@ pub use export::*;
 mod driver_impl;
 mod session;
 #[cfg(test)]
+mod cov_tests;
+#[cfg(test)]
 pub(crate) use driver_impl::*;
 #[cfg(test)]
 mod tests {

@@ -15,3 +15,6 @@ russh-sftp = "2"
 
 # 资源监控统一模型与纯解析器（关掉 sysinfo/SQLite，只用解析层）
 lm-monitor = { path = "../lm-monitor", default-features = false }
+
+[dev-dependencies]
+rand_core = { version = "0.6", features = ["getrandom"] }

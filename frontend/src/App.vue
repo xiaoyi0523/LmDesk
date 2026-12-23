@@ -469,15 +469,6 @@ async function syncEmptyGroups(){
     localStorage.removeItem('lmdesk-empty-groups')
   }catch{ /* 连接库未解锁时保留本地存量，解锁后下次启动再迁移 */ }
 }
-async function persistEmptyGroups(){
-  localStorage.setItem('lmdesk-empty-groups', JSON.stringify(emptyGroups.value))
-  if(!inTauriEnv()) return
-  try{
-    const { invoke } = await import('./api/tauri.js')
-    await invoke('empty_groups_set', { groups: emptyGroups.value })
-    localStorage.removeItem('lmdesk-empty-groups')
-  }catch{}
-}
 const groups = computed(()=>{
   // 桌面端恒注入内置本地终端（真 PTY、不可删；未解锁/连接库为空时也在）
   const base = inTauriEnv() ? withBuiltinLocalTerminal(realGroups.value || []) : mockGroups.value

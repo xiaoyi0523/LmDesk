@@ -72,7 +72,13 @@ where
         if let Some(c) = cancel {
             c.wait_paused().await?;
         }
-        let read_fut = reader.read(&mut buf);
+        // 极低限速时缩小读块（约每秒 10 块）：否则先突发一整块
+        // 64KiB 再长时间还债，实际速率与进度严重失真。限速运行中可改，
+        // 每轮按当前生效值取块大小。
+        let chunk = cancel
+            .map(|c| crate::durable::rate_chunk_size(c.effective_rate_bps(), TRANSFER_CHUNK_SIZE))
+            .unwrap_or(TRANSFER_CHUNK_SIZE);
+        let read_fut = reader.read(&mut buf[..chunk]);
         let n = match tokio::time::timeout(std::time::Duration::from_millis(500), read_fut).await {
             Ok(r) => {
                 idle = std::time::Duration::ZERO;

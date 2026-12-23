@@ -162,7 +162,7 @@ import { TASK_STATUS, SCHEDULE_EXIT_NOTE, taskRegistry, filterTasks, clearFinish
 import { taskList, taskClearFinished, taskReconcile, taskGet, taskAction,
   scheduleList, scheduleUpsert, scheduleDelete, scheduleRunNow } from '../../api/safety-tasks.js'
 import '../roadmap-d/roadmap-d.css'
-const props = defineProps({ assets: { type: Array, default: () => [] } })
+defineProps({ assets: { type: Array, default: () => [] } })
 const emit = defineEmits(['retry'])
 const project = ref(''); const status = ref(''); const error = ref('')
 const persisted = ref([]); const schedules = ref([]); const detail = ref(null)

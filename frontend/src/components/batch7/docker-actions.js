@@ -2,12 +2,10 @@
 import { ref } from 'vue'
 import { friendlyError } from '../../utils/errors.js'
 import { rawOf } from '../../api/real.js'
-import { dockerContainerAction, dockerImagePull, dockerImageRemove, dockerNetworkCreate,
+import { dockerContainerAction, dockerImageRemove, dockerNetworkCreate,
   dockerNetworkRemove, dockerVolumeCreate, dockerVolumeRemove } from '../../api/tauri.js'
 import { t as $t } from '../../locales/index.js'
-import { guardedWrite } from '../../api/write-guard.js'
 import { dockerLongTask, onDockerTaskProgress } from '../../api/remote-ext.js'
-import { basePreview } from '../safety/safety.js'
 
 export function useDockerActions({ props, real, errMsg, busy, notice, checked, containerList, imageList, networks, volumes, selected, selectedImage, loadAll, fail }) {
   const confirmOpen = ref(false); const confirmTitle = ref(''); const confirmText = ref(''); const confirmDanger = ref(false)

@@ -1,5 +1,6 @@
 // SAFE04 审计 + TASK01-04 任务/定时 的命令桥（浏览器预览降级本地存储）。
 import { invoke, inTauriEnv } from './invoke.js'
+import { t as $t } from '../locales/index.js'
 
 const LS_KEY = 'lmdesk-safety-tasks-local'
 function localLoad() {
@@ -96,7 +97,7 @@ export async function auditPrune(beforeTs) {
 }
 export async function taskGet(id) {
   if (inTauriEnv()) return invoke('task_get', { id })
-  return lsGet(TASKS_KEY, []).find(t => t.id === id) || null
+  return localLoad().tasks.find(t => t.id === id) || null
 }
 export async function taskAction(id, action) {
   if (!inTauriEnv()) throw new Error($t('浏览器预览不能对任务执行暂停/取消/重试'))

@@ -140,10 +140,11 @@ export const TASK_STATE_LABELS = {
   unknown: '状态未知',
   completed: '已完成',
   failed: '执行失败',
+  cancelled: '已取消',
 }
 
 export const isTaskTerminal = (state) =>
-  ['server_terminated', 'unknown', 'completed', 'failed'].includes(state)
+  ['server_terminated', 'unknown', 'completed', 'failed', 'cancelled'].includes(state)
 
 /** 草稿对象（DB06：标明原连接，恢复不自动执行）。 */
 export function tabToDraft(tab) {

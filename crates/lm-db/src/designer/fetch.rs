@@ -7,6 +7,9 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 pub(super) fn cell_string(value: &Value) -> Option<String> {
+    if let Some(text) = crate::bigint_text(value) {
+        return Some(text.to_string());
+    }
     match value {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
@@ -28,6 +31,9 @@ pub(super) fn cell_bool(value: &Value) -> bool {
 }
 
 pub(super) fn cell_i64(value: &Value) -> Option<i64> {
+    if let Some(text) = crate::bigint_text(value) {
+        return text.parse().ok();
+    }
     match value {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
         Value::String(s) => s.trim().parse().ok(),

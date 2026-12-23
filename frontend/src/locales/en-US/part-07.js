@@ -91,7 +91,6 @@ export default {
  "近采样": "Recent samples",
  "数据陈旧": "Stale data",
  "磁盘分区": "Disk partitions",
- "网卡": "Network interfaces",
  "点击上方曲线任意位置，这里列出当时占用最高的进程": "Click anywhere on the chart to list the busiest processes at that moment",
  "点击卡片切换到该数据源": "Click a card to switch to that data source",
  "点击曲线任意时刻查看当时最忙进程": "Click any point on the chart to see the busiest processes then",

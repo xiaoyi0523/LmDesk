@@ -36,8 +36,7 @@ async function syncLockState(){
 }
 let idleTimer = null, idleDeadline = 0, hasPassword = false
 /* 后端 lock.json 里的启动/自动锁配置（连接库未解锁也能读）；
-   读到后覆盖 appSettings 镜像值，消费以它为准。浏览器模式为 null，走镜像设置。 */
-let backendConfig = null
+   读到后覆盖 appSettings 镜像值，消费以它为准。浏览器模式走镜像设置。 */
 
 async function refreshHasPassword() {
   if (inTauriEnv()) {
@@ -50,7 +49,6 @@ async function loadBackendConfig() {
   try {
     const cfg = await invoke('lock_config_get')
     if (!cfg) return null
-    backendConfig = cfg
     hasPassword = !!cfg.has_password
     // 同步到设置中心（不重复写连接库），设置页/镜像与后端一致
     setAppSetting('general/锁屏设置/启动时锁屏', !!cfg.startup, { persist: false })

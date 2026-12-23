@@ -353,6 +353,13 @@ pub(crate) async fn docker_client_cached(
 /// `kind` 为 None 时失效全部驱动（删除连接时种类未知）。
 pub(crate) fn evict_asset_caches(state: &State<'_, AppState>, asset_id: &str, kind: Option<AssetKind>) {
     state.metadata_cache.invalidate_asset(asset_id);
+    // DB-07：kind=None 为删除/彻底清除，工作台会话一并失效；
+    // 配置变更（Some）走会话指纹校验，有未提交事务时先拦截不静默丢
+    if kind.is_none() {
+        wb_evict_sessions_for_asset(asset_id);
+    }
+    // 监控删源清理（MON-03）：远程差分基线/历史节流随连接删改失效
+    state.monitor.evict_source(asset_id);
     if !asset_id.trim().is_empty() {
         if let Ok(mut guard) = state.db_transports.lock() {
             guard.retain(|_, e| e.asset_id != asset_id && e.ssh_asset_id.as_deref() != Some(asset_id));

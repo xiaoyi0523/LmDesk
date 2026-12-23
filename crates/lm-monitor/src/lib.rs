@@ -18,10 +18,15 @@ pub mod alert;
 pub mod check;
 pub mod diag;
 pub mod disk;
+#[cfg(feature = "history")]
 pub mod feed;
+#[cfg(feature = "history")]
 pub mod feed_baseline;
+#[cfg(feature = "history")]
 pub mod feed_deep;
+#[cfg(feature = "history")]
 pub mod feed_learn;
+#[cfg(feature = "history")]
 pub mod feed_tune;
 pub mod disk_knowledge;
 #[cfg(windows)]

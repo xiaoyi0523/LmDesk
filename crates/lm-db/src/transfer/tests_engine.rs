@@ -384,6 +384,92 @@ fn import_sql_collects_errors_and_progress() {
 }
 
 #[test]
+fn import_sql_atomic_rolls_back_and_stops_at_first_error() {
+    // DB-08：事务型方言首错即停 + ROLLBACK，后续语句绝不执行
+    let mut driver = FakeDriver::new("postgres");
+    driver.fail_contains = Some("BAD");
+    let report = block_on(import_sql_atomic(
+        &driver,
+        &params(),
+        "INSERT INTO t VALUES (1);\nBAD STATEMENT;\nINSERT INTO t VALUES (2);",
+        &mut |_, _| {},
+    ))
+    .unwrap();
+    assert!(report.atomic);
+    assert!(report.rolled_back);
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.errors[0].index, 2);
+    let calls = driver.calls();
+    assert_eq!(calls.first().map(String::as_str), Some("BEGIN"), "{calls:?}");
+    assert_eq!(calls.last().map(String::as_str), Some("ROLLBACK"), "{calls:?}");
+    assert!(
+        !calls.iter().any(|s| s.contains("VALUES (2)")),
+        "首错后不得继续执行: {calls:?}"
+    );
+    assert!(!calls.iter().any(|s| s == "COMMIT"));
+
+    // 全部成功才 COMMIT
+    let driver = FakeDriver::new("sqlite");
+    let report = block_on(import_sql_atomic(
+        &driver,
+        &params(),
+        "CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1);",
+        &mut |_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(report.succeeded, 2);
+    assert!(report.atomic && !report.rolled_back);
+    assert_eq!(driver.calls().last().map(String::as_str), Some("COMMIT"));
+
+    // 脚本自带事务控制语句拒绝执行（不发任何语句）
+    let driver = FakeDriver::new("postgres");
+    let err = block_on(import_sql_atomic(
+        &driver,
+        &params(),
+        "BEGIN; INSERT INTO t VALUES (1); COMMIT;",
+        &mut |_, _| {},
+    ))
+    .unwrap_err();
+    assert!(err.to_string().contains("事务控制"), "{err}");
+    assert!(driver.calls().is_empty());
+}
+
+#[test]
+fn import_sql_atomic_non_transactional_stops_and_reports_not_atomic() {
+    // DB-08：MySQL DDL 隐式提交，不冒充原子；但同样首错即停
+    assert!(!restore_is_transactional("mysql"));
+    assert!(restore_is_transactional("postgres"));
+    assert!(restore_is_transactional("sqlite"));
+    let mut driver = FakeDriver::new("mysql");
+    driver.fail_contains = Some("BAD");
+    let report = block_on(import_sql_atomic(
+        &driver,
+        &params(),
+        "CREATE TABLE t (id INT);\nBAD;\nINSERT INTO t VALUES (1);",
+        &mut |_, _| {},
+    ))
+    .unwrap();
+    assert!(!report.atomic);
+    assert!(!report.rolled_back);
+    assert_eq!(report.succeeded, 1);
+    assert_eq!(report.failed, 1);
+    let calls = driver.calls();
+    assert!(!calls.iter().any(|s| s == "BEGIN" || s == "ROLLBACK"), "{calls:?}");
+    assert!(!calls.iter().any(|s| s.contains("INSERT INTO t")), "{calls:?}");
+
+    // 原生脚本种类明确拒绝，不执行
+    let driver = FakeDriver::new("mongo");
+    assert!(block_on(import_sql_atomic(
+        &driver,
+        &params(),
+        "db.a.insertOne({})",
+        &mut |_, _| {}
+    ))
+    .is_err());
+    assert!(driver.calls().is_empty());
+}
+
+#[test]
 fn decode_import_encodings() {
     // UTF-8 / BOM
     assert_eq!(decode_import_bytes("中文".as_bytes(), None).unwrap(), "中文");
@@ -718,6 +804,7 @@ fn reports_serialize() {
             sql: "BAD".to_string(),
             error: "x".to_string(),
         }],
+        ..Default::default()
     };
     let json = serde_json::to_value(&report).unwrap();
     assert_eq!(json["errors"][0]["index"], json!(2));

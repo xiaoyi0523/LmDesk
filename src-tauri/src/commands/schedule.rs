@@ -248,6 +248,7 @@ pub(crate) fn schedule_rollback(state: State<'_, AppState>, id: String, version:
     let mut sch: lm_core::Schedule = serde_json::from_value( entry["schedule"].clone()).map_err(|e| e.to_string())?;
     sch.id = id.clone(); record_version_before_save(state.inner(), &sch);
     let saved = with_store_state(state.inner(), |st| st.schedule_upsert(sch).map_err(friendly))?;
+    if !saved.enabled { purge_pending_queue(state.inner(), &saved.id); }
     audit_event(state.inner(), "schedule", "schedule_rollback", lm_core::AuditResult::Completed, &id,
         &format!("定时任务回滚到版本 {version}")); Ok(saved) }
 #[tauri::command]
@@ -273,7 +274,7 @@ pub(crate) fn schedule_trash_restore(state: State<'_, AppState>, id: String)
 fn save_task_pub(state: &AppState, task: &lm_core::TaskRecord) {
     let _ = with_store_state(state, |st| st.task_upsert(task.clone()).map_err(friendly)); }
 #[tauri::command]
-pub(crate) fn schedule_approve(app: tauri::AppHandle, state: State<'_, AppState>, run_id: String, approved: bool)
+pub(crate) fn schedule_approve<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: State<'_, AppState>, run_id: String, approved: bool)
     -> Result<lm_core::TaskRecord, String> {
     let mut task = with_store_state(state.inner(), |st| st.task_get(&run_id).map_err(friendly))?
         .ok_or_else(|| "运行记录不存在".to_string())?;
@@ -318,7 +319,7 @@ pub(crate) fn schedule_heartbeat(state: State<'_, AppState>, id: String, token: 
         hb[&id] = json!({ "last_ping": now_secs(), "alerted_for": 0 }); }
     save_trigger_state(state.inner(), kv); Ok(json!({ "ok": true, "id": id, "at": now_secs() * 1000 })) }
 #[tauri::command]
-pub(crate) fn schedule_trigger_event(app: tauri::AppHandle, state: State<'_, AppState>, kind: String, payload: Value)
+pub(crate) fn schedule_trigger_event<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: State<'_, AppState>, kind: String, payload: Value)
     -> Result<Value, String> {
     let fired = fire_feed_event(&app, state.inner(), &kind, &payload); Ok(json!({ "fired": fired, "kind": kind })) }
 #[tauri::command]
@@ -358,7 +359,7 @@ pub(crate) fn schedule_health(state: State<'_, AppState>)
                 / scores.len() as f64).round()) }, "tasks": per_task, "heatmap": heat.iter().map(|((day, hour), count)| json!({
             "day": day, "hour": hour, "count": count })).collect::<Vec<_>>(), "clusters": clusters })) }
 #[tauri::command]
-pub(crate) fn schedule_replay(app: tauri::AppHandle, state: State<'_, AppState>, run_id: String)
+pub(crate) fn schedule_replay<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: State<'_, AppState>, run_id: String)
     -> Result<lm_core::TaskRecord, String> {
     let run = with_store_state(state.inner(), |st| st.task_get(&run_id).map_err(friendly))?
         .ok_or_else(|| "运行记录不存在".to_string())?;
@@ -404,7 +405,7 @@ pub(crate) fn schedule_global_vars_set(state: State<'_, AppState>, variables: Va
         &format!("全局变量更新 {} 个（密钥加密存、不回显）", out.len())); schedule_global_vars_get(state) }
 // ---------- 通知渠道 ----------
 fn trunc_pub(text: &str) -> String { lm_core::guard::redact_str(text).chars().take(500).collect() }
-pub(crate) async fn send_channels(ctx: &Ctx, channels: &[String], cfg: &Value,
+pub(crate) async fn send_channels<R: tauri::Runtime>(ctx: &Ctx<R>, channels: &[String], cfg: &Value,
     title: &str, text: &str, level: &str) -> Result<(), String> {
     let mut errors = Vec::new();
     for ch in channels {
@@ -473,7 +474,7 @@ async fn smtp_send(cfg: &Value, subject: &str, body: &str) -> Result<(), String>
     send!(format!("From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\n\
         Content-Type: text/plain; charset=utf-8\r\n\r\n{}\r\n.", body.replace('\n', "\r\n")));
     expect(&mut lines, &["250"]).await?; send!("QUIT"); Ok(()) }
-pub(crate) async fn notify_result(app: &tauri::AppHandle, state: &AppState,
+pub(crate) async fn notify_result<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState,
     schedule: &lm_core::Schedule, spec: &Value, task: &lm_core::TaskRecord) {
     let notify = spec.pointer("/policies/notify").cloned() .unwrap_or_else(|| json!({}));
     let failed = matches!(task.status, lm_core::TaskStatus::Failed
@@ -512,7 +513,7 @@ fn trigger_state(state: &AppState) -> Value {
 fn save_trigger_state(state: &AppState, value: Value) {
     if let Ok(mut guard) = trigger_cache().lock() { *guard = Some(value.clone()); }
     kv_write(state, "schedule_state", value); }
-fn fire_trigger(app: &tauri::AppHandle, state: &AppState, schedule: &lm_core::Schedule, trigger_name: &str, cfg: &Value,
+fn fire_trigger<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState, schedule: &lm_core::Schedule, trigger_name: &str, cfg: &Value,
     extra: Value) -> bool {
     if !schedule.enabled { return false; }
     let cooldown = cfg.get("cooldown_sec").and_then(|v| v.as_i64()).unwrap_or(60);
@@ -527,7 +528,7 @@ fn fire_trigger(app: &tauri::AppHandle, state: &AppState, schedule: &lm_core::Sc
     audit_event(state, "schedule", "schedule_trigger", lm_core::AuditResult::Completed, &schedule.id,
         &format!("触发器 {trigger_name} 触发任务「{}」", schedule.name));
     start_pipeline_run(app.clone(), state.clone(), schedule, trigger_name, extra, false); true }
-pub(crate) fn fire_feed_event(app: &tauri::AppHandle, state: &AppState, kind: &str, payload: &Value) -> usize {
+pub(crate) fn fire_feed_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState, kind: &str, payload: &Value) -> usize {
     let schedules = with_store_state(state, |st| st.schedule_list().map_err(friendly)).unwrap_or_default();
     let mut fired = 0;
     for sch in schedules.iter().filter(|x| x.enabled && is_pipeline(x)) {
@@ -559,12 +560,24 @@ async fn file_signature(state: &AppState, cfg: &Value, path: &str) -> String {
                 conn.exec_command(&cmd).await .map(|o| o.stdout.trim().to_string()) .unwrap_or_else(|_| "error:0".into()) }
             Err(_) => "error:0".into(), } } }
 /// 执行器每 tick 调用：排队续跑 + 文件/连接/指标/心跳触发 + webhook 监听。
-pub(crate) async fn trigger_tick(app: tauri::AppHandle, state: AppState) {
-    let queued: Vec<(String, String, Value)> = pending_queue() .lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
-    for (id, trigger, extra) in queued {
-        if let Ok(sch) = find_schedule(&state, &id) {
-            if running_count(&state, &id) == 0 { start_pipeline_run(app.clone(), state.clone(), &sch, &trigger, extra, false);
-            } else if let Ok(mut q) = pending_queue().lock() { q.push((id, trigger, extra)); } } }
+pub(crate) async fn trigger_tick<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState) {
+    // AUTO-02：排队续跑（含重启后从 KV 恢复的排队项）；执行前复查
+    // 任务仍存在且未禁用，禁用/删除的排队项直接取消并落审计，
+    // 绝不因为「排队时还启用」就跑已禁用的任务。
+    for (id, trigger, extra, _queued_at) in take_pending_queue(&state) {
+        match find_schedule(&state, &id) {
+            Err(_) => audit_event(&state, "schedule", "schedule_queue_drop",
+                lm_core::AuditResult::Cancelled, &id,
+                "排队运行已取消：任务已被删除"),
+            Ok(sch) if !sch.enabled => audit_event(&state, "schedule",
+                "schedule_queue_drop", lm_core::AuditResult::Cancelled, &id,
+                &format!("排队运行已取消：任务「{}」已被禁用", sch.name)),
+            Ok(sch) => {
+                if active_count(&state, &id) == 0 {
+                    start_pipeline_run(app.clone(), state.clone(), &sch, &trigger, extra, false);
+                } else { queue_pending_run(&state, &id, &trigger, extra); } }
+        }
+    }
     let schedules = with_store_state(&state, |st| st.schedule_list().map_err(friendly)).unwrap_or_default();
     let pipelines: Vec<&lm_core::Schedule> = schedules.iter() .filter(|x| x.enabled && is_pipeline(x)).collect();
     if pipelines.is_empty() { return; }
@@ -695,7 +708,7 @@ pub(crate) async fn trigger_tick(app: tauri::AppHandle, state: AppState) {
 fn webhook_ports() -> &'static StdMutex<std::collections::HashSet<u16>> {
     static P: OnceLock<StdMutex<std::collections::HashSet<u16>>> = OnceLock::new();
     P.get_or_init(|| StdMutex::new(std::collections::HashSet::new())) }
-fn ensure_webhook_listeners(app: &tauri::AppHandle, state: &AppState, pipelines: &[&lm_core::Schedule]) {
+fn ensure_webhook_listeners<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState, pipelines: &[&lm_core::Schedule]) {
     let mut ports = std::collections::HashSet::new();
     for sch in pipelines {
         if let Some(triggers) = spec_of(sch).get("triggers") .and_then(|v| v.as_array()) {
@@ -721,7 +734,7 @@ fn ensure_webhook_listeners(app: &tauri::AppHandle, state: &AppState, pipelines:
                     let resp = format!("HTTP/1.1 {status}\r\nContent-Type: \
                         application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
                     let _ = socket.write_all(resp.as_bytes()).await; }); } }); } }
-fn handle_webhook(app: &tauri::AppHandle, state: &AppState, port: u16, request: &str) -> (u16, String) {
+fn handle_webhook<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState, port: u16, request: &str) -> (u16, String) {
     let first = request.lines().next().unwrap_or("");
     let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
     let (path_only, query) = match path.split_once('?') { Some((p, q)) => (p.to_string(), q.to_string()),
@@ -749,7 +762,7 @@ fn handle_webhook(app: &tauri::AppHandle, state: &AppState, port: u16, request: 
                 let fired = fire_trigger(app, state, sch, "webhook", &cfg, json!({ "webhook": payload }));
                 return (200, json!({ "ok": true, "fired": fired, "schedule_id": sch.id }).to_string()); } } }
     (404, json!({ "ok": false, "error": "无匹配的 webhook 触发器" }).to_string()) }
-pub(crate) async fn url_action(_ctx: &Ctx, step: &Value, target: &Value, cfg: &Value)
+pub(crate) async fn url_action<R: tauri::Runtime>(_ctx: &Ctx<R>, step: &Value, target: &Value, cfg: &Value)
     -> ActionOut {
     let url = { let u1 = s(cfg, "url");
         if u1.is_empty() { s(target, "host") } else { u1 } };
@@ -815,7 +828,7 @@ pub(crate) async fn url_action(_ctx: &Ctx, step: &Value, target: &Value, cfg: &V
 // forbidden/caution/unknown 一律不删。未预授权只产出待确认清单进动态；
 // 预授权范围受 max_bytes/max_items 上限约束，超限中止不删并告警；
 // 删除逐项记录，删后复扫对账，结果进智能动态。
-pub(crate) async fn disk_cleanup_safe_action(ctx: &Ctx, _step: &Value, target: &Value, cfg: &Value) -> ActionOut {
+pub(crate) async fn disk_cleanup_safe_action<R: tauri::Runtime>(ctx: &Ctx<R>, _step: &Value, target: &Value, cfg: &Value) -> ActionOut {
     let asset_id = { let a = s(target, "asset_id");
         if a.is_empty() { s(cfg, "asset_id") } else { a } };
     let roots: Vec<String> = cfg.get("paths").and_then(|v| v.as_array())

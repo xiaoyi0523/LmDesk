@@ -44,7 +44,9 @@ const applyLayer = [
 for (const key of keys) {
   const consumers = []
   for (const [file, text] of contents) {
-    if (text.includes(key) || text.includes(`setting:${key}`))
+    // 专用存储键按 SPECIAL 映射的专用名引用也算消费
+    if (text.includes(key) || text.includes(`setting:${key}`)
+      || (SPECIAL[key] && text.includes(SPECIAL[key])))
       consumers.push(path.relative(ROOT, file))
   }
   if (!consumers.length) {

@@ -286,7 +286,10 @@ impl ScpClient {
         let mut limiter = lm_ssh::RateLimiter::new();
         loop {
             if let Some(c) = cancel { c.wait_paused().await.map_err(map_copy_err)?; }
-            let n = file.read(&mut buf).await?;
+            let chunk = cancel
+                .map(|c| crate::durable::rate_chunk_size(c.effective_rate_bps(), TRANSFER_CHUNK_SIZE))
+                .unwrap_or(TRANSFER_CHUNK_SIZE);
+            let n = file.read(&mut buf[..chunk]).await?;
             if n == 0 {
                 break;
             }
@@ -595,8 +598,11 @@ impl ScpClient {
                     return Err(map_copy_err(e));
                 }
             }
+            let cap = cancel
+                .map(|c| crate::durable::rate_chunk_size(c.effective_rate_bps(), TRANSFER_CHUNK_SIZE))
+                .unwrap_or(TRANSFER_CHUNK_SIZE);
             let chunk = reader
-                .read_up_to(remaining.min(TRANSFER_CHUNK_SIZE as u64) as usize)
+                .read_up_to(remaining.min(cap as u64) as usize)
                 .await?;
             if chunk.is_empty() {
                 return Err(TransferError::Scp("通道提前关闭（文件体不完整）".into()));
@@ -649,7 +655,10 @@ impl ScpClient {
         let result = async {
             loop {
                 if let Some(c) = cancel { c.wait_paused().await.map_err(map_copy_err)?; }
-                let n = file.read(&mut buf).await?;
+                let chunk = cancel
+                    .map(|c| crate::durable::rate_chunk_size(c.effective_rate_bps(), TRANSFER_CHUNK_SIZE))
+                    .unwrap_or(TRANSFER_CHUNK_SIZE);
+                let n = file.read(&mut buf[..chunk]).await?;
                 if n == 0 { break; }
                 writer.write(&buf[..n]).await?;
                 done += n as u64;
@@ -715,12 +724,19 @@ impl ScpClient {
         let mut limiter = lm_ssh::RateLimiter::new();
         let result = async {
             while let Some(chunk) = channel.read().await? {
-                if let Some(c) = cancel { c.wait_paused().await.map_err(map_copy_err)?; }
-                file.write_all(&chunk).await?;
-                done += chunk.len() as u64;
-                cb(done, total);
-                if let Some(c) = cancel {
-                    limiter.throttle(done, c).await.map_err(map_copy_err)?;
+                // 通道块大小不受控：极低限速时拆成限速块逐块写+节流，
+                // 避免一整块先落盘再长时间还债。
+                let cap = cancel
+                    .map(|c| crate::durable::rate_chunk_size(c.effective_rate_bps(), TRANSFER_CHUNK_SIZE))
+                    .unwrap_or(TRANSFER_CHUNK_SIZE);
+                for sub in chunk.chunks(cap.max(1)) {
+                    if let Some(c) = cancel { c.wait_paused().await.map_err(map_copy_err)?; }
+                    file.write_all(sub).await?;
+                    done += sub.len() as u64;
+                    cb(done, total);
+                    if let Some(c) = cancel {
+                        limiter.throttle(done, c).await.map_err(map_copy_err)?;
+                    }
                 }
             }
             Ok::<(), TransferError>(())

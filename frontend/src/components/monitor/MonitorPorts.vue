@@ -55,7 +55,7 @@ const statCards = computed(() => [
   { color: metricColor('gpu'), label: $t('占用进程'),
     value: new Set(all.value.map(p => p.pid).filter(Boolean)).size },
 ])
-const isV6 = (p) => String(p.localAddr || '').includes(':') || String(p.remoteAddr || '').includes(':')
+const isV6 = (p) => p.v6 || String(p.localAddr || '').includes(':') || String(p.remoteAddr || '').includes(':')
 const gridCols = computed(() => [
   { key: 'process', title: $t('进程'), width: 180, format: p => p.process || '—' },
   { key: 'pid', title: 'PID', width: 80, align: 'right', mono: true,

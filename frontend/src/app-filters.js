@@ -9,7 +9,7 @@ import { t as $t } from './locales/index.js'
 import { ENV_VALUES, assetEnv } from './utils/db-features.js'
 import { isBuiltinAsset, persistBuiltinFavorite } from './builtin-assets.js'
 
-export function useAppFilters({ groups, category, dbKindTypes, consoleTypes, keyword, collapsed, showEmptyGroups, emptyGroups, typeKind, showToast, loadRealAssets, openAsset }){
+export function useAppFilters({ groups, category, dbKindTypes, consoleTypes, keyword, collapsed, showEmptyGroups, typeKind, showToast, loadRealAssets, openAsset }){
 const anyCollapsed = computed(()=> filteredGroups.value.some(g=>collapsed[g.name]))
 const onlyFavorite = ref(false); const activeTag = ref(''); const envFilter = ref('')
 const sortMode = ref('favorite') // favorite 收藏优先 / name 名称 / type 类型

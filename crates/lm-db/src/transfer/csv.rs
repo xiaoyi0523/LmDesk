@@ -148,6 +148,10 @@ pub(crate) fn looks_like_literal(value: &str) -> bool {
 /// JSON 文本；字符串按 RFC 4180 转义，且外观像字面量或带首尾
 /// 空白时强制加引号保类型。
 pub fn value_to_csv_field(value: &Value) -> String {
+    // DB-05：大整数标签导出为裸十进制，导入推断再还原标签
+    if let Some(text) = crate::bigint_text(value) {
+        return text.to_string();
+    }
     match value {
         Value::Null => "NULL".to_string(),
         Value::Bool(b) => b.to_string(),
@@ -235,10 +239,11 @@ pub(crate) fn parse_integer_literal(value: &str) -> Option<Value> {
         return None; // 前导零：保持字符串
     }
     if let Ok(n) = value.parse::<i64>() {
-        return Some(Value::from(n));
+        // DB-05：超 JS 安全范围打标签，防导入值经前端/JSON 丢精度
+        return Some(crate::normalize_bigints(Value::from(n)));
     }
     if let Ok(n) = value.parse::<u64>() {
-        return Some(Value::from(n));
+        return Some(crate::normalize_bigints(Value::from(n)));
     }
     None // 超范围整数保持字符串保精度
 }

@@ -11,7 +11,7 @@
           <label class="tp-rate">{{ $t('全局限速 KB/s') }}
             <input v-model.number="globalRateKb" type="number" min="0" class="lm-input tp-rate-in" @change="applyGlobalRate">
           </label>
-          <button class="tp-clear" :title="$t('清除已完成/失败/暂停')" @click="clearFinishedTransfers">{{ $t('清除') }}</button>
+          <button class="tp-clear" :title="$t('清除已完成/失败')" @click="clearFinishedTransfers">{{ $t('清除') }}</button>
         </div>
         <div class="tp-head"><span class="c-name">{{ $t('名称') }}</span><span class="c-asset">{{ $t('连接') }}</span><span class="c-status">{{ $t('状态') }}</span><span class="c-info">{{ $t('信息') }}</span></div>
         <div class="tp-body">

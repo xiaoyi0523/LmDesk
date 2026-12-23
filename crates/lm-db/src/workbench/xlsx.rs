@@ -217,7 +217,10 @@ fn sheet_xml(sheet: &XlsxSheet) -> String {
                 _ => {
                     let text = match value {
                         Value::String(s) => s.clone(),
-                        other => other.to_string(),
+                        // DB-05：大整数标签按文本写，Excel 数字型会截断精度
+                        other => crate::bigint_text(other)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| other.to_string()),
                     };
                     if force_date {
                         if let Some(serial) = date_to_serial(&text) {
@@ -856,9 +859,12 @@ fn convert_cell(
                 {
                     return Err(format!("「{s}」带前导零，转数字会丢零，请映射为文本"));
                 }
+                // DB-05：整数文本先 i64/u64 精确解析并打标签，
+                // 不落 f64（u64 大整数经 f64 必丢位）
                 trimmed
                     .parse::<i64>()
-                    .map(|i| Value::Number(i.into()))
+                    .map(|i| crate::normalize_bigints(Value::from(i)))
+                    .or_else(|_| trimmed.parse::<u64>().map(|u| crate::normalize_bigints(Value::from(u))))
                     .or_else(|_| {
                         trimmed.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number).ok_or_else(|| format!("「{s}」不是合法数字"))
                     })

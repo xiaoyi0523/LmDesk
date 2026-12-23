@@ -1,10 +1,4 @@
-/** SQL / DDL 只读高亮（转义后包 span，配 theme --tok-*） */
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-}
+/** SQL / DDL 只读高亮：返回 token 分段（配 theme --tok-*），模板 v-for 渲染文本节点，不走 v-html */
 
 const KW = new Set((
   'ADD ALTER AND AS ASC AUTO_INCREMENT BEGIN BETWEEN BY CASCADE CASE CHARSET CHECK ' +
@@ -25,16 +19,18 @@ const TYPE = new Set((
 
 /**
  * @param {string} src
- * @returns {string} 安全 HTML
+ * @returns {{ cls: string, text: string }[]} token 分段，cls 空串为普通文本
  */
-export function highlightSql(src) {
+export function sqlTokens(src) {
   const s = String(src ?? '')
-  if (!s) return ''
-  let out = '', i = 0
+  if (!s) return []
+  const tokens = []
+  let i = 0
   const push = (cls, text) => {
-    out += cls
-      ? `<span class="${cls}">${escapeHtml(text)}</span>`
-      : escapeHtml(text)
+    if (!text) return
+    const last = tokens[tokens.length - 1]
+    if (last && last.cls === cls) last.text += text
+    else tokens.push({ cls, text })
   }
   while (i < s.length) {
     const c = s[i]
@@ -106,5 +102,5 @@ export function highlightSql(src) {
     push('', c)
     i++
   }
-  return out
+  return tokens
 }

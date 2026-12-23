@@ -93,6 +93,10 @@ pub(crate) fn is_numeric_type(data_type: &str) -> bool {
 /// 单元格值的对齐键：同值不同表示（`1` / `1.0` / `"1.00"` / `true` / `1`）
 /// 在数值/布尔列上归一到同一键，避免假差异；字符串列严格按原文。
 pub(crate) fn value_key(value: &Value, data_type: &str) -> String {
+    // DB-05：大整数标签与数值/数字串同键，跨驱动对齐不误报差异
+    if let Some(text) = crate::bigint_text(value) {
+        return format!("num:{text}");
+    }
     match value {
         Value::Null => "null".to_string(),
         Value::Bool(b) => {

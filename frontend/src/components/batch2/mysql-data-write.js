@@ -1,10 +1,12 @@
 // MysqlView 表数据写入：全列 WHERE 定位、新增/编辑/删除/提交。
 // A01/A02/B02/B03/B04：冻结连接与行快照；布尔字面量正确；定位失败不写；新增失败保留草稿。
 import { dbExecute } from '../../api/tauri.js'
-import { rawOf, quoteIdent, sqlLiteral } from '../../api/real.js'
+import { rawOf, quoteIdent, sqlLiteral, fmtCell } from '../../api/real.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
-import { buildTableBatch } from './table-write-safety.js'
+import { buildTableBatch, buildRowUpdate, pkQueryFor, parsePkRows,
+  insertPkCapture, extractInsertedPk, settleVerified } from './table-write-safety.js'
+import { updateSnapshot } from '../safety/safety-runtime.js'
 
 export function useMysqlDataWrite({ props, real, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, qualName, loadPage, logHook }) {
   const boolLit = v => (v ? 'TRUE' : 'FALSE')
@@ -30,8 +32,12 @@ export function useMysqlDataWrite({ props, real, dataCols, dataRows, selData, ed
       const sets = Array.isArray(res) ? res : [res]
       const aff = sets.reduce((a, s) => a + (s?.affected || 0), 0)
       logHook(sqlText, true, Math.round(performance.now() - t0), '', $t('表数据编辑'))
-      if (opts.requireAffected && aff === 0) {
-        dataMsg.value = label + $t('失败：未影响任何行（可能已被他人修改）')
+      if (opts.onResult) opts.onResult(res)
+      // DB-02/04：影响行数严格等于预期（聚合更新/删除/新增恰 1 行）
+      const expect = opts.expectAffected !== undefined ? opts.expectAffected
+        : (opts.requireAffected ? 1 : null)
+      if (expect !== null && aff !== expect) {
+        dataMsg.value = label + $t('失败：影响 {0} 行，预期 {1} 行（可能已被他人修改）', [aff, expect])
         return false
       }
       if (!opts.skipReload) await loadPage(page.value)
@@ -51,7 +57,8 @@ export function useMysqlDataWrite({ props, real, dataCols, dataRows, selData, ed
       const n = Number(res?.[0]?.rows?.[0]?.[0])
       if (Number.isNaN(n)) { dataMsg.value = $t('无法确认行定位结果，已取消') + action; return null }
       if (n === 0) { dataMsg.value = $t('未匹配到该行（数据可能已变更），已刷新'); await loadPage(page.value); return null }
-      if (n > 1 && !confirm($t('全列匹配命中 ') + n + $t(' 行（存在重复行），') + action + $t('将作用于全部 ') + n + $t(' 行，继续？'))) return null
+      // DB-02：定位必须恰 1 行；重复行无法唯一定位，禁止整批作用于多行
+      if (n !== 1) { dataMsg.value = $t('全列匹配命中 {0} 行，无法唯一定位，已取消', [n]) + action; return null }
     } catch (e) {
       dataMsg.value = $t('定位校验失败：') + errText(e) + $t('，已取消') + action
       return null
@@ -72,7 +79,7 @@ export function useMysqlDataWrite({ props, real, dataCols, dataRows, selData, ed
     const v = dataRows.value[i]?.[ci]
     if (v !== null && typeof v === 'object') { dataMsg.value = $t('对象类型单元格不支持直接编辑'); return }
     selData.value = i
-    editing.value = { r: i, c: ci, val: v === null || v === undefined ? '' : String(v) }
+    editing.value = { r: i, c: ci, val: v === null || v === undefined ? '' : fmtCell(v) }
   }
   function saveEdit() {
     if (!editing.value) return
@@ -96,19 +103,31 @@ export function useMysqlDataWrite({ props, real, dataCols, dataRows, selData, ed
     const edits = Object.entries(pendingEdits.value).map(([k,v])=>{
       const [r,c]=k.split(':').map(Number)
       const row=dataRows.value[r]
-      return row ? { key:k, c, v, row:[...row] } : null
+      return row ? { key:k, r, c, v, row:[...row] } : null
     }).filter(Boolean)
     const deletes = [...pendingDelete.value].map(r=>{
       const row=dataRows.value[r]
       return row ? { r, row:[...row] } : null
     }).filter(Boolean)
     const draftSnap = draft.value ? [...draft.value] : null
+    // DB-01：提交前查真实主键（qualName 形如 `db`.`table`）；查不到按未知处理，
+    // 新增撤销禁用，绝不按输入值猜删
+    let pkCols = null
+    try {
+      const qm = String(qualName()).match(/^`((?:[^`]|``)+)`\.`((?:[^`]|``)+)`$/)
+      const pkSql = qm && pkQueryFor('mysql', {
+        database: qm[1].replace(/``/g, '`'), table: qm[2].replace(/``/g, '`') })
+      if (pkSql) {
+        const res = await dbExecute(asset, pkSql)
+        pkCols = parsePkRows('mysql', res?.[0]?.rows)
+      }
+    } catch { pkCols = null }
     // SAFE02/05/06：整批一次预览+快照（首个写携带，其余 skipPreview）；
     // 脱敏值混入直接拦截不提交
     let batch
     try {
       batch = buildTableBatch({ asset, qualName, cols: dataCols.value,
-        edits, deletes, draft: draftSnap, qi, whereClause })
+        edits, deletes, draft: draftSnap, qi, whereClause, pkCols, dialect: 'mysql' })
     } catch (e) { dataMsg.value = e.message; return }
     let firstWrite = true
     const writeOpts = () => {
@@ -120,31 +139,51 @@ export function useMysqlDataWrite({ props, real, dataCols, dataRows, selData, ed
       firstWrite = false
       return o
     }
-    let ok=0, fail=0
-
-    for(const e of edits){
-      const w=await confirmLocate(e.row,$t('更新'),asset); if(!w){ fail++; break }
-      const sql='UPDATE '+qualName()+' SET '+qi(dataCols.value[e.c])+' = '+(e.v===''?'NULL':sqlLiteral(e.v))+' WHERE '+w
-      if(!await execWrite(sql,$t('更新单元格'),{ asset, skipReload:true, requireAffected:true, ...writeOpts() })){ fail++; break }
-      const next={...pendingEdits.value}; delete next[e.key]; pendingEdits.value=next; ok++
+    let ok=0, fail=0, attempted=false
+    let insertOutcome = draftSnap ? 'not-attempted' : 'none'
+    let insertedPk = null
+    // DB-02：同行多列聚合为一条 UPDATE（整行旧值乐观锁），任一失败即停整批
+    for(const g of batch.groups){
+      const w=await confirmLocate(g.row,$t('更新'),asset); if(!w){ fail++; break }
+      const sql=buildRowUpdate({ table: qualName(), cols: dataCols.value, group: g, qi, whereClause: () => w })
+      attempted=true
+      if(!await execWrite(sql,$t('更新单元格'),{ asset, skipReload:true, expectAffected:1, ...writeOpts() })){ fail++; break }
+      const next={...pendingEdits.value}; for(const k of g.keys) delete next[k]; pendingEdits.value=next; ok++
     }
     for(const d of deletes){
       if(fail) break
       const w=await confirmLocate(d.row,$t('删除'),asset); if(!w){ fail++; break }
-      if(!await execWrite('DELETE FROM '+qualName()+' WHERE '+w,$t('删除行'),{ asset, skipReload:true, requireAffected:true, ...writeOpts() })){ fail++; break }
+      attempted=true
+      if(!await execWrite('DELETE FROM '+qualName()+' WHERE '+w,$t('删除行'),{ asset, skipReload:true, expectAffected:1, ...writeOpts() })){ fail++; break }
       const set=new Set(pendingDelete.value); set.delete(d.r); pendingDelete.value=set; ok++
     }
     if(draftSnap && !fail){
       const entries=dataCols.value.map((c,i)=>[c,draftSnap[i]]).filter(([,v])=>v!=='')
-      const sqlText=entries.length
+      let sqlText=entries.length
         ? 'INSERT INTO '+qualName()+' ('+entries.map(([c])=>qi(c)).join(', ')+') VALUES ('+entries.map(([,v])=>sqlLiteral(v)).join(', ')+')'
         : 'INSERT INTO '+qualName()+' () VALUES ()'
-      if(await execWrite(sqlText,$t('新增行'),{ asset, skipReload:true, ...writeOpts() })){ draft.value=null; ok++ }
-      else fail++
+      // DB-01：缺主键时同连接紧跟 LAST_INSERT_ID() 取真实主键回填撤销计划
+      const capture = batch.insertUndo.state === 'pending-pk'
+        ? insertPkCapture('mysql', pkCols, qi) : null
+      if(capture) sqlText += '; ' + capture.sql
+      attempted=true
+      const done = await execWrite(sqlText,$t('新增行'),{ asset, skipReload:true, expectAffected:1,
+        onResult: (res) => { if(capture) insertedPk = extractInsertedPk('mysql', pkCols, batch.insertUndo.missingPk, res) },
+        ...writeOpts() })
+      if(done){ draft.value=null; ok++; insertOutcome='applied' }
+      else { fail++; insertOutcome='failed' }
+    }
+    // DB-01/04：按实际执行结果结算快照（真实主键/未执行的新增不进撤销计划）
+    if(attempted){
+      await updateSnapshot(batch.snapshot.id, await settleVerified(batch.snapshot,
+        { insertOutcome, pkValues: insertedPk, applied: ok, qi },
+        async (sql) => Number((await dbExecute(asset, sql))?.[0]?.rows?.[0]?.[0]))).catch(() => {})
     }
     await loadPage(page.value)
     if(fail) dataMsg.value=$t('提交部分失败：成功 {0}，失败 {1}（失败项草稿已保留）', [ok, fail])
     else dataMsg.value=$t('提交成功')+(ok?$t(' · 共 {0} 项', [ok]):'')
+      + (draftSnap && insertOutcome==='applied' && batch.insertUndo.state==='pending-pk' && !insertedPk
+        ? $t('；未取得新增行真实主键，该行不可自动撤销') : '')
   }
   return { execWrite, addRow, delRow, startEdit, saveEdit, rollbackPending, commitPending }
 }

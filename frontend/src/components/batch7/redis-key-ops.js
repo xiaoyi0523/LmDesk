@@ -1,15 +1,15 @@
 // RedisView 键值读取/保存、导出导入、重命名（原 RedisView.vue 内联拆出，逻辑逐字保留）。
 import { friendlyError } from '../../utils/errors.js'
 import { fmtCell } from '../../api/real.js'
-import { redisTtl, redisStreamRange, redisExport, redisImport, redisSetJson } from '../../api/tauri.js'
+import { redisTtl, redisStreamRange, redisImport, redisSetJson } from '../../api/tauri.js'
 import { redisCollectionPage, redisExportProgress, onRedisExportProgress, dockerTaskCancel } from '../../api/remote-ext.js'
 import { ref, computed } from 'vue'
 import { t as $t } from '../../locales/index.js'
 import { basePreview } from '../safety/safety.js'
 import { copyMasked } from '../safety/safety-runtime.js'
 
-export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members, zsetRows, blobFormat, loadBlob, blobErr, stringValue, notice, loadInspect, streamLoading, streamErr, streamEntries, streamCount, fail, exporting, importing, importFileRef, sim, scanPattern, db, loadKeys, loadDbs, current, renameTo, values, errMsg, saveBlob, inspect, jsonText, addStreamEntry, lastQueryTruncated, keyLoadEpoch }) {
-  let origFields = [], origMembers = [], origHashRows = [], origZsetRows = []
+export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members, zsetRows, blobFormat, loadBlob, blobErr, stringValue, notice, loadInspect, streamLoading, streamErr, streamEntries, streamCount, fail, exporting, importing, importFileRef, sim, scanPattern, db, loadKeys, loadDbs, current, renameTo, values, errMsg, saveBlob, inspect, jsonText, addStreamEntry, keyLoadEpoch }) {
+  let origMembers = [], origHashRows = [], origZsetRows = []
   let loadEpoch = 0
   let exportTaskId = null
   async function cancelExport() { if (exportTaskId) await dockerTaskCancel(exportTaskId) }
@@ -29,7 +29,6 @@ export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members
       const rows = items.map(([field, value]) => ({ field, value }))
       hashRows.value = reset ? rows : hashRows.value.concat(rows)
       origHashRows = hashRows.value.map(r => ({ ...r }))
-      origFields = hashRows.value.map(r => r.field)
       collectionLoaded.value = hashRows.value.length
     } else if (k.type === 'zset') {
       const rows = items.map(([member, score]) => ({ member, score: Number(score) }))
@@ -219,7 +218,7 @@ export function useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members
             beforeLines: build(k.type, beforeData), afterLines: build(k.type, afterData) },
           recoverySupport: 'snapshot_restore',
         })
-        if (k.type === 'hash') { origFields = afterData.map(r => r.field); origHashRows = afterData.map(r => ({ ...r })) }
+        if (k.type === 'hash') { origHashRows = afterData.map(r => ({ ...r })) }
         else if (k.type === 'zset') { origMembers = afterData.map(r => r.member); origZsetRows = afterData.map(r => ({ ...r })) }
         else origMembers = [...afterData]
       } else if (inspect.value?.editable) {

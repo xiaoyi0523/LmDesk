@@ -256,7 +256,6 @@ import { useMysqlGrid } from './mysql-grid.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
 const tabs = isReal(props.asset) ? [$t('表'),$t('查询'),$t('数据'),$t('实时信息'),$t('账号'),$t('索引'),$t('ER 图'),$t('查询历史')] : [$t('表'),$t('查询'),$t('数据'),$t('实时信息'),$t('账号'),$t('ER 图'),$t('查询历史')]
 const tab = ref(tabs[0]); const kw = ref(''); const sel = ref(null); const checked = ref(new Set())
-function openDlg(n){ dispatchEvent(new CustomEvent('lmdesk:open-dialog',{detail:n})) }
 const mysqlMock = buildMysqlMock()
 const columns = mysqlMock.columns
 const rows = ref(isReal(props.asset) ? [] : mysqlMock.rowsData)
@@ -287,8 +286,6 @@ function pickRow(r,e){
 }
 function clearListSel(){ checked.value=new Set(); sel.value=null }
 function clearDataSel(){ selData.value=null; selCell.value=null }
-function toggle(n){ checked.value.has(n)?checked.value.delete(n):checked.value.add(n); checked.value=new Set(checked.value) }
-function toggleAll(e){ checked.value = e.target.checked?new Set(filtered.value.map(r=>r.name)):new Set() }
 const dbs = ref(isReal(props.asset) ? [] : ['order_db','user_db','report_db','information_schema','mysql','performance_schema','sys']); const db = ref(dbs.value[0]||'')
 // ---- 表目录（本地分组，localStorage 按连接+库+分类持久化） ----
 const dirKey = computed(() => 'lmdesk-table-dirs-' + (props.asset?.id || 'mysql') + '-' + db.value + '-' + (tab.value || $t('表')))
@@ -352,8 +349,6 @@ const resultCols = ref(['id','order_no','user_id','amount','status','created_at'
 const resultRows = ref([]); const runMsg = ref(''); const limitSel = ref('无限制')
 
 function toast(msg){ dispatchEvent(new CustomEvent('lmdesk:toast',{detail:msg})) }
-function goSettings(){ location.hash='#/setting' }
-function stopQuery(){ runMsg.value=$t('当前没有正在执行的查询'); toast($t('当前没有正在执行的查询')) }
 function saveQuery(){
   if(!sql.value.trim()){ runMsg.value=$t('请先输入 SQL 再保存'); toast($t('请先输入 SQL 再保存')); return }
   try{ const k='lmdesk-saved-queries'; const list=JSON.parse(localStorage.getItem(k)||'[]')
@@ -362,7 +357,6 @@ function saveQuery(){
   }catch{ toast($t('保存查询失败')) }
 }
 function fillSql(text,msg){ sql.value=text; tab.value=$t('查询'); runMsg.value=msg||$t('已填入编辑器，确认后点运行执行'); toast(runMsg.value) }
-function openDlg2(n){ dispatchEvent(new CustomEvent('lmdesk:open-dialog',{detail:n})) }
 async function copyText(t,msg){ try{ await navigator.clipboard.writeText(t); toast(msg||$t('已复制')) }catch{ toast($t('复制失败')) } }
 function run(sqlText = sql.value){
   if(real) return runReal(sqlText)
@@ -473,19 +467,8 @@ function openTab(t) {
   else if (t === $t('账号')) loadInfo('users')
   else if (t === $t('索引')) loadInfo('indexes')
 }
-function logHook(sqlText, ok, ms, error, type) {  }
-function walkMeta(nodes) {
-  const dbs = [], tables = []
-  const walk = (ns, db, schema) => { for (const n of ns || []) {
-    if (n.kind === 'database') { if (!dbs.includes(n.name)) dbs.push(n.name); walk(n.children, n.name, schema) }
-    else if (n.kind === 'schema') walk(n.children, db, n.name)
-    else if (n.kind === 'table' || n.kind === 'view' || n.kind === 'collection')
-      tables.push({ name: n.name, db: db || schema || '', schema: schema || db || '', kind: n.kind, children: n.children || [] })
-    else walk(n.children, db, schema)
-  } }
-  walk(nodes, '', '')
-  return { dbs, tables }
-}
+// 查询日志钩子占位：调用方传参保留，当前不落日志
+function logHook() {  }
 function syncRows() {
   const list = metaTables.value.filter(t => !db.value || t.db === db.value || !t.db)
   rows.value = list.map(t => ({ name: t.name, comment: t.comment || (t.kind === 'view' ? $t('视图') : $t('表')), rows: '—', data: '—', index: '—',
@@ -578,7 +561,6 @@ onUnmounted(() => removeEventListener('lmdesk:hotkey', onHotkeyAction))
 async function pickDb(d) { db.value = d; rememberLastDb(props.asset, d); currentCat.value=''; tab.value=$t('表'); checked.value=new Set(); sel.value=null
   if (real) { try { await loadTablesFor(false) } catch (e) { connErr.value = errText(e) } if (sel.value) loadPage(1) } }
 function openQuery(){ currentCat.value=$t('查询'); tab.value=$t('查询') }
-function pickTable(r) { sel.value = r; if (real) loadPage(1) }
 function openData(r) {
   if (r?._dir) { saveDirs(toggleDirCollapsed(dirState.value, r.name)); return }
   if (r) { sel.value = r; checked.value=new Set([r.name]) }
@@ -636,7 +618,7 @@ async function runReal(sqlText = sql.value) {
   }
 }
 const dataGridRef = ref(null)
-const { execWrite, addRow: addRowCore, delRow, startEdit, saveEdit, rollbackPending, commitPending } = useMysqlDataWrite({ props, real, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, qualName, loadPage, logHook })
+const { execWrite, addRow: addRowCore, delRow, saveEdit, rollbackPending, commitPending } = useMysqlDataWrite({ props, real, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, qualName, loadPage, logHook })
 function onAddRow(){
   columnView.value = false
   addRowCore()

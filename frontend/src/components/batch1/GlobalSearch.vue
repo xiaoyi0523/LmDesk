@@ -23,7 +23,7 @@
                  @mouseenter="selectedId=item.id" @click="pick(item)">
               <v-icon size="24" :color="typeColor[item.type]||'#888'">{{ typeIcon[item.type]||item.icon||'mdi-database' }}</v-icon>
               <div class="gs-item-main">
-                <div class="gs-item-name" v-html="highlight(item.name)"></div>
+                <div class="gs-item-name"><template v-for="(part, pi) in highlightParts(item.name)" :key="pi"><mark v-if="part.mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></div>
                 <div class="gs-item-sub mono">{{ item.host||item.subtitle }}</div>
               </div>
               <div class="right-area">
@@ -167,7 +167,6 @@ const recentItems = computed(()=> recentEntries.value.map((e,i)=>({
   objKind:e.objKind, asset:e.asset,
   time:new Date(e.at).toLocaleString(),
 })))
-const all = computed(()=> [...assetItems.value, ...tableItems.value])
 let searchTimer=null
 watch(keyword,kw=>{
   renderLimit.value = 60
@@ -235,13 +234,16 @@ function onListScroll(e){
     renderLimit.value += 60
 }
 const selectedId = ref(null)
-function highlight(name){
+function highlightParts(name){
   const kw = keyword.value.trim()
-  const esc = name.replace(/</g,'&lt;')
-  if(!kw) return esc
-  const i = esc.toLowerCase().indexOf(kw.toLowerCase())
-  if(i<0) return esc
-  return esc.slice(0,i)+'<mark>'+esc.slice(i,i+kw.length)+'</mark>'+esc.slice(i+kw.length)
+  if(!kw) return [{ text: name, mark: false }]
+  const i = name.toLowerCase().indexOf(kw.toLowerCase())
+  if(i<0) return [{ text: name, mark: false }]
+  return [
+    { text: name.slice(0, i), mark: false },
+    { text: name.slice(i, i + kw.length), mark: true },
+    { text: name.slice(i + kw.length), mark: false },
+  ].filter(part => part.text)
 }
 function onKey(e){
   const list = results.value

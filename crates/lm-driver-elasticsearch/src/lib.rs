@@ -49,6 +49,8 @@ mod rest;
 pub use rest::rename_index_via_alias;
 mod session;
 #[cfg(test)]
+mod cov_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 

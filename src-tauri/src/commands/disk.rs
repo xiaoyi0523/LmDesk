@@ -10,8 +10,8 @@ use crate::*;
 static DISK_CANCEL: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
-pub(crate) async fn disk_scan_local(
-    app: tauri::AppHandle,
+pub(crate) async fn disk_scan_local<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     path: String,
 ) -> Result<lm_monitor::disk::DiskScan, String> {
     DISK_CANCEL.store(false, Ordering::Relaxed);

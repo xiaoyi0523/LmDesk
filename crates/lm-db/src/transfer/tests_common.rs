@@ -104,6 +104,40 @@ impl DbDriver for FakeDriver {
         }
         Ok(vec![QueryResult::affected(1)])
     }
+    async fn open_session(
+        &self,
+        _p: &ConnectionParams,
+    ) -> Result<Box<dyn crate::DbSession>> {
+        Ok(Box::new(FakeSession {
+            kind: self.kind,
+            executed: self.executed.clone(),
+            fail_contains: self.fail_contains,
+        }))
+    }
+}
+
+/// 假固定会话：与驱动共享执行记录，begin/commit/rollback 走默认
+/// 实现发 BEGIN/COMMIT/ROLLBACK，便于断言事务边界（DB-08）。
+pub(crate) struct FakeSession {
+    kind: &'static str,
+    executed: Arc<Mutex<Vec<String>>>,
+    fail_contains: Option<&'static str>,
+}
+
+#[async_trait::async_trait]
+impl crate::DbSession for FakeSession {
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+    async fn execute(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
+        self.executed.lock().unwrap().push(sql.to_string());
+        if let Some(needle) = self.fail_contains {
+            if sql.contains(needle) {
+                return Err(DbError::Query(format!("模拟失败: {needle}")));
+            }
+        }
+        Ok(vec![QueryResult::affected(1)])
+    }
 }
 
 pub(crate) fn params() -> ConnectionParams {

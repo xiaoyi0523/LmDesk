@@ -1,0 +1,228 @@
+//! disk.rs 单测：流式聚合 TopN 堆 + 回收站跨盘复制校验/符号链接安全。
+
+use super::*;
+
+fn tmpdir(tag: &str) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!("lm-disk-test-{}-{tag}-{}",
+        std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn scan_tmp_tree() {
+    let dir = tmpdir("scan");
+    let sub = dir.join("node_modules/pkg");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("big.bin"), vec![7u8; 100_000]).unwrap();
+    std::fs::write(dir.join("a.log"), vec![1u8; 5_000]).unwrap();
+    let cancel = AtomicBool::new(false);
+    let scan = scan_local(dir.to_str().unwrap(), &cancel, &|_, _| {}).unwrap();
+    assert!(scan.total_allocated >= 100_000);
+    assert_eq!(scan.children[0].name, "node_modules");
+    assert!(scan.categories.iter().any(|(c, _)| c == "构建产物"));
+    assert!(category_of("/var/lib/mysql/x.ibd").2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn topn_heap_bounded_and_aggregates_exact() {
+    let root = Path::new("/scan");
+    let mut acc = Acc::new(true);
+    for i in 0..10_000u64 {
+        acc.add_file(root, &root.join(format!("sub/f{i}.bin")), i, i, 0, 1);
+    }
+    assert_eq!(acc.largest.len(), LARGEST_CAP);
+    let largest = std::mem::replace(&mut acc.largest, TopN::new(0)).into_sorted_desc();
+    assert_eq!(largest.len(), 200);
+    assert_eq!(largest[0].allocated, 9_999);
+    assert_eq!(largest[199].allocated, 9_800);
+    let expect_total: u64 = (0..10_000u64).sum();
+    assert_eq!(acc.total_alloc, expect_total);
+    assert_eq!(acc.child.get(Path::new("/scan/sub")).copied(), Some((expect_total, expect_total)));
+    assert_eq!(acc.child.len(), 1, "只保留直属子目录一层");
+    let cats = acc.finish_categories();
+    assert_eq!(cats.iter().map(|c| c.1).sum::<u64>(), expect_total);
+    // 根目录直属文件同样有界
+    for i in 0..6_000u64 {
+        acc.add_file(root, &root.join(format!("r{i}.bin")), 1, 1, 0, 1);
+    }
+    assert_eq!(acc.root_files.len(), ROOT_FILES_CAP);
+    assert_eq!(acc.scanned, 16_000);
+}
+
+#[test]
+fn remote_aggregate() {
+    let lines = "d\t0\t0\t0\t/var/log\nd\t0\t0\t0\t/var/lib\nf\t4096\t100\t1700000000\t/var/log/a.log\nf\t8192\t200\t1700000000\t/var/lib/b.bin\nu\t0\t0\t0\t/var/secret\n";
+    let scan = aggregate_remote("/var", lines, std::time::Instant::now());
+    assert_eq!(scan.total_allocated, 12288);
+    assert_eq!(scan.unread_count, 1);
+    assert_eq!(scan.children.len(), 2);
+    // 大量远程行：largest 仍固定 200，合计精确
+    let mut many = String::from("d\t0\t0\t0\t/var/log\n");
+    for i in 0..5_000u64 {
+        many.push_str(&format!("f\t{i}\t{i}\t1700000000\t/var/log/f{i}.log\n"));
+    }
+    let scan = aggregate_remote("/var", &many, std::time::Instant::now());
+    assert_eq!(scan.largest.len(), 200);
+    assert_eq!(scan.total_allocated, (0..5_000u64).sum::<u64>());
+    assert_eq!(scan.children[0].allocated, scan.total_allocated);
+}
+
+#[cfg(unix)]
+fn trash_one(src: &Path, trash: &Path, info: &Path, force_copy: bool) -> Result<(), String> {
+    let md = std::fs::symlink_metadata(src).unwrap();
+    move_to_trash(src, &md, trash, Some(info), force_copy)
+}
+
+#[cfg(unix)]
+#[test]
+fn trash_same_fs_collision_dir_and_broken_link() {
+    let base = tmpdir("samefs");
+    let (trash, info) = (base.join("trash/files"), base.join("trash/info"));
+    std::fs::create_dir_all(&trash).unwrap();
+    std::fs::write(trash.join("a.txt"), b"old").unwrap();
+    let src = base.join("a.txt");
+    std::fs::write(&src, b"new").unwrap();
+    trash_one(&src, &trash, &info, false).unwrap();
+    assert!(!src.exists());
+    assert_eq!(std::fs::read(trash.join("a.txt")).unwrap(), b"old", "同名旧文件不被覆盖");
+    assert_eq!(std::fs::read(trash.join("a.txt.1")).unwrap(), b"new");
+    let info_body = std::fs::read_to_string(info.join("a.txt.1.trashinfo")).unwrap();
+    assert!(info_body.contains("Path=") && info_body.contains("a.txt"), "{info_body}");
+    // 真实目录同盘 rename 到占位空目录上
+    let dir_src = base.join("tree");
+    std::fs::create_dir_all(dir_src.join("sub")).unwrap();
+    std::fs::write(dir_src.join("sub/x.bin"), b"x").unwrap();
+    trash_one(&dir_src, &trash, &info, false).unwrap();
+    assert_eq!(std::fs::read(trash.join("tree/sub/x.bin")).unwrap(), b"x");
+    // 断链可移入，只移链接本身
+    let link = base.join("broken");
+    std::os::unix::fs::symlink(base.join("nope"), &link).unwrap();
+    trash_one(&link, &trash, &info, false).unwrap();
+    assert_eq!(std::fs::read_link(trash.join("broken")).unwrap(), base.join("nope"));
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn trash_cross_device_tree_links_not_followed() {
+    let base = tmpdir("xdev");
+    let (trash, info) = (base.join("trash/files"), base.join("trash/info"));
+    let outside = base.join("outside.bin");
+    std::fs::write(&outside, b"outside-data").unwrap();
+    let src = base.join("tree");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("sub/big.bin"), vec![9u8; 300_000]).unwrap();
+    std::fs::write(src.join("empty.log"), b"").unwrap();
+    std::os::unix::fs::symlink(&outside, src.join("link-out")).unwrap();
+    std::os::unix::fs::symlink(src.join("sub"), src.join("link-dir")).unwrap();
+    std::os::unix::fs::symlink(base.join("gone"), src.join("link-broken")).unwrap();
+    trash_one(&src, &trash, &info, true).unwrap();
+    assert!(!src.exists(), "校验通过后源被删除");
+    let dest = trash.join("tree");
+    assert_eq!(std::fs::read(dest.join("sub/big.bin")).unwrap(), vec![9u8; 300_000]);
+    assert_eq!(std::fs::read_link(dest.join("link-out")).unwrap(), outside);
+    assert_eq!(std::fs::read_link(dest.join("link-dir")).unwrap(), src.join("sub"));
+    assert_eq!(std::fs::read_link(dest.join("link-broken")).unwrap(), base.join("gone"));
+    assert_eq!(std::fs::read(&outside).unwrap(), b"outside-data", "链接目标未被动");
+    let leftovers: Vec<_> = std::fs::read_dir(&trash).unwrap().flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains("partial")).collect();
+    assert!(leftovers.is_empty(), "无暂存残留");
+    assert!(info.join("tree.trashinfo").exists());
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn trash_cross_device_symlink_to_dir_moves_link_only() {
+    let base = tmpdir("xlink");
+    let (trash, info) = (base.join("trash/files"), base.join("trash/info"));
+    let real = base.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("keep.bin"), b"keep").unwrap();
+    let link = base.join("linkdir");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    trash_one(&link, &trash, &info, true).unwrap();
+    assert_eq!(std::fs::read_link(trash.join("linkdir")).unwrap(), real);
+    assert_eq!(std::fs::read(real.join("keep.bin")).unwrap(), b"keep", "目标目录原样保留");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn trash_cross_device_special_file_aborts_and_cleans() {
+    let base = tmpdir("fifo");
+    let (trash, info) = (base.join("trash/files"), base.join("trash/info"));
+    let src = base.join("tree");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a.bin"), b"data").unwrap();
+    let ok = std::process::Command::new("mkfifo").arg(src.join("pipe")).status().unwrap();
+    assert!(ok.success());
+    let err = trash_one(&src, &trash, &info, true).unwrap_err();
+    assert!(err.contains("特殊文件"), "{err}");
+    assert_eq!(std::fs::read(src.join("a.bin")).unwrap(), b"data", "失败后源原样保留");
+    assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0, "占位与暂存已清理");
+    assert_eq!(std::fs::read_dir(&info).unwrap().count(), 0, "info 已清理");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn trash_refuses_inside_trash_and_ancestor() {
+    let base = tmpdir("guard");
+    let (trash, info) = (base.join("trash/files"), base.join("trash/info"));
+    std::fs::create_dir_all(&trash).unwrap();
+    let inside = trash.join("x.bin");
+    std::fs::write(&inside, b"x").unwrap();
+    let err = trash_one(&inside, &trash, &info, false).unwrap_err();
+    assert!(err.contains("已在回收站内"), "{err}");
+    assert!(inside.exists());
+    // 回收站位于待删目录内
+    let big = base.join("big");
+    let inner_trash = big.join("trash/files");
+    std::fs::create_dir_all(&inner_trash).unwrap();
+    let err = trash_one(&big, &inner_trash, &big.join("trash/info"), false).unwrap_err();
+    assert!(err.contains("回收站位于待删目录内"), "{err}");
+    assert!(big.exists());
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn copy_verify_detects_corruption_and_counts() {
+    let base = tmpdir("verify");
+    let src = base.join("f.bin");
+    std::fs::write(&src, vec![3u8; 10_000]).unwrap();
+    let dst = base.join("copy.bin");
+    let md = std::fs::symlink_metadata(&src).unwrap();
+    assert_eq!(copy_file_verified(&src, &dst, &md).unwrap(), 10_000);
+    // 篡改副本后按原哈希复核必须报错
+    let (len, fnv, hash) = {
+        let data = std::fs::read(&src).unwrap();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hasher::write(&mut h, &data);
+        (data.len() as u64, fnv1a(0xcbf2_9ce4_8422_2325, &data), std::hash::Hasher::finish(&h))
+    };
+    verify_file_hash(&dst, len, fnv, hash).unwrap();
+    std::fs::write(&dst, vec![4u8; 10_000]).unwrap();
+    assert!(verify_file_hash(&dst, len, fnv, hash).is_err());
+    // 整树统计
+    let tree = base.join("tree");
+    std::fs::create_dir_all(tree.join("sub")).unwrap();
+    std::fs::write(tree.join("a.bin"), b"12345").unwrap();
+    std::os::unix::fs::symlink(tree.join("a.bin"), tree.join("ln")).unwrap();
+    let stats = copy_tree_verified(&tree, &base.join("tree-copy")).unwrap();
+    assert_eq!(stats, CopyStats { files: 1, dirs: 2, links: 1, bytes: 5 });
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn trashinfo_encoding_and_date() {
+    assert_eq!(format_utc(1_700_000_000), "2023-11-14T22:13:20");
+    assert_eq!(format_utc(0), "1970-01-01T00:00:00");
+    assert_eq!(percent_encode_path(Path::new("/tmp/a b/中文")),
+        "/tmp/a%20b/%E4%B8%AD%E6%96%87");
+}

@@ -9,20 +9,6 @@ import { rawOf } from '../../api/real.js'
 import { t as $t } from '../../locales/index.js'
 
 export function useDbConnect({ props, cfg, type, real, db, schema, dbs, schemasByDb, schemas, expandedDbs, expandedSchemas, sel, checked, cat, mode, rows, metaTables, mockRow, toast, connecting, connErr, dataCols, dataRows, total, loadPage, routineRows, takePendingSearchNav, openSearchTable }) {
-  function walkMeta(nodes){
-    const dbList=[], tables=[], schemasMap={}
-    const walk=(ns,dbName,schemaName)=>{ for(const n of ns||[]){
-      if(n.kind==='database'){ if(!dbList.includes(n.name)) dbList.push(n.name); walk(n.children,n.name,schemaName) }
-      else if(n.kind==='schema'){ const owner=dbName||db.value||''
-        if(owner){ schemasMap[owner]=schemasMap[owner]||[]; if(!schemasMap[owner].includes(n.name)) schemasMap[owner].push(n.name) }
-        walk(n.children,dbName,n.name) }
-      else if(['table','view','collection','index'].includes(n.kind))
-        tables.push({name:n.name,db:dbName||'',schema:schemaName||'',kind:n.kind,children:n.children||[]})
-      else walk(n.children,dbName,schemaName)
-    } }
-    walk(nodes,'','')
-    return {dbList,tables,schemasMap}
-  }
   function syncRows(){
     const list=metaTables.value.filter(t=>cfg.topCats ? true
       : (!db.value||t.db===db.value||!t.db) && (!cfg.schemaLevel||!schema.value||t.schema===schema.value||!t.schema))

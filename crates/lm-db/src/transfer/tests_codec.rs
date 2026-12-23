@@ -99,7 +99,7 @@ fn infer_literal_rules() {
     assert_eq!(infer_literal("-0.25"), json!(-0.25));
     assert_eq!(infer_literal(".5"), json!(0.5));
     assert_eq!(infer_literal("1e3"), json!(1000.0));
-    assert_eq!(infer_literal("18446744073709551615"), json!(18446744073709551615u64));
+    assert_eq!(infer_literal("18446744073709551615"), json!({"$lm_bigint": "18446744073709551615"})); // DB-05 超安全范围打标签
     // 前导零保持字符串
     assert_eq!(infer_literal("007"), json!("007"));
     assert_eq!(infer_literal("01.5"), json!("01.5"));

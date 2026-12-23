@@ -146,7 +146,7 @@
 import { ref, computed, reactive } from 'vue'
 import { isReal } from '../../api/real.js'
 import { dockerRoadmap, groupTopology } from '../../api/roadmap-c.js'
-import { dockerLongTask, dockerTaskCancel, onDockerTaskProgress, dockerCleanupHelpers } from '../../api/remote-ext.js'
+import { dockerLongTask, dockerTaskCancel, onDockerTaskProgress } from '../../api/remote-ext.js'
 import { rawOf } from '../../api/real.js'
 import { t as $t } from '../../locales/index.js'
 const props = defineProps({ asset: { type: Object, default: null } })
@@ -154,7 +154,6 @@ const real = computed(() => isReal(props.asset))
 const tab = ref('compose'), err = ref(''), notice = ref('')
 // 每操作独立 busy：一个长任务不锁死其他操作
 const busyOps = reactive(new Set())
-const busy = computed(() => false)
 const isBusy = (op) => busyOps.has(op)
 const taskProgress = ref(null)
 let currentTaskId = null

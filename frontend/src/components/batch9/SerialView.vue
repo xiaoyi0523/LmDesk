@@ -65,7 +65,6 @@ const serialCfg = computed(()=>{
     parity,
   }
 })
-const baud = computed(()=>serialCfg.value.baud)
 const serialSummary = computed(()=>`${serialCfg.value.baud} ${serialCfg.value.dataBits}${serialCfg.value.parity}${serialCfg.value.stopBits}`)
 const connected = ref(true), recording = ref(false), hexMode = ref(false)
 const CHARSETS = ['UTF-8','GBK','GB2312','GB18030','ISO-8859-1','ASCII']

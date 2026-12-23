@@ -43,7 +43,7 @@ import { friendlyError } from '../../utils/errors.js'
 import { ref, computed } from 'vue'
 import LmDialog from '../shared/LmDialog.vue'
 import LmField from '../shared/LmField.vue'
-import { inTauriEnv, invoke, assetImport } from '../../api/tauri.js'
+import { inTauriEnv, assetImport } from '../../api/tauri.js'
 import { t as $t } from '../../locales/index.js'
 defineProps({ asset:Object, preview:Boolean })
 const emit = defineEmits(['close','imported'])

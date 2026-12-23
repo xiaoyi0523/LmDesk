@@ -90,7 +90,7 @@
           </div>
           <div v-if="statsErr && cpuHist.length" class="stats-err">{{ statsErr }}</div>
         </div>
-        <pre v-else-if="detailTab === 'inspect'" class="inspect mono" v-html="inspectHtml"></pre>
+        <pre v-else-if="detailTab === 'inspect'" class="inspect mono"><span v-for="(tok, ti) in inspectTokens" :key="ti" :class="tok.cls || undefined">{{ tok.text }}</span></pre>
         <div v-else-if="detailTab === 'log'" class="log-view">
           <div class="log-tools">
             <input v-model="logFilter" class="lm-input log-filter" :placeholder="$t('过滤日志')">
@@ -288,19 +288,18 @@
 
 <script setup>
 import { friendlyError } from '../../utils/errors.js'
-import { highlightJson } from '../../utils/json-highlight.js'
+import { jsonTokens } from '../../utils/json-highlight.js'
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import LmDialog from '../shared/LmDialog.vue'
-import MetricCards from '../shared/MetricCards.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import DockerAdvancedPanel from './DockerAdvancedPanel.vue'
 import { containers, images } from '../../mock/data.js'
 import { isReal, rawOf } from '../../api/real.js'
-import { dockerContainerLogs, dockerStats, dockerExecOpen, dockerExecWrite,
-  dockerExecResize, dockerExecClose, onEvent, invoke, dockerRenameContainer } from '../../api/tauri.js'
+import { dockerStats, dockerExecOpen, dockerExecWrite,
+  dockerExecResize, dockerExecClose, onEvent, dockerRenameContainer } from '../../api/tauri.js'
 import DockerComposeEditor from './DockerComposeEditor.vue'
 import { dockerLogsStream, dockerTaskCancel, onDockerLogLine } from '../../api/remote-ext.js'
 import { t as $t } from '../../locales/index.js'
@@ -367,48 +366,22 @@ const volumes = ref(real.value ? [] : [
   { name: 'redis-data', driver: 'local', mountpoint: '/var/lib/docker/volumes/redis-data/_data', size: '128 MB', containers: 'redis-cache', created: '2026-12-10 10:00', scope: 'local' },
   { name: 'lmdesk-uploads', driver: 'local', mountpoint: '/var/lib/docker/volumes/lmdesk-uploads/_data', size: '856 MB', containers: 'order-api', created: '2026-12-18 10:00', scope: 'local' },
 ])
-const { fmtBytes, fmtTime, loadAll } = useDockerData({ props, real, busy, errMsg, containerList, imageList, networks, volumes, selected, selectedImage })
-const tabs = computed(() => [
-  { key: 'containers', label: $t('容器'), icon: 'mdi-cube-outline', count: containerList.value.length },
-  { key: 'images', label: $t('镜像'), icon: 'mdi-layers-outline', count: imageList.value.length },
-  { key: 'networks', label: $t('网络'), icon: 'mdi-lan', count: networks.value.length },
-  { key: 'volumes', label: $t('数据卷'), icon: 'mdi-harddisk', count: volumes.value.length },
-  { key: 'realtime', label: $t('实时信息'), icon: 'mdi-chart-line', count: '' },
-])
+const { fmtBytes, loadAll } = useDockerData({ props, real, busy, errMsg, containerList, imageList, networks, volumes, selected, selectedImage })
 const filteredContainers = computed(() => containerList.value.filter(c =>
   (!filter.value || (c.name + c.image).toLowerCase().includes(filter.value.toLowerCase())) &&
   (!stateFilter.value || c.state === stateFilter.value)))
 const filteredImages = computed(() => imageList.value.filter(i => !filter.value || (i.repo + ':' + i.tag).toLowerCase().includes(filter.value.toLowerCase())))
 const filteredNetworks = computed(() => networks.value.filter(n => !filter.value || n.name.includes(filter.value)))
 const filteredVolumes = computed(() => volumes.value.filter(v => !filter.value || v.name.includes(filter.value)))
-const runningCount = computed(() => containerList.value.filter(c => c.state === 'running').length)
 const upRate = ref('1.2'); const downRate = ref('3.8'); const upPct = ref(24); const downPct = ref(52)
-const realtimeCards = computed(() => real.value ? [
-  { label: $t('容器'), value: containerList.value.length, sub: $t('运行容器 ') + runningCount.value },
-  { label: $t('镜像'), value: imageList.value.length, sub: $t('网络 ') + networks.value.length + $t(' · 数据卷 ') + volumes.value.length },
-  { label: 'CPU', value: statsInfo.value ? statsInfo.value.cpuPct : '-', unit: statsInfo.value ? '%' : '', sub: $t('选中容器 ') + (selected.value?.name || '-'), percent: statsInfo.value ? Math.min(100, statsInfo.value.cpuPct) : 0 },
-  { label: $t('内存'), value: statsInfo.value ? fmtBytes(statsInfo.value.memUsed) : '-', sub: statsInfo.value ? $t('上限 ') + fmtBytes(statsInfo.value.memLimit) + ' · ' + statsInfo.value.memPct + '%' : $t('选中容器 ') + (selected.value?.name || '-'), percent: statsInfo.value ? statsInfo.value.memPct : 0, color: '#2E9E5B' },
-] : [
-  { label: $t('容器'), value: containerList.value.length, sub: $t('运行容器 ') + runningCount.value },
-  { label: $t('镜像'), value: imageList.value.length, sub: $t('总大小约 2.0 GB') },
-  { label: 'CPU', value: '31', unit: '%', percent: 31 },
-  { label: $t('内存'), value: '2.1', unit: 'GB / 8 GB', percent: 26, color: '#2E9E5B' },
-])
 function relatedCount(im) { return containerList.value.filter(c => c.image === im.repo + ':' + im.tag).map(c => c.name).join(', ') || '-' }
 async function refreshAll() {
   if (real.value) { await loadAll(); if (selected.value) loadStats(); if (!errMsg.value) notice.value = $t('已刷新（') + new Date().toLocaleTimeString() + '）'; return }
   notice.value = $t('已刷新（') + new Date().toLocaleTimeString() + '）'
 }
 function toggleCheck(id) { const s = new Set(checked.value); s.has(id) ? s.delete(id) : s.add(id); checked.value = s }
-function toggleAll(e) { checked.value = e.target.checked ? new Set(filteredContainers.value.map(c => c.id)) : new Set() }
-function selectContainer(c) {
-  selected.value = c
-  if (detailTab.value === 'log' || detailTab.value === 'console') detailTab.value = 'summary'
-  if (real.value) loadStats(c)
-}
-function closeDetail() { closeExec(); selected.value = null }
 
-const { confirmOpen, confirmTitle, confirmText, confirmDanger, ask, doConfirm, act, batchAction, askRemove, pullOpen, pullName, pullRegistry, doPull, repullImage, removeImage, inspectNetwork, nameDlg, doCreateNamed, addNetwork, removeNetwork, addVolume, removeVolume } = useDockerActions({ props, real, errMsg, busy, notice, checked, containerList, imageList, networks, volumes, selected, selectedImage, loadAll, fail })
+const { confirmOpen, confirmTitle, confirmText, confirmDanger, doConfirm, act, batchAction, askRemove, pullOpen, pullName, pullRegistry, doPull, repullImage, removeImage, inspectNetwork, nameDlg, doCreateNamed, addNetwork, removeNetwork, addVolume, removeVolume } = useDockerActions({ props, real, errMsg, busy, notice, checked, containerList, imageList, networks, volumes, selected, selectedImage, loadAll, fail })
 const { pruneOpen, pruneVolOpen, pruneVolAll, composeOpen, formDlg, volDlg, openCommit, openTag, openPush, openExport, openImport, openCreateContainer, pickTarPath, submitFormDlg, doPruneImages, doPruneVolumes, browseVolume, openVolumeBrowse } = useDockerForms({ props, real, errMsg, busy, notice, selected, selectedImage, loadAll, fail, sim, fmtBytes, tab })
 // Docker 快捷键消费（utils/hotkeys.js docker 组）
 function onDockerHotkey(e) {
@@ -636,7 +609,6 @@ function sorted(list) {
   if (!sortKey.value) return list
   return [...list].sort((a, b) => String(a[sortKey.value] ?? '').localeCompare(String(b[sortKey.value] ?? ''), 'zh', { numeric: true }) * sortDir.value)
 }
-const sortIcon = (key) => sortKey.value === key ? (sortDir.value > 0 ? 'mdi-chevron-up' : 'mdi-chevron-down') : 'mdi-unfold-more-horizontal'
 const catLabel = { containers: 'Containers', images: 'Images', volumes: 'Volumes', networks: 'Networks' }
 const filterPlaceholder = computed(() => ({ containers: $t('筛选(Ctrl+F)'), images: $t('根据镜像名筛选(Ctrl+F)'), volumes: $t('根据卷名筛选(Ctrl+F)'), networks: $t('根据Network名称筛选(Ctrl+F)') }[tab.value] || $t('筛选(Ctrl+F)')))
 const selectedCount = computed(() => tab.value === 'containers' ? checked.value.size
@@ -684,25 +656,23 @@ function batchOrOne(action) {
   if (selected.value) act(selected.value, action)
 }
 const { openMenu, ctxAction, menus: dockerMenus } = useDockerMenus({ ctxMenu, selected, selectedImage, tab, mode, imageList, refreshAll, openContainerDetail, openCommit, openLog, openConsole, renameDlg, act, batchOrOne, askRemove, composeOpen, openCreateContainer, openTag, openPush, repullImage, pullOpen, openExport, openImport, removeImage, addVolume, openVolumeBrowse, pruneVolOpen, removeVolume, addNetwork, inspectNetwork, removeNetwork, rowClick })
-const { summaryItems, imageSummaryItems, cpuTrend, memTrend, inspectJson, detailLeft, detailRight, detailSections, imageLeft, imageRight, imageSections } = useDockerDetail({ selected, selectedImage, real, statsInfo, fmtBytes, relatedCount })
-const inspectHtml = computed(() => highlightJson(inspectJson.value))
+const { cpuTrend, memTrend, inspectJson, detailLeft, detailRight, detailSections, imageLeft, imageRight, imageSections } = useDockerDetail({ selected, selectedImage, real, statsInfo, fmtBytes, relatedCount })
+const inspectTokens = computed(() => jsonTokens(inspectJson.value))
+// 分类树节点右键菜单（与列表右键同一动作分发）
+const catMenu = [{ label: $t('刷新'), icon: 'mdi-refresh', action: 'refresh' }]
 function emitState() {
   if (!props.asset?.id) return
   const name = eff.value.name
   const rows = []
-  // 树节点右键菜单与列表操作一致（分类节点只有刷新，叶子节点用完整列表菜单）
-  const catMenu = [{ label: $t('操作'), disabled: true }, { sep: true },
-    { label: $t('刷新'), icon: 'mdi-refresh', hotkey: 'F5', action: 'refresh' }]
   rows.push({ key: 'cat-containers', label: 'Containers', icon: 'mdi-cube-outline', color: '#2496ED', depth: 1,
     count: containerList.value.length, countOn: tab.value === 'containers' && mode.value === 'list',
     current: tab.value === 'containers' && mode.value === 'list', hasChildren: true, expanded: containersExpanded.value,
-    menuItems: catMenu, nav: { dockerCat: 'containers' } })
+    nav: { dockerCat: 'containers' } })
   if (containersExpanded.value) for (const c of containerList.value) {
     const cid = c.id || c.name
     rows.push({ key: 'cont-' + cid, label: c.name, icon: 'mdi-cube-outline', color: '#2496ED', depth: 2,
       dot: c.state === 'running' ? '#2E9E5B' : c.state === 'paused' ? '#E8B93C' : '#D64545',
-      current: mode.value === 'detail' && selected.value?.id === c.id,
-      menuItems: dockerMenus.containers, nav: { dockerContainer: cid } })
+      current: mode.value === 'detail' && selected.value?.id === c.id, nav: { dockerContainer: cid } })
   }
   for (const [key, label, icon, count, list] of [
     ['images', 'Images', 'mdi-layers-outline', imageList.value.length, imageList.value],

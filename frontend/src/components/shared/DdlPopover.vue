@@ -13,7 +13,7 @@
                 <v-icon size="15">mdi-close</v-icon>
               </button>
             </div>
-            <pre class="ddl-pop-body" v-html="html"></pre>
+            <pre class="ddl-pop-body"><span v-for="(tok, ti) in tokens" :key="ti" :class="tok.cls || undefined">{{ tok.text }}</span></pre>
           </div>
         </div>
       </Transition>
@@ -23,8 +23,8 @@
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { highlightJson } from '../../utils/json-highlight.js'
-import { highlightSql } from '../../utils/sql-highlight.js'
+import { jsonTokens } from '../../utils/json-highlight.js'
+import { sqlTokens } from '../../utils/sql-highlight.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({
@@ -38,11 +38,11 @@ const wrapEl = ref(null)
 const pos = ref({})
 let ignoreDoc = false
 
-const html = computed(() => {
+const tokens = computed(() => {
   const s = String(props.text || '')
   const trim = s.trimStart()
-  if (trim.startsWith('{') || trim.startsWith('[')) return highlightJson(s)
-  return highlightSql(s)
+  if (trim.startsWith('{') || trim.startsWith('[')) return jsonTokens(s)
+  return sqlTokens(s)
 })
 
 function place() {

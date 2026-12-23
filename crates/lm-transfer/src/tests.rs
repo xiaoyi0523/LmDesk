@@ -809,3 +809,100 @@ fn mlsd_parse_and_parse_failed_keeps_raw() {
     assert!(rows[0].parse_failed);
     assert_eq!(rows[0].raw.as_deref(), Some("??? weird line"));
 }
+
+#[test]
+fn transfer_queue_load_falls_back_to_backup_when_main_corrupt() {
+    let dir = std::env::temp_dir().join(format!("lm-transfer-queue-bak-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("transfers.json");
+    let mut q = TransferQueue::new();
+    let id = q
+        .add(TransferDirection::Download, dir.join("a.bin"), "/a.bin".into(), Some(10))
+        .unwrap();
+    q.save(&path).unwrap();
+    q.save(&path).unwrap(); // 第二次保存使 .bak 也有同一份
+    // 模拟断电半截写损坏主文件：应回退 .bak 而不是丢整个队列
+    std::fs::write(&path, "[{\"id\":").unwrap();
+    let loaded = TransferQueue::load(&path);
+    assert_eq!(loaded.list().len(), 1);
+    assert_eq!(loaded.list()[0].id, id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn transfer_queue_concurrent_alias_saves_stay_parseable() {
+    // 两个队列实例经别名路径（x/../）并发保存同一文件：
+    // 双层锁串行化，最终文件必为某一份完整 JSON。
+    let dir = std::env::temp_dir().join(format!("lm-transfer-queue-alias-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("x")).unwrap();
+    let p1 = dir.join("transfers.json");
+    let p2 = dir.join("x/../transfers.json");
+    let make = |dir: &Path, name: &str| {
+        let mut q = TransferQueue::new();
+        q.add(
+            TransferDirection::Upload,
+            dir.join(name),
+            format!("/{name}"),
+            Some(1),
+        )
+        .unwrap();
+        q
+    };
+    let q1 = make(&dir, "a.bin");
+    let q2 = make(&dir, "b.bin");
+    let h1 = std::thread::spawn(move || {
+        for _ in 0..20 {
+            q1.save(&p1).unwrap();
+        }
+    });
+    let h2 = std::thread::spawn(move || {
+        for _ in 0..20 {
+            q2.save(&p2).unwrap();
+        }
+    });
+    h1.join().unwrap();
+    h2.join().unwrap();
+    let loaded = TransferQueue::load(&dir.join("transfers.json"));
+    assert_eq!(loaded.list().len(), 1);
+    assert!(["/a.bin", "/b.bin"].contains(&loaded.list()[0].remote_path.as_str()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn queue_clear_finished_keeps_paused_and_interrupted() {
+    // FILE-03：清理已完成只清 done/failed/cancelled，
+    // paused/interrupted/pending/running/verifying 必须保留（可续传）。
+    let mut q = TransferQueue::new();
+    let mk = |id: &str, status: TransferStatus| TransferTask {
+        id: id.into(),
+        direction: TransferDirection::Download,
+        local_path: PathBuf::from("/tmp/a.bin"),
+        remote_path: "/srv/a.bin".into(),
+        status,
+        total_bytes: Some(100),
+        transferred_bytes: 40,
+        error: None,
+        protocol: "sftp".into(),
+        asset_id: "asset-1".into(),
+        asset_name: "srv".into(),
+        part_path: "/tmp/a.bin.part".into(),
+        rate_bps: 0,
+        created_unix: 1,
+        updated_unix: 2,
+    };
+    for (id, status) in [
+        ("done", TransferStatus::Done),
+        ("failed", TransferStatus::Failed),
+        ("cancelled", TransferStatus::Cancelled),
+        ("paused", TransferStatus::Paused),
+        ("interrupted", TransferStatus::Interrupted),
+        ("pending", TransferStatus::Pending),
+        ("running", TransferStatus::Running),
+        ("verifying", TransferStatus::Verifying),
+    ] {
+        q.upsert(mk(id, status));
+    }
+    q.clear_finished();
+    let kept: Vec<&str> = q.list().iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(kept, ["paused", "interrupted", "pending", "running", "verifying"]);
+}

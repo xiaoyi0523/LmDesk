@@ -11,7 +11,7 @@ export function useSavedQueries({ props, type, real, toast }) {
   const savedQueriesState = ref('loading') // loading|ready|error 三态
   async function loadSavedQueries() {
     const legacyKey = 'lmdesk-saved-queries-' + (props.asset?.id || type)
-    let legacy = []
+    let legacy
     try { legacy = JSON.parse(localStorage.getItem(legacyKey) || '[]') } catch { legacy = [] }
     if (!real) { savedQueries.value = legacy; savedQueriesState.value = 'ready'; return }
     try {

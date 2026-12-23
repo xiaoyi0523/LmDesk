@@ -205,6 +205,11 @@ impl FeedStore {
             let _ = std::fs::create_dir_all(parent);
         }
         let conn = Connection::open(path).map_err(|e| e.to_string())?;
+        // 与连接库/历史库同口径：WAL+NORMAL，避免每次观察指标都全量 fsync
+        // （generate 一次写 20+ 个基线，delete 日志下首页刷新明显卡顿）。
+        let _ = conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;",
+        );
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS feed_baselines(key TEXT PRIMARY KEY, json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS feed_items(id TEXT PRIMARY KEY, kind TEXT, level TEXT,

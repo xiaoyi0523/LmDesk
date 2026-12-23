@@ -9,6 +9,7 @@ mod mcp;
 mod assets;
 mod sqlite;
 mod misc;
+mod coverage_more;
 fn temp_dir(tag: &str) -> PathBuf {
 static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

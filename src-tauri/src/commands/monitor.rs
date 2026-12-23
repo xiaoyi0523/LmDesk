@@ -197,6 +197,25 @@ impl MonitorState {
         }
     }
 
+    /// 删源清理（MON-03）：连接删除/修改时清该源的远程差分基线与
+    /// 历史节流记录，同 id 重建/改 host 后不拿旧计数算速率；
+    /// Docker 差分按容器 id 记、无连接映射，只清过期条目防驻留。
+    /// 历史落盘数据保留（回收站恢复后还能回溯）。
+    pub(crate) fn evict_source(&self, asset_id: &str) {
+        if !asset_id.trim().is_empty() {
+            if let Ok(mut guard) = self.remote_prev.lock() {
+                guard.remove(asset_id);
+            }
+            if let Ok(mut guard) = self.last_history_write_ms.lock() {
+                guard.remove(asset_id);
+            }
+        }
+        let cutoff = lm_monitor::now_ms() - 600_000;
+        if let Ok(mut guard) = self.docker_prev.lock() {
+            guard.retain(|_, (_, _, _, _, ts)| *ts >= cutoff);
+        }
+    }
+
     pub(crate) fn sample_local(&self, opts: lm_monitor::SampleOptions) -> Result<lm_monitor::LocalSample, String> {
         let mut collector = self.collector.lock().map_err(friendly)?;
         Ok(collector.sample(opts))
@@ -1232,6 +1251,29 @@ mod tests {
         assert_eq!(partial.interval_ms, 2000);
         assert!(partial.include_processes);
         assert_eq!(partial.retention_days, 7);
+    }
+
+    #[test]
+    fn evict_source_clears_monitor_caches() {
+        // MON-03：删源清差分基线/节流，Docker 过期差分一并清、新的留
+        let state = MonitorState::new();
+        state.remote_prev.lock().unwrap().insert(
+            "a1".into(),
+            (lm_ssh::ServerMetrics::default(), std::time::Instant::now()),
+        );
+        state.last_history_write_ms.lock().unwrap()
+            .insert("a1".into(), 123);
+        let now = lm_monitor::now_ms();
+        state.docker_prev.lock().unwrap()
+            .insert("old".into(), (0, 0, 0, 0, now - 601_000));
+        state.docker_prev.lock().unwrap()
+            .insert("new".into(), (0, 0, 0, 0, now));
+        state.evict_source("a1");
+        assert!(state.remote_prev.lock().unwrap().is_empty());
+        assert!(state.last_history_write_ms.lock().unwrap().is_empty());
+        let docker = state.docker_prev.lock().unwrap();
+        assert!(!docker.contains_key("old"));
+        assert!(docker.contains_key("new"));
     }
 
     #[test]

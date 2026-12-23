@@ -96,13 +96,13 @@ test('取消进行中任务：立即 paused，run 随后报错仍落 paused', as
   assert.equal(await cancelTransfer(null), false)
 })
 
-test('clearFinishedTransfers 只清 done/failed/paused', async () => {
+test('FILE-03 clearFinishedTransfers 只清 done/failed，不清 paused', async () => {
   reset()
   transferTasks.push(
     { status: 'done' }, { status: 'failed' }, { status: 'paused' },
     { status: 'running' }, { status: 'queued' },
   )
   clearFinishedTransfers()
-  assert.deepEqual(transferTasks.map(t => t.status), ['running', 'queued'])
+  assert.deepEqual(transferTasks.map(t => t.status), ['paused', 'running', 'queued'])
   reset()
 })

@@ -94,6 +94,7 @@ import { inTauriEnv, dbExportTable, dbExportQuery, dbExportDdl, dbImportCsv, dbI
 import { maskRowsForExit } from '../safety/safety.js'
 import { loadPrivacy } from '../safety/safety-runtime.js'
 import { errText } from '../../utils/errors.js'
+import { bigIntText, fmtCell } from '../../api/real.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({
@@ -160,7 +161,7 @@ function fmtBytes(n) {
 }
 function csvEscape(v) {
   if (v === null || v === undefined) return ''
-  const s = String(v)
+  const s = fmtCell(v) // DB-05 大整数标签导出十进制原文
   return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
 }
 /** A06: 把当前网格结果写成文件，不重新执行 SQL */
@@ -168,12 +169,17 @@ async function exportSnapshot(colsIn, rowsIn) {
   const cols = colsIn || snapshotCols.value
   // SAFE05：导出出口脱敏（开关关时原样）
   const rows = maskRowsForExit(cols, rowsIn || snapshotRows.value, 'export', loadPrivacy())
-  let body = ''
+  let body
   if (format.value === 'json') {
-    body = JSON.stringify(rows.map(r => Object.fromEntries(cols.map((c, i) => [c, Array.isArray(r) ? r[i] : r?.[c]]))), null, 2)
+    // DB-05：大整数标签在 JSON 文件里还原为数字原文（哨兵串替换，保精度）
+    body = JSON.stringify(rows.map(r => Object.fromEntries(cols.map((c, i) => {
+      const v = Array.isArray(r) ? r[i] : r?.[c]
+      const big = bigIntText(v)
+      return [c, big !== null ? '\u0001lm-bigint:' + big : v]
+    }))), null, 2).replace(/"\\u0001lm-bigint:(-?\d+)"/g, '$1')
   } else if (format.value === 'sql') {
     const qi = (s) => '`' + String(s).replace(/`/g, '``') + '`'
-    const lit = (v) => v === null || v === undefined ? 'NULL' : "'" + String(v).replace(/'/g, "''") + "'"
+    const lit = (v) => v === null || v === undefined ? 'NULL' : (bigIntText(v) ?? ("'" + fmtCell(v).replace(/'/g, "''") + "'"))
     const t = props.table || 'query_result'
     body = rows.map(r => {
       const vals = cols.map((c, i) => lit(Array.isArray(r) ? r[i] : r?.[c]))

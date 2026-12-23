@@ -45,7 +45,7 @@ export async function copyMasked(text) {
 // 无 confirm 的环境（node 单测）视为通过，取消一律返回 false 无写入。
 let hostReady = false
 export const setConfirmHostReady = (v) => { hostReady = !!v }
-export function previewSummaryText({ action, target, preview, recoverySupport }) {
+export function previewSummaryText({ target, preview, recoverySupport }) {
   const lines = [$t('高风险操作确认：{0}', [target || preview?.assetName || ''])]
   if (preview?.summary) lines.push(preview.summary)
   if (preview?.database || preview?.table) {
@@ -78,10 +78,10 @@ export function requestChangePreview(req) {
 // 超限后端明确拒绝（不留假快照）；旧 localStorage 快照首次列出时迁移。
 let snapshotCache = []
 async function migrateLegacySnapshots() {
-  let raw = null
+  let raw
   try { raw = localStorage.getItem('lmdesk-change-snapshots') } catch { return }
   if (!raw) return
-  let list = []
+  let list
   try { list = JSON.parse(raw) } catch { return }
   for (const snap of Array.isArray(list) ? list : []) {
     await invoke('snapshot_save', {
@@ -177,7 +177,7 @@ export function createLineTracker() {
       const d = String(data || '')
       if (d.includes('\x1b[200~')) inPaste = true
       if (d.includes('\x1b[201~')) {
-        const text = d.replace(/\x1b\[20[01]~/g, '').replace(/[\r\n]/g, ' ')
+        const text = d.replaceAll('\x1b[200~', '').replaceAll('\x1b[201~', '').replace(/[\r\n]/g, ' ')
         insert(text)
         inPaste = false
         return null
@@ -205,7 +205,7 @@ export function createLineTracker() {
       if (d === '\x1b[F' || d === '\x1bOF' || d === '\x1b[4~') { cursor = line.length; return null }
       if (d === '\x1b[3~') { line = line.slice(0, cursor) + line.slice(cursor + 1); return null }
       if (d.startsWith('\x1b')) return null // 其余转义序列不入行（上下历史由 shell 回显，靠 OSC133 对齐）
-      if (d.length >= 1 && !/[\x00-\x1f]/.test(d)) insert(d.replace(/[\r\n]/g, ''))
+      if (d.length >= 1 && ![...d].some(ch => ch.charCodeAt(0) <= 0x1f)) insert(d.replace(/[\r\n]/g, ''))
       return null
     },
   }
@@ -213,9 +213,12 @@ export function createLineTracker() {
 /** OSC 133 解析：A 提示符开始 B 命令开始 C 输出开始 D;exit 结束 */
 export function parseOsc133(data) {
   const marks = []
-  const re = /\x1b\]133;([ABCD])(?:;(\d+))?(?:\x07|\x1b\\)/g
-  let m
-  while ((m = re.exec(String(data || '')))) {
+  // OSC 133 标记：ESC ] 133 ; <A|B|C|D> [;exit] 以 BEL 或 ESC\ 结束
+  for (const part of String(data || '').split('\x1b]133;').slice(1)) {
+    const m = part.match(/^([ABCD])(?:;(\d+))?/)
+    if (!m) continue
+    const rest = part.slice(m[0].length)
+    if (!rest.startsWith('\x07') && !rest.startsWith('\x1b\\')) continue
     marks.push({ kind: m[1], exitCode: m[2] !== undefined ? Number(m[2]) : null })
   }
   return marks

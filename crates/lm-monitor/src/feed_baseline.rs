@@ -95,3 +95,55 @@ pub(crate) fn hour_weekday(ts_ms: i64) -> (usize, usize) {
     (hour.min(23), wd.min(6))
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bucket_and_baseline() {
+        let mut b = Bucket::default();
+        assert_eq!(b.std(), 0.0);
+        b.observe(10.0);
+        assert_eq!(b.mean, 10.0);
+        for i in 0..30 {
+            b.observe(10.0 + (i % 2) as f64);
+        }
+        assert!(b.std() > 0.0);
+        assert!(b.mean > 10.0 && b.mean < 11.0);
+
+        let mut base = Baseline::new();
+        assert!(base.zscore(100.0, 0).is_none()); // 样本不足
+        for i in 0..20 {
+            base.observe(50.0 + (i % 2) as f64, 1_700_000_000_000 + i * 3600_000);
+        }
+        assert_eq!(base.updated_ms, 1_700_000_000_000 + 19 * 3600_000);
+        let (z, mean) = base.zscore(90.0, 1_700_000_000_000).unwrap();
+        assert!(z > 3.0 && mean > 49.0 && mean < 52.0);
+        // 常量序列 std=0 不报
+        let mut flat = Baseline::new();
+        for _ in 0..20 {
+            flat.observe(50.0, 1_700_000_000_000);
+        }
+        assert!(flat.zscore(90.0, 1_700_000_000_000).is_none());
+        // serde 往返
+        let json = serde_json::to_string(&base).unwrap();
+        let back: Baseline = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.updated_ms, base.updated_ms);
+        assert!(serde_json::from_str::<Baseline>("{}").is_err());
+    }
+
+    #[test]
+    fn hour_weekday_buckets() {
+        // epoch 0 = UTC 1970-01-01 00:00 周四；UTC+8 -> 08:00
+        let (h, w) = hour_weekday(0);
+        assert_eq!(h, 8);
+        assert_eq!(w, 3); // 周四（0=周一）
+        let (h, _) = hour_weekday(-3600_000);
+        assert_eq!(h, 7);
+        for ts in [0, 1_700_000_000_000, -1, i64::MAX / 2] {
+            let (h, w) = hour_weekday(ts);
+            assert!(h < 24 && w < 7);
+        }
+    }
+}

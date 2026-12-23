@@ -14,10 +14,11 @@ pub fn split_addr_port(s: &str) -> (String, Option<u16>) {
     }
     if let Some((addr, port)) = s.rsplit_once(':') {
         if let Ok(p) = port.parse::<u16>() {
-            // 裸 IPv6 无端口时 rsplit 会误拆：addr 里还有多个冒号且端口段
-            // 本身是十六进制段时无法区分，ss/lsof 输出裸 IPv6 必带 []，
-            // 这里只接受 addr 不含冒号或端口为纯数字且 addr 含 '.'/'*' 的情形
-            if !addr.contains(':') {
+            // 裸 IPv6 无端口时 rsplit 会误拆：ss/lsof 输出裸 IPv6 必带 []，
+            // 但 Linux netstat 是 `:::8080` / `fe80::1:22` 这种裸拼端口形态。
+            // 连接列表里地址后必跟端口（或 :*），故 addr 含 `::` 压缩段时
+            // 也接受拆分；无压缩段的多冒号地址不拆，避免误拆纯 IPv6。
+            if !addr.contains(':') || addr.contains("::") {
                 return (addr.to_string(), Some(p));
             }
         }
@@ -33,8 +34,17 @@ pub fn split_addr_port(s: &str) -> (String, Option<u16>) {
     (s.to_string(), None)
 }
 
+/// 连接状态统一口径（MON-01）：各采集命令写法不一——ss 用缩写
+/// ESTAB、Windows netstat 用 LISTENING、lsof 用 ESTABLISHED/LISTEN。
+/// 不归一前端按 LISTEN/ESTABLISHED 计数会整类漏数，故在此收敛。
 fn norm_state(s: &str) -> String {
-    s.trim().to_ascii_uppercase().replace('-', "_")
+    let state = s.trim().to_ascii_uppercase().replace('-', "_");
+    match state.as_str() {
+        "ESTAB" => "ESTABLISHED".to_string(),
+        "LISTENING" => "LISTEN".to_string(),
+        "SYN_RECV" => "SYN_RECEIVED".to_string(),
+        _ => state,
+    }
 }
 
 /// 解析 `ss -tunap`（Linux）。进程列形如 users:(("sshd",pid=123,fd=3))，
@@ -80,7 +90,8 @@ pub fn parse_ss(output: &str) -> Vec<ConnectionInfo> {
             local_addr,
             local_port: local_port.unwrap_or(0),
             remote_addr,
-            remote_port,
+            // 0.0.0.0:0 / [::]:0 的 0 不是真端口，记 None
+            remote_port: remote_port.filter(|p| *p != 0),
             state: norm_state(cols[1]),
             pid,
             process_name,
@@ -134,7 +145,8 @@ pub fn parse_lsof_connections(output: &str) -> Vec<ConnectionInfo> {
             local_addr,
             local_port: local_port.unwrap_or(0),
             remote_addr,
-            remote_port,
+            // 0.0.0.0:0 / [::]:0 的 0 不是真端口，记 None
+            remote_port: remote_port.filter(|p| *p != 0),
             state,
             pid,
             process_name: Some(cols[0].to_string()),
@@ -161,11 +173,19 @@ pub fn parse_netstat(output: &str) -> Vec<ConnectionInfo> {
             && cols[2].chars().all(|c| c.is_ascii_digit())
             && cols.len() >= 6;
         let (local_s, remote_s, state, pid, process_name) = if is_linux {
-            let (pid, name) = match cols.get(6).and_then(|s| s.split_once('/')) {
-                Some((p, n)) => (p.parse().ok(), Some(n.to_string())),
-                None => (cols.get(6).and_then(|s| s.parse().ok()), None),
+            // Linux UDP 行没有状态列：udp recv send local foreign pid/program
+            //（无 -p 权限时最后一列是 `-`）；按 TCP 形态读会把 pid/program
+            // 当状态、进程全丢（MON-01）。
+            let (state, proc_col) = if proto.starts_with("udp") && cols.len() == 6 {
+                ("UNCONN".to_string(), cols.get(5))
+            } else {
+                (norm_state(cols[5]), cols.get(6))
             };
-            (cols[3], cols[4], norm_state(cols[5]), pid, name)
+            let (pid, name) = match proc_col.and_then(|s| s.split_once('/')) {
+                Some((p, n)) => (p.parse().ok(), Some(n.to_string())),
+                None => (proc_col.and_then(|s| s.parse().ok()), None),
+            };
+            (cols[3], cols[4], state, pid, name)
         } else if proto.starts_with("udp") {
             (cols[1], cols[2], "UNCONN".to_string(), cols.get(3).and_then(|s| s.parse().ok()), None)
         } else {
@@ -187,7 +207,8 @@ pub fn parse_netstat(output: &str) -> Vec<ConnectionInfo> {
             local_addr,
             local_port: local_port.unwrap_or(0),
             remote_addr,
-            remote_port,
+            // 0.0.0.0:0 / [::]:0 的 0 不是真端口，记 None
+            remote_port: remote_port.filter(|p| *p != 0),
             state,
             pid,
             process_name,
@@ -370,6 +391,10 @@ mod tests {
         assert_eq!(split_addr_port("*:53"), ("*".into(), Some(53)));
         assert_eq!(split_addr_port("127.0.0.1.22"), ("127.0.0.1".into(), Some(22)));
         assert_eq!(split_addr_port("*:*"), ("*".into(), None));
+        // Linux netstat 裸 IPv6 拼端口（MON-01：此前拆不出端口记 0）
+        assert_eq!(split_addr_port(":::8080"), ("::".into(), Some(8080)));
+        assert_eq!(split_addr_port("fe80::1:22"), ("fe80::1".into(), Some(22)));
+        assert_eq!(split_addr_port(":::*"), ("::".into(), None));
     }
 
     #[test]
@@ -383,7 +408,8 @@ udp UNCONN 0 0 [::]:53 [::]:*\n";
         assert_eq!(conns[0].local_port, 22);
         assert_eq!(conns[0].pid, Some(123));
         assert_eq!(conns[0].process_name.as_deref(), Some("sshd"));
-        assert_eq!(conns[1].state, "ESTAB");
+        // ss 缩写 ESTAB 归一为 ESTABLISHED（MON-01）
+        assert_eq!(conns[1].state, "ESTABLISHED");
         assert_eq!(conns[1].remote_port, Some(51234));
         assert_eq!(conns[2].pid, None);
         assert_eq!(conns[2].local_addr, "::");
@@ -413,15 +439,30 @@ mDNSResponder 88 _mdns 7u IPv6 0x3 0t0 UDP *:5353\n";
         let conns = parse_netstat(win);
         assert_eq!(conns.len(), 3);
         assert_eq!(conns[0].pid, Some(1234));
+        // Windows LISTENING 归一为 LISTEN（MON-01）；0.0.0.0:0 远程端口记 None
+        assert_eq!(conns[0].state, "LISTEN");
+        assert_eq!(conns[0].remote_port, None);
         assert_eq!(conns[2].state, "UNCONN");
         assert_eq!(conns[2].pid, Some(888));
 
         let linux = "tcp 0 0 0.0.0.0:22 0.0.0.0:* LISTEN 123/sshd\n\
-tcp6 0 0 :::8080 :::* LISTEN 456/node\n";
+tcp6 0 0 :::8080 :::* LISTEN 456/node\n\
+udp6 0 0 fe80::1:53 :::* 789/dnsmasq\n\
+udp 0 0 0.0.0.0:68 0.0.0.0:* -\n";
         let conns = parse_netstat(linux);
-        assert_eq!(conns.len(), 2);
+        assert_eq!(conns.len(), 4);
         assert_eq!(conns[0].process_name.as_deref(), Some("sshd"));
         assert_eq!(conns[1].protocol, "tcp6");
+        assert_eq!(conns[1].local_addr, "::");
+        assert_eq!(conns[1].local_port, 8080);
+        // Linux UDP 无状态列：状态记 UNCONN，pid/进程不丢
+        assert_eq!(conns[2].local_addr, "fe80::1");
+        assert_eq!(conns[2].local_port, 53);
+        assert_eq!(conns[2].state, "UNCONN");
+        assert_eq!(conns[2].pid, Some(789));
+        assert_eq!(conns[2].process_name.as_deref(), Some("dnsmasq"));
+        assert_eq!(conns[3].state, "UNCONN");
+        assert_eq!(conns[3].pid, None);
     }
 
     #[test]

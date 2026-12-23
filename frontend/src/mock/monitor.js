@@ -37,7 +37,7 @@ function makeState(source) {
   const n = kind === 'local' ? 26 : 18
   const procs = PROC_POOL.slice(0, n).map(([name, user], i) => {
     const pid = 1000 + i
-    let ppid = 0
+    let ppid
     if (i === 0) ppid = 0
     else if (i <= 4) ppid = 1000
     else if (i <= 10) ppid = 1001

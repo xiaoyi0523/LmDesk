@@ -67,7 +67,6 @@ function transformJs(code, ctx) {
   function decide(node, str, parents) {
     // 返回 {wrap:boolean, collect:boolean, reason}
     const p = parents[parents.length - 1]
-    const gp = parents[parents.length - 2]
     const no = (reason, collect = true) => ({ wrap: false, collect, reason })
     if (NEVER_WRAP.has(str)) return no('never-wrap(协议/语言名/持久化标题)')
     if (ctx.file.endsWith('src/App.vue') && ['舒适', '宽松', '紧凑'].includes(str) &&
@@ -405,8 +404,9 @@ console.log(JSON.stringify(report, null, 1))
 // --apply 时同步生成语言包：zh-CN 恒等（转义 vue-i18n 特殊字符），
 // en-US 保留已有译文、缺失先填中文占位（待翻译批次补齐，报告里列缺失数）
 if (APPLY) {
-  const esc = (s) => s.replace(/\{(\d+)\}/g, '\u0001$1\u0002')
-    .replace(/([{}|@])/g, "{'$1'}").replace(/\u0001(\d+)\u0002/g, '{$1}')
+  // 占位符用私用区字符，避免控制字符混入译文
+  const esc = (s) => s.replace(/\{(\d+)\}/g, '\ue000$1\ue001')
+    .replace(/([{}|@])/g, "{'$1'}").replace(/\ue000(\d+)\ue001/g, '{$1}')
   const dir = path.join(ROOT, 'src/locales')
   fs.mkdirSync(dir, { recursive: true })
   const zh = {}, en = {}

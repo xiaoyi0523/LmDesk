@@ -8,3 +8,8 @@ StarRocks FE+BE/TDengine/Redis Stack 含 ReJSON/Mongo/MySQL/Postgres），
 跑完不自动销毁容器，便于排查；清理：`docker compose -f crates/lm-db/tests/integration/docker-compose.yml down -v`。
 Doris/StarRocks 首次启动需在 FE 里 ADD BACKEND 后 BE 才可用，冒烟失败先查 FE/BE 注册状态。
 CI 接入在 `.github` 范围外，需另行把 run.sh 挂到 CI job。
+
+统一入口（数据库 + SSH + Docker + FTP 全矩阵、环境探测、本机二进制临时实例、
+SKIP 原因汇总）：`bash scripts/live-integration.sh`，
+矩阵与实跑记录见仓库根目录《真服务集成测试矩阵.md》。
+本目录的 compose/run.sh 是其中 `compose-db` 套件的内部实现。

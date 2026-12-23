@@ -23,6 +23,7 @@ mod local_fs;
 mod archive;
 mod scp;
 mod queue;
+mod durable;
 mod resumable;
 mod sync_plan;
 
@@ -34,6 +35,7 @@ pub use local_fs::*;
 pub use archive::*;
 pub use scp::*;
 pub use queue::*;
+pub use durable::{canonical_target_key, BandwidthLimiter};
 pub use resumable::*;
 pub use sync_plan::*;
 

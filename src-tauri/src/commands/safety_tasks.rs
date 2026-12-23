@@ -326,7 +326,7 @@ fn signal_pid(pid: u32, sig: &str) -> bool {
 }
 
 #[tauri::command]
-pub(crate) async fn task_action(app: tauri::AppHandle, state: State<'_, AppState>,
+pub(crate) async fn task_action<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: State<'_, AppState>,
     id: String, action: String) -> Result<lm_core::TaskRecord, String> {
     let mut task = with_store(&state, |s| s.task_get(&id).map_err(friendly))?
         .ok_or_else(|| "任务不存在".to_string())?;
@@ -415,6 +415,8 @@ pub(crate) fn schedule_upsert(state: State<'_, AppState>, schedule: lm_core::Sch
     validate_dep_cycle(state.inner(), &schedule)?;
     record_version_before_save(state.inner(), &schedule);
     let saved = with_store(&state, |s| s.schedule_upsert(schedule).map_err(friendly))?;
+    // AUTO-02：禁用即清掉已排队待跑的运行，不等出队时再拦
+    if !saved.enabled { purge_pending_queue(state.inner(), &saved.id); }
     audit_event(state.inner(), "task", "schedule_upsert",
         lm_core::AuditResult::Completed, &saved.id,
         &format!("定时任务「{}」已保存，下次执行 {}", saved.name, saved.next_run_at));
@@ -448,6 +450,8 @@ pub(crate) fn schedule_delete(state: State<'_, AppState>, id: String)
         }
     }
     let deleted = with_store(&state, |s| s.schedule_delete(&id).map_err(friendly))?;
+    // AUTO-02：删除即清掉排队项（含持久化副本）
+    purge_pending_queue(state.inner(), &id);
     if deleted {
         audit_event(state.inner(), "schedule", "schedule_delete",
             lm_core::AuditResult::Completed, &id, "定时任务删除（已进回收站）");
@@ -455,7 +459,7 @@ pub(crate) fn schedule_delete(state: State<'_, AppState>, id: String)
     Ok(deleted)
 }
 #[tauri::command]
-pub(crate) async fn schedule_run_now(app: tauri::AppHandle,
+pub(crate) async fn schedule_run_now<R: tauri::Runtime>(app: tauri::AppHandle<R>,
     state: State<'_, AppState>, id: String)
     -> Result<lm_core::TaskRecord, String> {
     let schedule = with_store(&state, |s| s.schedule_list().map_err(friendly))?
@@ -464,7 +468,7 @@ pub(crate) async fn schedule_run_now(app: tauri::AppHandle,
     Ok(start_schedule_run(app, state.inner().clone(), &schedule, "manual"))
 }
 
-fn start_schedule_run(app: tauri::AppHandle, state: AppState,
+fn start_schedule_run<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
     schedule: &lm_core::Schedule, trigger: &str) -> lm_core::TaskRecord {
     // 大模块：流水线规格走 schedule_exec 引擎（含门禁/策略）
     if is_pipeline(schedule) {
@@ -493,7 +497,7 @@ fn start_schedule_run(app: tauri::AppHandle, state: AppState,
     saved
 }
 
-pub(crate) fn spawn_task_execution(app: tauri::AppHandle, state: AppState,
+pub(crate) fn spawn_task_execution<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
     task: lm_core::TaskRecord) {
     // 流水线任务重试：按 schedule_id 取原规格真重跑
     if task.payload.get("action").and_then(|v| v.as_str()) == Some("pipeline") {
@@ -514,7 +518,7 @@ pub(crate) fn spawn_task_execution(app: tauri::AppHandle, state: AppState,
     });
 }
 
-async fn execute_task(app: tauri::AppHandle, state: AppState,
+async fn execute_task<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
     mut task: lm_core::TaskRecord) -> Result<(), String> {
     let action = task.payload.get("action").and_then(|v| v.as_str())
         .unwrap_or("").to_string();
@@ -596,7 +600,7 @@ fn find_asset(state: &AppState, payload: &serde_json::Value)
         .ok_or_else(|| format!("目标连接不存在：{id}"))
 }
 
-async fn run_action(app: &tauri::AppHandle, state: &AppState,
+async fn run_action<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState,
     task: &lm_core::TaskRecord, ctl: &Arc<TaskControl>)
     -> Result<String, String> {
     let payload = &task.payload;
@@ -786,7 +790,7 @@ async fn run_script(payload: &serde_json::Value, ctl: &Arc<TaskControl>)
 /// 进程内调度器（29/31）：每 5 秒 tick，到期真执行；启动首 tick
 /// 按 missed 策略补跑；并发策略 SkipIfRunning/Queue/AllowParallel。
 /// 应用退出后不执行（界面明示 EXIT_NOTE），下次启动补跑。
-pub(crate) fn start_schedule_executor(app: tauri::AppHandle, state: AppState) {
+pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState) {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if STARTED.swap(true, Ordering::SeqCst) { return; }
     tauri::async_runtime::spawn(async move {
@@ -817,11 +821,9 @@ pub(crate) fn start_schedule_executor(app: tauri::AppHandle, state: AppState) {
                     1
                 } else { 0 };
                 if due == 0 { continue; }
-                let running_this = with_store_state(&state, |s| {
-                    s.task_list(None, Some("running"), 200).map_err(friendly)
-                }).map(|tasks| tasks.iter()
-                    .filter(|t| t.schedule_id == schedule.id).count())
-                    .unwrap_or(0);
+                // AUTO-02：queued/paused 同样算占用，只查 running
+                // 会在启动窗口（jitter/信号量等待）内重复触发
+                let running_this = active_count(&state, &schedule.id);
                 if !is_pipeline(schedule) && !schedule.should_start(running_this) {
                     if schedule.concurrency
                         == lm_core::task_center::ConcurrencyPolicy::Queue {

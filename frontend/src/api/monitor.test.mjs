@@ -189,3 +189,63 @@ test('normalizeHistory: 后端 HistoryPoint/Event 形状', () => {
   assert.equal(h.events[0].level, 'critical')
   assert.equal(h.events[0].message, 'CPU 持续高占用')
 })
+
+import { normalizePort, mergeExtras, smartDiskKey, forgetMonitorSource } from './monitor.js'
+test('MON-01 normalizePort: 状态/协议归一，0 端口记 null', () => {
+  const estab = normalizePort({ protocol: 'tcp', local_addr: '10.0.0.2', local_port: 22,
+    remote_addr: '10.0.0.9', remote_port: 51234, state: 'ESTAB', pid: 1, process_name: 'sshd' })
+  assert.equal(estab.state, 'ESTABLISHED')
+  const win = normalizePort({ protocol: 'tcp', local_addr: '0.0.0.0', local_port: 135,
+    remote_addr: '0.0.0.0', remote_port: 0, state: 'LISTENING', pid: 2 })
+  assert.equal(win.state, 'LISTEN')
+  assert.equal(win.remotePort, null)
+  const udp6 = normalizePort({ protocol: 'udp6', local_addr: '::', local_port: 53, state: 'UNCONN' })
+  assert.equal(udp6.proto, 'udp') // 端口页按 proto==='udp' 筛选不漏 v6
+  assert.equal(udp6.v6, true)
+})
+
+test('MON-02 SMART 映射: 分区还原整盘，多盘不串，单盘兜底', () => {
+  assert.equal(smartDiskKey('/dev/nvme0n1p2'), 'nvme0')
+  assert.equal(smartDiskKey('/dev/sda1'), 'sda')
+  assert.equal(smartDiskKey('/dev/mmcblk0p1'), 'mmcblk0')
+  const smart = { support: { supported: true }, devices: [
+    { device: '/dev/sda', healthy: true, temperature_celsius: 38, power_on_hours: 100 },
+    { device: '/dev/nvme0', healthy: false, temperature_celsius: 55, percentage_used: 90 },
+  ] }
+  const sample = { disks: [
+    { name: '/dev/sda1', mount: '/' }, { name: '/dev/nvme0n1p1', mount: '/data' },
+    { name: '/dev/sdb1', mount: '/backup' }], unsupported: {} }
+  mergeExtras(sample, { smart })
+  assert.equal(sample.disks[0].smart.tempC, 38)
+  assert.equal(sample.disks[1].smart.healthy, false)
+  assert.equal(sample.disks[1].smart.percentageUsed, 90)
+  // sdb 没有对应 SMART 设备：不借 sda 的（旧子串匹配会误配）
+  assert.equal(sample.disks[2].smart.supported, false)
+  assert.match(sample.disks[2].smart.note, /未匹配/)
+  // 单盘命名对不上（APFS disk3 vs disk0）才兜底
+  const mac = { disks: [{ name: 'disk3s1', mount: '/' }], unsupported: {} }
+  mergeExtras(mac, { smart: { support: { supported: true },
+    devices: [{ device: '/dev/disk0', healthy: true, temperature_celsius: 33 }] } })
+  assert.equal(mac.disks[0].smart.tempC, 33)
+  // 多盘只有一个 SMART 设备且对不上：不贴给任何一块
+  const multi = { disks: [{ name: '/dev/sda1', mount: '/' },
+    { name: '/dev/sdb1', mount: '/data' }], unsupported: {} }
+  mergeExtras(multi, { smart: { support: { supported: true },
+    devices: [{ device: '/dev/nvme0', healthy: true, temperature_celsius: 40 }] } })
+  assert.ok(multi.disks.every(d => !d.smart?.supported))
+})
+
+test('MON-03 forgetMonitorSource: 差分基线释放后首帧无差分', () => {
+  const ssh = { id: 'ssh:forget-me', kind: 'ssh', name: 'srv', host: '10.0.0.7' }
+  const base = { load1: 1, load5: 1, load15: 1, mem_total_kb: 1000, mem_available_kb: 400,
+    mem_used_percent: 60, swap_total_kb: 0, swap_free_kb: 0, cpu_cores: 4,
+    cpu_total_jiffies: 1000, cpu_idle_jiffies: 800, disk_total_kb: 100, disk_used_kb: 50,
+    disk_used_percent: 50, uptime_secs: 3600, net_rx_bytes: 1000, net_tx_bytes: 500,
+    net_ifaces: [], processes: [] }
+  normalizeSshMetrics(base, ssh)
+  assert.notEqual(normalizeSshMetrics(
+    { ...base, cpu_total_jiffies: 2000, cpu_idle_jiffies: 1300 }, ssh).cpu.usage, null)
+  forgetMonitorSource(ssh.id)
+  assert.equal(normalizeSshMetrics(
+    { ...base, cpu_total_jiffies: 3000, cpu_idle_jiffies: 1800 }, ssh).cpu.usage, null)
+})

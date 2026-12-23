@@ -1,28 +1,25 @@
-/** 转义后给 JSON 文本上色（键 / 字符串 / 数字 / 字面量） */
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-}
-
 /**
+ * JSON 只读高亮：返回 token 分段 [{ cls, text }]，模板用 v-for 渲染
+ * 文本节点（不走 v-html，无 XSS 面）。cls 为空串表示普通文本。
  * @param {string} src 已格式化的 JSON 文本
- * @returns {string} 安全 HTML
+ * @returns {{ cls: string, text: string }[]}
  */
-export function highlightJson(src) {
+export function jsonTokens(src) {
   const s = String(src ?? '')
-  if (!s) return ''
-  return s.replace(
-    /("(?:\\.|[^"\\])*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b/g,
-    (all, str, colon, num, lit) => {
-      if (str !== undefined) {
-        const cls = colon != null ? 'tok-key' : 'tok-str'
-        return `<span class="${cls}">${escapeHtml(str)}</span>${colon != null ? escapeHtml(colon) : ''}`
-      }
-      if (num !== undefined) return `<span class="tok-num">${escapeHtml(num)}</span>`
-      if (lit !== undefined) return `<span class="tok-lit">${escapeHtml(lit)}</span>`
-      return escapeHtml(all)
-    },
-  )
+  if (!s) return []
+  const tokens = []
+  const push = (cls, text) => { if (text) tokens.push({ cls, text }) }
+  const re = /("(?:\\.|[^"\\])*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b/g
+  let last = 0, m
+  while ((m = re.exec(s))) {
+    push('', s.slice(last, m.index))
+    if (m[1] !== undefined) {
+      push(m[2] != null ? 'tok-key' : 'tok-str', m[1])
+      if (m[2] != null) push('', m[2])
+    } else if (m[3] !== undefined) push('tok-num', m[3])
+    else push('tok-lit', m[4])
+    last = m.index + m[0].length
+  }
+  push('', s.slice(last))
+  return tokens
 }

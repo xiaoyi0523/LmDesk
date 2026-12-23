@@ -334,8 +334,20 @@ async fn connect_inner(p: &ConnectionParams, use_cache: bool) -> Result<RedisCon
         ));
     }
     if use_cache {
-        if let Some(conn) = CONN_CACHE.get(p) {
-            return Ok(conn);
+        if let Some(mut conn) = CONN_CACHE.get(p) {
+            // 缓存连接可能已死（服务端重启、连接被服务端杀、创建它的
+            // runtime 已退出）：复用前 PING 校验，失败失效并落到下方
+            // 重连。否则死连接会在空闲 TTL 内一直报 broken pipe
+            // （真服务矩阵 live_smoke 双测试同进程复现）。
+            let ping = tokio::time::timeout(
+                Duration::from_secs(2),
+                redis::cmd("PING").query_async::<String>(&mut conn),
+            )
+            .await;
+            if matches!(ping, Ok(Ok(ref pong)) if pong == "PONG") {
+                return Ok(conn);
+            }
+            CONN_CACHE.evict(p);
         }
     }
     let timeout = timeout_of(p);

@@ -14,7 +14,6 @@ export const SQL_KEYWORDS = [
   'COMMIT', 'ROLLBACK', 'ASC', 'DESC',
 ]
 
-const IDENT = /[A-Za-z_][A-Za-z0-9_$]*/
 
 // 光标处正在输入的词（光标前连续标识符字符）；无词时 word=''、start=end=caret
 export function wordAt(text, caret) {

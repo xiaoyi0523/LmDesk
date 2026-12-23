@@ -45,6 +45,7 @@
   </div>
 </template>
 <script setup>
+defineOptions({ name: 'EditorView' })
 import { ref, onMounted, onUnmounted } from 'vue'
 import CodeEditor from './CodeEditor.vue'
 import { inTauriEnv, localReadFile, localWriteFile } from '../../api/tauri.js'
@@ -153,7 +154,6 @@ async function saveAs(){
 function onSaveHotkey(e){ if(e.detail==='save' && !codeRef.value) save() }
 onMounted(()=>{ addEventListener('lmdesk:hotkey', onSaveHotkey); addEventListener('click', closeCtx) })
 onUnmounted(()=>{ removeEventListener('lmdesk:hotkey', onSaveHotkey); removeEventListener('click', closeCtx) })
-function langLabel(l){ return {sql:'SQL',javascript:'JavaScript',typescript:'TypeScript',json:'JSON',yaml:'YAML',markdown:'Markdown',shell:'Shell',python:'Python',css:'CSS',html:'HTML',text:$t('纯文本')}[l]||l }
 </script>
 <style scoped>
 .editor-page{position:relative;display:flex;flex-direction:column;height:100%;min-height:520px;background:var(--surface)}

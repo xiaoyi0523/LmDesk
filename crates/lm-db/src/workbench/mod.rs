@@ -68,6 +68,10 @@ pub(crate) fn str_literal(canonical: &str, value: &str) -> String {
 /// （MySQL/SQLite 用 1/0，PostgreSQL 用 TRUE/FALSE），
 /// 对象/数组序列化为 JSON 文本字面量。
 pub fn value_literal(canonical: &str, value: &Value) -> Result<String> {
+    // DB-05：大整数标签写回裸十进制
+    if let Some(text) = crate::bigint_text(value) {
+        return Ok(text.to_string());
+    }
     Ok(match value {
         Value::Null => "NULL".to_string(),
         Value::Bool(b) => match canonical {
@@ -131,3 +135,5 @@ pub(crate) fn now_secs() -> i64 {
 mod tests_common;
 #[cfg(test)]
 mod tests_data;
+#[cfg(test)]
+mod tests_extra;

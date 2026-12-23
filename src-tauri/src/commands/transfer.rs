@@ -246,15 +246,15 @@ pub(crate) fn transfer_cancel(state: State<'_, AppState>, transfer_id: String) -
     }
 }
 
-pub(crate) fn progress_emitter(
-    app: &tauri::AppHandle,
+pub(crate) fn progress_emitter<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     transfer_id: &Option<String>,
 ) -> impl FnMut(u64, u64) + Send {
     progress_emitter_state(app, None, transfer_id)
 }
 
-pub(crate) fn progress_emitter_state(
-    app: &tauri::AppHandle,
+pub(crate) fn progress_emitter_state<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     state: Option<AppState>,
     transfer_id: &Option<String>,
 ) -> impl FnMut(u64, u64) + Send {
@@ -286,7 +286,7 @@ pub(crate) fn progress_emitter_state(
 }
 
 #[tauri::command]
-pub(crate) async fn ftp_upload(app: tauri::AppHandle, state: State<'_, AppState>, asset: Asset, local_path: String, remote_path: String, transfer_id: Option<String>) -> Result<u64, String> {
+pub(crate) async fn ftp_upload<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: State<'_, AppState>, asset: Asset, local_path: String, remote_path: String, transfer_id: Option<String>) -> Result<u64, String> {
     let guard = TransferGuard::register(state.inner(), transfer_id)?;
     let mut client = lm_transfer::FtpClient::connect(&ftp_params(&asset)?).await.map_err(friendly)?;
     let n = client
@@ -302,7 +302,7 @@ pub(crate) async fn ftp_upload(app: tauri::AppHandle, state: State<'_, AppState>
     n
 }
 #[tauri::command]
-pub(crate) async fn ftp_download(app: tauri::AppHandle, state: State<'_, AppState>, asset: Asset, remote_path: String, local_path: String, transfer_id: Option<String>) -> Result<u64, String> {
+pub(crate) async fn ftp_download<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: State<'_, AppState>, asset: Asset, remote_path: String, local_path: String, transfer_id: Option<String>) -> Result<u64, String> {
     let guard = TransferGuard::register(state.inner(), transfer_id)?;
     let mut client = lm_transfer::FtpClient::connect(&ftp_params(&asset)?).await.map_err(friendly)?;
     let n = client
@@ -352,7 +352,7 @@ pub(crate) async fn ftp_download_dir(app: tauri::AppHandle, state: State<'_, App
     r
 }
 #[tauri::command]
-pub(crate) async fn sftp_upload(app: tauri::AppHandle, state: State<'_, AppState>, asset: Asset, local_path: String, remote_path: String, transfer_id: Option<String>) -> Result<u64, String> {
+pub(crate) async fn sftp_upload<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: State<'_, AppState>, asset: Asset, local_path: String, remote_path: String, transfer_id: Option<String>) -> Result<u64, String> {
     let guard = TransferGuard::register(state.inner(), transfer_id)?;
     let conn = ssh_conn(&state, &asset).await?;
     conn.sftp_upload_cancellable(
@@ -365,7 +365,7 @@ pub(crate) async fn sftp_upload(app: tauri::AppHandle, state: State<'_, AppState
     .map_err(friendly)
 }
 #[tauri::command]
-pub(crate) async fn sftp_download(app: tauri::AppHandle, state: State<'_, AppState>, asset: Asset, remote_path: String, local_path: String, transfer_id: Option<String>) -> Result<u64, String> {
+pub(crate) async fn sftp_download<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: State<'_, AppState>, asset: Asset, remote_path: String, local_path: String, transfer_id: Option<String>) -> Result<u64, String> {
     let guard = TransferGuard::register(state.inner(), transfer_id)?;
     let conn = ssh_conn(&state, &asset).await?;
     conn.sftp_download_cancellable(

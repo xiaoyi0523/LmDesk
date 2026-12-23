@@ -41,7 +41,7 @@ export async function invoke(cmd, args) {
       if (!parsed || cmd === 'host_key_trust') throw err
       const info = parsed.payload.info || parsed.payload
       const ok = await confirmHostKey(parsed)
-      if (!ok) throw new Error(`主机密钥未确认，已取消连接 ${info.host}:${info.port}`)
+      if (!ok) throw new Error(`主机密钥未确认，已取消连接 ${info.host}:${info.port}`, { cause: err })
       await rawInvoke('host_key_trust', { info, note: '' })
       // 信任后重试原命令（下一跳未知时继续弹窗）
     }

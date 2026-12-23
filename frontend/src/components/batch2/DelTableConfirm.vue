@@ -27,7 +27,7 @@
 </template>
 <script setup>
 
-import { ref, reactive, computed } from 'vue'
+import { ref, computed } from 'vue'
 import LmDialog from '../shared/LmDialog.vue'
 import LmField from '../shared/LmField.vue'
 import { t as $t } from '../../locales/index.js'

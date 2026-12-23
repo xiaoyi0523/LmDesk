@@ -75,7 +75,7 @@ import MonitorHistory from './MonitorHistory.vue'
 import MonitorDisk from './MonitorDisk.vue'
 import './monitor.css'
 import { monitorState as state, selectedSource, selectSource, entryOf,
-  refreshSource, watchMonitor, bindMonitorEvents, syncSources,
+  refreshSource, watchMonitor, bindMonitorEvents,
   setMonitorPaused, setMonitorInterval } from '../../api/monitor-store.js'
 import { fmtClock, fmtUptime } from '../../api/monitor.js'
 import { parseAppHash, hashMonitor, setAppHash, MONITOR_TABS } from '../../app-route.js'
@@ -107,9 +107,11 @@ const sample = computed(() => entry.value?.sample || null)
 function applyAssetSource() {
   const ms = props.asset?.monitorSource
   if (!ms) return
-  if (!state.sources.some(s => s.id === ms.id)) syncSources([])
-  if (state.sources.some(s => s.id === ms.id)) selectSource(ms.id)
-  else { state.sources = [...state.sources, ms]; selectSource(ms.id) }
+  // 只补缺失的源，不 syncSources([]) 清空其它源（MON-03：那会连带
+  // 清掉其它连接的采样缓存，面板回来还要全量重采）
+  if (!state.sources.some(s => s.id === ms.id))
+    state.sources = [...state.sources, ms]
+  selectSource(ms.id)
 }
 function setTab(key) {
   if (!MONITOR_TABS.includes(key)) return

@@ -49,7 +49,7 @@ const osLine = computed(()=> real.value
 const loadText = computed(()=> real.value
   ? (met.value ? [met.value.load1,met.value.load5,met.value.load15].map(v=>Number(v).toFixed(2)).join(' / ') : '—') : m.load)
 const uptime = computed(()=>{
-  if(!real.value) return String(m.uptime).replace(/[^\x00-\x7F\u4e00-\u9fff ]/g,$t('时'))
+  if(!real.value) return [...String(m.uptime)].map(ch => { const c = ch.codePointAt(0); return c <= 0x7f || (c >= 0x4e00 && c <= 0x9fff) ? ch : $t('时') }).join('')
   if(!met.value) return '—'
   const sec = Math.floor(met.value.uptime_secs||0), d = Math.floor(sec/86400), h = Math.floor(sec%86400/3600), min = Math.floor(sec%3600/60)
   return d ? $t('{0} 天 {1} 小时', [d, h]) : h ? $t('{0} 小时 {1} 分', [h, min]) : $t('{0} 分', [min])

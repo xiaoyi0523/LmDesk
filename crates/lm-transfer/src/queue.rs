@@ -261,20 +261,32 @@ impl TransferQueue {
             self.tasks.push(task);
         }
     }
-    /// 持久化到 JSON 文件（原子改名）。运行中任务落盘为 running，
-    /// 加载时转为 interrupted（可续传），不冒充仍在运行。
+    /// 持久化到 JSON 文件：同目标双层锁串行（进程内别名同锁 +
+    /// 跨进程文件锁，两个应用实例同写队列不互相踩踏），
+    /// 原子持久写（临时文件 fsync → 改名 → 目录 fsync，旧版留 .bak）。
+    /// 运行中任务落盘为 running，加载时转为 interrupted（可续传），
+    /// 不冒充仍在运行。
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&self.tasks).unwrap_or_default())?;
-        std::fs::rename(&tmp, path)?;
+        let canonical = super::durable::canonical_target_key(path);
+        let lock = super::durable::in_process_lock(path, &canonical);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _file_lock = match super::durable::cross_process_lock(&canonical, ".lock", None)? {
+            super::durable::LockWait::Acquired(g) => g,
+            super::durable::LockWait::Cancelled => unreachable!("无取消回调不会取消"),
+        };
+        super::durable::cleanup_stale_tmp(path, std::time::Duration::ZERO);
+        let text = serde_json::to_string_pretty(&self.tasks).unwrap_or_default();
+        super::durable::durable_write_atomic(path, text.as_bytes(), true)?;
         Ok(())
     }
     pub fn load(path: &Path) -> Self {
         let mut queue = Self::new();
-        if let Ok(text) = std::fs::read_to_string(path) {
+        // 主文件损坏/缺失（断电半截写、改名窗口）时回退 .bak，
+        // 而不是把整个队列当空丢掉。
+        let text = super::durable::read_first_valid(path, |t| {
+            serde_json::from_str::<Vec<TransferTask>>(t).is_ok()
+        });
+        if let Some(text) = text {
             if let Ok(mut tasks) = serde_json::from_str::<Vec<TransferTask>>(&text) {
                 for t in &mut tasks {
                     if matches!(t.status, TransferStatus::Running | TransferStatus::Verifying) {

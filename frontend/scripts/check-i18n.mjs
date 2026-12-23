@@ -7,6 +7,7 @@ import { parse as babelParse } from '@babel/parser'
 import { parse as sfcParse } from '@vue/compiler-sfc'
 import zh from '../src/locales/zh-CN.js'
 import en from '../src/locales/en-US.js'
+import { ZH_OVERRIDES } from '../src/locales/index.js'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const HAN = /[\u4e00-\u9fff]/
@@ -19,6 +20,19 @@ const enKeys = new Set(Object.keys(en))
 for (const k of zhKeys) if (!enKeys.has(k)) fail(`en-US 缺键: ${k}`)
 for (const k of enKeys) if (!zhKeys.has(k)) fail(`zh-CN 缺键: ${k}`)
 console.log(`键数 zh=${zhKeys.size} en=${enKeys.size}`)
+
+// 1b) zh-CN 恒等包不进主入口（按需加载优化）：真实改写必须同步进
+// locales/index.js 的 ZH_OVERRIDES，否则运行时中文会丢改写文案。
+// {'@'} / {'{'} 是 vue-i18n 转义、还原后与键相同，不算真实改写。
+const unescape = (s) => String(s).replace(/\{'([^']*)'\}/g, '$1')
+for (const k of zhKeys) {
+  if (unescape(zh[k]) !== k && ZH_OVERRIDES[k] !== zh[k])
+    fail(`zh 真实改写未同步 ZH_OVERRIDES: ${k} -> ${zh[k]}`)
+}
+for (const k of Object.keys(ZH_OVERRIDES)) {
+  if (zh[k] !== ZH_OVERRIDES[k])
+    fail(`ZH_OVERRIDES 与 zh-CN 包不一致: ${k}`)
+}
 
 // 2) 占位符一致 + 英文不得残留中文（专名除外清单为空，残留即失败）
 const placeholders = (s) => [...String(s).matchAll(/\{(\d+)\}/g)].map(m => m[1]).sort().join(',')

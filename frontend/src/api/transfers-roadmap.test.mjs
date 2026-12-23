@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   transferTasks, startTransfer, pauseTransfer, resumeTransfer, retryTransfer,
+  restoredRunFactory, restorePersistedTransfers, clearFinishedTransfers,
 } from './transfers.js'
 
 const reset = () => transferTasks.splice(0, transferTasks.length)
@@ -71,4 +72,106 @@ test('FILE02 暂停与取消区分，暂停可继续', async () => {
   const resumed = await resumeTransfer(taskRef)
   assert.equal(resumed.status, 'done')
   assert.equal(resumed.transferred, 42)
+})
+
+// ---- FILE-01/02/03 审计修复 ----
+
+const META = { protocol: 'sftp', localPath: '/tmp/a.bin', remotePath: '/srv/a.bin',
+  rateBps: 2048, partPath: '/tmp/a.bin.part', total: 100, transferred: 40 }
+function assertMeta(task) {
+  assert.equal(task.protocol, META.protocol)
+  assert.equal(task.assetId, 'asset-1')
+  assert.equal(task.localPath, META.localPath)
+  assert.equal(task.remotePath, META.remotePath)
+  assert.equal(task.rateBps, META.rateBps)
+  assert.equal(task.partPath, META.partPath)
+  assert.equal(task.total, META.total)
+  assert.equal(task.transferred, META.transferred)
+}
+
+test('FILE-02 手动重试保留整份元数据', async () => {
+  reset()
+  const task = await startTransfer({
+    name: 'a.bin', assetName: 'srv', direction: 'download', skipGuard: true,
+    asset: { id: 'asset-1', raw: { id: 'asset-1' } }, ...META,
+    run: async () => { throw new Error('断开') },
+  })
+  assert.equal(task.status, 'failed')
+  assertMeta(task)
+  const again = await retryTransfer(task)
+  assert.equal(again.status, 'failed')
+  assert.equal(task.status, 'failed') // 原失败记录保留，不被改成 queued
+  assertMeta(again)
+})
+
+test('FILE-02 继续暂停任务保留整份元数据', async () => {
+  reset()
+  const paused = { name: 'a.bin', assetName: 'srv', direction: 'download',
+    status: 'paused', control: 'paused', transferId: 'lm-x', assetId: 'asset-1',
+    ...META, _run: async () => { throw new Error('仍断开') },
+    _concurrency: 1, _maxAutoRetries: 0, _retryDelayMs: 1, _cancelRequested: false }
+  const again = await resumeTransfer(paused)
+  assert.equal(again.status, 'failed')
+  assertMeta(again)
+})
+
+test('FILE-01 restoredRunFactory 按协议/方向重建执行器', async () => {
+  const calls = []
+  const rec = name => async (...args) => { calls.push([name, ...args]); return 7 }
+  const deps = { assetList: async () => [{ id: 'asset-1', kind: 'ssh' }],
+    sftpUpload: rec('sftpUpload'), sftpDownload: rec('sftpDownload'),
+    sftpUploadDir: rec('sftpUploadDir'), sftpDownloadDir: rec('sftpDownloadDir'),
+    ftpUpload: rec('ftpUpload'), ftpDownload: rec('ftpDownload'),
+    ftpUploadDir: rec('ftpUploadDir'), ftpDownloadDir: rec('ftpDownloadDir'),
+    scpUpload: rec('scpUpload'), scpDownload: rec('scpDownload') }
+  const base = { asset_id: 'asset-1', local_path: '/tmp/a', remote_path: '/srv/a' }
+  await restoredRunFactory({ ...base, protocol: 'sftp', direction: 'download' }, deps)('tid1')
+  await restoredRunFactory({ ...base, protocol: 'ftp-dir', direction: 'upload' }, deps)('tid2')
+  await restoredRunFactory({ ...base, protocol: 'scp', direction: 'download' }, deps)('tid3')
+  assert.deepEqual(calls.map(c => c[0]), ['sftpDownload', 'ftpUploadDir', 'scpDownload'])
+  assert.deepEqual(calls[0].slice(2), ['/srv/a', '/tmp/a', 'tid1'])
+  assert.deepEqual(calls[1].slice(2), ['/tmp/a', '/srv/a', 'tid2'])
+  assert.deepEqual(calls[2].slice(2), ['/srv/a', '/tmp/a', false, 'tid3'])
+  // 元数据不全不给假执行器；连接已删如实报错
+  assert.equal(restoredRunFactory({ ...base, asset_id: '', protocol: 'sftp' }, deps), null)
+  assert.equal(restoredRunFactory({ ...base, remote_path: '', protocol: 'sftp' }, deps), null)
+  const gone = restoredRunFactory({ ...base, asset_id: 'gone', protocol: 'sftp', direction: 'upload' }, deps)
+  await assert.rejects(gone('tid4'), /原连接已不存在/)
+})
+
+test('FILE-01 重启恢复 interrupted 可续传，旧记录无元数据如实标注', async () => {
+  reset()
+  const calls = []
+  const deps = { assetList: async () => [{ id: 'asset-1', kind: 'ssh' }],
+    sftpDownload: async (...args) => { calls.push(args); return 100 },
+    saved: [
+      { id: 'lm-old-1', direction: 'download', local_path: '/tmp/a.bin',
+        remote_path: '/srv/a.bin', status: 'interrupted', total_bytes: 100,
+        transferred_bytes: 40, error: '中断', protocol: 'sftp', asset_id: 'asset-1',
+        asset_name: 'srv', part_path: '/tmp/a.bin.part', rate_bps: 2048,
+        created_unix: 1, updated_unix: 2 },
+      { id: 'lm-old-2', direction: 'upload', local_path: 'b.bin', remote_path: '',
+        status: 'paused', total_bytes: null, transferred_bytes: 0, error: null,
+        protocol: '', asset_id: '', asset_name: '', part_path: '', rate_bps: 0,
+        created_unix: 1, updated_unix: 2 },
+    ] }
+  const restored = await restorePersistedTransfers(null, deps)
+  assert.equal(restored.length, 2)
+  const [task, legacy] = restored
+  assert.equal(task.status, 'paused')
+  assert.equal(task.name, 'a.bin')
+  assert.equal(typeof task._run, 'function')
+  const done = await resumeTransfer(task)
+  assert.equal(done.status, 'done')
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].slice(1, 3), ['/srv/a.bin', '/tmp/a.bin'])
+  assertMeta({ ...done, transferred: 40 }) // 完成时 transferred 已落满量，偏移种子见下
+  assert.equal(done.transferred, 100)
+  assert.match(legacy.error, /缺少连接\/路径信息/)
+  assert.equal(await resumeTransfer(legacy), null)
+  // FILE-03：清理完成不清暂停（legacy 仍在）
+  clearFinishedTransfers()
+  assert.ok(transferTasks.includes(legacy))
+  assert.ok(!transferTasks.some(t => t.status === 'done'))
+  reset()
 })

@@ -211,7 +211,6 @@ const visible = computed(()=>{
     return sortAsc.value?r:-r })
   return [...dirFirst,...rest]
 })
-const allChecked = computed(()=>visible.value.length>0 && visible.value.every(f=>selected.value.has(f.name)))
 const octal = computed(()=>[0,1,2].map(i=>(perms.value[i*3]?4:0)+(perms.value[i*3+1]?2:0)+(perms.value[i*3+2]?1:0)).join(''))
 const dlgTitle = computed(()=>({mkdir:$t('请输入文件夹名称'),newfile:$t('请输入文件名称'),rename:$t('请输入新名称'),compress:$t('请输入保存名称'),decompress:$t('请输入保存路径'),delete:$t('删除确认'),chmod:$t('权限')})[dlg.value]||'')
 const dlgRows = computed(()=> dlgRow.value ? (selected.value.has(dlgRow.value.name)?rows.value.filter(f=>selected.value.has(f.name)&&f.name!=='..'):[dlgRow.value]) : [])
@@ -246,7 +245,6 @@ function onGridRowClick(f, i, e) {
 }
 function select(f,e){ if(e.metaKey||e.ctrlKey){ toggle(f) } else { selected.value=new Set([f.name]); emitSel() } }
 function toggle(f){ const s=new Set(selected.value); s.has(f.name)?s.delete(f.name):s.add(f.name); selected.value=s; emitSel() }
-function toggleAll(e){ selected.value=e.target.checked?new Set(visible.value.map(f=>f.name)):new Set(); emitSel() }
 function emitSel(){ emit('selection', rows.value.filter(f=>selected.value.has(f.name))) }
 function sortBy(k){ if(sortKey.value===k) sortAsc.value=!sortAsc.value; else {sortKey.value=k;sortAsc.value=true} }
 function navigate(p){ if(!p) return; history.value.push(path.value); path.value=p; selected.value=new Set(); emit('change-path',p); flash($t('已打开 ')+p) }

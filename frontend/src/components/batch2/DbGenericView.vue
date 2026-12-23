@@ -134,7 +134,7 @@
           <button v-if="hasPending" class="lm-btn ghost" @click="rollbackPending">{{ $t('回滚') }}</button>
           <button class="lm-icon-btn" :title="$t('复制')" @click="copyText(docText,$t('已复制'))"><v-icon size="14">mdi-content-copy</v-icon></button>
         </div>
-        <pre v-if="selData!==null&&dataRows[selData]" class="doc-body" v-html="docHtml"></pre>
+        <pre v-if="selData!==null&&dataRows[selData]" class="doc-body"><span v-for="(tok, ti) in docTokens" :key="ti" :class="tok.cls || undefined">{{ tok.text }}</span></pre>
         <div v-else class="doc-empty">{{ cfg.docEmpty }}</div>
       </aside>
     </div>
@@ -214,7 +214,7 @@
 // 其他数据源参考实现形态共享视图（第4批）：面板树/工具栏/网格列/右键/详情页签/面包屑
 // 逐数据源对照参考实现补丁站实测（见 进度.md 第4批）；类型差异只走下方 CONFIG。
 import { errText } from '../../utils/errors.js'
-import { highlightJson } from '../../utils/json-highlight.js'
+import { jsonTokens } from '../../utils/json-highlight.js'
 import { getBinding, formatCombo, onBindingsChange, pickSqlToExecute, matchAction } from '../../utils/hotkeys.js'
 import { settingBool, onSettingsChange } from '../../api/app-settings.js'
 import { useSqlComplete, tableOptions, collectColumns } from '../../utils/sql-complete.js'
@@ -268,7 +268,7 @@ const searchInput = ref(null), filterInput = ref(null)
 const { mockRow, rowsData } = useDbMock({ type, schema, db })
 const rows = ref(real ? [] : rowsData)
 const routineRows = ref([])
-const { savedQueries, savedQueriesState, saveSavedQuery } = useSavedQueries({ props, type, real, toast })
+const { savedQueries, saveSavedQuery } = useSavedQueries({ props, type, real, toast })
 const columns = computed(()=> (cat.value===$t('查询')?COLS.saved:cfg.cols).map(([key,title])=>({key,title})))
 const listSource = computed(()=>{
   if(cat.value===$t('查询')) return savedQueries.value
@@ -497,7 +497,7 @@ const displayRows=computed(()=>{
 })
 const docText=computed(()=>{ const r=dataRows.value[selData.value]; if(!r) return ''
   return JSON.stringify(Object.fromEntries(dataCols.value.map((c,i)=>[c,r[i]])),null,2) })
-const docHtml=computed(()=> highlightJson(docText.value))
+const docTokens=computed(()=> jsonTokens(docText.value))
 function selectCell(r,c){ selData.value=r; selCell.value={r,c} }
 function isPk(c){ return c==='id'||c==='_id' }
 function colWidth(c,ci){ const t=dataColTypes.value[ci]||''
@@ -550,7 +550,7 @@ async function loadPage(p){
 }
 function refreshData(){ if(real) loadPage(page.value); else refresh() }
 const dataGridRef = ref(null)
-const { qualName, coords, execWrite, addRow: addRowCore, delRow, startEdit, saveEdit, rollbackPending, commitPending } = useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, loadPage })
+const { qualName, coords, execWrite, addRow: addRowCore, delRow, saveEdit, rollbackPending, commitPending } = useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, loadPage })
 function onAddRow(){
   columnView.value = false
   addRowCore()
@@ -558,7 +558,7 @@ function onAddRow(){
 }
 const addRow = onAddRow // 右键菜单等入口统一走可滚动的新增
 // ---- 真连接与元数据懒加载（见 db-generic-connect.js） ----
-const { tablesCache, loadTablesFor, loadColumnsFor, connectReal, pickDb, pickSchema, pickCat, loadRoutines } = useDbConnect({ props, cfg, type, real, db, schema, dbs, schemasByDb, schemas, expandedDbs, expandedSchemas, sel, checked, cat, mode, rows, metaTables, mockRow, toast, connecting, connErr, dataCols, dataRows, total, loadPage, routineRows, takePendingSearchNav: () => { const d = pendingSearchNav; pendingSearchNav = null; return d }, openSearchTable: (...a) => openSearchTable(...a) })
+const { tablesCache, loadColumnsFor, connectReal, pickDb, pickSchema, pickCat } = useDbConnect({ props, cfg, type, real, db, schema, dbs, schemasByDb, schemas, expandedDbs, expandedSchemas, sel, checked, cat, mode, rows, metaTables, mockRow, toast, connecting, connErr, dataCols, dataRows, total, loadPage, routineRows, takePendingSearchNav: () => { const d = pendingSearchNav; pendingSearchNav = null; return d }, openSearchTable: (...a) => openSearchTable(...a) })
 // ---- 实时信息 / 账号 / 索引 / 校验器 / 设计器 / DDL（见 db-generic-info.js） ----
 const { manageAccountProfiles, esIndexAction, copyRestTemplate, infoSets, infoKey, infoTitle, openInfo, validator, validatorErr, validatorLoadErr, validatorSaving, saveValidator, openValidator, designer, designerMsg, transfer, showSync, transferSchema, openDesigner, openDesignerSel, onDesignerDone, openTransfer, onTransferDone, ddlOpen, ddlText, fetchDdl, toggleDdl } = useDbInfo({ props, cfg, type, real, db, schema, sel, mode, toast, loadColumnsFor, refresh, qualName, connectReal })
 function openSync(){ showSync.value = true }

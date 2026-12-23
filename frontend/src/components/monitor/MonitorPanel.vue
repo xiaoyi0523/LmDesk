@@ -78,7 +78,7 @@ import MetricChart from './MetricChart.vue'
 import './monitor.css'
 import { monitorState as state, syncSources, selectSource, selectedSource,
   refreshSource, watchMonitor, bindMonitorEvents, entryOf } from '../../api/monitor-store.js'
-import { fmtPct, fmtRate, fmtTemp, metricColor } from '../../api/monitor.js'
+import { fmtPct, fmtRate, fmtTemp, metricColor, traySetEnabled } from '../../api/monitor.js'
 import { inTauriEnv, invoke } from '../../api/tauri.js'
 import { appSettings, setAppSetting } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
@@ -108,14 +108,14 @@ async function loadTray(){
 async function toggleTray(enabled){
   setAppSetting('general/基本/托盘显示指标', enabled)
   if (!mock) {
-    try { await invoke('monitor_tray_set_enabled', { enabled, intervalMs: trayInterval.value }) } catch {}
+    try { await traySetEnabled(enabled, trayInterval.value) } catch {}
     if (enabled) loadTray()
   }
 }
 async function applyTrayInterval(){
   localStorage.setItem('lmdesk-tray-interval', String(trayInterval.value))
   if (!mock && trayEnabled.value) {
-    try { await invoke('monitor_tray_set_enabled', { enabled: true, intervalMs: trayInterval.value }) } catch {}
+    try { await traySetEnabled(true, trayInterval.value) } catch {}
   }
 }
 onMounted(() => { bindMonitorEvents(); unwatch = watchMonitor({ overview: true }); loadTray() })

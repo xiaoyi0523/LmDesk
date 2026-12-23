@@ -109,7 +109,7 @@
           <button class="lm-icon-btn" :title="$t('关闭')" @click="infoModal=null"><v-icon size="16">mdi-close</v-icon></button></div>
         <div v-if="infoModal.loading" class="info-empty">{{ $t('检测中…') }}</div>
         <table v-else class="info-table">
-          <thead><tr><th v-for="h in infoModal.head" :key="h">{{ h }}</th></tr></thead>
+          <thead><tr><th v-for="head in infoModal.head" :key="head">{{ head }}</th></tr></thead>
           <tbody><tr v-for="(r,i) in infoModal.rows" :key="i"><td v-for="(c,j) in r" :key="j" :class="{mono:j>0}">{{ c }}</td></tr></tbody>
         </table>
       </div>
@@ -125,6 +125,7 @@
 </template>
 
 <script setup>
+defineOptions({ name: 'SettingView' })
 import { ref, reactive, computed, h, defineComponent, onMounted, onUnmounted } from 'vue'
 import { inTauriEnv, invoke, settingGet, settingSet, appDataDir, clearCache, openDataDir } from '../../api/tauri.js'
 import { getSetting, setSetting } from '../../api/tools.js'
@@ -135,6 +136,7 @@ import TerminalFilePreview from '../shared/TerminalFilePreview.vue'
 import { healthState, HEALTH_INTERVAL_KEY, parseInterval, setHealthIntervalMinutes, checkAllHealth } from '../../api/health.js'
 import { setAppSetting, loadAppSettings } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
+import { traySetEnabled } from '../../api/monitor.js'
 import { createSettingPages } from './setting-pages.js'
 import { CLOSE_BEHAVIOR_OPTIONS, loadCloseBehavior, saveCloseBehavior } from '../../api/close-behavior.js'
 import { GROUPS, getBindings, loadBindings, setBinding, resetBindings,
@@ -233,7 +235,7 @@ function applyAutostart(){
 }
 function applyTrayMetrics(){
   if(!realEnv) return
-  invoke('monitor_tray_set_enabled',{enabled:!!findRow('general','托盘显示指标')?.value})
+  traySetEnabled(!!findRow('general','托盘显示指标')?.value)
     .then(()=>{ note.value=findRow('general','托盘显示指标')?.value ? $t('托盘指标已开启') : $t('托盘指标已关闭') })
     .catch(e=>{ note.value=$t('托盘指标设置失败：')+e })
 }

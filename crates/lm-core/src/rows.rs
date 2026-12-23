@@ -226,3 +226,66 @@ pub(crate) fn escape_like(term: &str) -> String {
     out
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tunnel_normalize_validate() {
+        let mut cfg = TunnelConfig {
+            kind: " LOCAL ".into(),
+            bind_host: " ".into(),
+            bind_port: 8080,
+            ssh_asset_id: Some(" ".into()),
+            target_host: Some(" db ".into()),
+            target_port: Some(3306),
+            ..Default::default()
+        };
+        normalize_tunnel(&mut cfg);
+        assert_eq!(cfg.kind, "local");
+        assert_eq!(cfg.bind_host, "127.0.0.1");
+        assert_eq!(cfg.ssh_asset_id, None);
+        assert!(validate_tunnel(&cfg).is_ok());
+        for (mutate, _msg) in [
+            (|c: &mut TunnelConfig| c.kind = "bogus".into(), "kind"),
+            (|c: &mut TunnelConfig| c.bind_port = 0, "bind"),
+            (|c: &mut TunnelConfig| c.target_host = None, "host"),
+            (|c: &mut TunnelConfig| c.target_host = Some(" ".into()), "host"),
+            (|c: &mut TunnelConfig| c.target_port = None, "port"),
+            (|c: &mut TunnelConfig| c.target_port = Some(0), "port"),
+        ] as [(fn(&mut TunnelConfig), &str); 6] {
+            let mut c = cfg.clone();
+            mutate(&mut c);
+            assert!(validate_tunnel(&c).is_err(), "{_msg}");
+        }
+        let mut dyn_cfg = cfg.clone();
+        dyn_cfg.kind = "dynamic".into();
+        dyn_cfg.target_host = None;
+        dyn_cfg.target_port = None;
+        assert!(validate_tunnel(&dyn_cfg).is_ok());
+        let mut remote = cfg.clone();
+        remote.kind = "remote".into();
+        assert!(validate_tunnel(&remote).is_ok());
+    }
+
+    #[test]
+    fn truncate_and_escape() {
+        assert_eq!(truncate_result_json("[1]".into()), "[1]");
+        // 数组截断后补闭合括号且可解析（去掉标记后）
+        let big = format!("[{}]", vec!["12345678"; 60_000].join(","));
+        let out = truncate_result_json(big);
+        assert!(out.ends_with(QUERY_HISTORY_TRUNCATION_MARKER));
+        let body = out.trim_end_matches(QUERY_HISTORY_TRUNCATION_MARKER);
+        assert!(serde_json::from_str::<serde_json::Value>(body).is_ok(), "截断后应可解析");
+        // 对象嵌套 + 字符串内逗号/转义
+        let big = format!("{{\"a\":[\"{}\"],\"b\":1}}", "x,y\\\"z".repeat(60_000));
+        let out = truncate_result_json(big);
+        assert!(out.ends_with(QUERY_HISTORY_TRUNCATION_MARKER));
+        // 无逗号长串
+        let out = truncate_result_json("x".repeat(300_000));
+        assert!(out.ends_with(QUERY_HISTORY_TRUNCATION_MARKER));
+        assert_eq!(escape_like("a%b_c\\d"), "a\\%b\\_c\\\\d");
+        assert_eq!(escape_like("plain"), "plain");
+    }
+}

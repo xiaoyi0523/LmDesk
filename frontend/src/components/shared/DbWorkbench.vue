@@ -170,7 +170,9 @@ const running = computed(() => active.value?.taskState && !isTaskTerminal(active
 const currentOutcome = computed(() => active.value?.outcomes[active.value.activeOutcome] || null)
 const fmtCell = (v, col) => {
   if (v === null || v === undefined) return 'NULL'
-  const text = typeof v === 'object' ? JSON.stringify(v) : String(v)
+  const text = (v && typeof v === 'object' && Object.keys(v).length === 1 && typeof v.$lm_bigint === 'string')
+    ? v.$lm_bigint // DB-05 大整数标签显示十进制原文
+    : typeof v === 'object' ? JSON.stringify(v) : String(v)
   const policy = loadPrivacy()
   return maskCell(col, text, 'screen', policy)
 }

@@ -130,7 +130,6 @@
 import { ref, computed, onMounted } from 'vue'
 import { alertEvaluate, alertPreview, alertAction, desktopNotify, diskForecast, certLevel } from '../../api/roadmap-d.js'
 import { guardGet, guardSet } from '../../api/guard-state.js'
-import { webhookTest } from '../../api/safety-tasks.js'
 import { t as $t } from '../../locales/index.js'
 import './roadmap-d.css'
 

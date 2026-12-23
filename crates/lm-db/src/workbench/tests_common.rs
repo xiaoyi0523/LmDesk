@@ -199,3 +199,39 @@ fn template_params_typed_binding_and_injection_safety() {
     };
     assert_eq!(validate_snippet(&snippet).unwrap().len(), 5);
 }
+
+#[test]
+fn queued_cancel_is_terminal_and_never_runs() {
+    // DB-06：排队中停止直接终局 Cancelled（确知未执行），
+    // mark_running 不得把它拉回 Running，同标签可立即开新任务
+    let reg = QueryTaskRegistry::new();
+    reg.register("q1", "tab-a", "asset1").unwrap();
+    let snap = reg.request_stop("q1").unwrap();
+    assert_eq!(snap.state, QueryTaskState::Cancelled);
+    assert!(snap.state.is_terminal());
+    assert!(snap.finished_at.is_some());
+    assert_eq!(
+        reg.mark_running("q1", Some("101".into())).unwrap().state,
+        QueryTaskState::Cancelled
+    );
+    // 迟到 finish 不覆盖终局
+    assert_eq!(
+        reg.finish("q1", QueryTaskState::Completed, "done", vec![])
+            .unwrap()
+            .state,
+        QueryTaskState::Cancelled
+    );
+    assert!(reg.request_stop("q1").is_err());
+    reg.register("q2", "tab-a", "asset1").unwrap();
+    // 运行中停止仍是 StopRequested，不冒充已取消
+    reg.mark_running("q2", Some("102".into()));
+    assert_eq!(
+        reg.request_stop("q2").unwrap().state,
+        QueryTaskState::StopRequested
+    );
+    // StopRequested 后 mark_running 不回 Running
+    assert_eq!(
+        reg.mark_running("q2", None).unwrap().state,
+        QueryTaskState::StopRequested
+    );
+}

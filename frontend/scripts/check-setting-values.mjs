@@ -8,7 +8,6 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
-const HAN = /[\u4e00-\u9fff]/
 let failures = 0
 const fail = (file, line, msg) => { failures++; console.error(`✗ ${path.relative(ROOT, file)}:${line} ${msg}`) }
 

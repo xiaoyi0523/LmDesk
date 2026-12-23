@@ -1,5 +1,8 @@
 import { reactive } from 'vue'
-import { onEvent, transferCancel } from './tauri.js'
+import { onEvent, transferCancel, assetList,
+  sftpUpload, sftpDownload, sftpUploadDir, sftpDownloadDir,
+  ftpUpload, ftpDownload, ftpUploadDir, ftpDownloadDir,
+  scpUpload, scpDownload } from './tauri.js'
 import {
   transferPause as backendPause, transferResume as backendResume,
   transferSetRate as backendSetRate, transferSetGlobalRate,
@@ -38,6 +41,11 @@ async function ensureListener() {
     }
     task.transferred = p.transferred
     if (p.total) task.total = p.total
+    // FILE-01：运行中偏移节流落盘，应用被杀后重启能看到已确认进度
+    if (now - (task._lastPersistAt || 0) > 2000) {
+      task._lastPersistAt = now
+      persistTask(task, 'running')
+    }
   })
 }
 
@@ -50,17 +58,20 @@ function bytesOf(result) {
 // run: (transferId, task) => Promise<bytes|{bytes,files?,dirs?}>，真上传/下载命令
 // FILE02 选项：concurrency 并发上限（默认 1 保持原串行语义）、
 // maxAutoRetries 自动重试上限（默认 0）、retryDelayMs 退避基数。
-export async function startTransfer({ name, assetName, direction, run, onTask, concurrency = 1, maxAutoRetries = 0, retryDelayMs = 1000, asset = null, targetPath = '', skipGuard = false, protocol = '', localPath = '', remotePath = '', rateBps = 0 }) {
+export async function startTransfer({ name, assetName, direction, run, onTask, concurrency = 1, maxAutoRetries = 0, retryDelayMs = 1000, asset = null, targetPath = '', skipGuard = false, protocol = '', localPath = '', remotePath = '', rateBps = 0, assetId = '', partPath = '', total = 0, transferred = 0 }) {
   await ensureListener()
   const transferId = `lm-${Date.now().toString(36)}-${++seq}-${Math.random().toString(36).slice(2, 8)}`
   const task = reactive({
     id: seq, transferId, name, assetName: assetName || '', direction, // 'upload' | 'download'
-    status: 'queued', transferred: 0, total: 0, speed: 0, error: '',
-    startedAt: 0, finishedAt: 0, _lastAt: 0, _lastBytes: 0, _cancelRequested: false,
+    status: 'queued', transferred: transferred || 0, total: total || 0, speed: 0, error: '',
+    startedAt: 0, finishedAt: 0, _lastAt: 0, _lastBytes: transferred || 0, _cancelRequested: false,
     control: 'running', attempts: 0, _run: run, _concurrency: concurrency,
-    _maxAutoRetries: maxAutoRetries, _retryDelayMs: retryDelayMs,
-    protocol, assetId: asset?.id || '', localPath, remotePath: remotePath || targetPath,
-    rateBps, partPath: '',
+    _maxAutoRetries: maxAutoRetries, _retryDelayMs: retryDelayMs, _lastPersistAt: 0,
+    // FILE-01/02：连接 id（raw 优先）+ 协议/双路径/半成品/限速全量保留，
+    // 重启恢复与重试都靠这份元数据重建执行器，不能只存名称。
+    protocol, assetId: assetId || asset?.raw?.id || asset?.id || '',
+    localPath, remotePath: remotePath || targetPath,
+    rateBps, partPath: partPath || '',
   })
   persistTask(task, 'pending')
   transferTasks.unshift(task)
@@ -89,14 +100,21 @@ export async function startTransfer({ name, assetName, direction, run, onTask, c
     } catch (e) {
       task.status = 'paused'; task.control = 'cancelled'
       task.error = String(e?.message || e); task.finishedAt = Date.now()
+      persistTask(task, 'cancelled')
       return task
     }
   }
   // 并发上限：等运行中任务数降到上限以下（默认 1 即原串行语义）
   const limit = Math.max(1, Math.min(16, concurrency || 1))
   while (runningSet.size >= limit) await new Promise(r => setTimeout(r, 100))
-  if (task._cancelRequested || task.status === 'paused') { task.status = 'paused'; return task }
+  if (task._cancelRequested || task.status === 'paused') {
+    task.status = 'paused'
+    persistTask(task, task.control === 'cancelled' ? 'cancelled' : 'paused')
+    return task
+  }
   task.status = 'running'
+  task._lastPersistAt = Date.now()
+  persistTask(task, 'running')
   task.startedAt = Date.now()
   task._lastAt = Date.now()
   current = task
@@ -186,56 +204,118 @@ export async function pauseTransfer(task) {
   task.control = 'paused'
   return cancelTransfer(task, { keepControl: true, askPart: false })
 }
+// FILE-01 重启恢复执行器：按持久化元数据（asset_id + protocol + 双路径）
+// 重建 run。protocol 形如 sftp/ftp/scp，目录传输带 -dir 后缀；
+// 旧记录 protocol 为空时按连接 kind 推断（ftp 连接走 FTP，其余 SFTP）。
+// 元数据不全（无连接 id 或缺任一路径）返回 null，调用方须如实标注不可续传，
+// 不能给一个点了没反应的按钮。deps 可注入以便测试。
+const RESTORE_DEPS = { assetList, sftpUpload, sftpDownload, sftpUploadDir, sftpDownloadDir,
+  ftpUpload, ftpDownload, ftpUploadDir, ftpDownloadDir, scpUpload, scpDownload }
+export function restoredRunFactory(t, deps = RESTORE_DEPS) {
+  const assetId = t?.asset_id || t?.assetId || ''
+  const localPath = t?.local_path || t?.localPath || ''
+  const remotePath = t?.remote_path || t?.remotePath || ''
+  if (!assetId || !localPath || !remotePath) return null
+  const proto = String(t?.protocol || '').toLowerCase()
+  const isDir = proto.endsWith('-dir')
+  const base = proto.replace(/-dir$/, '')
+  const direction = t?.direction === 'download' ? 'download' : 'upload'
+  return async (transferId) => {
+    const assets = (await deps.assetList(null)) || []
+    const found = assets.find(a => String(a.id) === String(assetId))
+    if (!found) throw new Error($t('原连接已不存在，无法续传，请重新发起传输'))
+    const raw = found.raw || found
+    const kind = base || (raw.kind === 'ftp' ? 'ftp' : 'sftp')
+    const fnName = kind + (direction === 'upload' ? 'Upload' : 'Download') + (isDir ? 'Dir' : '')
+    const fn = deps[fnName]
+    if (!fn) throw new Error($t('不支持的传输协议：{0}', [proto || kind]))
+    if (kind === 'scp' && direction === 'download') return fn(raw, remotePath, localPath, isDir, transferId)
+    return direction === 'upload'
+      ? fn(raw, localPath, remotePath, transferId)
+      : fn(raw, remotePath, localPath, transferId)
+  }
+}
+// 任务自带 run 优先；重启恢复的任务没有 run 时按元数据现建。
+function runForTask(task) {
+  return task?._run || restoredRunFactory(task)
+}
+// FILE-02：重试/继续时整份元数据带过去（协议、连接、双路径、半成品、
+// 限速、总量与已传偏移），新任务落盘后仍可再次恢复，不越重试越丢。
+function restartTask(task, run, markQueued = false) {
+  // 继续：原暂停记录置 queued 防重复点继续（新任务才是活任务）；
+  // 重试：原失败记录原样保留可查，不动它。
+  if (markQueued) {
+    task._cancelRequested = false
+    task.control = 'running'
+    task.status = 'queued'
+    task.error = ''
+  }
+  return startTransfer({
+    name: task.name, assetName: task.assetName, direction: task.direction,
+    run, concurrency: task._concurrency,
+    maxAutoRetries: task._maxAutoRetries, retryDelayMs: task._retryDelayMs,
+    skipGuard: true, protocol: task.protocol, assetId: task.assetId,
+    localPath: task.localPath, remotePath: task.remotePath,
+    rateBps: task.rateBps, partPath: task.partPath,
+    total: task.total, transferred: task.transferred,
+  })
+}
+const NO_META_ERROR = () => $t('缺少连接/路径信息，无法自动续传，请重新发起传输')
 // 真恢复：解除后端暂停继续同一传输；任务已结束/重启恢复的则重新执行 run（.part 续传）。
 export async function resumeTransfer(task) {
   if (!task || task.status !== 'paused') return null
   try {
     const hit = await backendResume(task.transferId)
-    if (hit && task._run && !task._cancelRequested) {
+    if (hit) {
+      // 后端已解除暂停：即使本任务没有 run（重启恢复后后端仍有控制柄的
+      // 边界情况）也不能再重跑一遍同一目标。
+      await ensureListener()
+      task._cancelRequested = false
       task.control = 'running'
       task.status = 'running'
       task.error = ''
       task._lastAt = Date.now()
+      task._lastBytes = task.transferred || 0
       persistTask(task, 'running')
       return task
     }
   } catch { /* 落到重新执行 */ }
-  if (!task._run) return null
-  task._cancelRequested = false
-  task.control = 'running'
-  task.status = 'queued'
-  task.error = ''
-  return startTransfer({
-    name: task.name, assetName: task.assetName, direction: task.direction,
-    run: task._run, concurrency: task._concurrency,
-    maxAutoRetries: task._maxAutoRetries, retryDelayMs: task._retryDelayMs,
-    skipGuard: true, protocol: task.protocol, localPath: task.localPath,
-    remotePath: task.remotePath, rateBps: task.rateBps,
-  })
+  const run = runForTask(task)
+  if (!run) { task.error = NO_META_ERROR(); return null }
+  return restartTask(task, run, true)
 }
 // 单任务限速（字节/秒，0=不限），运行中立即生效并持久化。
 export async function setTransferRate(task, rateBps) {
   if (!task) return false
   task.rateBps = Math.max(0, rateBps || 0)
-  persistTask(task, task.status === 'running' ? 'running' : 'paused')
+  const persisted = task.status === 'running' ? 'running'
+    : task.status === 'done' ? 'done'
+    : task.status === 'failed' ? 'failed' : 'paused'
+  persistTask(task, persisted)
   try { return !!(await backendSetRate(task.transferId, task.rateBps)) } catch { return false }
 }
 export async function setGlobalTransferRate(rateBps) {
   try { return await transferSetGlobalRate(Math.max(0, rateBps || 0)) } catch { return 0 }
 }
-// 启动恢复：把后端持久化任务并入面板（interrupted 显示为可续传暂停）。
-export async function restorePersistedTransfers(runFactory = null) {
-  let saved = []
-  try { saved = (await transferTasksPersisted()) || [] } catch { return [] }
+// 启动恢复：把后端持久化任务并入面板（interrupted 显示为可续传暂停），
+// 并为每条任务重建执行器（FILE-01）；runFactory/deps 可注入以便测试，
+// deps.saved 直接给持久化记录时不再调后端。
+export async function restorePersistedTransfers(runFactory = null, deps = null) {
+  let saved = deps?.saved
+  if (!saved) {
+    try { saved = (await transferTasksPersisted()) || [] } catch { return [] }
+  }
+  await ensureListener()
   const restored = []
   for (const t of saved) {
     if (transferTasks.some(x => x.transferId === t.id)) continue
     const status = t.status === 'done' ? 'done'
-      : t.status === 'failed' ? 'failed'
-      : t.status === 'cancelled' ? 'paused' : 'paused'
+      : t.status === 'failed' ? 'failed' : 'paused'
+    const run = runFactory ? runFactory(t) : restoredRunFactory(t, deps || RESTORE_DEPS)
+    const fullName = (t.direction === 'download' ? t.remote_path : t.local_path) || t.id
     const task = reactive({
       id: ++seq, transferId: t.id,
-      name: (t.direction === 'download' ? t.remote_path : t.local_path) || t.id,
+      name: String(fullName).split(/[\\/]/).filter(Boolean).pop() || t.id,
       assetName: t.asset_name || '', direction: t.direction,
       status, transferred: t.transferred_bytes || 0, total: t.total_bytes || 0,
       speed: 0,
@@ -243,28 +323,30 @@ export async function restorePersistedTransfers(runFactory = null) {
         : t.error || (t.status === 'cancelled' ? $t('已取消') : ''),
       startedAt: (t.created_unix || 0) * 1000, finishedAt: 0,
       _lastAt: 0, _lastBytes: t.transferred_bytes || 0, _cancelRequested: false,
+      _lastPersistAt: 0,
       control: status === 'done' ? 'done' : 'paused', attempts: 0,
-      _run: runFactory ? runFactory(t) : null,
+      _run: run,
       _concurrency: 1, _maxAutoRetries: 0, _retryDelayMs: 1000,
       protocol: t.protocol || '', assetId: t.asset_id || '',
       localPath: t.local_path || '', remotePath: t.remote_path || '',
       rateBps: t.rate_bps || 0, partPath: t.part_path || '',
       persistedStatus: t.status,
     })
+    if (!run && status !== 'done') {
+      task.error = task.error ? `${task.error}；${NO_META_ERROR()}` : NO_META_ERROR()
+    }
     transferTasks.push(task)
     restored.push(task)
   }
   return restored
 }
-// FILE02 手动重试：失败任务重新执行（新任务入列，原失败记录保留可查）。
+// FILE-02 手动重试：失败任务重新执行（新任务入列，原失败记录保留可查），
+// 元数据整份保留；重启恢复的失败任务无 run 时按元数据重建。
 export async function retryTransfer(task) {
-  if (!task || task.status !== 'failed' || !task._run) return null
-  return startTransfer({
-    name: task.name, assetName: task.assetName, direction: task.direction,
-    run: task._run, concurrency: task._concurrency,
-    maxAutoRetries: task._maxAutoRetries, retryDelayMs: task._retryDelayMs,
-    skipGuard: true,
-  })
+  if (!task || task.status !== 'failed') return null
+  const run = runForTask(task)
+  if (!run) { task.error = NO_META_ERROR(); return null }
+  return restartTask(task, run)
 }
 
 // 真取消：队列中直接阻止执行；进行中调后端 transfer_cancel 中止
@@ -291,9 +373,11 @@ export async function cancelTransfer(task, opts = {}) {
   task.status = 'paused'; task.error = label; task.speed = 0
   return hit
 }
+// FILE-03：只清已完成/失败；暂停（含重启中断、已取消待续传）必须保留，
+// 与后端 TransferQueue::clear_finished 口径一致。
 export function clearFinishedTransfers() {
   for (let i = transferTasks.length - 1; i >= 0; i--) {
-    if (['done', 'failed', 'paused'].includes(transferTasks[i].status)) transferTasks.splice(i, 1)
+    if (['done', 'failed'].includes(transferTasks[i].status)) transferTasks.splice(i, 1)
   }
   transferTasksClearFinished().catch(() => {})
 }
@@ -303,4 +387,4 @@ export function fmtSize(n) {
   while (n >= 1024 && i < 3) { n /= 1024; i++ }
   return n.toFixed(i ? 1 : 0) + ' ' + u[i]
 }
-if (typeof window !== 'undefined') window.__transfers = { transferTasks, startTransfer, cancelTransfer, pauseTransfer, resumeTransfer, retryTransfer }
+if (typeof window !== 'undefined') window.__transfers = { transferTasks, startTransfer, cancelTransfer, pauseTransfer, resumeTransfer, retryTransfer, restorePersistedTransfers, clearFinishedTransfers }

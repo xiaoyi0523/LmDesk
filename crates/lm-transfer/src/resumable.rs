@@ -211,25 +211,32 @@ pub fn manifest_path(target: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Windows 安全替换时旧目标的暂存路径（沿用既有命名，崩溃恢复靠它找回旧文件）。
+pub fn backup_path(target: &Path) -> PathBuf {
+    part_path(&target.with_extension("lm-backup"))
+}
+
 impl ResumeManifest {
+    /// 断电安全落盘：临时文件 fsync → 改名 → 目录 fsync，旧清单留 .bak。
+    /// 调用方须先把 .lm-part 数据 fsync 到 confirmed_offset 再调本函数，
+    /// 否则清单可能指向断电后不存在的数据（续传靠截断+终局哈希兜底）。
     pub fn save(&self, target: &Path) -> Result<()> {
-        let path = manifest_path(target);
-        // 临时名带进程号+计数：并发同目标/多进程时不互相踩踏
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = path.with_extension(format!("json.tmp-{}-{seq}", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_string_pretty(self).unwrap_or_default())?;
-        std::fs::rename(&tmp, &path)?;
+        let text = serde_json::to_string_pretty(self).unwrap_or_default();
+        super::durable::durable_write_atomic(&manifest_path(target), text.as_bytes(), true)?;
         Ok(())
     }
 
+    /// 主清单损坏/缺失（断电半截写、改名窗口）时回退 .bak 的上一份清单；
+    /// .bak 偏移只会更旧，续传截断到该偏移仍然安全。
     pub fn load(target: &Path) -> Option<Self> {
-        let text = std::fs::read_to_string(manifest_path(target)).ok()?;
+        let text = super::durable::read_first_valid(&manifest_path(target), |t| {
+            serde_json::from_str::<Self>(t).is_ok()
+        })?;
         serde_json::from_str(&text).ok()
     }
 
     pub fn remove(target: &Path) {
-        let _ = std::fs::remove_file(manifest_path(target));
+        super::durable::remove_with_backup(&manifest_path(target));
     }
 }
 
@@ -255,19 +262,18 @@ pub fn resume_decision(target: &Path, source: &SourceIdentity) -> ResumeDecision
     }
     let part = part_path(target);
     let part_len = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-    if part_len < manifest.confirmed_offset {
-        return ResumeDecision::Rejected(format!(
-            "临时文件长度 {part_len} 小于已确认偏移 {}，数据不完整，请重新开始传输",
-            manifest.confirmed_offset
-        ));
+    // 断电/崩溃恢复：半成品缺失或短于已确认偏移（取消后清单未清完、
+    // 数据未落盘清单先落盘等），清单已不可信——从头重传是安全恢复，
+    // 不能让任务永久卡在 Rejected。源身份一致时重传结果必然正确。
+    if part_len < manifest.confirmed_offset || manifest.confirmed_offset > source.size {
+        return ResumeDecision::Fresh;
     }
-    if manifest.confirmed_offset > source.size {
-        return ResumeDecision::Rejected("已确认偏移超过源文件大小，清单已损坏".into());
-    }
-    // 临时文件可能多写了未确认字节（崩溃时未刷清单）：截断到已确认偏移再续
+    // 临时文件可能多写了未确认字节（崩溃时未刷清单）：截断到已确认偏移再续，
+    // 并 fsync 截断结果，避免断电后旧长度复活拼出坏数据。
     if part_len > manifest.confirmed_offset {
         if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&part) {
             let _ = f.set_len(manifest.confirmed_offset);
+            let _ = f.sync_all();
         }
     }
     ResumeDecision::ResumeFrom(manifest.confirmed_offset)
@@ -283,22 +289,57 @@ pub enum CopyOutcome {
     Cancelled,
 }
 
-/// 同目标拷贝互斥：并发写同一 .lm-part/清单会互相踩踏（实测 4 并发 3 个
-/// ENOENT）。按目标路径串行化，不同目标仍并行。
-fn target_lock(target: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
-    static LOCKS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<std::sync::Mutex<()>>>>,
-    > = std::sync::OnceLock::new();
-    let map = LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    let key = target.to_path_buf();
-    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(lock) = guard.get(&key).and_then(|w| w.upgrade()) {
-        return lock;
+/// 断电落在安全替换窗口（旧目标已移走、新目标未就位）的恢复：
+/// 备份在而目标不在时，若半成品已完整且校验通过则直接就位并返回 true
+/// （传输其实已完成）；否则把旧目标移回，半成品保留续传。
+/// 目标与备份都在说明替换已完成、备份是残留，清理之。
+fn recover_interrupted_replace(target: &Path, identity: &SourceIdentity) -> Result<bool> {
+    let backup = backup_path(target);
+    if !backup.exists() {
+        return Ok(false);
     }
-    guard.retain(|_, w| w.strong_count() > 0);
-    let lock = std::sync::Arc::new(std::sync::Mutex::new(()));
-    guard.insert(key, std::sync::Arc::downgrade(&lock));
-    lock
+    if target.exists() {
+        let _ = std::fs::remove_file(&backup);
+        return Ok(false);
+    }
+    let part = part_path(target);
+    let part_complete = part.exists()
+        && std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) == identity.size
+        && (identity.sha256.is_empty()
+            || sha256_file(&part).map(|h| h == identity.sha256).unwrap_or(false));
+    if part_complete {
+        std::fs::rename(&part, target)?;
+        let _ = std::fs::remove_file(&backup);
+        ResumeManifest::remove(target);
+        if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = super::durable::sync_dir(parent);
+        }
+        return Ok(true);
+    }
+    std::fs::rename(&backup, target)?;
+    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = super::durable::sync_dir(parent);
+    }
+    Ok(false)
+}
+
+/// 断电落在“目标已替换、清单未清”窗口：清单说已确认全部字节、
+/// 半成品已不在、目标内容与源一致——传输其实已完成，清清单直接报 Done，
+/// 而不是误判半成品缺失从头重传或拒绝。
+fn already_completed(target: &Path, identity: &SourceIdentity) -> bool {
+    let Some(manifest) = ResumeManifest::load(target) else {
+        return false;
+    };
+    if !manifest.source.matches(identity) || manifest.confirmed_offset != identity.size {
+        return false;
+    }
+    if part_path(target).exists() {
+        return false;
+    }
+    target.exists()
+        && std::fs::metadata(target).map(|m| m.len()).unwrap_or(0) == identity.size
+        && (identity.sha256.is_empty()
+            || sha256_file(target).map(|h| h == identity.sha256).unwrap_or(false))
 }
 
 pub fn copy_resumable(
@@ -309,19 +350,44 @@ pub fn copy_resumable(
     cancel: &dyn Fn() -> bool,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<CopyOutcome> {
-    let lock = target_lock(target);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let identity = SourceIdentity::of_local_file(source_path)?;
-    let resumed_from = match resume_decision(target, &identity) {
-        ResumeDecision::Fresh => 0,
-        ResumeDecision::ResumeFrom(n) => n,
-        ResumeDecision::Rejected(msg) => return Err(TransferError::Queue(msg)),
+    // 同目标互斥两层：进程内按规范路径（别名/硬链接同锁）串行，
+    // 跨进程按规范路径旁锁文件串行。等锁期间响应取消，且取消时
+    // 不触碰对方进程的半成品/清单。
+    let canonical = super::durable::canonical_target_key(target);
+    let lock = super::durable::in_process_lock(target, &canonical);
+    let Some(_guard) = super::durable::acquire_in_process(&lock, cancel) else {
+        return Ok(CopyOutcome::Cancelled);
     };
+    let _file_lock = match super::durable::cross_process_lock(
+        &canonical,
+        ".lm-part.lock",
+        Some(cancel),
+    )? {
+        super::durable::LockWait::Acquired(g) => g,
+        super::durable::LockWait::Cancelled => return Ok(CopyOutcome::Cancelled),
+    };
+    let identity = SourceIdentity::of_local_file(source_path)?;
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
     }
+    // 持锁后清理清单原子写的崩溃遗留临时文件（此时无其他写者）。
+    super::durable::cleanup_stale_tmp(&manifest_path(target), std::time::Duration::ZERO);
+    if recover_interrupted_replace(target, &identity)? || already_completed(target, &identity) {
+        ResumeManifest::remove(target);
+        on_progress(identity.size, identity.size);
+        return Ok(CopyOutcome::Done {
+            bytes: identity.size,
+            resumed_from: identity.size,
+            sha256: identity.sha256,
+        });
+    }
+    let resumed_from = match resume_decision(target, &identity) {
+        ResumeDecision::Fresh => 0,
+        ResumeDecision::ResumeFrom(n) => n,
+        ResumeDecision::Rejected(msg) => return Err(TransferError::Queue(msg)),
+    };
     let part = part_path(target);
     let mut src = std::fs::File::open(source_path)?;
     use std::io::Seek;
@@ -332,6 +398,8 @@ pub fn copy_resumable(
         .truncate(resumed_from == 0)
         .open(&part)?;
     dst.seek(std::io::SeekFrom::Start(resumed_from))?;
+    // 先把半成品现有长度落盘，再写清单：清单确认的偏移必须有数据支撑。
+    dst.sync_data()?;
     let mut manifest = ResumeManifest {
         source: identity.clone(),
         target_path: target.to_string_lossy().into_owned(),
@@ -340,7 +408,14 @@ pub fn copy_resumable(
     };
     manifest.save(target)?;
     let mut limiter = limiter;
-    let mut buf = vec![0u8; 256 * 1024];
+    // 限速时块大小随限速缩放（约每秒 10 块）：极低限速（如 1B/s）下
+    // 一块只有 1 字节，不会先突发写出 256KiB 再慢慢还债，
+    // 暂停/取消也在一块的等待内响应。
+    let chunk_size = limiter
+        .as_deref()
+        .map(|l| l.suggested_chunk_size(256 * 1024))
+        .unwrap_or(256 * 1024);
+    let mut buf = vec![0u8; chunk_size];
     let mut offset = resumed_from;
     on_progress(offset, identity.size);
     loop {
@@ -351,7 +426,7 @@ pub fn copy_resumable(
             return Ok(CopyOutcome::Cancelled);
         }
         if pause() {
-            dst.flush()?;
+            dst.sync_data()?;
             manifest.confirmed_offset = offset;
             manifest.updated_at = chrono_now();
             manifest.save(target)?;
@@ -361,23 +436,34 @@ pub fn copy_resumable(
         if n == 0 {
             break;
         }
+        // 限速预约在写入之前：等够这一块的时间额度才落盘，
+        // 等待中暂停/取消则整块不写、偏移不前进，续传重读该块。
+        if let Some(l) = limiter.as_deref_mut() {
+            let stopped = l
+                .throttle_interruptible(n as u64, &|| pause() || cancel())
+                .is_none();
+            if stopped {
+                continue;
+            }
+        }
         dst.write_all(&buf[..n])?;
         offset += n as u64;
-        // 清单每 4MiB 落一次（原每 256KiB 写+rename，GB 级文件上千次）；
+        // 清单每 4MiB 落一次；落清单前先 fsync 半成品数据，
+        // 保证断电后清单确认的偏移内数据真实存在。
         // 崩溃最多重拷未确认的 4MiB，续传截断逻辑保证不拼接坏数据。
         if offset - manifest.confirmed_offset >= 4 * 1024 * 1024 {
-            dst.flush()?;
+            dst.sync_data()?;
             manifest.confirmed_offset = offset;
             manifest.updated_at = chrono_now();
             manifest.save(target)?;
         }
         on_progress(offset, identity.size);
-        if let Some(l) = limiter.as_deref_mut() {
-            l.throttle(n as u64);
-        }
     }
+    // 终局：数据+元数据全落盘后才校验替换，断电不会留下
+    // “目标已改名但内容是半截”的状态（改名后目录 fsync 见 verify）。
+    dst.sync_all()?;
     drop(dst);
-    verify_and_replace(&part, target, &identity)?;
+    verify_and_replace_locked(&part, target, &identity)?;
     Ok(CopyOutcome::Done {
         bytes: identity.size,
         resumed_from,
@@ -395,7 +481,21 @@ fn chrono_now() -> i64 {
 /// FILE04：临时文件校验通过后原子替换目标；校验失败保留原目标不动并报错，
 /// 临时文件保留供排查/续传。协议不支持远端哈希时调用方传 size-only 身份，
 /// 返回说明验证范围（见 verify_scope_note）。
+/// 独立调用时自取同目标双层锁，与并发拷贝/另一进程的替换互斥。
 pub fn verify_and_replace(part: &Path, target: &Path, identity: &SourceIdentity) -> Result<()> {
+    let canonical = super::durable::canonical_target_key(target);
+    let lock = super::durable::in_process_lock(target, &canonical);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let _file_lock =
+        match super::durable::cross_process_lock(&canonical, ".lm-part.lock", None)? {
+            super::durable::LockWait::Acquired(g) => g,
+            super::durable::LockWait::Cancelled => unreachable!("无取消回调不会取消"),
+        };
+    verify_and_replace_locked(part, target, identity)
+}
+
+/// 调用方已持有同目标双层锁时用（copy_resumable 内部）。
+fn verify_and_replace_locked(part: &Path, target: &Path, identity: &SourceIdentity) -> Result<()> {
     let part_len = std::fs::metadata(part)?.len();
     if part_len != identity.size {
         return Err(TransferError::Queue(format!(
@@ -412,10 +512,13 @@ pub fn verify_and_replace(part: &Path, target: &Path, identity: &SourceIdentity)
             )));
         }
     }
-    // 同目录 rename 原子替换；Windows 上 rename 不能覆盖，先移走旧文件再换、失败回滚
+    // 改名前半成品数据全落盘：断电后目标要么是旧文件、要么是完整新文件。
+    std::fs::OpenOptions::new().write(true).open(part)?.sync_all()?;
+    // 同目录 rename 原子替换；Windows 上目标被占用时 rename 不能覆盖，
+    // 先移走旧文件再换、失败回滚；断电落在窗口内由 recover_interrupted_replace 恢复
     #[cfg(windows)]
     {
-        let backup = part_path(&target.with_extension("lm-backup"));
+        let backup = backup_path(target);
         let had_old = target.exists();
         if had_old {
             std::fs::rename(target, &backup)?;
@@ -434,6 +537,10 @@ pub fn verify_and_replace(part: &Path, target: &Path, identity: &SourceIdentity)
     }
     #[cfg(not(windows))]
     std::fs::rename(part, target)?;
+    // 目录 fsync 使改名断电后仍成立，再清清单（清单残留有 already_completed 兜底）。
+    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        super::durable::sync_dir(parent)?;
+    }
     ResumeManifest::remove(target);
     Ok(())
 }
@@ -474,42 +581,6 @@ impl RetryPolicy {
             .saturating_mul(1u64 << (attempt - 1).min(16))
             .min(self.max_delay_ms);
         Some(Duration::from_millis(ms))
-    }
-}
-
-/// 带宽限制（令牌桶简化版）：按目标字节/秒节流，0 = 不限。
-pub struct BandwidthLimiter {
-    bytes_per_sec: u64,
-    /// 记账起点：首次 throttle 时才开始计时，避免创建后等待
-    /// （如先算源文件哈希）攒出免费突发额度。
-    window_start: Option<Instant>,
-    window_bytes: u64,
-}
-
-impl BandwidthLimiter {
-    pub fn new(bytes_per_sec: u64) -> Self {
-        Self { bytes_per_sec, window_start: None, window_bytes: 0 }
-    }
-
-    /// 记账 n 字节并按需睡眠；返回实际睡眠时长（测试可断言逻辑而非真睡太久）。
-    pub fn throttle(&mut self, n: u64) -> Duration {
-        if self.bytes_per_sec == 0 {
-            return Duration::ZERO;
-        }
-        let start = *self.window_start.get_or_insert_with(Instant::now);
-        self.window_bytes += n;
-        let elapsed = start.elapsed();
-        let allowed = self.bytes_per_sec as f64 * elapsed.as_secs_f64();
-        if (self.window_bytes as f64) <= allowed {
-            return Duration::ZERO;
-        }
-        let excess = self.window_bytes as f64 - allowed;
-        let wait = Duration::from_secs_f64(excess / self.bytes_per_sec as f64);
-        // 单次睡眠封顶 1 秒，避免暂停/取消长时间无响应；但不重置记账，
-        // 剩余欠账下次继续等（原实现重置窗口，低限速时实际速率可超数倍）。
-        let slept = wait.min(Duration::from_secs(1));
-        std::thread::sleep(slept);
-        slept
     }
 }
 
@@ -659,4 +730,197 @@ mod tests {
         assert_eq!(limiter.throttle(1_000_000), Duration::ZERO);
         assert_ne!(TransferControl::Paused.label(), TransferControl::Cancelled.label());
     }
+    #[cfg(unix)]
+    #[test]
+    fn alias_targets_concurrent_copies_do_not_corrupt() {
+        // 同一目标经符号链接目录与 x/../ 两种别名并发拷贝：
+        // 规范路径同锁串行化，两份都应成功且内容完整（旧字面路径锁会踩踏）。
+        let dir = temp_dir("alias");
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        std::fs::create_dir_all(dir.join("x")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("linkdir")).unwrap();
+        let src = dir.join("src.bin");
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &data).unwrap();
+        let t1 = dir.join("linkdir/dst.bin");
+        let t2 = dir.join("x/../real/dst.bin");
+        let s1 = src.clone();
+        let h1 = std::thread::spawn(move || {
+            copy_resumable(&s1, &t1, None, &|| false, &|| false, &mut |_, _| {})
+        });
+        let s2 = src.clone();
+        let h2 = std::thread::spawn(move || {
+            copy_resumable(&s2, &t2, None, &|| false, &|| false, &mut |_, _| {})
+        });
+        for h in [h1, h2] {
+            match h.join().unwrap().unwrap() {
+                CopyOutcome::Done { bytes, .. } => assert_eq!(bytes, 300_000),
+                other => panic!("别名并发拷贝应完成: {other:?}"),
+            }
+        }
+        assert_eq!(std::fs::read(dir.join("real/dst.bin")).unwrap(), data);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn power_loss_states_recover() {
+        // (a) 目标已替换、清单未清、半成品已不在：直接报 Done 不重传
+        let dir = temp_dir("pl-done");
+        let src = dir.join("src.bin");
+        let target = dir.join("dst.bin");
+        std::fs::write(&src, vec![3u8; 50_000]).unwrap();
+        std::fs::write(&target, vec![3u8; 50_000]).unwrap();
+        let identity = SourceIdentity::of_local_file(&src).unwrap();
+        ResumeManifest {
+            source: identity.clone(),
+            target_path: target.to_string_lossy().into_owned(),
+            confirmed_offset: identity.size,
+            updated_at: 0,
+        }
+        .save(&target)
+        .unwrap();
+        let outcome = copy_resumable(&src, &target, None, &|| false, &|| false, &mut |_, _| {}).unwrap();
+        match outcome {
+            CopyOutcome::Done { resumed_from, .. } => assert_eq!(resumed_from, 50_000),
+            other => panic!("应识别已完成: {other:?}"),
+        }
+        assert!(!manifest_path(&target).exists());
+        std::fs::remove_dir_all(&dir).ok();
+
+        // (b) 半成品缺失但清单偏移 >0（取消/断电清理窗口）：从头重传而非永久拒绝
+        let dir = temp_dir("pl-fresh");
+        let src = dir.join("src.bin");
+        let target = dir.join("dst.bin");
+        std::fs::write(&src, vec![4u8; 40_000]).unwrap();
+        std::fs::write(&target, b"old").unwrap();
+        let identity = SourceIdentity::of_local_file(&src).unwrap();
+        ResumeManifest {
+            source: identity,
+            target_path: target.to_string_lossy().into_owned(),
+            confirmed_offset: 20_000,
+            updated_at: 0,
+        }
+        .save(&target)
+        .unwrap();
+        // 清单原子写的孤儿临时文件也应被顺带清理
+        let orphan = crate::durable::append_suffix(&manifest_path(&target), ".tmp-99999-0");
+        std::fs::write(&orphan, b"junk").unwrap();
+        let outcome = copy_resumable(&src, &target, None, &|| false, &|| false, &mut |_, _| {}).unwrap();
+        match outcome {
+            CopyOutcome::Done { resumed_from, .. } => assert_eq!(resumed_from, 0),
+            other => panic!("应从头重传完成: {other:?}"),
+        }
+        assert_eq!(std::fs::metadata(&target).unwrap().len(), 40_000);
+        assert!(!orphan.exists());
+        std::fs::remove_dir_all(&dir).ok();
+
+        // (c) 主清单损坏、.bak 完好：按 .bak 偏移续传
+        let dir = temp_dir("pl-bak");
+        let src = dir.join("src.bin");
+        let target = dir.join("dst.bin");
+        std::fs::write(&src, vec![5u8; 60_000]).unwrap();
+        std::fs::write(&target, b"old").unwrap();
+        let identity = SourceIdentity::of_local_file(&src).unwrap();
+        let manifest = ResumeManifest {
+            source: identity,
+            target_path: target.to_string_lossy().into_owned(),
+            confirmed_offset: 30_000,
+            updated_at: 0,
+        };
+        manifest.save(&target).unwrap();
+        manifest.save(&target).unwrap(); // 第二次保存使 .bak 也有同一份
+        std::fs::write(part_path(&target), vec![5u8; 30_000]).unwrap();
+        std::fs::write(manifest_path(&target), b"{\"source\":").unwrap(); // 半截写
+        assert_eq!(ResumeManifest::load(&target).unwrap().confirmed_offset, 30_000);
+        let outcome = copy_resumable(&src, &target, None, &|| false, &|| false, &mut |_, _| {}).unwrap();
+        match outcome {
+            CopyOutcome::Done { resumed_from, .. } => assert_eq!(resumed_from, 30_000),
+            other => panic!("应按 .bak 续传完成: {other:?}"),
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), vec![5u8; 60_000]);
+        std::fs::remove_dir_all(&dir).ok();
+
+        // (d) 安全替换窗口断电：旧目标在备份、目标缺失、半成品未完
+        //     → 旧目标移回后正常续传完成
+        let dir = temp_dir("pl-backup");
+        let src = dir.join("src.bin");
+        let target = dir.join("dst.bin");
+        std::fs::write(&src, vec![6u8; 70_000]).unwrap();
+        std::fs::write(backup_path(&target), b"old-content").unwrap();
+        std::fs::write(part_path(&target), vec![6u8; 10_000]).unwrap();
+        let identity = SourceIdentity::of_local_file(&src).unwrap();
+        ResumeManifest {
+            source: identity,
+            target_path: target.to_string_lossy().into_owned(),
+            confirmed_offset: 10_000,
+            updated_at: 0,
+        }
+        .save(&target)
+        .unwrap();
+        let outcome = copy_resumable(&src, &target, None, &|| false, &|| false, &mut |_, _| {}).unwrap();
+        match outcome {
+            CopyOutcome::Done { resumed_from, .. } => assert_eq!(resumed_from, 10_000),
+            other => panic!("应恢复旧目标后完成: {other:?}"),
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), vec![6u8; 70_000]);
+        assert!(!backup_path(&target).exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn extreme_low_rate_limiter_math_and_interrupt() {
+        // 1B/s：块缩到 1 字节，预约等待逐块累积 0/1/2 秒
+        let mut limiter = BandwidthLimiter::new(1);
+        assert_eq!(limiter.suggested_chunk_size(256 * 1024), 1);
+        assert_eq!(limiter.reserve(1), Duration::ZERO);
+        let w2 = limiter.reserve(1);
+        assert!(w2 > Duration::from_millis(900) && w2 <= Duration::from_secs(1), "{w2:?}");
+        let w3 = limiter.reserve(1);
+        assert!(w3 > Duration::from_millis(1900) && w3 <= Duration::from_secs(2), "{w3:?}");
+        // 常见限速的块大小：约每秒 10 块，封顶 max
+        assert_eq!(BandwidthLimiter::new(100).suggested_chunk_size(65_536), 10);
+        assert_eq!(BandwidthLimiter::new(10_000_000).suggested_chunk_size(65_536), 65_536);
+        assert_eq!(BandwidthLimiter::new(0).suggested_chunk_size(65_536), 65_536);
+        // 超大预约不溢出 panic
+        let mut limiter = BandwidthLimiter::new(1);
+        assert!(limiter.reserve(u64::MAX) <= Duration::from_secs(100 * 366 * 86_400));
+        // 可中断等待：stop 置位后迅速返回 None，不等满额度
+        let mut limiter = BandwidthLimiter::new(1);
+        assert_eq!(limiter.throttle(1), Duration::ZERO);
+        let started = Instant::now();
+        let stop_at = started + Duration::from_millis(60);
+        let result = limiter.throttle_interruptible(1, &|| Instant::now() >= stop_at);
+        assert!(result.is_none());
+        assert!(started.elapsed() < Duration::from_millis(600), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn extreme_low_rate_copy_does_not_burst() {
+        // 1000B/s 拷 3000 字节：中途半成品应只写了约速率×时间的量，
+        // 而不是一整块突发写完（旧实现 256KiB 块一次写完）。
+        let dir = temp_dir("lowrate");
+        let src = dir.join("src.bin");
+        let target = dir.join("dst.bin");
+        std::fs::write(&src, vec![8u8; 3000]).unwrap();
+        let src2 = src.clone();
+        let target2 = target.clone();
+        let started = Instant::now();
+        let handle = std::thread::spawn(move || {
+            let mut limiter = BandwidthLimiter::new(1000);
+            copy_resumable(&src2, &target2, Some(&mut limiter), &|| false, &|| false, &mut |_, _| {})
+        });
+        std::thread::sleep(Duration::from_millis(450));
+        let part_len = std::fs::metadata(part_path(&target)).map(|m| m.len()).unwrap_or(0);
+        assert!(
+            part_len <= 900,
+            "450ms 时半成品已 {part_len} 字节，1000B/s 下应 ≤900（突发未受控）"
+        );
+        let outcome = handle.join().unwrap().unwrap();
+        assert!(matches!(outcome, CopyOutcome::Done { .. }));
+        // 3000 字节 @1000B/s 约 2.9 秒（首块立即放行），不应瞬间完成
+        assert!(started.elapsed() >= Duration::from_millis(2400), "{:?}", started.elapsed());
+        assert_eq!(std::fs::read(&target).unwrap(), vec![8u8; 3000]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
 }

@@ -20,6 +20,8 @@
           <span v-if="f.deletions != null" class="del">-{{ f.deletions }}</span>
           <span v-if="f.reverted" class="reverted-tag">{{ $t('已撤销') }}</span>
           <span class="sp"></span>
+          <button v-if="f.reverted && f.redoable" class="icon-btn" :title="$t('重做此文件更改')"
+                  @click="$emit('redo-file', block, f)"><v-icon size="15">mdi-redo-variant</v-icon></button>
           <button class="icon-btn" :title="$t('撤销此文件更改')" :disabled="f.reverted"
                   @click="$emit('revert-file', block, f)"><v-icon size="15">mdi-undo-variant</v-icon></button>
           <button v-if="f.diff" class="icon-btn" :title="expanded === f.path ? $t('收起') : $t('展开')"
@@ -39,7 +41,7 @@ import { parseDiffLines } from './agent-events.js'
 import { t as $t } from '../../../locales/index.js'
 
 const props = defineProps({ block: { type: Object, required: true } })
-defineEmits(['revert-file', 'revert-all'])
+defineEmits(['revert-file', 'revert-all', 'redo-file'])
 const open = ref(true)
 const expanded = ref('')
 const allReverted = computed(() => props.block.files.every(f => f.reverted))

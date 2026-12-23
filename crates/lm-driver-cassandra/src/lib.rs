@@ -64,6 +64,8 @@ pub(crate) use convert::*;
 mod driver_impl;
 mod session;
 #[cfg(test)]
+mod cov_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use scylla::value::{CqlDecimal, CqlVarint};

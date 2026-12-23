@@ -49,3 +49,5 @@ pub use encoding::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_extra;

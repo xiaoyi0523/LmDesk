@@ -2,9 +2,11 @@
 // A01/A02/B02/B03/B04：提交时冻结连接与行快照；整批结束后再刷新；空串按 '' 定位；定位失败不写。
 import { errText } from '../../utils/errors.js'
 import { dbExecute } from '../../api/tauri.js'
-import { rawOf, quoteIdent, sqlLiteral } from '../../api/real.js'
+import { rawOf, quoteIdent, sqlLiteral, fmtCell } from '../../api/real.js'
 import { t as $t } from '../../locales/index.js'
-import { buildTableBatch } from './table-write-safety.js'
+import { buildTableBatch, buildRowUpdate, pkQueryFor, parsePkRows,
+  insertPkCapture, extractInsertedPk, settleVerified, affectedVerifiable } from './table-write-safety.js'
+import { updateSnapshot } from '../safety/safety-runtime.js'
 import { qualifiedTableName, canonicalKind } from './db-dialect.js'
 
 export function useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, loadPage }) {
@@ -21,7 +23,7 @@ export function useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, da
   function whereClause(row){ const parts=[]
     dataCols.value.forEach((c,i)=>{ const v=row[i]
       if(v===null||v===undefined) parts.push(qi(c)+' IS NULL')
-      else if(typeof v==='object') {}
+      else if(typeof v==='object') { /* 对象/数组值无法用等值条件定位，跳过该列 */ }
       else if(v==='') parts.push(qi(c)+" = ''")
       else parts.push(qi(c)+' = '+sqlLiteral(v)) })
     return parts.join(' AND ') }
@@ -41,8 +43,12 @@ export function useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, da
       }
       const sets=Array.isArray(res)?res:[res]
       const aff=sets.reduce((a,s)=>a+(s?.affected||0),0)
-      if(opts.requireAffected && aff===0){
-        dataMsg.value=label+$t('失败：未影响任何行（可能已被他人修改）')
+      if(opts.onResult) opts.onResult(res)
+      // DB-02/04：影响行数严格等于预期（不可核方言传 expectAffected:null 跳过）
+      const expect=opts.expectAffected!==undefined?opts.expectAffected
+        :(opts.requireAffected?1:null)
+      if(expect!==null && aff!==expect){
+        dataMsg.value=label+$t('失败：影响 {0} 行，预期 {1} 行（可能已被他人修改）',[aff,expect])
         return false
       }
       if(!opts.skipReload) await loadPage(page.value)
@@ -56,7 +62,8 @@ export function useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, da
       const n=Number(res?.[0]?.rows?.[0]?.[0])
       if(Number.isNaN(n)){ dataMsg.value=$t('无法确认行定位结果，已取消')+action; return null }
       if(n===0){ dataMsg.value=$t('未匹配到该行（数据可能已变更），已刷新'); await loadPage(page.value); return null }
-      if(n>1&&!confirm($t('全列匹配命中 ')+n+$t(' 行，')+action+$t('将作用于全部 ')+n+$t(' 行，继续？'))) return null
+      // DB-02：定位必须恰 1 行；重复行无法唯一定位，禁止整批作用于多行
+      if(n!==1){ dataMsg.value=$t('全列匹配命中 {0} 行，无法唯一定位，已取消',[n])+action; return null }
     }catch(e){ dataMsg.value=$t('定位校验失败：')+errText(e)+$t('，已取消')+action; return null }
     return w
   }
@@ -67,7 +74,7 @@ export function useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, da
     pendingDelete.value=set; dataMsg.value=set.has(selData.value)?$t('已标记删除，点提交生效'):$t('已取消删除标记') }
   function startEdit(i,ci){ const v=dataRows.value[i]?.[ci]
     if(v!==null&&typeof v==='object'){ dataMsg.value=$t('对象类型单元格不支持直接编辑'); return }
-    selData.value=i; editing.value={r:i,c:ci,val:v===null||v===undefined?'':String(v)} }
+    selData.value=i; editing.value={r:i,c:ci,val:v===null||v===undefined?'':fmtCell(v)} }
   function saveEdit(){ if(!editing.value) return
     const {r,c,val}=editing.value; editing.value=null
     const orig=dataRows.value[r]?.[c], next={...pendingEdits.value}
@@ -91,19 +98,29 @@ export function useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, da
     const edits = Object.entries(pendingEdits.value).map(([k,v])=>{
       const [r,c]=k.split(':').map(Number)
       const row=dataRows.value[r]
-      return row ? { key:k, c, v, row:[...row] } : null
+      return row ? { key:k, r, c, v, row:[...row] } : null
     }).filter(Boolean)
     const deletes = [...pendingDelete.value].map(r=>{
       const row=dataRows.value[r]
       return row ? { r, row:[...row] } : null
     }).filter(Boolean)
     const draftSnap = draft.value ? [...draft.value] : null
+    // DB-01：提交前查真实主键；查不到/不支持按未知处理，新增撤销禁用
+    const kind = canonicalKind(dialect())
+    let pkCols = null
+    const pkSql = pkQueryFor(kind, coords(sel.value))
+    if (pkSql) {
+      try {
+        const res = await dbExecute(asset, pkSql)
+        pkCols = parsePkRows(kind, res?.[0]?.rows)
+      } catch { pkCols = null }
+    }
     // SAFE02/05/06：整批一次预览+快照（首个写携带，其余 skipPreview）；
     // 脱敏值混入直接拦截不提交
     let batch
     try {
       batch = buildTableBatch({ asset, qualName, cols: dataCols.value,
-        edits, deletes, draft: draftSnap, qi, whereClause })
+        edits, deletes, draft: draftSnap, qi, whereClause, pkCols, dialect: kind })
     } catch (e) { dataMsg.value = e.message; return }
     let firstWrite = true
     const writeOpts = () => {
@@ -115,38 +132,59 @@ export function useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, da
       firstWrite = false
       return o
     }
-    let ok=0, fail=0, skipped=0
-    const failMsgs=[]
-
+    let ok=0, fail=0, attempted=false
+    let insertOutcome = draftSnap ? 'not-attempted' : 'none'
+    let insertedPk = null
+    const expectAff = affectedVerifiable(kind) ? 1 : null
     try { qualName() } catch(e){ dataMsg.value=e.message; return }
-    for(const e of edits){
-      const w=await confirmLocate(e.row,$t('更新'),asset); if(!w){ skipped++; failMsgs.push($t('更新已取消/定位失败')); break }
-      const sql='UPDATE '+qualName()+' SET '+qi(dataCols.value[e.c])+' = '+(e.v===''?'NULL':sqlLiteral(e.v))+' WHERE '+w
-      if(!await execWrite(sql,$t('更新单元格'),{ asset, skipReload:true, requireAffected:true, ...writeOpts() })){ fail++; break }
-      const next={...pendingEdits.value}; delete next[e.key]; pendingEdits.value=next; ok++
-    }
-    if(fail){
-      await loadPage(page.value)
-      dataMsg.value=$t('提交部分失败：成功 {0}，失败 {1}', [ok, fail])
-      return
+    // DB-02：同行多列聚合一条 UPDATE；取消/定位失败即阻断整批，
+    // 不再 skipped 后继续删除/新增（审计 DB-02 通用路径）
+    for(const g of batch.groups){
+      const w=await confirmLocate(g.row,$t('更新'),asset); if(!w){ fail++; break }
+      const sql=buildRowUpdate({ table: qualName(), cols: dataCols.value, group: g, qi, whereClause: () => w })
+      attempted=true
+      if(!await execWrite(sql,$t('更新单元格'),{ asset, skipReload:true, expectAffected:expectAff, ...writeOpts() })){ fail++; break }
+      const next={...pendingEdits.value}; for(const k of g.keys) delete next[k]; pendingEdits.value=next; ok++
     }
     for(const d of deletes){
-      const w=await confirmLocate(d.row,$t('删除'),asset); if(!w){ skipped++; failMsgs.push($t('删除已取消/定位失败')); break }
-      if(!await execWrite('DELETE FROM '+qualName()+' WHERE '+w,$t('删除行'),{ asset, skipReload:true, requireAffected:true, ...writeOpts() })){ fail++; break }
+      if(fail) break
+      const w=await confirmLocate(d.row,$t('删除'),asset); if(!w){ fail++; break }
+      attempted=true
+      if(!await execWrite('DELETE FROM '+qualName()+' WHERE '+w,$t('删除行'),{ asset, skipReload:true, expectAffected:expectAff, ...writeOpts() })){ fail++; break }
       const set=new Set(pendingDelete.value); set.delete(d.r); pendingDelete.value=set; ok++
     }
     if(draftSnap && !fail){
       const entries=dataCols.value.map((c,i)=>[c,draftSnap[i]]).filter(([,v])=>v!=='')
-      const sqlText=entries.length
+      // DB-01：缺主键时取真实主键回填撤销计划（PG CTE RETURNING /
+      // SQLite last_insert_rowid；驱动对裸 INSERT 不回行）
+      const capture = batch.insertUndo.state === 'pending-pk'
+        ? insertPkCapture(kind, pkCols, qi) : null
+      const base = entries.length
         ? 'INSERT INTO '+qualName()+' ('+entries.map(([c])=>qi(c)).join(', ')+') VALUES ('+entries.map(([,v])=>sqlLiteral(v)).join(', ')+')'
         : 'INSERT INTO '+qualName()+' DEFAULT VALUES'
-      if(await execWrite(sqlText,$t('新增行'),{ asset, skipReload:true, ...writeOpts() })){ draft.value=null; ok++ }
-      else { fail++; /* B02: 保留 draft 可改后重试 */ }
+      let sqlText = base
+      if(capture?.mode==='cte-returning') sqlText = 'WITH lm_ins AS ('+base+capture.clause+') '+capture.select
+      else if(capture?.mode==='last-insert-id') sqlText = base+'; '+capture.sql
+      attempted=true
+      // CTE 形式 affected 为 0，以 RETURNING 行 + 结算复核为准
+      const done = await execWrite(sqlText,$t('新增行'),{ asset, skipReload:true,
+        expectAffected: capture?.mode==='cte-returning' ? null : expectAff,
+        onResult: (res) => { if(capture) insertedPk = extractInsertedPk(kind, pkCols, batch.insertUndo.missingPk, res) },
+        ...writeOpts() })
+      if(done){ draft.value=null; ok++; insertOutcome='applied' }
+      else { fail++; insertOutcome='failed' /* B02: 保留 draft 可改后重试 */ }
+    }
+    // DB-01/04：按实际执行结果结算快照
+    if(attempted){
+      await updateSnapshot(batch.snapshot.id, await settleVerified(batch.snapshot,
+        { insertOutcome, pkValues: insertedPk, applied: ok, qi },
+        async (sql) => Number((await dbExecute(asset, sql))?.[0]?.rows?.[0]?.[0]))).catch(() => {})
     }
     await loadPage(page.value)
-    if(fail) dataMsg.value=$t('提交部分失败：成功 {0}，失败 {1}（新增草稿已保留）', [ok, fail])
-    else if(skipped && !ok) dataMsg.value=failMsgs[0]||$t('提交已取消')
+    if(fail) dataMsg.value=$t('提交部分失败：成功 {0}，失败 {1}（失败项草稿已保留）', [ok, fail])
     else dataMsg.value=$t('提交成功')+(ok?$t(' · 共 {0} 项', [ok]):'')
+      + (draftSnap && insertOutcome==='applied' && batch.insertUndo.state==='pending-pk' && !insertedPk
+        ? $t('；未取得新增行真实主键，该行不可自动撤销') : '')
   }
   return { qualName, coords, execWrite, addRow, delRow, startEdit, saveEdit, rollbackPending, commitPending }
 }

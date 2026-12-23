@@ -297,7 +297,7 @@ import RedisBigKeys from './RedisBigKeys.vue'
 import { redisKeys } from '../../mock/data.js'
 import { isReal, rawOf, fmtCell } from '../../api/real.js'
 import { redisScan, redisSet, dbExecute, dbMetadata, redisInspectUnknown } from '../../api/tauri.js'
-import { redisScanMode, redisPing } from '../../api/remote-ext.js'
+import { redisScanMode } from '../../api/remote-ext.js'
 import { t as $t } from '../../locales/index.js'
 import { useRedisBlob } from './redis-blob.js'
 import { useRedisKeyOps } from './redis-key-ops.js'
@@ -310,7 +310,6 @@ const real = computed(() => isReal(props.asset))
 const eff = computed(() => props.asset?.type === 'Redis'
   ? { name: $t(props.asset.name), host: props.asset.host || rawOf(props.asset).host || '-', port: props.asset.port || rawOf(props.asset).port || 6379 }
   : { name: $t('缓存 Redis'), host: '192.168.1.12', port: 6379 })
-const typeColor = { string: '#3671E8', hash: '#8E44AD', list: '#D64545', set: '#2E9E5B', zset: '#D9930D', stream: '#3671E8', none: '#999', dir: '#D9930D' }
 const typeChip = { string:['#E3EEFC','#3671E8'], hash:['#F0E6FA','#8E44AD'], list:['#FBE7E7','#D64545'], set:['#E2F4E9','#2E9E5B'], zset:['#FBF0DC','#C47B12'], stream:['#E3EEFC','#3671E8'], dir:['#FBF0DC','#C47B12'], none:['#EEE','#999'] }
 
 const connected = ref(true)
@@ -357,7 +356,7 @@ const values = reactive(real.value ? {} : {
 const keyword = ref(''); const searchMode = ref('fuzzy'); const scanMode = ref('fast'); const maxBatches = ref(512)
 const searchSettings = ref(false)
 const checked = ref(new Set()); const page = ref(1); const pageSize = ref(10000)
-const current = ref(null); const renameTo = ref(''); const fmt = ref('JSON'); const autoRefresh = ref(false)
+const current = ref(null); const renameTo = ref(''); const autoRefresh = ref(false)
 // ---- Blob 格式查看/编辑（见 redis-blob.js，调用在 notice 定义之后） ----
 
 const stringValue = ref(''); const hashRows = ref([]); const members = ref([]); const zsetRows = ref([])
@@ -416,9 +415,6 @@ const filtered = computed(() => {
   return keys.value.filter(k => k.key.toLowerCase().includes(keyword.value.toLowerCase()))
 })
 const totalPage = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
-const pageKeys = computed(() => filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
-const allChecked = computed(() => pageKeys.value.length > 0 && pageKeys.value.every(k => checked.value.has(k.key)))
-const jsonOk = computed(() => { try { JSON.parse(stringValue.value); return true } catch { return false } })
 const valueText = computed(() => current.value?.type === 'string' ? stringValue.value
   : current.value?.type === 'stream' ? JSON.stringify(streamEntries.value, null, 2)
   : JSON.stringify(hashRows.value.length ? hashRows.value : members.value.length ? members.value : zsetRows.value))
@@ -505,44 +501,16 @@ function selectDb(i) {
   db.value = i; page.value = 1; checked.value = new Set(); current.value = null; mode.value = 'list'; notice.value = ''
   if (real.value) loadKeys(true)
 }
-function refreshDbs() {
-  if (real.value) { loadDbs(); notice.value = $t('数据库列表已刷新'); return }
-  dbs.value[db.value].keys = keys.value.length; notice.value = $t('数据库列表已刷新')
-}
 function refreshKeys() {
   if (real.value) { loadKeys(true).then(() => { if (!errMsg.value) notice.value = $t('键列表已刷新（已加载 ') + keys.value.length + $t(' 条）') }); return }
   notice.value = $t('键列表已刷新（') + filtered.value.length + $t(' 条）')
 }
-async function toggleConn() {
-  if (!real.value) {
-    connected.value = !connected.value
-    notice.value = connected.value ? $t('重新连接成功') : $t('连接已断开')
-    return
-  }
-  if (connected.value) {
-    // 真断开：停止自动刷新与后续请求，清空键列表状态
-    connected.value = false
-    keys.value = []; current.value = null; cursor.value = 0; hasMore.value = false
-    notice.value = $t('连接已断开')
-    return
-  }
-  try {
-    const pong = await redisPing(rawAsset())
-    connected.value = true
-    notice.value = $t('重新连接成功') + ` (${pong})`
-    loadDbs(); loadKeys(true)
-  } catch (e) {
-    connected.value = false
-    fail(e)
-  }
-}
 function toggleCheck(key) { const s = new Set(checked.value); s.has(key) ? s.delete(key) : s.add(key); checked.value = s }
-function toggleAll(e) { const s = new Set(checked.value); pageKeys.value.forEach(k => e.target.checked ? s.add(k.key) : s.delete(k.key)); checked.value = s }
 
 const keyLoadEpoch = ref(0)
 const { selectKeyReal, loadStream, exportData, importData, onImportFile, selectKey, doRename, saveValue, copyText, loadMoreCollection, collectionHasMore, collectionLoaded, collectionTotal, cancelExport } = useRedisKeyOps({ real, rawAsset, q, execLines, hashRows, members, zsetRows, blobFormat, loadBlob, blobErr, stringValue, notice, loadInspect, streamLoading, streamErr, streamEntries, streamCount, fail, exporting, importing, importFileRef, sim, scanPattern, db, loadKeys, loadDbs, current, renameTo, values, errMsg, saveBlob, inspect, jsonText, addStreamEntry, lastQueryTruncated, keyLoadEpoch })
 
-const { addOpen, newKey, doAdd, ttlOpen, ttlTarget, ttlSeconds, ttlAt, ttlError, ttlPresets, openTtl, doSetTtl, deleteOpen, deleteTargets, askDelete, askDeleteChecked, doDelete, clearOpen, clearText, doClear } = useRedisDialogs({ real, errMsg, rawAsset, q, execLines, loadKeys, keys, selectKey, values, notice, fail, checked, current, dbs, db, loadDbs })
+const { addOpen, newKey, doAdd, ttlOpen, ttlTarget, ttlSeconds, ttlAt, ttlError, ttlPresets, openTtl, doSetTtl, deleteOpen, deleteTargets, askDelete, doDelete, clearOpen, clearText, doClear } = useRedisDialogs({ real, errMsg, rawAsset, q, execLines, loadKeys, keys, selectKey, values, notice, fail, checked, current, dbs, db, loadDbs })
 
 // 控制台
 const { runCmd, historyUp } = useRedisConsole({ cmd, cmdHistory, consoleLines, real, selectDb, execLines, loadKeys, values, keys, consoleBody })

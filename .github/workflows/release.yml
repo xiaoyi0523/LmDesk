@@ -36,6 +36,16 @@ on:
         description: "Release 的 tag 名（如 v0.1.0；手动发布时必填）"
         type: string
         default: ""
+      only_target:
+        description: "只打包单个平台（验证某个平台的修复时用；选单个平台时不发布 Release）"
+        type: choice
+        default: all
+        options:
+          - all
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+          - x86_64-pc-windows-msvc
+          - x86_64-unknown-linux-gnu
 
 permissions:
   contents: write
@@ -50,56 +60,42 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # 先算这次要打哪几个平台：推 tag 或手动选 all 时四端全打；
+  # 手动选单个平台时只生成那一个 job，其余平台连 runner 都不占。
+  # （job 级 if 读不到 matrix 上下文，只能这样动态生成矩阵。）
+  plan:
+    name: 确定打包平台
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+      - name: 按选择过滤平台矩阵
+        id: pick
+        shell: bash
+        env:
+          ONLY_TARGET: ${{ inputs.only_target }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os
+          data = json.load(open('.github/release-matrix.json'))
+          only = os.environ.get('ONLY_TARGET') or 'all'
+          if only != 'all':
+              data['include'] = [x for x in data['include'] if x['target'] == only]
+              assert data['include'], f'未知平台: {only}'
+          print('本次打包:', [x['label'] for x in data['include']])
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('matrix=' + json.dumps(data, ensure_ascii=False) + '\n')
+          PYEOF
+
   build:
     name: 打包 ${{ matrix.label }}
+    needs: plan
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          # macos-15 为 arm64 标准标签（上一代 macOS 14 镜像已于 2026-11-02 退役，
-          # 再用会报 configuration is not supported、job 拿不到 runner）
-          - label: macOS arm64
-            os: macos-15-intel
-            target: aarch64-apple-darwin
-            duckdb_asset: duckdb-shared-libs-osx-universal.tar.gz
-            duckdb_dir: vendor/duckdb/macos-arm64
-            bundles: dmg,app
-            tauri_args: >-
-              --target aarch64-apple-darwin
-              --config '{"bundle":{"resources":{"../vendor/duckdb/macos-arm64/libduckdb.dylib":"libduckdb.dylib"}}}'
-          # Intel runner 已退役，在 arm64 上交叉编译 x64；
-          # DuckDB macOS 官方包是 universal，一份库两个架构通用
-          # 平台配置在 CI 未可靠生效（#12 Linux deb 缺 libduckdb.so），四平台一律显式 --config 注入 resources；
-          # x64 用 null 删掉平台配置里的 macos-arm64 路径（JSON Merge Patch），避免指向不存在的文件
-          - label: macOS x64
-            os: macos-15-intel
-            target: x86_64-apple-darwin
-            duckdb_asset: duckdb-shared-libs-osx-universal.tar.gz
-            duckdb_dir: vendor/duckdb/macos-x64
-            bundles: dmg,app
-            tauri_args: >-
-              --target x86_64-apple-darwin
-              --config '{"bundle":{"resources":{"../vendor/duckdb/macos-arm64/libduckdb.dylib":null,"../vendor/duckdb/macos-x64/libduckdb.dylib":"libduckdb.dylib"}}}'
-          - label: Windows x64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            duckdb_asset: duckdb-shared-libs-windows-amd64.tar.gz
-            duckdb_dir: vendor/duckdb/windows-x64
-            bundles: msi,nsis
-            tauri_args: >-
-              --target x86_64-pc-windows-msvc
-              --config '{"bundle":{"resources":{"../vendor/duckdb/windows-x64/duckdb.dll":"duckdb.dll"}}}'
-          - label: Linux x64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            duckdb_asset: duckdb-shared-libs-linux-amd64.tar.gz
-            duckdb_dir: vendor/duckdb/linux-x64
-            bundles: appimage,deb
-            tauri_args: >-
-              --target x86_64-unknown-linux-gnu
-              --config '{"bundle":{"resources":{"../vendor/duckdb/linux-x64/libduckdb.so":"libduckdb.so"}}}'
-
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - name: 拉取代码
         uses: actions/checkout@v4
@@ -375,7 +371,7 @@ jobs:
     needs: build
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release && inputs.only_target == 'all')
     runs-on: ubuntu-latest
     steps:
       - name: 拉取代码

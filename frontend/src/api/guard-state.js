@@ -22,7 +22,7 @@ export const LEGACY_KEYS = {
 async function migrateLegacy(key) {
   const legacyKey = LEGACY_KEYS[key]
   if (!legacyKey) return null
-  let raw = null
+  let raw
   try { raw = localStorage.getItem(legacyKey) } catch { return null }
   if (raw == null) return null
   let value

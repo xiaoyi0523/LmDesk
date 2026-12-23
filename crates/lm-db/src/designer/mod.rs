@@ -60,3 +60,7 @@ use fetch_dialects::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_extra;
+#[cfg(test)]
+mod tests_fetch_extra;

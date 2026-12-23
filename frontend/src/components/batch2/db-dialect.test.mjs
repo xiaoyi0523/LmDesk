@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   quoteIdent, qualifiedTableName, gridUpdateSql, gridDeleteSql, gridInsertSql,
-  renameTableSql, optimizeTableSql, explainStatement, formatSqlText,
+  renameTableSql, optimizeTableSql, explainStatement, formatSqlText, sqlLiteral,
 } from './db-dialect.js'
 
 // golden：与 lm-db dialect.rs 同输入同输出（第 21 条契约）
@@ -57,4 +57,12 @@ test('格式化不改字面量', () => {
   const dollar = 'SELECT $$a; FROM b$$, "Weird Col" FROM t'
   assert.ok(formatSqlText(dollar).includes('$$a; FROM b$$'))
   assert.throws(() => formatSqlText("SELECT '未闭合"), /未闭合/)
+})
+
+test('DB-05 大整数标签写回裸十进制', () => {
+  assert.equal(sqlLiteral({ $lm_bigint: '9007199254740993' }), '9007199254740993')
+  assert.equal(sqlLiteral({ $lm_bigint: '-9223372036854775808' }), '-9223372036854775808')
+  assert.equal(sqlLiteral({ $lm_bigint: '18446744073709551615' }), '18446744073709551615')
+  // 畸形标签不冒充数字
+  assert.notEqual(sqlLiteral({ $lm_bigint: '007' }), '007')
 })

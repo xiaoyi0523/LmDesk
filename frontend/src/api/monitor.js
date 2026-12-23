@@ -15,6 +15,8 @@
 // 不拿假数据冒充真机读数。
 import { invoke, inTauriEnv, sshMetrics, sshExec, withMfaPrompt } from './tauri.js'
 import { mockSnapshot, mockHistory, mockKill, mockFileHolders } from '../mock/monitor.js'
+import { t as $t } from '../locales/index.js'
+import { confirmTerminalCommand } from '../components/safety/safety-runtime.js'
 
 const num = (v, d = null) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? d : Number(v))
 const pick = (o, keys) => { for (const k of keys) if (o && o[k] !== undefined && o[k] !== null) return o[k]; return undefined }
@@ -68,15 +70,25 @@ export function normalizeProcess(p) {
       ?? (p.start_time_secs ? p.start_time_secs * 1000 : null),
   }
 }
+// 连接状态/协议统一口径（MON-01）：ss 的 ESTAB、Windows netstat 的
+// LISTENING、tcp6/udp6 都收敛，否则端口页按 LISTEN/ESTABLISHED/udp
+// 筛选计数会整类漏数（后端 parse.rs 已归一，这里兜旧后端/mock）。
+const PORT_STATE_CANON = { ESTAB: 'ESTABLISHED', LISTENING: 'LISTEN', SYN_RECV: 'SYN_RECEIVED' }
 export function normalizePort(p) {
   if (!p || typeof p !== 'object') return null
+  const rawProto = String(pick(p, ['proto', 'protocol']) ?? 'tcp').toLowerCase()
+  const localAddr = String(pick(p, ['local_addr', 'localAddr', 'local_address', 'addr']) ?? '')
+  const remoteAddr = String(pick(p, ['remote_addr', 'remoteAddr', 'remote_address', 'peer_addr']) ?? '')
+  const rawState = String(pick(p, ['state', 'status']) ?? '').toUpperCase().replace(/-/g, '_')
+  const portOrNull = (v) => { const n = num(v, null); return n > 0 ? n : null }
   return {
-    proto: String(pick(p, ['proto', 'protocol']) ?? 'tcp').toLowerCase(),
-    localAddr: String(pick(p, ['local_addr', 'localAddr', 'local_address', 'addr']) ?? ''),
-    localPort: num(pick(p, ['local_port', 'localPort', 'port']), null),
-    remoteAddr: String(pick(p, ['remote_addr', 'remoteAddr', 'remote_address', 'peer_addr']) ?? ''),
-    remotePort: num(pick(p, ['remote_port', 'remotePort', 'peer_port']), null),
-    state: String(pick(p, ['state', 'status']) ?? ''),
+    proto: rawProto.replace(/^(tcp|udp)6$/, '$1'),
+    v6: /6$/.test(rawProto) || localAddr.includes(':') || remoteAddr.includes(':'),
+    localAddr,
+    localPort: portOrNull(pick(p, ['local_port', 'localPort', 'port'])),
+    remoteAddr,
+    remotePort: portOrNull(pick(p, ['remote_port', 'remotePort', 'peer_port'])),
+    state: PORT_STATE_CANON[rawState] || rawState,
     pid: num(pick(p, ['pid']), null),
     process: String(pick(p, ['process', 'process_name', 'name']) ?? ''),
   }
@@ -88,6 +100,10 @@ function normalizeSmart(s) {
     healthy: pick(s, ['healthy', 'health', 'ok']) ?? null,
     tempC: num(pick(s, ['temp_c', 'tempC', 'temperature']), null),
     powerOnHours: num(pick(s, ['power_on_hours', 'powerOnHours', 'power_on_time']), null),
+    percentageUsed: num(pick(s, ['percentage_used', 'percentageUsed']), null),
+    mediaErrors: num(pick(s, ['media_errors', 'mediaErrors']), null),
+    reallocatedSectors: num(pick(s, ['reallocated_sectors', 'reallocatedSectors']), null),
+    pendingSectors: num(pick(s, ['pending_sectors', 'pendingSectors']), null),
     note: String(s.note || s.reason || ''),
   }
 }
@@ -295,6 +311,14 @@ export const historySourceOf = (source) => source.kind === 'local' ? 'local'
 
 // 连接/GPU/SMART 变化慢，TTL 缓存后合并进采样，避免每秒重跑 lsof/smartctl
 const extrasCache = new Map()
+// 删源清理（MON-03）：连接被删/改名后，清掉该源的差分基线与慢指标
+// 缓存，否则同 id 重建会拿旧主机的计数差分、旧 SMART 贴新主机。
+export function forgetMonitorSource(sourceId) {
+  if (!sourceId) return
+  prevSsh.delete(sourceId)
+  for (const key of [...extrasCache.keys()])
+    if (key === sourceId || key.endsWith(':' + sourceId)) extrasCache.delete(key)
+}
 async function extras(key, ttlMs, loader) {
   const hit = extrasCache.get(key)
   if (hit && Date.now() - hit.at < ttlMs) return hit.value
@@ -306,7 +330,29 @@ async function extras(key, ttlMs, loader) {
   entry.loading = false
   return entry.value
 }
-function mergeExtras(sample, { connections, gpu, smart } = {}) {
+// SMART 设备与挂载磁盘的对应（MON-02）：按整盘名精确匹配，分区名先
+// 还原整盘（sda1→sda、nvme0n1p2→nvme0、mmcblk0p1→mmcblk0、
+// disk3s1→disk3）。旧实现用子串 includes + 单设备兜底全盘：多盘时
+// 一块盘的 SMART 会贴到所有盘上，sda 还会误配 sdab。
+export function smartDiskKey(name) {
+  const base = String(name || '').split('/').pop().toLowerCase()
+  let m
+  if ((m = base.match(/^(nvme\d+)n\d+(?:p\d+)?$/))) return m[1]
+  if ((m = base.match(/^(mmcblk\d+)(?:p\d+)?$/))) return m[1]
+  if ((m = base.match(/^(disk\d+)(?:s\d+)?$/))) return m[1]
+  if ((m = base.match(/^((?:sd|vd|hd|xvd)[a-z]+)\d*$/))) return m[1]
+  return base
+}
+export function matchSmartDevice(diskName, devices, distinctDiskKeys) {
+  const key = smartDiskKey(diskName)
+  const hit = arr(devices).find(x => x?.device && smartDiskKey(x.device) === key)
+  if (hit) return hit
+  // 命名对不上（macOS APFS 合成卷 disk3 vs 物理盘 disk0、Windows
+  // PhysicalDrive0 vs C:）时，仅当全机只有一块盘才兜底，不串盘。
+  if (arr(devices).length === 1 && distinctDiskKeys <= 1) return devices[0]
+  return null
+}
+export function mergeExtras(sample, { connections, gpu, smart } = {}) {
   if (connections?.connections?.length || connections?.support)
     sample.ports = arr(connections.connections).map(normalizePort).filter(Boolean)
   if (connections?.support?.supported === false)
@@ -321,14 +367,24 @@ function mergeExtras(sample, { connections, gpu, smart } = {}) {
   }
   if (smart) {
     const devices = arr(smart.devices)
+    const distinctDiskKeys = new Set(sample.disks.map(d => smartDiskKey(d.name))).size
     for (const d of sample.disks) {
-      const hit = devices.find(x => d.name && (x.device?.includes(d.name) || d.name.includes(x.device || '\0')))
-        || (devices.length === 1 ? devices[0] : null)
-      if (hit) d.smart = { supported: true, healthy: hit.healthy ?? null,
-        tempC: hit.temperature_celsius ?? null, powerOnHours: hit.power_on_hours ?? null, note: '' }
+      const hit = matchSmartDevice(d.name, devices, distinctDiskKeys)
+      if (hit) d.smart = { supported: true, device: hit.device || '',
+        healthy: hit.healthy ?? null,
+        tempC: hit.temperature_celsius ?? null, powerOnHours: hit.power_on_hours ?? null,
+        percentageUsed: hit.percentage_used ?? null,
+        availableSparePercent: hit.available_spare_percent ?? null,
+        mediaErrors: hit.media_errors ?? null,
+        reallocatedSectors: hit.reallocated_sectors ?? null,
+        pendingSectors: hit.pending_sectors ?? null, note: '' }
       else if (smart.support?.supported === false)
         d.smart = { supported: false, healthy: null, tempC: null, powerOnHours: null,
           note: smart.support.reason || '' }
+      else if (devices.length)
+        // 有 SMART 设备但没配上这块盘：如实标注，不借别的盘数据
+        d.smart = { supported: false, healthy: null, tempC: null, powerOnHours: null,
+          note: '未匹配到该磁盘的 SMART 设备' }
     }
     if (smart.support?.supported === false && smart.support.reason)
       sample.unsupported.smart = smart.support.reason
@@ -487,24 +543,37 @@ export async function fetchFileHolders(source, path) {
   }))
 }
 
-// 采样器：面板/详情打开时启动（事件推送 + 历史落盘），全关时停
-export async function startSampler(intervalMs = 1000, subscriber = 'panel') {
-  if (!inTauriEnv()) return null
-  let tray = false
-  let retention = 7
-  try {
-    const st = await invoke('monitor_sampler_status')
-    tray = !!st?.config?.tray_enabled
-    if (st?.config?.retention_days != null) retention = st.config.retention_days
-  } catch { /* 状态读不到就直接启动 */ }
-  return invoke('monitor_sampler_start', { subscriber, config: {
-    interval_ms: intervalMs, include_processes: true, process_limit: 100,
-    history_enabled: true, history_interval_ms: 5000, retention_days: retention,
-    tray_enabled: tray } })
+// 采样器：面板/详情打开时启动（事件推送 + 历史落盘），全关时停。
+// 启停串行化（MON-04）：开页立刻关页时 start 的 invoke 可能晚于 stop
+// 落到后端，订阅残留、采样器常驻。所有启停（含托盘）进同一队列，
+// 按调用顺序执行，后发的 stop 必在先发的 start 之后生效。
+let samplerOpChain = Promise.resolve()
+function enqueueSamplerOp(op) {
+  const run = samplerOpChain.then(op, op)
+  samplerOpChain = run.catch(() => {})
+  return run
 }
-export async function stopSampler(subscriber = 'panel') {
-  if (!inTauriEnv()) return null
-  try { return await invoke('monitor_sampler_stop', { subscriber }) } catch { return null }
+export function startSampler(intervalMs = 1000, subscriber = 'panel') {
+  if (!inTauriEnv()) return Promise.resolve(null)
+  return enqueueSamplerOp(async () => {
+    let tray = false
+    let retention = 7
+    try {
+      const st = await invoke('monitor_sampler_status')
+      tray = !!st?.config?.tray_enabled
+      if (st?.config?.retention_days != null) retention = st.config.retention_days
+    } catch { /* 状态读不到就直接启动 */ }
+    return invoke('monitor_sampler_start', { subscriber, config: {
+      interval_ms: intervalMs, include_processes: true, process_limit: 100,
+      history_enabled: true, history_interval_ms: 5000, retention_days: retention,
+      tray_enabled: tray } })
+  })
+}
+export function stopSampler(subscriber = 'panel') {
+  if (!inTauriEnv()) return Promise.resolve(null)
+  return enqueueSamplerOp(async () => {
+    try { return await invoke('monitor_sampler_stop', { subscriber }) } catch { return null }
+  })
 }
 export async function samplerStatus() {
   if (!inTauriEnv()) return null
@@ -546,9 +615,10 @@ export async function setProcessPriority(pid, nice) {
   if (!inTauriEnv()) throw new Error('浏览器预览不能调整进程优先级')
   return invoke('monitor_process_priority', { pid, nice })
 }
-export async function traySetEnabled(enabled, intervalMs = 5000) {
-  if (!inTauriEnv()) return null
-  return invoke('monitor_tray_set_enabled', { enabled, intervalMs })
+export function traySetEnabled(enabled, intervalMs = null) {
+  if (!inTauriEnv()) return Promise.resolve(null)
+  // 与面板启停同队列（MON-04）：托盘快速开关不被乱序 invoke 残留订阅
+  return enqueueSamplerOp(() => invoke('monitor_tray_set_enabled', { enabled, intervalMs }))
 }
 
 // ---- 格式化与 heat 分级（组件共用） ----

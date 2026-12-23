@@ -2,7 +2,8 @@
 // 每源最新采样与 5 分钟环形曲线缓冲、轮询调度（面板开时巡检全部源的
 // 小读数，详情页开时当前源按采样间隔刷新；无人看时停采，不常驻耗电）。
 import { reactive } from 'vue'
-import { fetchSnapshot, normalizeSnapshot, startSampler, stopSampler } from './monitor.js'
+import { fetchSnapshot, normalizeSnapshot, startSampler, stopSampler,
+  forgetMonitorSource } from './monitor.js'
 import { inTauriEnv, onEvent } from './tauri.js'
 import { t as $t } from '../locales/index.js'
 
@@ -50,9 +51,14 @@ export function ingest(source, sample) {
       if (prev.unsupported?.gpu) sample.unsupported = { ...sample.unsupported, gpu: prev.unsupported.gpu }
     }
     if (prev.disks?.length && sample.disks?.length) {
-      for (let i = 0; i < sample.disks.length; i++) {
-        if (!sample.disks[i].smart && prev.disks[i]?.smart)
-          sample.disks[i].smart = prev.disks[i].smart
+      // SMART 按磁盘身份（设备名+挂载点）保留，不按下标：磁盘增删/
+      // 排序变化时下标对齐会把一块盘的 SMART 贴到另一块（MON-02）
+      const prevSmart = new Map(prev.disks
+        .filter(d => d.smart)
+        .map(d => [(d.name || '') + '|' + (d.mount || ''), d.smart]))
+      for (const d of sample.disks) {
+        if (!d.smart)
+          d.smart = prevSmart.get((d.name || '') + '|' + (d.mount || '')) || d.smart
       }
     }
     if (prev.unsupported?.ports && !sample.unsupported?.ports)
@@ -92,6 +98,17 @@ export function syncSources(assets) {
   }
   monitorState.sources = list
   if (!list.some(s => s.id === monitorState.selectedId)) monitorState.selectedId = 'local'
+  // 删源清理（MON-03）：已删连接的采样/曲线/调度/差分基线一并释放，
+  // 不然 byId 只增不减，且同 id 重建会先闪旧主机数据
+  const alive = new Set(list.map(s => s.id))
+  for (const id of Object.keys(monitorState.byId)) {
+    if (!alive.has(id)) {
+      delete monitorState.byId[id]
+      lastEventAtById.delete(id)
+      dueAt.delete(id)
+      forgetMonitorSource(id)
+    }
+  }
   return list
 }
 export function selectSource(id) {
@@ -101,7 +118,8 @@ export function selectSource(id) {
 }
 
 // ---- 轮询调度：watcher 引用计数，panel/view 各登记一份 ----
-let watchers = 0, timer = null, overviewMode = false
+let watchers = 0, overviewWatchers = 0, timer = null
+const overviewMode = () => overviewWatchers > 0
 // C02: 分源记录事件新鲜度，本机推送不阻塞 SSH 轮询
 const lastEventAtById = new Map()
 const dueAt = new Map()
@@ -119,7 +137,11 @@ export function setMonitorInterval(ms) {
   if (next === monitorState.intervalMs) return
   monitorState.intervalMs = next
   if (!monitorState.paused && watchers > 0) {
-    stopSampler().then(() => startSampler(next)).catch(() => {})
+    // stop 落地前页面可能已关（MON-04）：重启前复查还有 watcher，
+    // 否则关页后采样器被这次重启复活常驻
+    stopSampler()
+      .then(() => { if (!monitorState.paused && watchers > 0) return startSampler(next) })
+      .catch(() => {})
   }
 }
 
@@ -128,7 +150,7 @@ function tick() {
   const now = Date.now(), sel = selectedSource()
   for (const source of monitorState.sources) {
     const isSel = sel && source.id === sel.id
-    if (!isSel && !overviewMode) continue
+    if (!isSel && !overviewMode()) continue
     // 仅当该源自身有新鲜推送时跳过轮询（本机事件不挡 SSH）
     const lastEv = lastEventAtById.get(source.id) || 0
     if (isSel && lastEv && now - lastEv < monitorState.intervalMs * 2.5) continue
@@ -142,27 +164,37 @@ function tick() {
 }
 export function watchMonitor({ overview = false } = {}) {
   watchers++
-  if (overview) overviewMode = true
+  if (overview) overviewWatchers++
+  bindMonitorEvents()
   if (!timer) {
     timer = setInterval(tick, 400); tick()
     // 启动后端采样器：事件推送本机帧 + 历史落盘；失败则纯轮询兜底
     if (!monitorState.paused) startSampler(monitorState.intervalMs).catch(() => {})
   }
+  // 释放幂等（MON-04）：重复调用不把计数减穿、不误停别人的订阅；
+  // overview 单独计数，一处卸载不关掉另一处的总览巡检
+  let released = false
   return () => {
-    watchers--
+    if (released) return
+    released = true
+    watchers = Math.max(0, watchers - 1)
+    if (overview) overviewWatchers = Math.max(0, overviewWatchers - 1)
     if (watchers <= 0) {
-      clearInterval(timer); timer = null; overviewMode = false
+      clearInterval(timer); timer = null
+      unbindMonitorEvents()
       stopSampler() // 关页即停，不常驻耗电（托盘读数开启时由设置侧另行保活）
     }
   }
 }
 
-// 后端事件推送（monitor-sample）：有则用，无则轮询兜底
-let eventBound = false
+// 后端事件推送（monitor-sample）：有则用，无则轮询兜底。
+// 监听生命周期归 watchMonitor（MON-04）：最后一个 watcher 释放时
+// 真正 unlisten，关页后托盘采样帧不再灌进曲线/驻留内存；
+// bindMonitorEvents 保留为幂等预绑定入口（组件 onMounted 调用）。
+let eventOff = null, eventBinding = null
 export function bindMonitorEvents() {
-  if (eventBound || !inTauriEnv()) return
-  eventBound = true
-  onEvent('monitor-sample', (payload) => {
+  if (eventOff || eventBinding || !inTauriEnv()) return
+  const binding = onEvent('monitor-sample', (payload) => {
     if (!payload) return
     // C03: 暂停时不吞推送进曲线
     if (monitorState.paused) return
@@ -172,5 +204,15 @@ export function bindMonitorEvents() {
     if (!source) return
     lastEventAtById.set(source.id, Date.now())
     ingest(source, normalizeSnapshot(payload, source))
-  }).catch(() => { eventBound = false })
+  })
+  eventBinding = binding
+  binding.then((off) => {
+    // 绑定还没落地就已释放：拿到 unlisten 立即执行，不残留
+    if (eventBinding !== binding) { try { off?.() } catch { /* 已释放 */ } return }
+    eventOff = off
+  }).catch(() => { if (eventBinding === binding) eventBinding = null })
+}
+function unbindMonitorEvents() {
+  eventBinding = null
+  if (eventOff) { try { eventOff() } catch { /* 已释放 */ } eventOff = null }
 }

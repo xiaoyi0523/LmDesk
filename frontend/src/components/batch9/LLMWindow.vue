@@ -83,7 +83,7 @@
                   <div v-else class="message-row msg ai">
                     <div class="card-assistant ai-body">
                       <AgentProcess v-if="m.agent" :state="m.agent"
-                        @revert-file="onRevertFile" @revert-all="onRevertAll">
+                        @revert-file="onRevertFile" @revert-all="onRevertAll" @redo-file="onRedoFile">
                         <template #text="{ block }">
                           <AgentText :content="block.text" @fill="fillCode" />
                         </template>
@@ -467,15 +467,6 @@ function onSilentDocClick(e) {
   if (!silentOpen.value || silentIgnoreDoc) return
   if (e.target?.closest?.('.silent-panel') || e.target?.closest?.('.silent-wrap')) return
   silentOpen.value = false
-}
-function autoRespondApproval(aiMsg, approval, decision) {
-  if (!handle) { currentApproval.value = approval; return }
-  handle.respondApproval(approval, decision)
-    .then(() => resolveApproval(aiMsg.agent, approval.id, decision))
-    .catch(e => {
-      currentApproval.value = approval
-      approvalError.value = $t('审批结果发送失败：') + errText(e)
-    })
 }
 async function reloadAll() {
   try {

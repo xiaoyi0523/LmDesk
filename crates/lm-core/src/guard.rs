@@ -131,6 +131,8 @@ pub const GUARD_STATE_KEYS: &[&str] = &[
     // 定时任务大模块：版本/回收站/模板/全局变量/触发器运行状态（加密存）
     "schedule_versions","schedule_trash","schedule_templates",
     "schedule_global_vars","schedule_state",
+    // AUTO-02：防重入排队项持久化，重启后恢复续跑（加密存）
+    "schedule_pending_queue",
 ];
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuardState {

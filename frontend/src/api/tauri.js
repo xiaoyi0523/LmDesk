@@ -1,7 +1,7 @@
 import { t as $t } from '../locales/index.js'
 import { invoke, inTauriEnv } from './invoke.js'
 import { guardedWrite } from './write-guard.js'
-import { basePreview, sqlPreview, syncPreview, classifyCommand, assetEnvOf }
+import { basePreview, sqlPreview, syncPreview, classifyCommand }
   from '../components/safety/safety.js'
 import { confirmTerminalCommand } from '../components/safety/safety-runtime.js'
 // Tauri 命令桥：浏览器里跑时自动降级为模拟数据，桌面壳里走真命令。

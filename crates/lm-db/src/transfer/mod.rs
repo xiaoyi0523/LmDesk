@@ -65,3 +65,6 @@ mod tests_codec;
 
 #[cfg(test)]
 mod tests_engine;
+
+#[cfg(test)]
+mod tests_extra;

@@ -100,6 +100,13 @@ test('real：fmtCell / flattenMeta / quoteIdent / sqlLiteral', () => {
   assert.equal(real.sqlLiteral("o'clock"), "'o''clock'")
   assert.equal(real.sqlLiteral(''), "''")
   assert.equal(real.sqlLiteral(null), 'NULL')
+  // DB-05 大整数标签：显示十进制原文、写回裸字面量、相邻 ID 不合并
+  assert.equal(real.fmtCell({ $lm_bigint: '9007199254740992' }), '9007199254740992')
+  assert.equal(real.fmtCell({ $lm_bigint: '9007199254740993' }), '9007199254740993')
+  assert.equal(real.fmtCell([{ $lm_bigint: '18446744073709551615' }]), '["18446744073709551615"]')
+  assert.equal(real.sqlLiteral({ $lm_bigint: '-9223372036854775808' }), '-9223372036854775808')
+  assert.equal(real.bigIntText({ $lm_bigint: '007' }), null)
+  assert.equal(real.bigIntText({ $lm_bigint: '9007199254740993', x: 1 }), null)
   assert.equal(real.quoteIdent('a`b', 'mysql'), '`a``b`')
   assert.equal(real.isReal({ raw: {} }), false) // node 环境非 Tauri
   assert.deepEqual(real.rawOf({ raw: { id: 1 } }), { id: 1 })

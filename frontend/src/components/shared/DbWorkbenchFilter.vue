@@ -104,7 +104,7 @@ const error = ref('')
 const loading = ref(false)
 const page = ref(1)
 const pageSize = ref(50)
-const fmtCell = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'object' ? JSON.stringify(v) : String(v))
+const fmtCell = (v) => (v === null || v === undefined ? 'NULL' : (v && typeof v === 'object' && Object.keys(v).length === 1 && typeof v.$lm_bigint === 'string') ? v.$lm_bigint : typeof v === 'object' ? JSON.stringify(v) : String(v)) // DB-05 大整数标签
 const toast = (msg) => dispatchEvent(new CustomEvent('lmdesk:toast', { detail: msg }))
 
 function addCondition() { conditions.value.push({ column: '', op: 'eq', text: '' }) }

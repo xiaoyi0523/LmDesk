@@ -20,12 +20,6 @@ pub(crate) fn trunc(text: &str, max: usize) -> String {
     format!("{}…[截断，共 {} 字节]", &clean[..end], clean.len()) }
 pub(crate) fn is_pipeline(schedule: &lm_core::Schedule) -> bool { schedule.spec().is_some() }
 pub(crate) fn spec_of(schedule: &lm_core::Schedule) -> Value { schedule.spec().cloned().unwrap_or_else(|| json!({})) }
-// ---------- guard_state KV（加密存）共享 ----------
-pub(crate) fn kv_read(state: &AppState, key: &str) -> Value {
-    with_store_state(state, |st| st.guard_state_get(key).map_err(friendly))
-        .ok().flatten().map(|g| g.value).unwrap_or_else(|| json!({})) }
-pub(crate) fn kv_write(state: &AppState, key: &str, value: Value) {
-    let _ = with_store_state(state, |st| { st.guard_state_set(key, value, None).map_err(friendly).map(|_| ()) }); }
 /// 全局变量原始值（含密钥，仅引擎内部用，命令层返回时掩码）。
 pub(crate) fn global_vars(state: &AppState) -> Map<String, Value> {
     let raw = kv_read(state, "schedule_global_vars");
@@ -54,9 +48,6 @@ fn builtin_vars(schedule: &lm_core::Schedule, run_id: &str, trigger: &str)
     m.insert("env".into(), Value::Object(env)); m }
 
 // ---------- 启动门禁：维护/安静/配额/防重入/排队/jitter ----------
-pub(crate) fn running_count(state: &AppState, schedule_id: &str) -> usize {
-    with_store_state(state, |st| st.task_list(None, Some("running"), 500) .map_err(friendly))
-        .map(|ts| ts.iter().filter(|t| t.schedule_id == schedule_id).count()) .unwrap_or(0) }
 fn today_count(state: &AppState, schedule: &lm_core::Schedule) -> usize {
     let off = i64::from(schedule.tz_offset_minutes) * 60;
     let day_start = (now_secs() + off).div_euclid(86400) * 86400 - off;
@@ -64,8 +55,6 @@ fn today_count(state: &AppState, schedule: &lm_core::Schedule) -> usize {
         .map(|ts| ts.iter().filter(|t| t.schedule_id == schedule.id
             && t.started_at >= day_start
             && t.status != lm_core::TaskStatus::Cancelled).count()) .unwrap_or(0) }
-pub(crate) fn pending_queue() -> &'static StdMutex<Vec<(String, String, Value)>> {
-    static Q: OnceLock<StdMutex<Vec<(String, String, Value)>>> = OnceLock::new(); Q.get_or_init(|| StdMutex::new(Vec::new())) }
 fn make_task(schedule: &lm_core::Schedule, trigger: &str) -> lm_core::TaskRecord {
     let mut task = lm_core::TaskRecord::new("pipeline", &schedule.name); task.source = "schedule".into();
     task.schedule_id = schedule.id.clone();
@@ -78,19 +67,30 @@ fn make_task(schedule: &lm_core::Schedule, trigger: &str) -> lm_core::TaskRecord
 fn save_task(state: &AppState, task: &lm_core::TaskRecord) {
     let _ = with_store_state(state, |st| st.task_upsert(task.clone()).map_err(friendly)); }
 fn advance_schedule(state: &AppState, schedule: &lm_core::Schedule, ran: bool) {
-    let mut updated = schedule.clone();
+    // AUTO-02：以库中最新版本为基底推进，绝不用触发时的旧快照覆盖
+    // 期间的禁用/删除/编辑（旧快照 upsert 会把已禁用任务复活）。
+    let fresh = with_store_state(state, |st| st.schedule_list().map_err(friendly))
+        .ok().and_then(|list| list.into_iter().find(|x| x.id == schedule.id));
+    let Some(mut updated) = fresh else { return; };
     if ran { updated.last_run_at = now_secs(); }
-    if schedule.kind == "once" && ran { updated.enabled = false; }
+    if updated.kind == "once" && ran { updated.enabled = false; }
     updated.next_run_at = updated.next_run(now_secs()).unwrap_or(0);
     let _ = with_store_state(state, |st| st.schedule_upsert(updated).map_err(friendly)); }
-/// 启动一次流水线运行（含门禁）。manual=true 时绕过安静/维护/配额。
-pub(crate) fn start_pipeline_run(app: tauri::AppHandle, state: AppState,
+/// 启动一次流水线运行（含门禁）。manual=true 时绕过安静/维护/配额
+/// 与禁用检查（用户显式点运行）；防重入对 manual 同样生效。
+pub(crate) fn start_pipeline_run<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
     schedule: &lm_core::Schedule, trigger: &str, extra: Value, manual: bool)
     -> lm_core::TaskRecord {
+    // AUTO-02：整个「门禁判定 + 落 queued 占位」串行执行
+    let _gate = start_gate().lock().unwrap_or_else(|e| e.into_inner());
     let spec = spec_of(schedule);
     let policies = spec.get("policies").cloned().unwrap_or_else(|| json!({}));
     let mut skip_reason: Option<String> = None;
-    if !manual {
+    if !manual && !schedule.enabled {
+        // 排队/触发与禁用竞态：执行前复查 enabled，禁用后绝不跑
+        skip_reason = Some("任务已禁用，取消本次运行".into());
+    }
+    if skip_reason.is_none() && !manual {
         let mins = local_minutes(schedule);
         if sl::in_maintenance(policies.get("maintenance").unwrap_or(&Value::Null), now_secs(), mins) {
             skip_reason = Some("维护窗口内，跳过本次".into()); } else {
@@ -107,12 +107,10 @@ pub(crate) fn start_pipeline_run(app: tauri::AppHandle, state: AppState,
         let overlap = {
             let o = s(&policies, "overlap");
             if o.is_empty() { "skip".into() } else { o } };
-        if running_count(&state, &schedule.id) > 0 {
+        if active_count(&state, &schedule.id) > 0 {
             match overlap.as_str() { "parallel" => {}
                 "queue" => {
-                    if let Ok(mut q) = pending_queue().lock() {
-                        if !q.iter().any(|(id, _, _)| id == &schedule.id) {
-                            q.push((schedule.id.clone(), trigger.into(), extra.clone())); } }
+                    queue_pending_run(&state, &schedule.id, trigger, extra.clone());
                     skip_reason = Some("上次未结束，已排队等待".into()); }
                 _ => skip_reason = Some("上次未结束，按防重入策略跳过".into()), } } }
     let mut task = make_task(schedule, trigger);
@@ -141,8 +139,11 @@ fn global_semaphore() -> &'static tokio::sync::Semaphore { static SEM: OnceLock<
 fn resource_locks() -> &'static StdMutex<StdHashMap<String, String>> {
     static L: OnceLock<StdMutex<StdHashMap<String, String>>> = OnceLock::new();
     L.get_or_init(|| StdMutex::new(StdHashMap::new())) }
-#[derive(Clone)]
-pub(crate) struct Ctx { pub(crate) app: tauri::AppHandle, pub(crate) state: AppState, pub(crate) schedule: lm_core::Schedule, pub(crate) spec: Value, pub(crate) run_id: String, pub(crate) depth: u32 }
+pub(crate) struct Ctx<R: tauri::Runtime> { pub(crate) app: tauri::AppHandle<R>, pub(crate) state: AppState, pub(crate) schedule: lm_core::Schedule, pub(crate) spec: Value, pub(crate) run_id: String, pub(crate) depth: u32 }
+impl<R: tauri::Runtime> Clone for Ctx<R> {
+    fn clone(&self) -> Self { Self { app: self.app.clone(), state: self.state.clone(),
+        schedule: self.schedule.clone(), spec: self.spec.clone(),
+        run_id: self.run_id.clone(), depth: self.depth } } }
 fn step_targets(spec: &Value, step: &Value) -> Vec<Value> {
     if let Some(ts) = step.pointer("/config/targets").and_then(|v| v.as_array()) {
         if !ts.is_empty() { return ts.clone(); } }
@@ -153,69 +154,41 @@ fn step_targets(spec: &Value, step: &Value) -> Vec<Value> {
     if single { return vec![json!({ "type": "local", "label": "本机" })]; }
     match spec.get("targets").and_then(|v| v.as_array()) {
         Some(ts) if !ts.is_empty() => ts.clone(), _ => vec![json!({ "type": "local", "label": "本机" })], } }
-async fn run_step_once(ctx: &Ctx, step: &Value, vars: &Map<String, Value>)
-    -> (bool, Value, Map<String, Value>) {
-    let spec = &ctx.spec;
-    let policies = spec.get("policies").cloned().unwrap_or_else(|| json!({}));
-    let targets = step_targets(spec, step);
-    let concurrency = (u(&policies, "concurrency", 4) as usize).clamp(1, 32);
-    let batch = u(&policies, "batch_size", 0) as usize;
-    let rate_qps = policies.get("rate_qps").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let sem = Arc::new(tokio::sync::Semaphore::new(concurrency));
-    let mut results: Vec<Value> = Vec::new();
-    let mut extracted = Map::new();
-    let chunks: Vec<Vec<Value>> = if batch > 0 { targets.chunks(batch).map(|c| c.to_vec()).collect() } else { vec![targets] };
-    let mut started = 0usize;
-    for (ci, chunk) in chunks.into_iter().enumerate() {
-        if ci > 0 {
-            let gap = u(&policies, "batch_gap_secs", 1); tokio::time::sleep(std::time::Duration::from_secs(gap)).await; }
-        let mut set = tokio::task::JoinSet::new();
-        for target in chunk {
-            let (ctx, step, vars, sem) = (ctx.clone(), step.clone(), vars.clone(), sem.clone());
-            let idx = started; started += 1; set.spawn(Box::pin(async move {
-                if rate_qps > 0.0 && idx > 0 {
-                    tokio::time::sleep(std::time::Duration::from_secs_f64( idx as f64 / rate_qps)).await; }
-                let _permit = sem.acquire().await.ok();
-                let label = {
-                    let l = s(&target, "label");
-                    if l.is_empty() { s(&target, "type") } else { l } };
-                let t0 = now_secs();
-                let outcome = run_action(ctx, step, target, vars).await; (label, t0, outcome) })); }
-        while let Some(joined) = set.join_next().await {
-            match joined { Ok((label, t0, Ok((output, ext)))) => {
-                    for (k, v) in ext { extracted.insert(k, v); }
-                    results.push(json!({ "target": label, "status": "success", "started_at": t0, "finished_at": now_secs(),
-                        "output": trunc(&output, 8192), "error": "" })); }
-                Ok((label, t0, Err(e))) => results.push(json!({ "target": label, "status": "failed", "started_at": t0,
-                    "finished_at": now_secs(), "output": "", "error": trunc(&e, 2048) })),
-                Err(e) => results.push(json!({ "target": "?", "status": "failed",
-                    "output": "", "error": format!("执行任务异常：{e}") })), } } }
-    let failed = results.iter().filter(|r| r["status"] == "failed").count();
-    let fail_all = s(step.get("config").unwrap_or(&Value::Null), "fail_policy") == "all";
-    let ok = if fail_all { failed < results.len() } else { failed == 0 };
-    let status = if failed == 0 { "success" }
-        else if failed < results.len() { "partial" } else { "failed" };
-    (ok, json!({ "status": status, "targets": results }), extracted) }
-async fn run_step(ctx: &Ctx, step: &Value, vars: &Map<String, Value>)
+async fn run_step<R: tauri::Runtime>(ctx: &Ctx<R>, step: &Value, vars: &Map<String, Value>)
     -> (bool, Value, Map<String, Value>) {
     let retries = u(step, "retry_count", 0).min(10) as u32;
-    let timeout = u(step, "timeout_secs", 600).clamp(1, 86400);
-    let base = step.pointer("/config/retry_backoff_secs") .and_then(|v| v.as_u64()).unwrap_or(5);
+    let timeout_secs = u(step, "timeout_secs", 600).clamp(1, 86400);
+    let base = step.pointer("/config/retry_backoff_secs")
+        .and_then(|v| v.as_u64()).unwrap_or(5);
+    let policies = ctx.spec.get("policies").cloned().unwrap_or_else(|| json!({}));
+    let targets = step_targets(&ctx.spec, step);
+    let fail_all = s(step.get("config").unwrap_or(&Value::Null), "fail_policy") == "all";
+    // AUTO-01：超时后结果未知。只读动作或显式声明 idempotent 的写
+    // 动作可自动重试；其余写动作超时不自动重试，防重复生效。
+    let cfg = step.get("config").unwrap_or(&Value::Null);
+    let retry_unknown = !sl::is_write_action(&s(step, "action"))
+        || b(cfg, "idempotent") || b(step, "idempotent");
     let t0 = now_secs();
-    let mut attempt = 0u32;
-    loop { attempt += 1;
-        let outcome = tokio::time::timeout( std::time::Duration::from_secs(timeout), run_step_once(ctx, step, vars)).await;
-        let (ok, mut detail, extracted) = match outcome {
-            Ok(v) => v, Err(_) => (false, json!({ "status": "timeout", "targets": [{
-                "target": "-", "status": "failed", "output": "",
-                "error": format!("步骤超时（{timeout} 秒）已强杀/放弃等待") }] }), Map::new()), };
-        if ok || attempt > retries { detail["step_id"] = json!(s(step, "id")); detail["name"] = json!(s(step, "name"));
-            detail["action"] = json!(s(step, "action")); detail["attempts"] = json!(attempt); detail["started_at"] = json!(t0);
-            detail["finished_at"] = json!(now_secs()); detail["duration_ms"] = json!((now_secs() - t0) * 1000);
-            detail["extracted"] = Value::Object( extracted.iter().map(|(k, v)| (k.clone(),
-                    json!(trunc(&v.to_string(), 512)))).collect());
-            return (ok, detail, extracted); }
-        tokio::time::sleep(std::time::Duration::from_secs( sl::backoff_secs(base, attempt, 300))).await; } }
+    let (ctx2, step2, vars2) = (ctx.clone(), step.clone(), vars.clone());
+    let exec = move |target: Value| {
+        let (ctx, step, vars) = (ctx2.clone(), step2.clone(), vars2.clone());
+        async move { run_action(ctx, step, target, vars).await }
+    };
+    let (ok, mut detail, extracted) = run_step_retry(
+        targets, &policies, retries,
+        std::time::Duration::from_secs(timeout_secs), base,
+        retry_unknown, fail_all, exec).await;
+    detail["step_id"] = json!(s(step, "id"));
+    detail["name"] = json!(s(step, "name"));
+    detail["action"] = json!(s(step, "action"));
+    detail["started_at"] = json!(t0);
+    detail["finished_at"] = json!(now_secs());
+    detail["duration_ms"] = json!((now_secs() - t0) * 1000);
+    detail["extracted"] = Value::Object(extracted.iter().map(|(k, v)| {
+        (k.clone(), json!(trunc(&v.to_string(), 512)))
+    }).collect());
+    (ok, detail, extracted)
+}
 fn persist_run(state: &AppState, task: &mut lm_core::TaskRecord, results: &[Value], vars: &Map<String, Value>, waiting: Value) {
     if let Some(obj) = task.payload.as_object_mut() {
         let detail = obj.entry("run_detail").or_insert_with(|| json!({})); detail["steps"] = json!(results);
@@ -224,7 +197,7 @@ fn persist_run(state: &AppState, task: &mut lm_core::TaskRecord, results: &[Valu
                 "now" | "date" | "timestamp" | "env" | "task" | "run" | "trigger"))
             .map(|(k, v)| (k.clone(), json!(trunc(&v.to_string(), 512)))) .collect()); detail["waiting_approval"] = waiting; }
     save_task(state, task); }
-pub(crate) async fn execute_pipeline(app: tauri::AppHandle, state: AppState,
+pub(crate) async fn execute_pipeline<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
     mut task: lm_core::TaskRecord, schedule: lm_core::Schedule, trigger: String,
     extra: Value, resume: Option<Resume>, depth: u32) {
     let spec = spec_of(&schedule);
@@ -353,7 +326,7 @@ pub(crate) async fn execute_pipeline(app: tauri::AppHandle, state: AppState,
         r["targets"].as_array().map(|ts| ts.iter() .map(|t| t["output"].as_str().unwrap_or("").to_string())
             .collect::<Vec<_>>().join(" | ")).unwrap_or_default())) .collect::<Vec<_>>().join("\n");
     persist_run(&state, &mut task, &results, &vars, Value::Null); finish_run(&app, &state, &task, &schedule, &spec).await; }
-async fn finish_run(app: &tauri::AppHandle, state: &AppState,
+async fn finish_run<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState,
     task: &lm_core::TaskRecord, schedule: &lm_core::Schedule, spec: &Value) {
     let _ = app.emit("task-updated", task);
     let _ = app.emit("schedule-run-finished", json!({
@@ -405,7 +378,7 @@ async fn ssh_cmd(state: &AppState, asset: &Asset, cmdline: &str)
     if !out.stderr.trim().is_empty() { text.push_str("\n[stderr]\n"); text.push_str(&out.stderr); }
     match out.exit_code { Some(0) | None => Ok(if text.trim().is_empty() {
             "执行成功（无输出）".into() } else { text }), Some(code) => Err(format!("远端退出码 {code}\n{text}")), } }
-fn danger_gate(ctx: &Ctx, step: &Value, cfg: &Value, asset: Option<&Asset>)
+fn danger_gate<R: tauri::Runtime>(ctx: &Ctx<R>, step: &Value, cfg: &Value, asset: Option<&Asset>)
     -> Result<(), String> {
     let action = s(step, "action");
     if action == "disk_cleanup_safe" { return Ok(()); } // 自带预授权门禁
@@ -422,12 +395,11 @@ fn danger_gate(ctx: &Ctx, step: &Value, cfg: &Value, asset: Option<&Asset>)
                 需在任务中预授权（preauthorized）或加审批步，未执行", asset.name, env.label(), action)); }
         if matches!(action.as_str(), "sql" | "sync" | "cleanup_data") { ensure_asset_writable(asset, "定时任务写入")?; } }
     Ok(()) }
-pub(crate) type ActionOut = Result<(String, Map<String, Value>), String>;
 fn done(text: String) -> ActionOut { Ok((text, Map::new())) }
 pub(crate) fn extract_from(step: &Value, output: &str, parsed: &Value, headers: &StdHashMap<String, String>) -> Map<String, Value> {
     match step.get("extract") {
         Some(spec) if !spec.is_null() => sl::extract_vars(spec, output, parsed, headers), _ => Map::new(), } }
-fn run_action(ctx_o: Ctx, step_o: Value, target_o: Value, vars_o: Map<String, Value>)
+fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, vars_o: Map<String, Value>)
     -> std::pin::Pin<Box<dyn std::future::Future<Output = ActionOut> + Send>> {
     Box::pin(async move {
     let (ctx, step, target, vars) = (&ctx_o, &step_o, &target_o, &vars_o);
@@ -971,3 +943,7 @@ trait DefaultTask { fn unwrap_or_default_task(self) -> lm_core::TaskRecord; }
 impl DefaultTask for Option<lm_core::TaskRecord> {
     fn unwrap_or_default_task(self) -> lm_core::TaskRecord {
         self.unwrap_or_else(|| lm_core::TaskRecord::new("pipeline", "")) } }
+
+#[cfg(test)]
+#[path = "schedule_exec_tests.rs"]
+mod auto_audit_tests;

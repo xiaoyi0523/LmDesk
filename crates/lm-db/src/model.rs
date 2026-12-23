@@ -54,6 +54,107 @@ impl lm_core::Bilingual for DbError {
 
 pub type Result<T> = std::result::Result<T, DbError>;
 
+/// 大整数标签键（DB-05）：超出 JS 安全整数范围的 i64/u64 以
+/// `{"$lm_bigint":"<十进制字符串>"}` 传输，防前端 Number 丢精度
+/// （如相邻 ID 9007199254740992/…993 被并成同一个值，写回选错行）。
+/// 显示/导出/写回各层必须识别此标签还原十进制文本，见
+/// [`bigint_text`] 与前端 `real.js` 的 `bigIntText`。
+pub const BIGINT_TAG: &str = "$lm_bigint";
+/// JS `Number.MAX_SAFE_INTEGER`（2^53-1）。
+pub const JS_MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// 构造大整数标签值（`text` 须为规范十进制整数串）。
+pub fn bigint_value(text: impl Into<String>) -> serde_json::Value {
+    serde_json::json!({ BIGINT_TAG: text.into() })
+}
+
+/// 若值是大整数标签，返回其十进制文本；标签内容非规范整数串
+/// （空/前导零/非数字）时返回 None，按普通对象处理不冒充数字。
+pub fn bigint_text(value: &serde_json::Value) -> Option<&str> {
+    let obj = value.as_object()?;
+    if obj.len() != 1 {
+        return None;
+    }
+    let text = obj.get(BIGINT_TAG)?.as_str()?;
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty()
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+        || text == "-0"
+    {
+        return None;
+    }
+    Some(text)
+}
+
+/// 递归归一化：整数 Number 超出 JS 安全范围改大整数标签；
+/// 安全范围内整数、浮点、字符串等原样保留。嵌套数组/对象
+/// （PG int8[]、JSON 列、Mongo 文档）一并处理。
+pub fn normalize_bigints(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                if i.unsigned_abs() > JS_MAX_SAFE_INTEGER as u64 {
+                    return bigint_value(i.to_string());
+                }
+            } else if let Some(u) = n.as_u64() {
+                if u > JS_MAX_SAFE_INTEGER as u64 {
+                    return bigint_value(u.to_string());
+                }
+            }
+            Value::Number(n)
+        }
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(normalize_bigints).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (k, normalize_bigints(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// 反归一化（JSON 文件导出用）：标签还原为 JSON 数字原文保精度；
+/// 超 u64 的标签（CSV 导入的超范围整数）保持字符串不丢位。
+pub fn untag_bigints(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    if let Some(text) = bigint_text(&value) {
+        if let Ok(i) = text.parse::<i64>() {
+            return Value::from(i);
+        }
+        if let Ok(u) = text.parse::<u64>() {
+            return Value::from(u);
+        }
+        return Value::String(text.to_string());
+    }
+    match value {
+        Value::Array(items) => Value::Array(items.into_iter().map(untag_bigints).collect()),
+        Value::Object(map) => {
+            Value::Object(map.into_iter().map(|(k, v)| (k, untag_bigints(v))).collect())
+        }
+        other => other,
+    }
+}
+
+fn normalize_rows(rows: Vec<Vec<serde_json::Value>>) -> Vec<Vec<serde_json::Value>> {
+    rows.into_iter()
+        .map(|row| row.into_iter().map(normalize_bigints).collect())
+        .collect()
+}
+
+/// 反序列化行数据时同样归一化（历史记录/旧载荷里的裸大整数
+/// 不绕过标签直达前端）。
+fn de_normalized_rows<'de, D>(deserializer: D) -> std::result::Result<Vec<Vec<serde_json::Value>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let rows = Vec::<Vec<serde_json::Value>>::deserialize(deserializer)?;
+    Ok(normalize_rows(rows))
+}
+
 // ---------------------------------------------------------------------------
 // 连接参数
 // ---------------------------------------------------------------------------
@@ -102,6 +203,60 @@ impl ConnectionParams {
     /// 有效连接池大小：设置值夹在 1..=50，缺失用默认 5。
     pub fn pool_size_or_default(&self) -> u32 {
         self.pool_size.filter(|n| *n > 0).map(|n| n.min(50)).unwrap_or(5)
+    }
+
+    /// 会话配置指纹（DB-07）：连接配置变更后旧工作台会话失效的判据。
+    /// 含种类/主机/端口/账号/密码/默认库/extra（SSL/代理/隧道/路径等），
+    /// 不含连接池大小（全局设置变更不应丢会话上下文）与连接名等
+    /// 非连接字段。密码只进哈希，指纹本身不含明文。
+    pub fn session_fingerprint(&self, kind: &str) -> String {
+        fn canonical(value: &serde_json::Value, out: &mut String) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    let mut keys: Vec<&String> = map.keys().collect();
+                    keys.sort();
+                    out.push('{');
+                    for key in keys {
+                        out.push_str(&serde_json::to_string(key).unwrap_or_default());
+                        out.push(':');
+                        canonical(&map[key], out);
+                        out.push(',');
+                    }
+                    out.push('}');
+                }
+                serde_json::Value::Array(items) => {
+                    out.push('[');
+                    for item in items {
+                        canonical(item, out);
+                        out.push(',');
+                    }
+                    out.push(']');
+                }
+                other => out.push_str(&other.to_string()),
+            }
+        }
+        let mut text = String::new();
+        text.push_str(kind);
+        for field in [
+            self.host.as_deref(),
+            self.username.as_deref(),
+            self.password.as_deref(),
+            self.database.as_deref(),
+        ] {
+            text.push('\u{1f}');
+            text.push_str(field.unwrap_or_default().trim());
+        }
+        text.push('\u{1f}');
+        text.push_str(&self.port.map(|p| p.to_string()).unwrap_or_default());
+        text.push('\u{1f}');
+        canonical(&self.extra, &mut text);
+        // FNV-1a 64（与命令层缓存指纹同算法）
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in text.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{hash:016x}")
     }
 
     /// host（为空/缺失时返回连接错误，供驱动在连接前统一校验）。
@@ -187,7 +342,7 @@ impl TreeNode {
 pub struct QueryResult {
     #[serde(default)]
     pub columns: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_normalized_rows")]
     pub rows: Vec<Vec<serde_json::Value>>,
     #[serde(default)]
     pub affected: u64,
@@ -203,7 +358,7 @@ impl QueryResult {
     pub fn new(columns: Vec<String>, rows: Vec<Vec<serde_json::Value>>) -> Self {
         QueryResult {
             columns,
-            rows,
+            rows: normalize_rows(rows),
             affected: 0,
             truncated: false,
             row_limit: None,
@@ -231,7 +386,7 @@ impl QueryResult {
 pub struct TablePage {
     #[serde(default)]
     pub columns: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_normalized_rows")]
     pub rows: Vec<Vec<serde_json::Value>>,
     #[serde(default)]
     pub total: i64,
@@ -263,7 +418,7 @@ impl TablePage {
     pub fn new(columns: Vec<String>, rows: Vec<Vec<serde_json::Value>>, total: i64) -> Self {
         TablePage {
             columns,
-            rows,
+            rows: normalize_rows(rows),
             total,
             total_known: true,
             has_next: false,
@@ -279,10 +434,137 @@ impl TablePage {
     ) -> Self {
         TablePage {
             columns,
-            rows,
+            rows: normalize_rows(rows),
             total: total_lower_bound,
             total_known: false,
             has_next,
         }
+    }
+}
+
+#[cfg(test)]
+mod bigint_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn safe_boundary_stays_number_beyond_tagged() {
+        // DB-05 边界回归：±(2^53-1) 保持数字，之外打标签
+        let r = QueryResult::new(
+            vec!["id".into()],
+            vec![
+                vec![json!(9_007_199_254_740_991i64)],
+                vec![json!(-9_007_199_254_740_991i64)],
+                vec![json!(9_007_199_254_740_992i64)],
+                vec![json!(9_007_199_254_740_993i64)],
+                vec![json!(-9_007_199_254_740_993i64)],
+                vec![json!(i64::MIN)],
+                vec![json!(i64::MAX)],
+                vec![json!(u64::MAX)],
+                vec![json!(1.5)],
+                vec![json!("9007199254740993")],
+            ],
+        );
+        assert_eq!(r.rows[0][0], json!(9_007_199_254_740_991i64));
+        assert_eq!(r.rows[1][0], json!(-9_007_199_254_740_991i64));
+        // 相邻 ID 不被合并
+        assert_eq!(bigint_text(&r.rows[2][0]), Some("9007199254740992"));
+        assert_eq!(bigint_text(&r.rows[3][0]), Some("9007199254740993"));
+        assert_ne!(r.rows[2][0], r.rows[3][0]);
+        assert_eq!(bigint_text(&r.rows[4][0]), Some("-9007199254740993"));
+        assert_eq!(bigint_text(&r.rows[5][0]), Some("-9223372036854775808"));
+        assert_eq!(bigint_text(&r.rows[6][0]), Some("9223372036854775807"));
+        assert_eq!(bigint_text(&r.rows[7][0]), Some("18446744073709551615"));
+        assert_eq!(r.rows[8][0], json!(1.5));
+        // 文本列原样，不冒充大整数
+        assert_eq!(r.rows[9][0], json!("9007199254740993"));
+        assert_eq!(bigint_text(&r.rows[9][0]), None);
+    }
+
+    #[test]
+    fn nested_and_table_page_and_deserialize_normalized() {
+        let page = TablePage::new(
+            vec!["ids".into(), "doc".into()],
+            vec![vec![
+                json!([9_007_199_254_740_993i64, 1]),
+                json!({"id": 18_446_744_073_709_551_615u64}),
+            ]],
+            1,
+        );
+        assert_eq!(bigint_text(&page.rows[0][0][0]), Some("9007199254740993"));
+        assert_eq!(page.rows[0][0][1], json!(1));
+        assert_eq!(
+            bigint_text(&page.rows[0][1]["id"]),
+            Some("18446744073709551615")
+        );
+        // 旧载荷裸大整数反序列化也归一化
+        let r: QueryResult =
+            serde_json::from_str(r#"{"columns":["id"],"rows":[[9007199254740993]]}"#).unwrap();
+        assert_eq!(bigint_text(&r.rows[0][0]), Some("9007199254740993"));
+    }
+
+    #[test]
+    fn untag_roundtrip_and_invalid_tag_rejected() {
+        let tagged = normalize_bigints(json!([u64::MAX, i64::MIN, 42]));
+        assert_eq!(untag_bigints(tagged), json!([u64::MAX, i64::MIN, 42]));
+        for bad in [
+            json!({"$lm_bigint": ""}),
+            json!({"$lm_bigint": "007"}),
+            json!({"$lm_bigint": "-0"}),
+            json!({"$lm_bigint": "12a"}),
+            json!({"$lm_bigint": "9007199254740993", "x": 1}),
+            json!({"$lm_bigint": 9007199254740993i64}),
+        ] {
+            assert_eq!(bigint_text(&bad), None, "{bad}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn params() -> ConnectionParams {
+        ConnectionParams {
+            asset_id: Some("a1".into()),
+            host: Some("db.example.com".into()),
+            port: Some(3306),
+            username: Some("app".into()),
+            password: Some("secret".into()),
+            database: Some("appdb".into()),
+            extra: json!({"config": {"sslEnabled": true, "encoding": "utf8mb4"}}),
+            pool_size: Some(5),
+        }
+    }
+
+    #[test]
+    fn fingerprint_ignores_pool_size_and_key_order() {
+        let base = params().session_fingerprint("mysql");
+        let mut other = params();
+        other.pool_size = Some(20);
+        other.extra = json!({"config": {"encoding": "utf8mb4", "sslEnabled": true}});
+        assert_eq!(base, other.session_fingerprint("mysql"));
+        assert!(!base.contains("secret"));
+    }
+
+    #[test]
+    fn fingerprint_changes_with_connection_config() {
+        let base = params().session_fingerprint("mysql");
+        for mutate in [
+            |p: &mut ConnectionParams| p.host = Some("other.example.com".into()),
+            |p: &mut ConnectionParams| p.port = Some(3307),
+            |p: &mut ConnectionParams| p.username = Some("root".into()),
+            |p: &mut ConnectionParams| p.password = Some("changed".into()),
+            |p: &mut ConnectionParams| p.database = Some("otherdb".into()),
+            |p: &mut ConnectionParams| {
+                p.extra = json!({"config": {"sslEnabled": false, "encoding": "utf8mb4"}})
+            },
+        ] {
+            let mut changed = params();
+            mutate(&mut changed);
+            assert_ne!(base, changed.session_fingerprint("mysql"));
+        }
+        assert_ne!(base, params().session_fingerprint("postgres"));
     }
 }
