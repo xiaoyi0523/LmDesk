@@ -114,7 +114,7 @@
         @toast="emit('toast', $event)" @open-task="openTaskById" />
       <AutomationCenter v-else-if="tab==='center'" ref="centerRef" :tasks="tasks"
         :assets="assets" @toast="emit('toast', $event)" @open-task="openTaskById"
-        @retry-task="retryFailed" />
+        @retry-task="retryFailed" @adopt-suggestion="adoptSuggestion" />
     </div>
 
     <ScheduleDialogs v-if="dialog" :mode="dialog" :task="dialogTask" :diff-rows="diffRows"
@@ -209,6 +209,10 @@ function openEdit(task) {
 function openTaskById(id) {
   const task = tasks.value.find(t => t.id === id)
   if (task) openEdit(task)
+}
+function adoptSuggestion({ taskId }) {
+  // 动态学习建议采纳：patch 已由自动化中心复制，这里只带入编辑器由用户确认保存
+  openTaskById(taskId)
 }
 function openHistory(task) { historyTaskId.value = task.id; tab.value = 'history' }
 function retryFailed(id) {

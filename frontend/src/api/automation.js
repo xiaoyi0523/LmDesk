@@ -15,6 +15,7 @@ export const AUTOMATION_COMMANDS = {
   alertEval: 'automation_alert_eval',
   agentDraft: 'automation_agent_draft',
   teamExport: 'automation_team_export',
+  learning: 'automation_learning',
 }
 
 // 目标类型口径：local 本机 / ssh 远程主机 / docker 容器 /
@@ -416,3 +417,99 @@ export function teamExportLocal(template = {}) {
 export const automationTeamExport = (template) =>
   callAutomation(AUTOMATION_COMMANDS.teamExport, { template },
     () => teamExportLocal(template))
+
+// ---------- 动态学习（成功率/耗时趋势/失败模式/下次风险/优化建议） ----------
+// 后端 automation_learning（无参）按真实运行历史学习；本地回退只能从任务
+// 清单的最近一次状态派生简单结论（无历史样本），如实标注 source 与低置信，
+// 不编造成功率/耗时趋势。建议 patch 结构 {field, value, desc}，只供采纳
+// 时复制/带入编辑器确认，前端不擅自改任务。
+const FAIL_STATUSES = ['failed', 'partial', 'timeout', 'unknown', 'cancelled']
+export function learningLocal(tasks = [], nowSec = Math.floor(Date.now() / 1000)) {
+  const list = Array.isArray(tasks) ? tasks : []
+  const rows = list.map(t => {
+    const status = t.last_status === 'success' ? 'completed' : (t.last_status || '')
+    const ran = !!t.last_run_at || !!status
+    const failed = FAIL_STATUSES.includes(status)
+    const missed = !!t.enabled && !!t.next_run_at && t.next_run_at < nowSec
+    const steps = t.payload?.spec?.steps || []
+    const maxRetry = Math.max(0, ...steps.map(s => Number(s.retry_count) || 0))
+    const maxTimeout = Math.max(0, ...steps.map(s => Number(s.timeout_secs) || 0))
+    const basis = []
+    if (ran) basis.push(failed ? '最近一次运行失败' : status === 'completed'
+      ? '最近一次运行成功' : '最近一次运行状态非终态')
+    else basis.push('尚无运行记录，样本不足')
+    if (missed) basis.push('下一次计划已错过未处理')
+    if (!t.enabled) basis.push('任务已停用')
+    const risk = !ran ? { level: 'unknown', score: null }
+      : failed && missed ? { level: 'high', score: 0.8 }
+      : failed || missed ? { level: 'medium', score: 0.55 }
+      : status === 'completed' ? { level: 'low', score: 0.15 }
+      : { level: 'medium', score: 0.4 }
+    const suggestions = []
+    if (failed && maxRetry === 0) suggestions.push({
+      id: `${t.id}-retry`, kind: 'retry', title: '失败自动重试',
+      reason: '最近一次运行失败且步骤未配置重试',
+      basis: '本地派生：last_status 与步骤 retry_count', confidence: 0.4,
+      patch: { field: 'retry_count', value: 2, desc: '各步骤失败重试 2 次' } })
+    if (status === 'timeout') suggestions.push({
+      id: `${t.id}-timeout`, kind: 'timeout', title: '调大步骤超时',
+      reason: '最近一次运行超时',
+      basis: '本地派生：last_status 为 timeout', confidence: 0.4,
+      patch: { field: 'timeout_secs',
+        value: Math.max(900, maxTimeout * 2 || 900),
+        desc: '步骤超时调大，先确认目标负载再采纳' } })
+    if (missed) suggestions.push({
+      id: `${t.id}-missed`, kind: 'missed', title: '处理错过的计划',
+      reason: '下一次计划时间已过仍未执行',
+      basis: '本地派生：next_run_at 早于当前时间', confidence: 0.5,
+      patch: { field: 'miss', value: 'run_once',
+        desc: '错过策略设为恢复后补跑一次' } })
+    return { id: t.id, name: t.name,
+      learning: { runs: ran ? 1 : 0,
+        success_rate: !ran ? null : status === 'completed' ? 1 : failed ? 0 : null,
+        avg_duration_secs: null, p95_duration_secs: null,
+        duration_trend_per_day: null,
+        failure_modes: failed ? [{ kind: status, count: 1, share: 1 }] : [],
+        best_hour: null, worst_hour: null,
+        habit_note: '本地回退仅按最近一次状态派生，无运行历史样本' },
+      prediction: { risk_level: risk.level, risk_score: risk.score,
+        est_duration_secs: null,
+        likely_failure: failed ? status : null,
+        basis, confidence: ran ? 0.35 : 0.1 },
+      suggestions }
+  })
+  return { tasks: rows,
+    calibration: { verified: 0, hits: 0, accuracy: null },
+    quiet: { active: false, text: '' }, source: 'local' }
+}
+/** 归一后端/本地学习结果形状，缺字段给空值不编造 */
+export function normalizeLearning(data, source = 'local') {
+  if (!data || !Array.isArray(data.tasks)) return null
+  return { tasks: data.tasks.map(t => ({
+      id: t.id, name: t.name || '',
+      learning: { runs: 0, success_rate: null, avg_duration_secs: null,
+        p95_duration_secs: null, duration_trend_per_day: null,
+        failure_modes: [], best_hour: null, worst_hour: null,
+        habit_note: '', ...(t.learning || {}) },
+      prediction: { risk_level: 'unknown', risk_score: null,
+        est_duration_secs: null, likely_failure: null, basis: [],
+        confidence: null, ...(t.prediction || {}) },
+      suggestions: (t.suggestions || []).map(s => ({
+        id: s.id || '', kind: s.kind || '', title: s.title || '',
+        reason: s.reason || '', basis: s.basis || '',
+        confidence: s.confidence ?? null,
+        patch: s.patch ? { field: s.patch.field || '',
+          value: s.patch.value ?? null, desc: s.patch.desc || '' } : null })),
+    })),
+    calibration: { verified: 0, hits: 0, accuracy: null,
+      ...(data.calibration || {}) },
+    quiet: { active: false, text: '', ...(data.quiet || {}) },
+    source: data.source || source }
+}
+export async function automationLearning(tasks = []) {
+  const r = await callAutomation(AUTOMATION_COMMANDS.learning, {},
+    () => learningLocal(tasks))
+  const data = normalizeLearning(r.data, r.source)
+  if (!data) return { source: 'local', data: learningLocal(tasks) }
+  return { source: data.source, data }
+}

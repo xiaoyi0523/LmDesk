@@ -320,6 +320,7 @@ pub fn run() {
             automation_registry, automation_validate_dag, automation_preview,
             automation_run_center, automation_worker_plan, automation_backup_verify,
             automation_alert_eval, automation_agent_draft, automation_team_export,
+            automation_learning,
             ssh_admin, file_roadmap, docker_roadmap,
             wb_query_start, wb_query_status, wb_query_stop, wb_query_abandon, wb_query_export_result,
             wb_tx_action, wb_tx_state, wb_session_close, wb_table_filter,

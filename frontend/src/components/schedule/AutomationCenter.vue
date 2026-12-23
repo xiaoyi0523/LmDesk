@@ -82,6 +82,79 @@
             <p class="sc-hint">{{ $t('重试按冻结的规格与失败目标进行，不整任务重跑，避免重复已成功的写入') }}</p>
           </div>
         </div>
+
+        <!-- 动态学习：成功率/耗时趋势/失败模式/下次风险/优化建议 -->
+        <div class="sc-card ac-panel" style="margin-top:12px">
+          <div class="sc-section"><v-icon size="15">mdi-brain</v-icon>{{ $t('动态学习') }}
+            <span class="sc-tag" :class="{ ok: learning.source === 'backend', warn: learning.source !== 'backend' }">
+              {{ learning.source === 'backend' ? $t('桌面后端数据') : $t('本地回退数据') }}</span>
+            <span v-if="learning.calibration?.verified" class="muted">
+              {{ $t('预测校准：已验证 {0} 次，命中 {1} 次，准确率 {2}',
+                [learning.calibration.verified, learning.calibration.hits,
+                 pct(learning.calibration.accuracy)]) }}</span>
+          </div>
+          <div v-if="learning.quiet?.active" class="ac-quiet">
+            <v-icon size="15">mdi-moon-waning-crescent</v-icon>
+            <span>{{ learning.quiet.text ? $t(learning.quiet.text) : $t('安静时段中') }}</span>
+            <span class="muted">{{ $t('安静时段不打扰：优化建议仅静默展示，采纳请等安静时段结束') }}</span>
+          </div>
+          <div v-for="lt in learning.tasks || []" :key="'learn' + lt.id" class="ac-learn">
+            <div class="ac-row">
+              <span class="ac-name" @click="emit('open-task', lt.id)">{{ lt.name }}</span>
+              <span class="muted">{{ $t('成功率') }} <b>{{ pct(lt.learning.success_rate) }}</b></span>
+              <span class="muted">{{ $t('样本 {0} 次', [lt.learning.runs ?? 0]) }}</span>
+              <span class="muted">{{ $t('平均耗时') }} {{ dur(lt.learning.avg_duration_secs) }}</span>
+              <span class="muted">P95 {{ dur(lt.learning.p95_duration_secs) }}</span>
+              <span v-if="lt.learning.duration_trend_per_day != null" class="muted">
+                {{ $t('耗时趋势') }}
+                <span :class="lt.learning.duration_trend_per_day > 0 ? 'ac-err' : 'ac-ok'">
+                  {{ trendText(lt.learning.duration_trend_per_day) }}</span></span>
+              <span v-if="lt.learning.best_hour != null" class="muted">
+                {{ $t('最佳时段 {0} 点', [lt.learning.best_hour]) }}</span>
+              <span v-if="lt.learning.worst_hour != null" class="muted">
+                {{ $t('最差时段 {0} 点', [lt.learning.worst_hour]) }}</span>
+            </div>
+            <div v-if="lt.learning.failure_modes?.length" class="ac-row">
+              <span class="muted">{{ $t('失败模式') }}</span>
+              <span v-for="m in lt.learning.failure_modes" :key="m.kind" class="sc-tag danger">
+                {{ $t(failureKindLabel(m.kind)) }} × {{ m.count }}（{{ pct(m.share) }}）</span>
+            </div>
+            <p v-if="lt.learning.habit_note" class="sc-hint">{{ $t(lt.learning.habit_note) }}</p>
+            <div class="ac-row">
+              <span class="muted">{{ $t('下次运行风险') }}</span>
+              <span class="sc-tag" :class="riskClass(lt.prediction.risk_level)">
+                {{ $t(riskLabel(lt.prediction.risk_level)) }}<template
+                  v-if="lt.prediction.risk_score != null"> · {{ pct(lt.prediction.risk_score) }}</template></span>
+              <span v-if="lt.prediction.est_duration_secs != null" class="muted">
+                {{ $t('预计耗时') }} {{ dur(lt.prediction.est_duration_secs) }}</span>
+              <span v-if="lt.prediction.likely_failure" class="muted">
+                {{ $t('最可能失败') }}：{{ $t(failureKindLabel(lt.prediction.likely_failure)) }}</span>
+              <span v-if="lt.prediction.confidence != null" class="muted">
+                {{ $t('置信度') }} {{ pct(lt.prediction.confidence) }}</span>
+            </div>
+            <div v-if="lt.prediction.basis?.length" class="ac-basis">
+              <span class="muted">{{ $t('预测依据') }}：</span>
+              <span v-for="(b, i) in lt.prediction.basis" :key="i">{{ $t(b) }}{{ i < lt.prediction.basis.length - 1 ? '；' : '' }}</span>
+            </div>
+            <div v-for="s in lt.suggestions || []" :key="s.id || s.title"
+              class="ac-suggest" :class="{ quiet: learning.quiet?.active }">
+              <v-icon size="14">mdi-lightbulb-outline</v-icon>
+              <span><b>{{ $t(s.title) }}</b>
+                <span v-if="s.reason" class="muted"> · {{ $t(s.reason) }}</span>
+                <span v-if="s.basis" class="muted">（{{ $t('依据') }}：{{ $t(s.basis) }}）</span>
+                <span v-if="s.confidence != null" class="muted">
+                  {{ $t('置信度') }} {{ pct(s.confidence) }}</span>
+                <span v-if="s.patch?.desc" class="muted"> · {{ $t(s.patch.desc) }}</span></span>
+              <span class="sp"></span>
+              <button v-if="!learning.quiet?.active" class="lm-btn ghost"
+                @click="adoptSuggestion(lt, s)">{{ $t('一键采纳') }}</button>
+              <span v-else class="muted">{{ $t('静默展示') }}</span>
+            </div>
+          </div>
+          <div v-if="!(learning.tasks || []).length" class="sc-empty">
+            {{ $t('暂无学习结论：任务多跑几次后这里会给出成功率、耗时趋势与下次风险预测') }}</div>
+          <p class="sc-hint">{{ $t('采纳只复制修改建议并带入任务编辑器确认，不会擅自修改任务') }}</p>
+        </div>
       </section>
 
       <!-- 动作注册表 -->
@@ -369,13 +442,14 @@ import './schedule.css'
 import { automationRegistry, automationRunCenter, automationValidateDag,
   automationPreview, automationWorkerPlan, automationBackupVerify,
   automationAlertEval, automationAgentDraft, automationTeamExport,
+  automationLearning,
   validateDagLocal, failureAdviceLocal, TARGET_TYPES } from '../../api/automation.js'
 import { statusOf } from './schedule-meta.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ tasks: { type: Array, default: () => [] },
   assets: { type: Array, default: () => [] } })
-const emit = defineEmits(['toast', 'open-task', 'retry-task'])
+const emit = defineEmits(['toast', 'open-task', 'retry-task', 'adopt-suggestion'])
 const TABS = [
   { v: 'run', label: '运行中心', icon: 'mdi-play-circle-outline' },
   { v: 'registry', label: '动作注册表', icon: 'mdi-format-list-bulleted' },
@@ -390,6 +464,7 @@ const tab = ref('run')
 const source = ref('local')
 const actions = ref([])
 const center = ref({})
+const learning = ref({ tasks: [], calibration: {}, quiet: {}, source: 'local' })
 const worker = ref({ plans: [], current: '', sleepNote: '' })
 const fmt = (sec) => sec ? new Date(sec * 1000).toLocaleString() : '—'
 const effectLabel = (e) => ({ read: '只读', write: '写入', mixed: '视参数', control: '流程控制' }[e] || e)
@@ -398,17 +473,43 @@ const targetLabel = (t) => ({ local: '本机', ssh: 'SSH 主机', docker: 'Docke
 const alertStateLabel = (s) => ({ ok: '正常', firing: '告警中', recovered: '已恢复' }[s] || s)
 
 async function refresh() {
-  const [reg, run, wk] = await Promise.all([
-    automationRegistry(), automationRunCenter(props.tasks), automationWorkerPlan()])
+  const [reg, run, wk, learn] = await Promise.all([
+    automationRegistry(), automationRunCenter(props.tasks), automationWorkerPlan(),
+    automationLearning(props.tasks)])
   actions.value = reg.actions
   center.value = run.data || {}
+  learning.value = learn.data || learning.value
   worker.value = wk.data || worker.value
   source.value = reg.source === 'backend' || run.source === 'backend' ? 'backend' : 'local'
 }
-watch(() => props.tasks, () => automationRunCenter(props.tasks)
-  .then(r => { center.value = r.data || {} }))
+watch(() => props.tasks, () => {
+  automationRunCenter(props.tasks).then(r => { center.value = r.data || {} })
+  automationLearning(props.tasks).then(r => { learning.value = r.data || learning.value })
+})
 onMounted(refresh)
 defineExpose({ refresh })
+
+// 动态学习展示辅助
+const pct = (v) => v == null || Number.isNaN(Number(v)) ? '—'
+  : `${Math.round(Number(v) * 100)}%`
+const dur = (v) => v == null || Number.isNaN(Number(v)) ? '—'
+  : Number(v) >= 60 ? `${(Number(v) / 60).toFixed(1)} min` : `${Math.round(Number(v))} s`
+const trendText = (v) => `${Number(v) > 0 ? '+' : ''}${Number(v).toFixed(1)} s/${$t('天')}`
+const riskLabel = (l) => ({ low: '低风险', medium: '中风险', high: '高风险',
+  unknown: '风险未知' }[l] || l || '风险未知')
+const riskClass = (l) => ({ low: 'ok', medium: 'warn', high: 'danger' }[l] || '')
+const failureKindLabel = (k) => ({ failed: '执行失败', partial: '部分失败',
+  timeout: '超时', unknown: '结果未知', cancelled: '已取消',
+  connection: '连接失败', permission: '权限不足' }[k] || k)
+async function adoptSuggestion(lt, s) {
+  // 采纳只复制 patch 并通知 ScheduleView 带入编辑器确认，不擅自改任务
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(
+      { task_id: lt.id, suggestion_id: s.id, kind: s.kind, patch: s.patch }, null, 2))
+  } catch { /* 剪贴板不可用时仍发事件，编辑器里可对照建议手动改 */ }
+  emit('adopt-suggestion', { taskId: lt.id, taskName: lt.name, suggestion: s })
+  emit('toast', $t('修改建议已复制，请在任务编辑器里确认后再保存'))
+}
 
 // 注册表
 const regQuery = ref(''), regGroup = ref(''), previewResult = ref(null)
@@ -563,6 +664,14 @@ async function copyTeam() {
 .ac-err{color:var(--danger)}
 .ac-warn{color:var(--warning)}
 .ac-dag-msg{margin:8px 0;display:flex;flex-direction:column;gap:3px}
+.ac-learn{padding:8px 0;border-top:1px solid var(--border-soft)}
+.ac-learn:first-of-type{border-top:none}
+.ac-quiet{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;
+  border-radius:8px;background:var(--surface-2);margin-bottom:8px}
+.ac-basis{padding:2px 0 2px 2px;color:var(--muted)}
+.ac-suggest{display:flex;align-items:center;gap:8px;padding:5px 0 5px 2px;flex-wrap:wrap}
+.ac-suggest.quiet{opacity:.55}
+.ac-ok{color:var(--success)}
 .muted{color:var(--muted)}
 .lm-btn.ghost{padding:4px 8px}
 .lm-btn:disabled{opacity:.45;cursor:not-allowed}

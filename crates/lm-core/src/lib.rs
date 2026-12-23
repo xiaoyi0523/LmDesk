@@ -96,7 +96,7 @@ pub mod ai_policy;
 /// R11 调度队列原子领取 + 防重入租约/心跳（SQLite 事务）。
 pub mod schedule_queue;
 pub use schedule_queue::{QueuedScheduleRun, ScheduleClaim};
-pub use task_center::{Schedule, TaskRecord, TaskStatus};
+pub use task_center::{system_tz_offset_minutes, Schedule, TaskRecord, TaskStatus};
 /// 自动化（原定时任务）后端核心：动作注册表。
 pub mod automation_registry;
 /// 自动化 DAG 规格/校验/运行图状态推进。
@@ -113,6 +113,8 @@ pub mod automation_agent;
 pub mod automation_team;
 /// 自动化系统调度单元生成（LaunchAgent/Task Scheduler/systemd）。
 pub mod automation_worker;
+/// 自动化动态学习（成功率/耗时/失败模式/习惯、预测与校准、优化建议）。
+pub mod automation_learn;
 
 // ---------------------------------------------------------------------------
 // 测试

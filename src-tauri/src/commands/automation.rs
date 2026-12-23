@@ -297,3 +297,116 @@ pub(crate) fn automation_team_export(template: Value) -> Value {
     }
     v
 }
+
+/// 动态学习：按运行历史学成功率/耗时/失败模式/处理习惯，预测下次
+/// 风险与耗时（带依据与置信度），预测落库事后验证校准，优化建议
+/// 只提议一键采纳不擅自改任务；安静时段（23–7 点）不打扰。
+#[tauri::command]
+pub(crate) fn automation_learning(state: State<'_, AppState>) -> Result<Value, String> {
+    use lm_core::automation_learn as learn;
+    let schedules = with_store(&state, |s| s.schedule_list().map_err(friendly))?;
+    let runs = all_schedule_runs(state.inner());
+    let now = now_secs();
+    let tz = lm_core::system_tz_offset_minutes();
+    let classify = |err: &str| -> String {
+        let e = err.to_ascii_lowercase();
+        for (kind, keys) in [
+            ("timeout", ["timeout", "timed out", "超时"].as_slice()),
+            ("auth", ["auth", "password", "permission", "认证", "密码", "权限"].as_slice()),
+            ("network", ["network", "connect", "dns", "网络", "连接"].as_slice()),
+            ("disk", ["disk", "no space", "磁盘", "空间"].as_slice()),
+            ("sql", ["sql", "syntax", "数据库"].as_slice()),
+        ] {
+            if keys.iter().any(|k| e.contains(k)) { return kind.into(); }
+        }
+        "unknown".into()
+    };
+    // 读校准与待验证预测，验证已到期的
+    let (mut calibration, pending) = {
+        let root = with_store_state(state.inner(), |st| {
+            st.guard_state_get("schedule_state").map_err(friendly)
+        })?.map(|g| g.value).unwrap_or_else(|| json!({}));
+        let saved = root.pointer("/automation_learning").cloned().unwrap_or_else(|| json!({}));
+        let cal: learn::Calibration = serde_json::from_value(
+            saved.get("calibration").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+        let pending: Vec<learn::Prediction> = serde_json::from_value(
+            saved.get("pending").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+        (cal, pending)
+    };
+    let mut still_pending = Vec::new();
+    for pred in pending {
+        // 预测的下次运行之后已有实际运行记录则验证
+        let actual = runs.iter()
+            .filter(|r| r.schedule_id == pred.schedule_id
+                && r.started_at >= pred.next_run_at - 300
+                && r.finished_at > 0)
+            .min_by_key(|r| r.started_at);
+        match actual {
+            Some(r) => {
+                let sample = learn::RunSample {
+                    schedule_id: r.schedule_id.clone(), started_at: r.started_at,
+                    duration_secs: (r.finished_at - r.started_at).max(0) as f64,
+                    status: r.status.as_str().into(), target: r.target.clone(),
+                    error_kind: classify(&r.error), handling: String::new(),
+                    handling_secs: -1.0,
+                };
+                calibration.verify(&pred, &sample);
+            }
+            None if pred.next_run_at > now - 7 * 86400 => still_pending.push(pred),
+            None => {} // 过期未运行（任务停用等），丢弃不计校准
+        }
+    }
+    let mut tasks = Vec::new();
+    let mut new_pending = still_pending;
+    for sch in &schedules {
+        let samples: Vec<learn::RunSample> = runs.iter()
+            .filter(|r| r.schedule_id == sch.id && r.finished_at > 0)
+            .map(|r| learn::RunSample {
+                schedule_id: r.schedule_id.clone(), started_at: r.started_at,
+                duration_secs: (r.finished_at - r.started_at).max(0) as f64,
+                status: r.status.as_str().into(), target: r.target.clone(),
+                error_kind: classify(&r.error),
+                handling: r.payload.pointer("/run_detail/handling")
+                    .and_then(|v| v.as_str()).unwrap_or("").into(),
+                handling_secs: r.payload.pointer("/run_detail/handling_secs")
+                    .and_then(|v| v.as_f64()).unwrap_or(-1.0),
+            }).collect();
+        if samples.is_empty() { continue; }
+        let learning = learn::learn_task(&sch.id, &samples, tz);
+        let next = if sch.next_run_at > now { sch.next_run_at } else { now + 3600 };
+        let mut prediction = learn::predict_next(&learning, now, next, tz);
+        prediction.confidence = calibration.adjusted_confidence(prediction.confidence);
+        // 同任务只留最新一条待验证预测
+        new_pending.retain(|p| p.schedule_id != sch.id);
+        new_pending.push(prediction.clone());
+        let current_hour = Some(((now + i64::from(tz) * 60).rem_euclid(86400) / 3600) as u32);
+        let suggestions = learn::suggestions(&learning, current_hour);
+        tasks.push(json!({
+            "id": sch.id, "name": sch.name,
+            "learning": serde_json::to_value(&learning).unwrap_or(Value::Null),
+            "prediction": serde_json::to_value(&prediction).unwrap_or(Value::Null),
+            "suggestions": serde_json::to_value(&suggestions).unwrap_or(Value::Null),
+        }));
+    }
+    let saved = json!({
+        "calibration": serde_json::to_value(&calibration).unwrap_or(Value::Null),
+        "pending": serde_json::to_value(&new_pending).unwrap_or(Value::Null),
+    });
+    let _ = update_schedule_state(state.inner(), |root| {
+        set_path_value(root, &["automation_learning"], saved.clone());
+    });
+    let quiet = learn::in_quiet_hours(now, tz, 23, 7);
+    Ok(json!({
+        "tasks": tasks,
+        "calibration": {
+            "verified": calibration.verified, "hits": calibration.hits,
+            "accuracy": calibration.accuracy(),
+            "risk_mae": calibration.risk_mae,
+            "duration_rel_err": calibration.duration_rel_err,
+        },
+        "quiet": { "active": quiet,
+            "text": if quiet { "安静时段（23–7 点），学习建议静默展示不打扰" }
+                else { "" } },
+        "source": "backend",
+    }))
+}

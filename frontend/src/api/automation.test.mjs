@@ -8,6 +8,7 @@ import {
   previewLocal, runCenterLocal, workerPlanLocal, backupVerifyLocal,
   alertEvalLocal, agentDraftLocal, failureAdviceLocal, teamExportLocal,
   stripSecrets, automationRegistry, AUTOMATION_COMMANDS,
+  learningLocal, normalizeLearning, automationLearning,
 } from './automation.js'
 import { ACTION_TYPES } from '../components/schedule/schedule-meta.js'
 
@@ -170,8 +171,64 @@ test('命令名约定与本地回退（无 Tauri 环境）', async () => {
   assert.deepEqual(Object.values(AUTOMATION_COMMANDS), [
     'automation_registry', 'automation_validate_dag', 'automation_preview',
     'automation_run_center', 'automation_worker_plan', 'automation_backup_verify',
-    'automation_alert_eval', 'automation_agent_draft', 'automation_team_export'])
+    'automation_alert_eval', 'automation_agent_draft', 'automation_team_export',
+    'automation_learning'])
   const r = await automationRegistry()
   assert.equal(r.source, 'local')
   assert.equal(r.actions.length, 35)
+})
+
+test('动态学习本地回退：由任务清单派生、标注 source 与低置信、不编造趋势', async () => {
+  const now = 1_800_000_000
+  const d = learningLocal([
+    { id: '1', name: '备份', enabled: true, last_run_at: now - 60,
+      next_run_at: now - 10, last_status: 'failed',
+      payload: { spec: { steps: [{ retry_count: 0, timeout_secs: 600 }] } } },
+    { id: '2', name: '巡检', enabled: true, last_run_at: now - 60,
+      next_run_at: now + 3600, last_status: 'completed',
+      payload: { spec: { steps: [] } } },
+    { id: '3', name: '新任务', enabled: true, payload: { spec: { steps: [] } } },
+  ], now)
+  assert.equal(d.source, 'local')
+  assert.equal(d.quiet.active, false)
+  assert.equal(d.calibration.accuracy, null)
+  const [a, b, c] = d.tasks
+  assert.equal(a.learning.success_rate, 0)
+  assert.equal(a.learning.avg_duration_secs, null)
+  assert.equal(a.learning.duration_trend_per_day, null)
+  assert.deepEqual(a.learning.failure_modes, [{ kind: 'failed', count: 1, share: 1 }])
+  assert.equal(a.prediction.risk_level, 'high')
+  assert.ok(a.prediction.basis.length >= 2 && a.prediction.confidence <= 0.4)
+  assert.deepEqual(a.suggestions.map(x => x.patch.field), ['retry_count', 'miss'])
+  for (const x of a.suggestions) {
+    assert.ok('value' in x.patch && x.patch.desc && x.title && x.reason)
+  }
+  assert.equal(b.learning.success_rate, 1)
+  assert.equal(b.prediction.risk_level, 'low')
+  assert.equal(c.learning.runs, 0)
+  assert.equal(c.learning.success_rate, null)
+  assert.equal(c.prediction.risk_level, 'unknown')
+  const r = await automationLearning([])
+  assert.equal(r.source, 'local')
+  assert.deepEqual(r.data.tasks, [])
+})
+
+test('动态学习后端形状归一：缺字段补空、patch 结构保留', () => {
+  const d = normalizeLearning({ source: 'backend', tasks: [
+    { id: '9', name: '同步',
+      learning: { runs: 12, success_rate: 0.75, avg_duration_secs: 90,
+        failure_modes: [{ kind: 'timeout', count: 2, share: 0.67 }] },
+      prediction: { risk_level: 'medium', risk_score: 0.5, basis: ['依据一'],
+        confidence: 0.7 },
+      suggestions: [{ id: 's1', kind: 'timeout', title: '调大超时',
+        patch: { field: 'timeout_secs', value: 900, desc: '超时调到 900 秒' } }] },
+    { id: '10' },
+  ], calibration: { verified: 4, hits: 3, accuracy: 0.75 },
+    quiet: { active: true, text: '安静时段中' } }, 'backend')
+  assert.equal(d.source, 'backend')
+  assert.equal(d.tasks[0].suggestions[0].patch.value, 900)
+  assert.equal(d.tasks[1].learning.success_rate, null)
+  assert.equal(d.tasks[1].prediction.risk_level, 'unknown')
+  assert.equal(d.quiet.active, true)
+  assert.equal(normalizeLearning({ nope: true }), null)
 })
