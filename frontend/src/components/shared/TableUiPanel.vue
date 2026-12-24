@@ -123,7 +123,7 @@ onBeforeUnmount(() => { removeEventListener('click', onDocClick); removeEventLis
 
 <style scoped>
 .tui-wrap{position:relative;display:inline-flex}
-.tui-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:60;width:330px;max-height:min(640px,80vh);
+.tui-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:60;width:min(330px,calc(100vw - 24px));max-height:min(640px,calc(100vh - 96px));
   display:flex;flex-direction:column;background:var(--menu-bg,var(--surface));border:.5px solid var(--border-soft);
   border-radius:10px;box-shadow:var(--shadow-menu,0 8px 32px rgba(0,0,0,.18));color:var(--text);font-size:12px}
 .tui-head{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 8px}

@@ -102,3 +102,12 @@ table.data-grid tr.row-del td{color:var(--danger);text-decoration:line-through}
 .page-input{width:50px;height:16px;text-align:center;border:1px solid var(--input-border);border-radius:3px;background:var(--input-light-bg);color:var(--text);font-size:10px;outline:none}
 .page-size{height:18px;font-size:10px;border:1px solid var(--input-border);border-radius:3px;background:var(--input-light-bg);color:var(--text)}
 .mi-hotkey{margin-left:auto;font-size:11px;opacity:.65;padding-left:24px}
+/* 窗口自适应：工具栏换行不裁切，分页栏横滑 */
+@media (max-width:1100px){
+  .toolbar{height:auto;min-height:35px;padding-top:4px;padding-bottom:4px;row-gap:4px}
+  .pagerbar{overflow-x:auto;overflow-y:hidden;white-space:nowrap;scrollbar-width:none}
+  .pagerbar::-webkit-scrollbar{display:none}
+  .pane-h{overflow-x:auto;white-space:nowrap;scrollbar-width:none}
+  .pane-h::-webkit-scrollbar{display:none}
+  .filter-bar{flex-wrap:wrap;height:auto;min-height:32px}
+}

@@ -192,8 +192,9 @@ onUnmounted(() => {
 .mv-status .mv-warn{color:#B57A08;font-weight:600}
 .mv-interval{width:74px;height:28px}
 .mv-updated{font-variant-numeric:tabular-nums}
-.mv-tabs{display:flex;align-items:center;gap:2px;padding:0 12px;border-bottom:1px solid var(--border-soft)}
-.mv-tab{display:inline-flex;align-items:center;gap:5px;padding:7px 13px;font-size:12.5px;
+.mv-tabs{display:flex;align-items:center;gap:2px;padding:0 12px;border-bottom:1px solid var(--border-soft);overflow-x:auto;scrollbar-width:none}
+.mv-tabs::-webkit-scrollbar{display:none}
+.mv-tab{display:inline-flex;align-items:center;gap:5px;padding:7px 13px;font-size:12.5px;flex:none;white-space:nowrap;
   color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
 .mv-tab:hover{color:var(--text)}
 .mv-tab.on{color:var(--text);font-weight:650;border-bottom-color:var(--primary)}

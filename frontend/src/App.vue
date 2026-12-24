@@ -862,4 +862,17 @@ html[data-theme="dark"] .lm-mask{background:rgba(0,0,0,.18)}
 .claim-banner{display:flex;align-items:center;gap:8px;padding:6px 12px;background:color-mix(in srgb,var(--primary) 12%,transparent);border-bottom:1px solid var(--border);font-size:12.5px}
 .claim-banner .lm-btn{margin-left:auto}
 .content-body.claim-readonly{pointer-events:none;user-select:text}
+/* 窗口自适应（最小 960x600）：窄窗收缩侧边栏、面包屑省略，内容区优先 */
+@media (max-width:1100px){
+  .asset-panel{width:208px}
+  .asset-panel.monitor-panel{width:236px}
+  .asset-panel.ai-panel{width:min(551px,46vw)}
+  .crumbs{max-width:38vw}
+  .crumb{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .asset-title{overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .tool-btn{width:24px;height:24px}
+}
+@media (max-width:1000px){
+  .transfer-pill{display:none}
+}
 </style>

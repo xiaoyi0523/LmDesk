@@ -321,3 +321,8 @@ html[data-toast-pos="bottom-right"] .lm-toast{left:auto!important;right:24px!imp
 html[data-density="compact"] .asset-row,html[data-density="compact"] .group-row{font-size:12px}
 html[data-density="loose"] .asset-row,html[data-density="loose"] .group-row{font-size:13.5px}
 html.null-italic .null-cell,html.null-italic [data-null="1"]{font-style:italic}
+/* 窗口自适应：菜单/弹窗不超出视口 */
+.lm-menu{max-width:calc(100vw - 16px)}
+@media (max-width:1100px){
+  .lm-dialog{max-width:calc(100vw - 24px)}
+}

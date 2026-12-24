@@ -426,7 +426,7 @@ onMounted(async () => { await load(); if (props.focusTable) focusOn(props.focusT
 .er-state{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted)}
 .er-hint{position:absolute;left:10px;bottom:8px;font-size:11px;color:var(--muted);background:var(--surface);
   border:1px solid var(--border-soft);border-radius:6px;padding:3px 8px;pointer-events:none}
-.er-panel{width:360px;flex:none;border-left:1px solid var(--border-soft);display:flex;flex-direction:column;min-height:0}
+.er-panel{width:min(360px,42vw);flex:none;border-left:1px solid var(--border-soft);display:flex;flex-direction:column;min-height:0}
 .er-panel-head{display:flex;align-items:center;gap:7px;padding:9px 12px;border-bottom:1px solid var(--border-soft);flex-wrap:wrap}
 .er-panel-body{flex:1;min-height:0;overflow:auto;padding:10px 12px}
 .er-panel-foot{display:flex;align-items:center;gap:8px;padding:9px 12px;border-top:1px solid var(--border-soft)}
