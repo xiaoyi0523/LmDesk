@@ -3,8 +3,7 @@ import { onMounted, onUnmounted, nextTick, ref } from 'vue'
 import HomeNav from './components/HomeNav.vue'
 import HeroDither from './components/HeroDither.vue'
 import HeroCtaGlow from './components/HeroCtaGlow.vue'
-import HeroTypewriter from './components/HeroTypewriter.vue'
-import { initHomeGsap, completeHeroTypewriter } from './composables/useHomeGsap'
+import { initHomeGsap, startHeroTail } from './composables/useHomeGsap'
 
 const BASE = '/LmDesk'
 
@@ -167,6 +166,8 @@ onMounted(async () => {
   await nextTick()
   homeRoot.value?.classList.add('is-loaded')
   destroyGsap = initHomeGsap(homeRoot.value)
+  // Hero 副标题为静态文本立即显示，尾部入场动画随即播放
+  startHeroTail()
 })
 
 onUnmounted(() => {
@@ -218,7 +219,9 @@ onUnmounted(() => {
                 <span class="hero-title__text">一个窗口全搞定</span>
               </span>
             </h1>
-            <HeroTypewriter :lines="heroSubtitleLines" @complete="completeHeroTypewriter" />
+            <p class="hero-subtitle hero-subtitle--static">
+              <span class="hero-subtitle__content">{{ heroSubtitleLines.join(' ') }}</span>
+            </p>
 
             <div class="hero-cta-stack lm-anim">
               <HeroCtaGlow href="https://github.com/xiaoyi0523/LmDesk/releases" label="立即下载" />

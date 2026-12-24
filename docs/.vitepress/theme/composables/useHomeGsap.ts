@@ -48,10 +48,10 @@ function revealInstant(root: ParentNode) {
 }
 
 let heroTailPlayed = false
-let onHeroTypewriterComplete: (() => void) | undefined
+let onHeroTailStart: (() => void) | undefined
 
-export function completeHeroTypewriter() {
-  onHeroTypewriterComplete?.()
+export function startHeroTail() {
+  onHeroTailStart?.()
 }
 
 function playHeroTailEntrance() {
@@ -157,11 +157,11 @@ function initHeroEntrance(): () => void {
     playHeroTailEntrance()
   }
 
-  onHeroTypewriterComplete = startTail
+  onHeroTailStart = startTail
   const fallbackTimer = window.setTimeout(startTail, 9000)
 
   return () => {
-    onHeroTypewriterComplete = undefined
+    onHeroTailStart = undefined
     window.clearTimeout(fallbackTimer)
   }
 }
@@ -906,7 +906,7 @@ export function initHomeGsap(root: HTMLElement | null): () => void {
     window.removeEventListener('resize', onResize)
     window.clearTimeout(resizeTimer)
     cleanupHeroEntrance?.()
-    onHeroTypewriterComplete = undefined
+    onHeroTailStart = undefined
     heroTailPlayed = false
     ctx.revert()
     root.classList.remove('is-gsap')

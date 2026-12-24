@@ -598,7 +598,7 @@ html:has(.lumen-home-page) {
   font-weight: 400;
 }
 
-.hero-subtitle--typewriter {
+.hero-subtitle--static {
   text-align: left;
 }
 
@@ -606,27 +606,6 @@ html:has(.lumen-home-page) {
   display: block;
   width: 100%;
   text-align: left;
-}
-
-.hero-subtitle__cursor {
-  display: inline-block;
-  width: 2px;
-  height: 1.05em;
-  margin-left: 1px;
-  vertical-align: -0.12em;
-  background: var(--adp-accent-bright);
-  box-shadow: 0 0 8px rgb(30 144 255 / 0.45);
-  animation: lm-hero-cursor-blink 1s step-end infinite;
-}
-
-.hero-subtitle--typewriter.is-done .hero-subtitle__cursor {
-  display: none;
-}
-
-@keyframes lm-hero-cursor-blink {
-  50% {
-    opacity: 0;
-  }
 }
 
 .hero-cta-wrap {

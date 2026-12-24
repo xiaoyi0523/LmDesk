@@ -34,8 +34,4 @@
     filter: none !important;
   }
 
-  .hero-subtitle__cursor {
-    display: none !important;
-    animation: none !important;
-  }
 }
