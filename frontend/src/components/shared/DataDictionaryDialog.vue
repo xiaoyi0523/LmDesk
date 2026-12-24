@@ -1,5 +1,5 @@
 <template>
-  <LmDialog v-model="open" :width="760" :preview="preview" @close="emit('close')">
+  <LmDialog v-model="open" :width="760" :preview="preview" hide-close @close="emit('close')">
     <div class="dd">
       <div class="dd-h">
         <v-icon size="16">mdi-book-open-variant-outline</v-icon>
@@ -116,16 +116,21 @@ function downloadMd() {
 onMounted(() => { if (!schema.value) load() })
 </script>
 <style scoped>
-.dd{display:flex;flex-direction:column;gap:10px;padding:2px 4px 0}
+/* LmDialog 无 title 时 body 为 flush 零边距，内边距由本容器承担，
+   与带标题弹窗（head 16px / body 16px）保持一致 */
+.dd{display:flex;flex-direction:column;gap:12px;padding:16px 20px}
 .dd-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+:deep(.lm-dialog-foot){padding:10px 20px}
 .dd-sub{font-size:12px;color:var(--muted)}
 .dd-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-.dd-stat{border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.dd-stat{border:1px solid var(--border);border-radius:10px;padding:12px 14px}
 .dd-num{font-size:22px;font-weight:700}
 .dd-num.warn{color:var(--warning,#d98a1f)}
 .dd-bar{height:6px;border-radius:99px;background:var(--surface-2);overflow:hidden}
 .dd-bar i{display:block;height:100%;background:var(--primary,#4c8dff);transition:width .3s}
-.dd-scroll{max-height:320px;overflow:auto}
+.dd-scroll{max-height:320px;overflow:auto;border-radius:8px}
+.dd-scroll table.lm-grid th{padding:2px 12px}
+.dd-scroll table.lm-grid td{padding:0 12px}
 .dd-mono{font-family:ui-monospace,monospace}
 .dd-miss{color:var(--warning,#d98a1f);font-weight:600}
 .dd-empty,.dd-err{padding:24px;text-align:center;color:var(--muted);font-size:13px}
