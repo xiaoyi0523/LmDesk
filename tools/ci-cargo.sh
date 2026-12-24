@@ -6,8 +6,7 @@ log="$(mktemp)"
 cargo "$@" 2>&1 | tee "$log"
 code=${PIPESTATUS[0]}
 if [ "$code" -ne 0 ]; then
-  grep -E "^(error(\[|:)|thread '.*' panicked|---- .* stdout ----|assertion|left:| right:|test result: FAILED)" -A 3 "$log" \
-    | head -120 \
+  { grep -iE "(error|panicked|FAILED|fatal|unresolved|cannot find)" -A 3 "$log" | head -80; echo ---LOG-TAIL---; tail -40 "$log"; } \
     | while IFS= read -r line; do
         esc=${line//%/%25}; esc=${esc//$'\r'/%0D}
         echo "::error file=tools/ci-cargo.sh,line=1::$esc"
