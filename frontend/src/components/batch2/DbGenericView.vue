@@ -1,6 +1,6 @@
 <template>
 <div class="root">
-  <div v-if="real&&connErr" class="msg warn" style="margin:8px 12px 0">{{ $t('连接失败：{0}', [connErr]) }}<button class="lm-btn ghost" @click="connectReal">{{ $t('重试') }}</button><ConnFailureNextSteps :asset="props.asset" :error="connErr" /></div>
+  <div v-if="real&&connErr" class="msg warn" style="margin:8px 12px 0">{{ $t('连接失败：{0}', [connErr]) }}<button class="lm-btn ghost" @click="connectReal(true)">{{ $t('重试') }}</button><ConnFailureNextSteps :asset="props.asset" :error="connErr" /></div>
   <DesignerSavedNext :asset="props.asset" :db="db" :schema="schema" :table="savedTable" :tick="savedTick" />
   <div v-if="designerMsg" class="msg warn" style="margin:8px 12px 0">{{ designerMsg }}<button class="lm-btn ghost" @click="designerMsg=''">{{ $t('关闭') }}</button></div>
   <div v-if="real&&connecting" class="msg" style="margin:8px 12px 0">{{ $t('正在连接并加载元数据…') }}</div>
@@ -43,7 +43,7 @@
         <select v-model="db" class="lm-input qsel" @change="pickDb(db)"><option v-for="d in dbs" :key="d">{{ d }}</option></select>
         <button class="lm-icon-btn" :title="$t('格式化')" @click="formatSql"><v-icon size="15">mdi-code-parentheses</v-icon></button>
         <button class="lm-icon-btn" :title="$t('压缩')" @click="compressSql"><v-icon size="15">mdi-code-json</v-icon></button>
-        <button class="tbtn teal" @click="run"><v-icon size="15">mdi-play-circle-outline</v-icon>{{ $t('运行全部') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
+        <button class="tbtn teal" @click="run()"><v-icon size="15">mdi-play-circle-outline</v-icon>{{ $t('运行全部') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
         <button class="tbtn plain" @click="showAiSql=true"><v-icon size="15">mdi-creation-outline</v-icon>AI</button>
         <button v-if="queryError" class="tbtn plain" @click="askAiErr"><v-icon size="15">mdi-help-circle-outline</v-icon>{{ $t('问 AI') }}</button>
         <button class="tbtn plain" @click="saveQuery"><v-icon size="15">mdi-content-save-outline</v-icon>{{ $t('保存') }} <span class="hotkey">({{ hotkeyLabel('saveQuery') }})</span></button>
@@ -52,7 +52,7 @@
         <select class="lm-input qsel" :value="props.asset?.name"><option>{{ $t(props.asset?.name) }}</option></select>
         <select v-if="cfg.queryKind!=='es'" v-model="db" class="lm-input qsel" @change="pickDb(db)"><option v-for="d in dbs" :key="d">{{ d }}</option></select>
         <select v-if="cfg.schemaLevel" v-model="schema" class="lm-input qsel" @change="pickSchema(schema)"><option v-for="s in schemas" :key="s">{{ s }}</option></select>
-        <button class="tbtn teal" @click="run"><v-icon size="15">mdi-play-circle-outline</v-icon>{{ $t('运行全部') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
+        <button class="tbtn teal" @click="run()"><v-icon size="15">mdi-play-circle-outline</v-icon>{{ $t('运行全部') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
         <button class="tbtn blue" @click="explain"><v-icon size="15">mdi-sitemap-outline</v-icon>{{ $t('执行计划') }}</button>
         <button class="tbtn plain" @click="showAiSql=true"><v-icon size="15">mdi-creation-outline</v-icon>AI</button>
         <button v-if="queryError" class="tbtn plain" @click="askAiErr"><v-icon size="15">mdi-help-circle-outline</v-icon>{{ $t('问 AI') }}</button>

@@ -83,7 +83,7 @@
           <template v-else-if="tab===$t('SQL 查询')">
             <div class="sql-complete-wrap"><textarea ref="sqlEditor" v-model="sql" class="sqlbox" spellcheck="false" @input="complete.refresh" @keydown="complete.onKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div>
             <div style="display:flex;gap:8px;margin:10px 0;align-items:center">
-              <button class="lm-btn primary" @click="run"><v-icon size="15">mdi-play</v-icon>{{ $t('运行') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
+              <button class="lm-btn primary" @click="run()"><v-icon size="15">mdi-play</v-icon>{{ $t('运行') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
               <button class="lm-btn" @click="saveQuery"><v-icon size="15">mdi-content-save-outline</v-icon>{{ $t('保存查询') }} <span class="hotkey">({{ hotkeyLabel('saveQuery') }})</span></button>
               <button class="lm-btn" @click="openTransfer('export','query')"><v-icon size="15">mdi-export</v-icon>{{ $t('导出结果') }}</button>
               <button class="lm-btn" @click="formatSql"><v-icon size="15">mdi-format-align-left</v-icon>{{ $t('格式化') }}</button>

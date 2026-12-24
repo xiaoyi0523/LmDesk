@@ -19,7 +19,7 @@
           <input type="checkbox" v-model="forceKill">{{ $t('强制') }}</label>
         <button v-if="source.kind === 'docker'" class="lm-btn"
           :disabled="!selContainer" :title="selContainer ? $t('打开容器详情') : $t('先选中一个容器行')"
-          @click="openContainer">
+          @click="openContainer()">
           <v-icon size="14">mdi-docker</v-icon>{{ $t('打开容器详情') }}</button>
         <button class="lm-btn pr-kill" :disabled="!checked.size || killing" @click="killChecked">
           <v-icon size="14">mdi-close-circle-outline</v-icon>{{ killing ? $t('结束中…') : $t('结束进程') }}</button>

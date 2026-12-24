@@ -1,6 +1,6 @@
 <template>
 <div class="root">
-  <div v-if="real&&connErr" class="msg warn" style="margin:8px 12px 0">{{ $t('连接失败：{0}', [connErr]) }}<button class="lm-btn ghost" @click="connectReal">{{ $t('重试') }}</button><ConnFailureNextSteps :asset="props.asset" :error="connErr" /></div>
+  <div v-if="real&&connErr" class="msg warn" style="margin:8px 12px 0">{{ $t('连接失败：{0}', [connErr]) }}<button class="lm-btn ghost" @click="connectReal(true)">{{ $t('重试') }}</button><ConnFailureNextSteps :asset="props.asset" :error="connErr" /></div>
   <DesignerSavedNext :asset="props.asset" :db="db" :table="savedTable" :tick="savedTick" />
   <div v-if="designerMsg" class="msg warn" style="margin:8px 12px 0">{{ designerMsg }}<button class="lm-btn ghost" @click="designerMsg=''">{{ $t('关闭') }}</button></div>
   <div v-if="real&&connecting" class="msg" style="margin:8px 12px 0">{{ $t('正在连接并加载元数据…') }}</div>
@@ -43,7 +43,7 @@
     <div class="toolbar query-bar">
       <select class="lm-input qsel" :value="props.asset?.name"><option>{{ props.asset?.name }}</option></select>
       <select v-model="db" class="lm-input qsel" @change="pickDb(db)"><option v-for="d in dbs" :key="d">{{ d }}</option></select>
-      <button class="tbtn teal" @click="run"><v-icon size="15">mdi-arrow-right-drop-circle-outline</v-icon>{{ $t('运行全部') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
+      <button class="tbtn teal" @click="run()"><v-icon size="15">mdi-arrow-right-drop-circle-outline</v-icon>{{ $t('运行全部') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
       <button class="tbtn blue" @click="explain"><v-icon size="15">mdi-cog-play-outline</v-icon>{{ $t('执行计划') }}</button>
       <button class="tbtn plain" @click="showAiSql=true"><v-icon size="15">mdi-creation-outline</v-icon>AI</button>
       <button v-if="queryError" class="tbtn plain" @click="askAiErr"><v-icon size="15">mdi-help-circle-outline</v-icon>{{ $t('问 AI') }}</button>

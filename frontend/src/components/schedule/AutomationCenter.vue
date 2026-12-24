@@ -205,7 +205,7 @@
       <!-- DAG 编排 -->
       <section v-else-if="tab === 'dag'">
         <div class="ac-tools">
-          <button class="lm-btn" @click="addNode"><v-icon size="15">mdi-plus</v-icon>{{ $t('添加节点') }}</button>
+          <button class="lm-btn" @click="addNode()"><v-icon size="15">mdi-plus</v-icon>{{ $t('添加节点') }}</button>
           <button class="lm-btn" @click="addEdge"><v-icon size="15">mdi-arrow-right</v-icon>{{ $t('添加边') }}</button>
           <button class="lm-btn primary" @click="validateDag">{{ $t('校验编排') }}</button>
           <input v-model="dagName" class="lm-input" style="width:180px" :placeholder="$t('任务名称（保存为停用任务）')">
