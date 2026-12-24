@@ -43,18 +43,37 @@
         <div class="sec-title"><span class="mdi mdi-pencil-outline" aria-hidden="true"></span>{{ form.id ? $t('编辑模型') : $t('新增模型') }}</div>
         <div class="item-group">
           <div class="item-col">
-            <div class="item"><span class="name">{{ $t('名称') }}</span><span class="value"><input v-model="form.name" class="lm-input ctl-input" :placeholder="$t('例如：DeepSeek')"></span></div>
-            <div class="item"><span class="name">{{ $t('模型名') }}</span><span class="value"><input v-model="form.model" class="lm-input mono ctl-input" :placeholder="$t('例如：deepseek-chat')"></span></div>
-            <div class="item stack">
-              <div class="item-head"><span class="name">{{ $t('API 地址（OpenAI 兼容）') }}</span></div>
-              <div class="item-body"><input v-model="form.base_url" class="lm-input mono" placeholder="https://api.deepseek.com/v1"></div>
+            <div v-if="!form.id" class="item stack">
+              <div class="item-head"><span class="name">{{ $t('模型模板') }}</span>
+                <span class="setting-tip">{{ $t('选模板后只需填 API Key，接口地址和模型参数已预填；自定义则全部手动填写') }}</span></div>
+              <div class="item-body tpl-row">
+                <button v-for="t in AI_MODEL_TEMPLATES" :key="t.id" class="tpl-chip" :class="{on:templateId===t.id}" @click="pickTemplate(t.id)">{{ t.label }}</button>
+                <button class="tpl-chip" :class="{on:templateId==='custom'}" @click="pickTemplate('custom')">{{ $t('自定义') }}</button>
+              </div>
             </div>
+            <div class="item"><span class="name">{{ $t('名称') }}</span><span class="value"><input v-model="form.name" class="lm-input ctl-input" :placeholder="$t('例如：DeepSeek')"></span></div>
             <div class="item stack">
               <div class="item-head"><span class="name">API Key</span>
                 <span class="setting-tip">{{ $t('保存后密钥框立即清空；留空保存不会覆盖已存密钥') }}</span></div>
               <div class="item-body"><input v-model="form.api_key" type="password" class="lm-input mono" autocomplete="off"
                 :placeholder="form.has_api_key ? $t('已保存，留空保留旧密钥') : $t('sk-...（仅提交给后端加密保存，前端不落盘）')"></div>
             </div>
+            <div class="item"><span class="name">{{ $t('模型名') }}</span><span class="value">
+              <template v-if="activeTemplate">
+                <select v-model="form.model" class="lm-input mono ctl-input" @change="pickTemplateModel">
+                  <option v-for="m in modelOptions" :key="m" :value="m">{{ m }}</option>
+                </select>
+                <button class="lm-btn ghost sm" :disabled="fetchingModels" @click="fetchModelList">{{ fetchingModels ? $t('获取中…') : $t('获取模型') }}</button>
+              </template>
+              <input v-else v-model="form.model" class="lm-input mono ctl-input" :placeholder="$t('例如：deepseek-flash')"></span></div>
+            <!-- 模板自带接口地址，不显示；自定义/编辑才填 -->
+            <div v-if="!activeTemplate" class="item stack">
+              <div class="item-head"><span class="name">{{ $t('API 地址（OpenAI 兼容）') }}</span></div>
+              <div class="item-body"><input v-model="form.base_url" class="lm-input mono" placeholder="https://api.deepseek.com/v1"></div>
+            </div>
+            <div v-if="activeTemplate" class="item"><span class="name">{{ $t('高级设置') }}</span><span class="value">
+              <button class="lm-btn ghost sm" @click="showAdvanced=!showAdvanced">{{ showAdvanced ? $t('收起') : $t('展开') }}</button></span></div>
+            <template v-if="advancedVisible">
             <div class="item"><span class="name">{{ $t('温度（0–2）') }}</span><span class="value">
               <input v-model.number="form.temperature" type="number" min="0" max="2" step="0.1" class="lm-input ctl-input-sm"></span></div>
             <div class="item"><span class="name">{{ $t('最大输出 Token') }}</span><span class="value">
@@ -77,6 +96,7 @@
               <div class="item-body"><textarea v-model="form.headers_text" class="lm-input area mono" rows="3"
                 placeholder="X-Api-Version: 2024-01&#10;X-Route-Tag:"></textarea></div>
             </div>
+            </template>
             <div class="item">
               <span class="value" style="justify-content:flex-start">
                 <button class="lm-btn primary" :disabled="busy" @click="saveModel">{{ $t('保存模型') }}</button>
@@ -286,9 +306,10 @@
 </template>
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { aiReal, aiModelsList, aiModelSave, aiModelDelete, aiModelTest, aiDefaultModelId, aiSetDefaultModel,
+import { aiReal, aiModelsList, aiModelSave, aiModelDelete, aiModelTest, aiModelFetchModels, aiDefaultModelId, aiSetDefaultModel,
   aiPresetsList, aiPresetSave, aiPresetDelete, aiPresetsReset, aiMcpStart, aiMcpStop, aiMcpStatus, aiMcpTokenGet, aiMcpTokenReset,
   aiMcpConfigSave, aiMcpLogList, aiMcpLogClear, aiMcpSessionsClear, aiMcpSelfTest } from '../../api/ai.js'
+import { AI_MODEL_TEMPLATES, templateById, applyTemplateToForm, applyTemplateModel, modelOptionsFor } from './ai-model-templates.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 
@@ -296,6 +317,12 @@ defineProps({ section: { type: String, default: 'model' } })
 const real = aiReal()
 const busy = ref(false), msg = ref(''), msgOk = ref(true)
 const models = ref([]), defaultId = ref(''), form = ref(null), editingId = ref('')
+const templateId = ref('custom'), showAdvanced = ref(false)
+const activeTemplate = computed(() => form.value && !form.value.id ? templateById(templateId.value) : null)
+const fetchedModels = ref([]), fetchingModels = ref(false)
+// 下拉选项：获取到的服务商列表优先，没获取/获取失败回退模板预置常用模型；当前选中不在列表里时保留在首位
+const modelOptions = computed(() => modelOptionsFor(activeTemplate.value, fetchedModels.value, form.value?.model))
+const advancedVisible = computed(() => !activeTemplate.value || showAdvanced.value)
 const presets = ref([]), presetForm = ref(null)
 const mcp = ref({ running: false, port: 18765 }), mcpPort = ref(18765)
 const mcpAllowSql = ref(false), mcpAllowTerminal = ref(false)
@@ -325,13 +352,44 @@ function blankForm() {
     temperature: 0.7, max_tokens: 4096, stream: true, has_api_key: false,
     context_window: 128000, headers_text: '', proxy: '', proxy_set: false, proxy_display: '', proxy_clear: false }
 }
-function newModel() { form.value = blankForm(); editingId.value = '' }
+function newModel() {
+  form.value = blankForm(); editingId.value = ''; showAdvanced.value = false
+  pickTemplate('deepseek')
+}
+function pickTemplate(id) {
+  templateId.value = id; fetchedModels.value = []
+  if (!form.value) return
+  const tpl = templateById(id)
+  if (tpl) applyTemplateToForm(form.value, tpl, models.value.map(m => m.name))
+  else Object.assign(form.value, { name: '', base_url: 'https://api.openai.com/v1', model: '',
+    temperature: 0.7, context_window: 128000 })
+}
+function pickTemplateModel() {
+  if (activeTemplate.value) applyTemplateModel(form.value, activeTemplate.value, form.value.model)
+}
+async function fetchModelList() {
+  if (!form.value.api_key?.trim()) return show($t('请先填写 API Key，再点「获取模型」拉取该服务的模型列表'), false)
+  fetchingModels.value = true; show($t('正在获取模型列表…'))
+  try {
+    const list = await aiModelFetchModels(null, formConfig())
+    if (!list.length) {
+      fetchedModels.value = []
+      return show($t('服务商未返回模型列表，已回退到模板预置的常用模型，可直接选择后保存'), false)
+    }
+    fetchedModels.value = list
+    show($t('已获取 {0} 个模型，请在下拉里选择', [list.length]))
+  } catch (e) {
+    fetchedModels.value = []
+    show($t('获取模型列表失败：') + errText(e) + $t('。已回退到模板预置的常用模型，可直接选择后保存'), false)
+  } finally { fetchingModels.value = false }
+}
 function editModel(m) {
   // 密钥永不回填前端：api_key 恒为空，留空保存保留后端旧值
   // 请求头值/代理凭据永不回填：名称列出、值留空保留后端旧值
   form.value = { ...blankForm(), ...m, api_key: '', proxy: '', proxy_clear: false,
     context_window: m.context_window || 128000,
     headers_text: (m.custom_header_names || []).map(n => n + ':').join('\n') }
+  templateId.value = 'custom'; showAdvanced.value = false; fetchedModels.value = []
   editingId.value = m.id
 }
 function formConfig() {
@@ -566,6 +624,12 @@ onMounted(() => { loadModels(); loadPresets(); loadMcp() })
 <style scoped>
 .ai-settings{display:flex;flex-direction:column;gap:0;min-width:0}
 .ai-settings :deep(.lm-msg){margin-bottom:10px}
+.tpl-row{flex-wrap:wrap;gap:6px;justify-content:flex-start}
+.tpl-chip{display:inline-flex;align-items:center;flex:none;padding:5px 14px;border-radius:14px;
+  border:1px solid var(--border-soft);background:var(--surface-2);color:var(--muted);font-size:12.5px;cursor:pointer}
+.tpl-chip:hover{color:var(--text)}
+.tpl-chip.on{border-color:var(--primary);color:var(--primary);background:var(--primary-soft);font-weight:600}
+.lm-input[readonly]{opacity:.65}
 .ctl-input{width:min(320px,100%);max-width:100%}
 .ctl-input-sm{width:120px}
 .area{line-height:1.55;resize:vertical;width:100%}

@@ -202,15 +202,15 @@ pub(crate) fn ai_model_delete(state: State<'_, AppState>, id: String) -> Result<
     })
 }
 
-/// 测试模型连接：可传已保存的 id，或传未保存的 config（api_key 为空时
-/// 按 id/config.id 回填已存密钥）。成功返回含模型数与延迟的说明。
-#[tauri::command]
-pub(crate) async fn ai_model_test(
-    state: State<'_, AppState>,
+/// 解析待测/待拉列表的模型配置：传 config 用表单值（api_key 为空时
+/// 按 id/config.id 回填已存密钥与请求头/代理），只传 id 用已存配置。
+/// 测试连接与获取模型列表共用这一条通道，密钥不经前端直连服务商。
+pub(crate) fn resolve_model_config(
+    state: &State<'_, AppState>,
     id: Option<String>,
     config: Option<ModelConfigInput>,
-) -> Result<String, String> {
-    let resolved: ModelConfig = match config {
+) -> Result<ModelConfig, String> {
+    Ok(match config {
         Some(input) => {
             let mut key = input
                 .api_key
@@ -224,7 +224,7 @@ pub(crate) async fn ai_model_test(
                     .filter(|v| !v.trim().is_empty())
                     .unwrap_or_else(|| input.id.clone());
                 if !lookup.trim().is_empty() {
-                    if let Ok(models) = with_store(&state, |s| ai_models_load(s)) {
+                    if let Ok(models) = with_store(state, |s| ai_models_load(s)) {
                         if let Some(found) = models.iter().find(|m| m.id == lookup) {
                             key = found.api_key.clone();
                         }
@@ -232,7 +232,7 @@ pub(crate) async fn ai_model_test(
                 }
             }
             let old = if !input.id.trim().is_empty() {
-                with_store(&state, |s| ai_models_load(s))
+                with_store(state, |s| ai_models_load(s))
                     .ok()
                     .and_then(|models| models.into_iter().find(|m| m.id == input.id))
             } else {
@@ -256,13 +256,23 @@ pub(crate) async fn ai_model_test(
             let lookup = id
                 .filter(|v| !v.trim().is_empty())
                 .ok_or("请先选择或填写模型配置再测试")?;
-            let models = with_store(&state, |s| ai_models_load(s))?;
+            let models = with_store(state, |s| ai_models_load(s))?;
             models
                 .into_iter()
                 .find(|m| m.id == lookup)
                 .ok_or("模型配置不存在，请刷新后重试")?
         }
-    };
+    })
+}
+
+/// 测试模型连接：成功返回含模型数与延迟的说明。
+#[tauri::command]
+pub(crate) async fn ai_model_test(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    config: Option<ModelConfigInput>,
+) -> Result<String, String> {
+    let resolved = resolve_model_config(&state, id, config)?;
     let outcome = lm_ai::AiClient::new()
         .test_connection(&resolved)
         .await
@@ -281,6 +291,27 @@ pub(crate) async fn ai_model_test(
         ));
     }
     Ok(msg)
+}
+
+/// 获取服务商模型列表：与测试连接同一通道（后端带密钥 GET /models），
+/// 返回模型 id 列表供前端下拉选择；拉不到时前端回退模板预置常用模型。
+#[tauri::command]
+pub(crate) async fn ai_model_fetch_models(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    config: Option<ModelConfigInput>,
+) -> Result<Vec<String>, String> {
+    let resolved = resolve_model_config(&state, id, config)?;
+    let outcome = lm_ai::AiClient::new()
+        .test_connection(&resolved)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(outcome
+        .models
+        .into_iter()
+        .filter(|m| !m.trim().is_empty() && seen.insert(m.clone()))
+        .collect())
 }
 
 #[tauri::command]

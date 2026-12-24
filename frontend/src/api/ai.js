@@ -56,6 +56,11 @@ export async function aiModelTest(id, config) {
 if (aiReal()) return invoke('ai_model_test', { id: id || null, config: config || null})
 return $t('模拟模式：浏览器预览未真正连接模型服务（桌面版将发起真实请求）')
 }
+// 获取服务商模型列表：走后端同一通道（后端带密钥 GET /models），前端不直连、不落盘密钥
+export async function aiModelFetchModels(id, config) {
+if (aiReal()) return (await invoke('ai_model_fetch_models', { id: id || null, config: config || null })) || []
+throw new Error($t('浏览器预览无法获取模型列表，请在桌面版填写 API Key 后获取'))
+}
 export async function aiDefaultModelId() {
 try { return (await getSetting('ai_default_model')) || ''} catch { return ''}
 }

@@ -345,7 +345,7 @@ pub fn run() {
             tunnel_list, tunnel_create, tunnel_update, tunnel_delete, tunnel_start, tunnel_stop, tunnel_status,
             history_list, tag_list, tag_rename, tag_delete, empty_groups_get, empty_groups_set, group_rename, group_delete, history_page, history_export, history_delete_many, history_delete, history_clear, history_set_favorite, history_cleanup,
             asset_health_check, asset_health_check_all, asset_health_list,
-            ai_models_list, ai_model_save, ai_model_delete, ai_model_test,
+            ai_models_list, ai_model_save, ai_model_delete, ai_model_test, ai_model_fetch_models,
             ai_presets_list, ai_preset_save, ai_preset_delete, ai_presets_reset,
             ai_chat_stream, ai_chat_cancel,
             ai_agent_stream, ai_tool_approve, ai_tools_list, ai_file_ledger_list, ai_file_revert, ai_file_redo, ai_always_rule_add, ai_always_rule_remove,

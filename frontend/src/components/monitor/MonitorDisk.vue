@@ -398,11 +398,18 @@ onUnmounted(stopNowTimer)
   border-radius:6px;color:var(--muted)}
 .dk-crumb:hover{background:var(--surface);color:var(--text)}
 .dk-dot{width:8px;height:8px;border-radius:2px;display:inline-block}
-.dk-main{display:grid;grid-template-columns:1.15fr 1fr;gap:10px;min-height:420px}
-@media (max-width:900px){.dk-main{grid-template-columns:1fr}}
-.dk-list{padding:0;overflow:hidden;display:flex;flex-direction:column}
-.dk-list :deep(.canvas-grid){flex:1;min-height:380px}
-.dk-tree{display:flex;flex-direction:column}
+/* 主区必须有明确高度上限：只有 min-height 时左表虚拟列表的占位高度
+   会撑开 Grid，右图 Canvas 跟着变高，虚拟滚动也失效。 */
+.dk-main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:10px;
+  height:clamp(420px,52vh,640px);min-height:0}
+.dk-list{padding:0;overflow:hidden;display:flex;flex-direction:column;min-height:0;min-width:0}
+.dk-list :deep(.cg-wrap){flex:1;height:auto;min-height:0;min-width:0}
+.dk-tree{display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
+@media (max-width:900px){
+  .dk-main{grid-template-columns:minmax(0,1fr);height:auto}
+  .dk-list{height:clamp(320px,45vh,480px)}
+  .dk-tree{height:clamp(360px,50vh,520px)}
+}
 .dk-hover{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-top:6px}
 .dk-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:60px 20px;text-align:center}
 .dk-mask{position:fixed;inset:0;background:rgba(0,0,0,.38);display:flex;align-items:center;
