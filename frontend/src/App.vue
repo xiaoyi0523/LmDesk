@@ -634,7 +634,10 @@ const { route, aiPanelComp, routeComponent } =
 <style scoped>
 .app{height:100%;display:flex;flex-direction:column}
 .topbar{height:40px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 0 0 10px}
-.app.mac .topbar{padding-left:84px}
+/* Mac 红绿灯对齐：trafficLightPosition.y=20 即红绿灯中心距顶 20px，与 40px 顶栏中心线重合，
+   logo/标题 align-items:center 同线；红绿灯组视觉右缘约 65px（x=12+组宽 52+框内缩 1），
+   padding-left 78 留 13px 间距，与红绿灯左侧 13px 内缩对称 */
+.app.mac .topbar{padding-left:78px}
 .logo{display:flex;align-items:center;gap:6px;font-weight:700;font-size:14px;height:20px}
 .logo-mark{width:18px;height:18px;border-radius:4px;object-fit:cover;flex:none;display:block}
 .top-actions{display:flex;align-items:center;gap:0}
