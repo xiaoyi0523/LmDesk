@@ -57,9 +57,9 @@
         <textarea ref="sqlEditor" v-model="sql" class="code" spellcheck="false" @input="complete.refresh" @keydown="complete.onKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div>
       <template v-if="resultRows.length||queryError">
         <div class="pane-h"><v-icon size="15">mdi-table</v-icon>{{ $t('结果') }} <span class="muted" style="font-weight:400">{{ resultRows.length }} {{ $t('行') }}{{ real?'':$t(' · 耗时 12 ms') }}</span>
-          <span style="flex:1"></span><button class="lm-btn ghost" @click="openTransfer('export','query')">{{ $t('导出结果') }}</button></div>
+          <span style="flex:1"></span><TableUiPanel :conn-id="props.asset?.id || props.asset?.name" :columns="resultCols" :hidden="resultHiddenCols" @toggle-column="toggleResultCol" @show-all-columns="resultHiddenCols=[]" /><button class="lm-btn ghost" @click="openTransfer('export','query')">{{ $t('导出结果') }}</button></div>
         <div v-if="queryError" class="msg warn" style="margin:8px 12px">{{ queryError }}</div>
-        <div v-else class="grid-wrap" style="flex:1"><CanvasGrid :columns="resultGridCols" :rows="resultRows" /></div>
+        <div v-else class="grid-wrap" style="flex:1"><CanvasGrid :columns="resultGridCols" :rows="resultRows" :table-ui="tableUi" :hidden-keys="resultHiddenCols" /></div>
       </template>
     </div>
     <div class="pagerbar sql-info">
@@ -89,6 +89,7 @@
       <button class="lm-icon-btn" :title="columnView?$t('行式视图'):$t('列式视图 (Ctrl+Alt+V)')" @click="columnView=!columnView"><v-icon size="16">{{ columnView?'mdi-view-sequential-outline':'mdi-view-column-outline' }}</v-icon></button>
       <span class="sp"></span>
       <span v-if="dataMsg" class="data-msg">{{ dataMsg }}</span>
+      <TableUiPanel :conn-id="props.asset?.id || props.asset?.name" :columns="dataCols" :hidden="hiddenCols" @toggle-column="toggleDataCol" @show-all-columns="showAllDataCols" @reset-widths="resetColWidths" />
       <DdlPopover :open="ddlOpen" :text="ddlText" title="DDL" @close="ddlOpen=false" @copy="copyText(ddlText,$t('DDL 已复制'))">
         <button class="tbtn plain" :class="{on:ddlOpen}" :title="$t('查看 DDL (Ctrl+Alt+S)')" @click="toggleDdl"><v-icon size="15">mdi-code-tags</v-icon>DDL <span class="hotkey">(Ctrl+Alt+S)</span></button>
       </DdlPopover>
@@ -103,13 +104,15 @@
       <span class="muted">{{ $t('当前页内筛选') }}</span>
     </div>
     <div v-if="columnView" class="grid-wrap"><CanvasGrid :columns="columnGridCols" :rows="columnGridRows"
-              bordered cell-select editable stripe-mode="third" :fill="false" :cell-pad="6" :header-height="30"
+              cell-select editable :fill="false" :cell-pad="6" :table-ui="tableUi"
               :locked-cols="2" :empty-text="loading ? $t('加载中…') : $t('暂无数据')"
               @cell-edit="onColumnCellEdit"
               @row-contextmenu="(r, di, e, ci) => openDataCtx(e, selData ?? 0, r.srcCol)" /></div>
-    <div v-else class="grid-wrap"><CanvasGrid ref="dataGridRef" :columns="dataGridCols" :rows="dataGridRows" row-number :gutter-width="40"
-              :row-offset="(page-1)*pageSize" bordered cell-select editable stripe-mode="third" :fill="false" :cell-pad="6"
-              :header-height="40" :active-index="dataActiveIdx" :active-col="selCell?.c ?? 0"
+    <div v-else class="grid-wrap"><CanvasGrid ref="dataGridRef" :columns="dataGridCols" :rows="dataGridRows" :gutter-width="40"
+              :row-offset="(page-1)*pageSize" cell-select editable :fill="false" :cell-pad="6"
+              :table-ui="tableUi" :hidden-keys="hiddenCols" :initial-widths="tableUi.rememberWidths ? colWidthsMem : null"
+              @widths-change="onWidthsChange"
+              :active-index="dataActiveIdx" :active-col="selCell?.c ?? 0"
               :edited-cells="dataEditedCells" :deleted-rows="dataDeletedRows" :input-row="draftInputRow"
               :highlight-rows="highlightDisplayIdx" :locked-cols="lockedCols"
               :empty-text="loading ? $t('加载中…') : $t('暂无数据')"
@@ -255,6 +258,8 @@ import { takePendingFill, takePendingDbNav, clearPendingDbNav } from '../../api/
 import { hashConn, parseAppHash, setAppHash } from '../../app-route.js'
 import AiSqlDialog from '../shared/AiSqlDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
+import TableUiPanel from '../shared/TableUiPanel.vue'
+import { effectiveTableUi } from '../shared/table-ui.js'
 import DdlPopover from '../shared/DdlPopover.vue'
 import { askAiAboutError } from '../../api/ai.js'
 import { sampleRows, tableColumns } from '../../mock/data.js'
@@ -318,14 +323,30 @@ function createDirPrompt() {
 }
 // ---- 列式视图 / 行高亮 / 列锁定（按表持久化） ----
 const columnView = ref(false), highlighted = ref(new Set()), lockedCols = ref(0), pagerGear = ref(false)
+const hiddenCols = ref([]), colWidthsMem = ref({}), resultHiddenCols = ref([])
+const tableUi = computed(() => effectiveTableUi(props.asset?.id || props.asset?.name))
+function toggleDataCol(name, show) {
+  hiddenCols.value = show ? hiddenCols.value.filter(c => c !== name) : [...new Set([...hiddenCols.value, name])]
+  saveViewPrefs()
+}
+function showAllDataCols() { hiddenCols.value = []; saveViewPrefs() }
+function toggleResultCol(name, show) {
+  resultHiddenCols.value = show ? resultHiddenCols.value.filter(c => c !== name) : [...new Set([...resultHiddenCols.value, name])]
+}
+function onWidthsChange(widths) {
+  if (!tableUi.value.rememberWidths) return
+  colWidthsMem.value = widths || {}; saveViewPrefs()
+}
+function resetColWidths() { colWidthsMem.value = {}; saveViewPrefs(); dataGridRef.value?.resetWidths() }
 const viewPrefKey = () => 'lmdesk-data-view-' + (props.asset?.id || 'mysql') + '-' + db.value + '-' + (sel.value?.name || '')
 function loadViewPrefs() {
   try { const v = JSON.parse(localStorage.getItem(viewPrefKey()) || '{}')
     highlighted.value = new Set(v.highlight || []); lockedCols.value = v.locked || 0
-  } catch { highlighted.value = new Set(); lockedCols.value = 0 }
+    hiddenCols.value = v.hidden || []; colWidthsMem.value = v.widths || {}
+  } catch { highlighted.value = new Set(); lockedCols.value = 0; hiddenCols.value = []; colWidthsMem.value = {} }
 }
 function saveViewPrefs() {
-  localStorage.setItem(viewPrefKey(), JSON.stringify({ highlight: [...highlighted.value], locked: lockedCols.value }))
+  localStorage.setItem(viewPrefKey(), JSON.stringify({ highlight: [...highlighted.value], locked: lockedCols.value, hidden: hiddenCols.value, widths: colWidthsMem.value }))
 }
 const highlightDisplayIdx = computed(() => displayRows.value
   .map((r, di) => highlighted.value.has(r._idx) ? di : -1).filter(i => i >= 0))

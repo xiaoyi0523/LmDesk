@@ -20,7 +20,7 @@
     </datalist>
     <!-- 草稿/新增行：整行 DOM input 覆盖层（表数据页 addRow/cloneRow） -->
     <template v-if="inputRow && inputRowVisible">
-      <input v-for="(c, ci) in columns" :key="'in-' + ci" class="cg-edit cg-draft-input"
+      <input v-for="{ col: c, ci } in visCols" :key="'in-' + ci" class="cg-edit cg-draft-input"
              :style="inputCellStyle(ci)" :value="inputRow.values[ci] ?? ''"
              :placeholder="inputRow.placeholders?.[ci] || c.title" spellcheck="false"
              @click.stop @mousedown.stop @contextmenu.stop
@@ -58,6 +58,7 @@ import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { appSettings, settingBool, onSettingsChange } from '../../api/app-settings.js'
 import { cmpVal, rawVal, readTheme, glyph, ellipsize, resolveColor, cellSpec, drawCheckbox } from './canvas-grid-utils.js'
 import { useCanvasGridEdit } from './canvas-grid-edit.js'
+import { headerSubText, resolveAlign } from './table-ui.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({
@@ -98,10 +99,13 @@ const props = defineProps({
   lockedCols: { type: Number, default: 0 }, // 左侧冻结列数（列锁定，横滚不移）
   stripeMode: { type: String, default: 'odd' }, // odd=下标奇数(Advanced/Canvas) third=每3行(SimpleDataTable nth-child(3n)/6n) // 参考实现滚动按行高取整
   rowDrag: Boolean, // 行拖出（文件列表）；Shift 仍走框选
+  tableUi: { type: Object, default: null }, // 表格 UI 自定义（数据类表格传入，见 table-ui.js）
+  hiddenKeys: { type: Array, default: () => [] }, // 隐藏列（列 title 或 key，事件下标仍为原列下标）
+  initialWidths: { type: Object, default: null }, // 列宽记忆 {列名: px}
 })
 const emit = defineEmits(['row-click', 'row-dblclick', 'row-contextmenu', 'selection',
   'cell-click', 'cell-edit', 'sort', 'header-action', 'header-contextmenu',
-  'input-row-change', 'copy', 'keydown', 'blank-click', 'row-drag-start'])
+  'input-row-change', 'copy', 'keydown', 'blank-click', 'row-drag-start', 'widths-change'])
 
 const wrapEl = ref(null), scrollEl = ref(null), canvasEl = ref(null), editEl = ref(null)
 const viewportW = ref(0), viewportH = ref(0)
@@ -116,9 +120,28 @@ const internalSort = ref({ key: undefined, dir: 1 })
 const cursorResize = ref(false)
 const rightSel = ref(-1) // 右键行描边（参考实现 right-selected）
 
-const headerH = computed(() => props.hideHeader ? 0 : (props.headerHeight || (props.columns.some(c => c.sub) ? 40 : 30)))
+/* 表格 UI 自定义有效值：传了 tableUi 的数据类表格读设置，其余保持 prop 写死 */
+const ui = computed(() => props.tableUi)
+const effRowHeight = computed(() => {
+  const base = ui.value ? ui.value.rowHeight : props.rowHeight
+  return ui.value?.wrapText ? Math.max(base, (ui.value.fontSize || 12) * 3 + 14) : base
+})
+const effBordered = computed(() => ui.value ? ui.value.vDivider : props.bordered)
+const effStripe = computed(() => ui.value ? ui.value.stripe : props.stripeMode)
+const effRowNumber = computed(() => ui.value ? ui.value.rowNumber : props.rowNumber)
+const effRowDivider = computed(() => ui.value ? ui.value.hDivider : true)
+const subTextOf = (col) => headerSubText(col, ui.value)
+/* 可见列：隐藏列不参与布局，但 ci 始终是原列下标（编辑/筛选/锁定映射不乱） */
+const visCols = computed(() => {
+  const hidden = new Set((props.hiddenKeys || []).map(String))
+  const list = props.columns.map((col, ci) => ({ col, ci }))
+    .filter(({ col }) => !hidden.has(String(col.title)) && !hidden.has(String(col.key)))
+  return list.length ? list : props.columns.map((col, ci) => ({ col, ci }))
+})
+const viOfCi = computed(() => { const m = {}; visCols.value.forEach(({ ci }, vi) => { m[ci] = vi }); return m })
+const headerH = computed(() => props.hideHeader ? 0 : (props.headerHeight || (visCols.value.some(({ col }) => subTextOf(col)) ? 40 : 30)))
 const checkW = computed(() => props.selectable ? 34 : 0)
-const gutterW = computed(() => checkW.value + (props.rowNumber ? props.gutterWidth : 0))
+const gutterW = computed(() => checkW.value + (effRowNumber.value ? props.gutterWidth : 0))
 const sortState = computed(() => props.sortKey !== undefined
   ? { key: props.sortKey, dir: props.sortDir } : internalSort.value)
 const controlledSort = computed(() => props.sortKey !== undefined)
@@ -134,7 +157,7 @@ const display = computed(() => {
   return list
 })
 
-const baseWidths = computed(() => props.columns.map(c => {
+const baseWidths = computed(() => visCols.value.map(({ col: c }) => {
   const w = userWidths.value[c.key] ?? c.width
   if (typeof w === 'number') return w
   if (typeof w === 'string' && w.endsWith('px')) return parseFloat(w)
@@ -160,7 +183,7 @@ const colX = computed(() => { // 内容坐标（含 gutter）
   return xs
 })
 const totalWidth = computed(() => Math.max(viewportW.value, gutterW.value + colWidths.value.reduce((a, b) => a + b, 0)))
-const totalHeight = computed(() => headerH.value + (display.value.length + (props.extraRow ? 1 : 0)) * props.rowHeight) // 参考实现多留一行占位
+const totalHeight = computed(() => headerH.value + (display.value.length + (props.extraRow ? 1 : 0)) * effRowHeight.value) // 参考实现多留一行占位
 
 const selectedSet = computed(() => props.selectedIndexes !== undefined
   ? new Set(props.selectedIndexes) : internalSel.value)
@@ -170,9 +193,11 @@ const active = computed(() => ({
 }))
 const deletedSet = computed(() => new Set(props.deletedRows || []))
 const highlightSet = computed(() => new Set(props.highlightRows || []))
-const lockedCount = computed(() => Math.max(0, Math.min(props.lockedCols || 0, props.columns.length)))
+const lockedCount = computed(() => visCols.value.filter(({ ci }) => ci < (props.lockedCols || 0)).length)
 const lockEdge = computed(() => lockedCount.value
   ? colX.value[lockedCount.value - 1] + colWidths.value[lockedCount.value - 1] : gutterW.value)
+const colPos = (ci) => { const vi = viOfCi.value[ci]; return vi === undefined ? null
+  : { x: colX.value[vi], w: colWidths.value[vi], locked: vi < lockedCount.value } }
 function isEdited(r, c) {
   const e = props.editedCells; if (!e) return false
   const k = r + ':' + c
@@ -187,9 +212,26 @@ const bodyFontSize = () => parseFloat(appSettings['database/查询/结果集字�
 const fontOf = (weight = '', size = 12) => `${weight}${size}px ${theme.fontFamily || 'Roboto,"NotoSansSC","PingFang SC","Microsoft YaHei",sans-serif'}`
 let rafId = 0, drawCount = 0, drawMsTotal = 0, drawMsLast = 0, visibleRows = 0
 let headerZones = [] // {x,w,ci,action}
-const snapTop = v => props.roundRowScroll ? v - (v % props.rowHeight) : v
+const snapTop = v => props.roundRowScroll ? v - (v % effRowHeight.value) : v
 function scheduleDraw() { if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; draw() }) }
 
+/* 长文本换行：按字符折行（中英文混排），最多 3 行，末行省略 */
+function wrapLines(ctx, text, maxW, maxLines = 3) {
+  const lines = []; let cur = ''
+  for (const ch of String(text)) {
+    if (ch === '\n') { lines.push(cur); cur = ''; if (lines.length >= maxLines) break; continue }
+    if (cur && ctx.measureText(cur + ch).width > maxW) {
+      lines.push(cur); cur = ch
+      if (lines.length >= maxLines) { cur = ''; break }
+    } else cur += ch
+  }
+  if (cur && lines.length < maxLines) lines.push(cur)
+  if (lines.length === maxLines && ctx.measureText(lines[maxLines - 1]).width > maxW)
+    lines[maxLines - 1] = ellipsize(ctx, lines[maxLines - 1], maxW)
+  else if (lines.length === maxLines && String(text).length > lines.join('').length)
+    lines[maxLines - 1] = ellipsize(ctx, lines[maxLines - 1] + '…', maxW)
+  return lines.length ? lines : ['']
+}
 function draw() {
   const el = scrollEl.value, cv = canvasEl.value
   if (!el || !cv) return
@@ -206,7 +248,7 @@ function draw() {
   const ctx = cv.getContext('2d')
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   const st = snapTop(el.scrollTop), sl = el.scrollLeft
-  const hh = headerH.value, rh = props.rowHeight
+  const hh = headerH.value, rh = effRowHeight.value
   const rows = display.value, sel = selectedSet.value, act = active.value
   ctx.fillStyle = theme.surface; ctx.fillRect(0, 0, w, h)
   ctx.textBaseline = 'middle'
@@ -223,8 +265,8 @@ function draw() {
     // 行底色：选中 > 斑马（偶数行 nth-child(2n) 即下标奇数）> hover 叠加
     if (isSel && !props.cellSelect) { ctx.fillStyle = theme.selBg; ctx.fillRect(0, y, w, rh) }
     else if (!props.selectionHighlight && act.r === di) { ctx.fillStyle = theme.treeSel; ctx.fillRect(0, y, w, rh) }
-    else if (props.stripeMode === 'third' ? di % 3 === 2 : di % 2 === 1) {
-      ctx.fillStyle = props.stripeMode === 'third' && di % 6 === 5 ? theme.striped2 : theme.striped
+    else if (effStripe.value !== 'none' && (effStripe.value === 'third' ? di % 3 === 2 : di % 2 === 1)) {
+      ctx.fillStyle = effStripe.value === 'third' && di % 6 === 5 ? theme.striped2 : theme.striped
       ctx.fillRect(0, y, w, rh)
     }
     if (hoverRow.value === di && !isSel) { ctx.fillStyle = theme.hoverBg; ctx.fillRect(0, y, w, rh) }
@@ -238,9 +280,9 @@ function draw() {
     // gutter：复选框 / 行号
     if (gutterW.value) {
       ctx.fillStyle = theme.thBg; ctx.fillRect(0, y, gutterW.value, rh)
-      if (props.rowNumber && act.r === di) { ctx.fillStyle = theme.inputDisabled; ctx.fillRect(checkW.value, y, props.gutterWidth, rh) }
+      if (effRowNumber.value && act.r === di) { ctx.fillStyle = theme.inputDisabled; ctx.fillRect(checkW.value, y, props.gutterWidth, rh) }
       if (props.selectable) drawCheckbox(ctx, checkW.value / 2, y + rh / 2, sel.has(di) ? 1 : 0, theme)
-      if (props.rowNumber) {
+      if (effRowNumber.value) {
         ctx.font = '11px ' + fontOf().slice(5); ctx.textAlign = 'center'
         ctx.fillStyle = act.r === di ? theme.text : theme.muted
         ctx.fillText(act.r === di ? '●' : String(props.rowOffset + di + 1),
@@ -250,16 +292,16 @@ function draw() {
       ctx.fillStyle = theme.borderSoft; ctx.fillRect(gutterW.value - .5, y, .5, rh)
     }
 
-    for (let ci = 0; ci < props.columns.length; ci++) {
-      const col = props.columns[ci]
-      const x = colX.value[ci] - sl, cw = colWidths.value[ci]
+    for (let vi = 0; vi < visCols.value.length; vi++) {
+      const { col, ci } = visCols.value[vi]
+      const x = colX.value[vi] - sl, cw = colWidths.value[vi]
       if (x + cw < gutterW.value || x > w) continue
-      const spec = cellSpec(row, col, di)
+      const spec = cellSpec(row, col, di, 'screen', ui.value)
       const isActiveCell = props.cellSelect && act.r === di && act.c === ci
       if (isActiveCell) { ctx.fillStyle = theme.selBg; ctx.fillRect(x, y, cw, rh) }
       else if (isEdited(di, ci)) { ctx.fillStyle = theme.edited; ctx.fillRect(x, y, cw, rh) }
       else if (spec.bg && !(isSel && !props.cellSelect)) { ctx.fillStyle = spec.bg; ctx.fillRect(x, y, cw, rh) }
-      if (props.bordered) { ctx.fillStyle = theme.borderSoft; ctx.fillRect(Math.round(x + cw) + .5, y, 1, rh) }
+      if (effBordered.value) { ctx.fillStyle = theme.borderSoft; ctx.fillRect(Math.round(x + cw) + .5, y, 1, rh) }
 
       const pad = col.pad ?? props.cellPad
       let tx = x + pad + (spec.indent || 0)
@@ -274,9 +316,9 @@ function draw() {
         ctx.fillText(g, tx, y + rh / 2)
         tx += size + 5
       }
-      const mono = spec.mono ?? col.mono
+      const mono = ui.value ? ui.value.mono : (spec.mono ?? col.mono)
       const bold = spec.bold || col.bold || spec.null
-      const italic = spec.null && settingBool('database/查询/NULL 显示为斜体') ? 'italic ' : ''
+      const italic = spec.null && (ui.value ? ui.value.nullItalic : settingBool('database/查询/NULL 显示为斜体')) ? 'italic ' : ''
       ctx.font = mono ? italic + (bold ? '700 ' : '') + bodyFontSize() + 'px ' + theme.mono : fontOf(italic + (bold ? '700 ' : 'normal '), bodyFontSize())
       let color = resolveColor(spec.color) || (spec.null ? theme.inputDisabled : spec.bool ? theme.info
         : spec.muted ? theme.muted : theme.text)
@@ -293,8 +335,13 @@ function draw() {
         ctx.beginPath(); ctx.roundRect(tx, y + (rh - chipH) / 2, chipW, chipH, 4); ctx.fill()
         ctx.fillStyle = resolveColor(spec.chip.fg)
         ctx.fillText(ellipsize(ctx, text, chipW - chipPad * 2), tx + chipPad, y + rh / 2)
+      } else if (text && ui.value?.wrapText) {
+        ctx.fillStyle = color
+        const lines = wrapLines(ctx, text, maxRight - tx)
+        const lh = (ui.value.fontSize || 12) + 4
+        lines.forEach((ln, li) => ctx.fillText(ln, tx, y + rh / 2 + (li - (lines.length - 1) / 2) * lh))
       } else if (text) {
-        const align = spec.align || col.align || 'left'
+        const align = resolveAlign(col, spec, ui.value)
         const shown = ellipsize(ctx, text, maxRight - tx)
         ctx.fillStyle = color
         let drawX = tx
@@ -309,8 +356,8 @@ function draw() {
       }
       ctx.restore()
     }
-    // 行底边框 .5px
-    { ctx.fillStyle = theme.borderSoft; ctx.fillRect(0, Math.round(y + rh) + .5, w, 1) }
+    // 行底边框 .5px（横向分割线开关）
+    if (effRowDivider.value) { ctx.fillStyle = theme.borderSoft; ctx.fillRect(0, Math.round(y + rh) + .5, w, 1) }
   }
 
   /* 表头（sticky） */
@@ -324,9 +371,9 @@ function draw() {
     ctx.fillStyle = theme.borderSoft; ctx.fillRect(gutterW.value - .5, 0, .5, hh)
   }
   const { key: sk, dir: sd } = sortState.value
-  for (let ci = 0; ci < props.columns.length; ci++) {
-    const col = props.columns[ci]
-    const x = colX.value[ci] - sl, cw = colWidths.value[ci]
+  for (let vi = 0; vi < visCols.value.length; vi++) {
+    const { col, ci } = visCols.value[vi]
+    const x = colX.value[vi] - sl, cw = colWidths.value[vi]
     if (x + cw < gutterW.value || x > w) continue
     const isSorted = sk !== undefined && col.key === sk
     const pad = col.pad ?? props.cellPad
@@ -338,12 +385,12 @@ function draw() {
     ctx.save(); ctx.beginPath(); ctx.rect(Math.max(x, gutterW.value), 0, cw, hh); ctx.clip()
     ctx.font = fontOf(isSorted ? '700 ' : props.headerBg === 'card' ? '600 ' : '400 ') // Canvas表头600 / Advanced表头400
     ctx.fillStyle = isSorted ? theme.text : theme.text2
-    const titleY = col.sub ? 13 : hh / 2
+    const subText = subTextOf(col)
+    const titleY = subText ? 13 : hh / 2
     ctx.fillText(ellipsize(ctx, String(col.title ?? ''), cw - pad * 2 - reserve), x + pad, titleY)
-    if (col.sub) {
+    if (subText) {
       ctx.font = '10px ' + fontOf().slice(5); ctx.fillStyle = theme.muted
-      const sub = String(col.sub) + (col.subSuffix ? '  ' + col.subSuffix : '')
-      ctx.fillText(ellipsize(ctx, sub, cw - pad * 2), x + pad, 29)
+      ctx.fillText(ellipsize(ctx, subText, cw - pad * 2), x + pad, 29)
     }
     // 表头工具图标（筛选/排序等）
     tools.forEach((t, ti) => {
@@ -354,7 +401,7 @@ function draw() {
         ctx.fillStyle = t.active ? theme.text : theme.muted
         ctx.fillText(g, ix, titleY)
       }
-      headerZones.push({ x: ix - 2 + (ci < lockedCount.value ? sl : 0), w: 20, ci, action: t.action, title: t.title })
+      headerZones.push({ x: ix - 2 + (vi < lockedCount.value ? sl : 0), w: 20, ci, action: t.action, title: t.title })
     })
     // 排序箭头：参考实现 right:8px、图标 14px；asc 上箭头 / desc 下箭头，未排序 unfold
     if (showSort) {
@@ -399,20 +446,21 @@ function paintLocked(ctx, w, h, st, hh, rh, rows, sel, act, start, end) {
     const isSel = sel.has(di) && props.selectionHighlight
     ctx.fillStyle = theme.surface; ctx.fillRect(gutterW.value, y, edge - gutterW.value, rh)
     if (isSel && !props.cellSelect) { ctx.fillStyle = theme.selBg; ctx.fillRect(gutterW.value, y, edge - gutterW.value, rh) }
-    else if (props.stripeMode === 'third' ? di % 3 === 2 : di % 2 === 1) {
-      ctx.fillStyle = props.stripeMode === 'third' && di % 6 === 5 ? theme.striped2 : theme.striped
+    else if (effStripe.value !== 'none' && (effStripe.value === 'third' ? di % 3 === 2 : di % 2 === 1)) {
+      ctx.fillStyle = effStripe.value === 'third' && di % 6 === 5 ? theme.striped2 : theme.striped
       ctx.fillRect(gutterW.value, y, edge - gutterW.value, rh)
     }
     if (highlightSet.value.has(di) && !(isSel && !props.cellSelect)) { ctx.fillStyle = theme.rowHighlight; ctx.fillRect(gutterW.value, y, edge - gutterW.value, rh) }
     const deleted = deletedSet.value.has(di)
-    for (let ci = 0; ci < lockedCount.value; ci++) {
-      const col = props.columns[ci], x = colX.value[ci], cw = colWidths.value[ci]
-      const spec = cellSpec(row, col, di)
+    for (let vi = 0; vi < lockedCount.value; vi++) {
+      const { col, ci } = visCols.value[vi]
+      const x = colX.value[vi], cw = colWidths.value[vi]
+      const spec = cellSpec(row, col, di, 'screen', ui.value)
       const isActiveCell = props.cellSelect && act.r === di && act.c === ci
       if (isActiveCell) { ctx.fillStyle = theme.selBg; ctx.fillRect(x, y, cw, rh) }
       else if (isEdited(di, ci)) { ctx.fillStyle = theme.edited; ctx.fillRect(x, y, cw, rh) }
       else if (spec.bg && !(isSel && !props.cellSelect)) { ctx.fillStyle = spec.bg; ctx.fillRect(x, y, cw, rh) }
-      if (props.bordered) { ctx.fillStyle = theme.borderSoft; ctx.fillRect(Math.round(x + cw) + .5, y, 1, rh) }
+      if (effBordered.value) { ctx.fillStyle = theme.borderSoft; ctx.fillRect(Math.round(x + cw) + .5, y, 1, rh) }
       const pad = col.pad ?? props.cellPad
       let tx = x + pad + (spec.indent || 0)
       ctx.save(); ctx.beginPath(); ctx.rect(x, y, cw, rh); ctx.clip()
@@ -423,7 +471,7 @@ function paintLocked(ctx, w, h, st, hh, rh, rows, sel, act, start, end) {
         ctx.fillStyle = isSel && !props.cellSelect ? theme.selFg : (ic.color || theme.muted)
         ctx.fillText(g, tx, y + rh / 2); tx += size + 5
       }
-      const mono = spec.mono ?? col.mono, bold = spec.bold || col.bold || spec.null
+      const mono = ui.value ? ui.value.mono : (spec.mono ?? col.mono), bold = spec.bold || col.bold || spec.null
       ctx.font = mono ? (bold ? '700 ' : '') + bodyFontSize() + 'px ' + theme.mono
         : fontOf(bold ? '700 ' : 'normal ', bodyFontSize())
       let color = resolveColor(spec.color) || (spec.null ? theme.inputDisabled
@@ -431,9 +479,17 @@ function paintLocked(ctx, w, h, st, hh, rh, rows, sel, act, start, end) {
       if (isActiveCell || (isSel && !props.cellSelect)) color = theme.selFg
       else if (deleted) color = theme.danger
       const text = spec.text ?? ''
-      if (text && !spec.chip) {
+      if (text && !spec.chip && ui.value?.wrapText) {
         ctx.fillStyle = color
-        ctx.fillText(ellipsize(ctx, text, x + cw - pad - tx), tx, y + rh / 2)
+        const lines = wrapLines(ctx, text, x + cw - pad - tx)
+        const lh = (ui.value.fontSize || 12) + 4
+        lines.forEach((ln, li) => ctx.fillText(ln, tx, y + rh / 2 + (li - (lines.length - 1) / 2) * lh))
+      } else if (text && !spec.chip) {
+        ctx.fillStyle = color
+        const align = resolveAlign(col, spec, ui.value)
+        const shown = ellipsize(ctx, text, x + cw - pad - tx)
+        const drawX = align === 'right' ? x + cw - pad - ctx.measureText(shown).width : tx
+        ctx.fillText(shown, drawX, y + rh / 2)
       } else if (text && spec.chip) {
         const chipH = spec.chip.h || 20, chipPad = spec.chip.pad ?? 8
         ctx.font = '11px ' + theme.mono
@@ -445,22 +501,24 @@ function paintLocked(ctx, w, h, st, hh, rh, rows, sel, act, start, end) {
       }
       ctx.restore()
     }
-    ctx.fillStyle = theme.borderSoft; ctx.fillRect(gutterW.value, Math.round(y + rh) + .5, edge - gutterW.value, 1)
+    if (effRowDivider.value) { ctx.fillStyle = theme.borderSoft; ctx.fillRect(gutterW.value, Math.round(y + rh) + .5, edge - gutterW.value, 1) }
   }
   if (hh > 0) {
     ctx.fillStyle = props.headerBg === 'card' ? theme.cardBg : theme.thBg
     ctx.fillRect(gutterW.value, 0, edge - gutterW.value, hh)
     const { key: sk } = sortState.value
-    for (let ci = 0; ci < lockedCount.value; ci++) {
-      const col = props.columns[ci], x = colX.value[ci], cw = colWidths.value[ci]
+    for (let vi = 0; vi < lockedCount.value; vi++) {
+      const { col } = visCols.value[vi]
+      const x = colX.value[vi], cw = colWidths.value[vi]
       const pad = col.pad ?? props.cellPad
       ctx.save(); ctx.beginPath(); ctx.rect(x, 0, cw, hh); ctx.clip()
       ctx.font = fontOf(sk !== undefined && col.key === sk ? '700 ' : props.headerBg === 'card' ? '600 ' : '400 ')
       ctx.fillStyle = theme.text2
-      ctx.fillText(ellipsize(ctx, String(col.title ?? ''), cw - pad * 2 - 22), x + pad, col.sub ? 13 : hh / 2)
-      if (col.sub) {
+      const subText = subTextOf(col)
+      ctx.fillText(ellipsize(ctx, String(col.title ?? ''), cw - pad * 2 - 22), x + pad, subText ? 13 : hh / 2)
+      if (subText) {
         ctx.font = '10px ' + fontOf().slice(5); ctx.fillStyle = theme.muted
-        ctx.fillText(ellipsize(ctx, String(col.sub) + (col.subSuffix ? '  ' + col.subSuffix : ''), cw - pad * 2), x + pad, 29)
+        ctx.fillText(ellipsize(ctx, subText, cw - pad * 2), x + pad, 29)
       }
       ctx.restore()
     }
@@ -479,19 +537,19 @@ function hit(e) {
   const { x, y } = pos(e)
   const sl = scrollEl.value.scrollLeft, st = snapTop(scrollEl.value.scrollTop)
   const inHeader = y < headerH.value
-  const di = inHeader ? -1 : Math.floor((y - headerH.value + st) / props.rowHeight)
+  const di = inHeader ? -1 : Math.floor((y - headerH.value + st) / effRowHeight.value)
   let ci = -1
   const cx = (lockedCount.value && x < lockEdge.value) ? x : x + sl
-  for (let i = 0; i < props.columns.length; i++)
-    if (cx >= colX.value[i] && cx < colX.value[i] + colWidths.value[i]) { ci = i; break }
+  for (let vi = 0; vi < visCols.value.length; vi++)
+    if (cx >= colX.value[vi] && cx < colX.value[vi] + colWidths.value[vi]) { ci = visCols.value[vi].ci; break }
   return { x, y, di, ci, inHeader, inGutter: x < gutterW.value, inCheck: props.selectable && x < checkW.value }
 }
 function resizeColAt(e) {
   const { x, y } = pos(e)
   if (y >= headerH.value) return -1
   const cx = (lockedCount.value && x < lockEdge.value) ? x : x + scrollEl.value.scrollLeft
-  for (let i = 0; i < props.columns.length; i++)
-    if (Math.abs(cx - (colX.value[i] + colWidths.value[i])) <= 4) return i // 9px 拖动区
+  for (let vi = 0; vi < visCols.value.length; vi++)
+    if (Math.abs(cx - (colX.value[vi] + colWidths.value[vi])) <= 4) return visCols.value[vi].ci // 9px 拖动区
   return -1
 }
 
@@ -563,7 +621,7 @@ function onClick(e) {
     setSelection(set, h.di, internalActive.value.c)
   } else pick(h.di, h.ci, e)
   e._cgInCheck = !!h.inCheck
-  e._cgCellX = h.ci >= 0 ? h.x - (colX.value[h.ci] - (h.ci < lockedCount.value ? 0 : scrollEl.value.scrollLeft)) : 0
+  e._cgCellX = h.ci >= 0 && colPos(h.ci) ? h.x - (colPos(h.ci).x - (colPos(h.ci).locked ? 0 : scrollEl.value.scrollLeft)) : 0
   emit('cell-click', row, h.di, e, h.ci)
   emit('row-click', row, h.di, e, h.ci)
   if (props.editOnClick && !h.inCheck && isEditable(h.di, h.ci)) startEdit(h.di, h.ci)
@@ -610,10 +668,10 @@ function onMouseMove(e) {
   if (zone?.title) hoverTitle.value = zone.title
   else if (h.inHeader && h.ci >= 0) {
     const col = props.columns[h.ci]
-    const bits = [col?.title, col?.sub, col?.subSuffix].filter(Boolean)
+    const bits = [col?.title, col?.subType || col?.sub, col?.subComment, col?.subSuffix].filter(Boolean)
     hoverTitle.value = bits.join('\n')
   } else if (!h.inHeader && h.di >= 0 && h.ci >= 0 && display.value[h.di]) {
-    const spec = cellSpec(display.value[h.di].row, props.columns[h.ci], h.di)
+    const spec = cellSpec(display.value[h.di].row, props.columns[h.ci], h.di, 'copy')
     hoverTitle.value = spec.text && spec.text.length > 24 ? spec.text : ''
   } else hoverTitle.value = ''
   if (hoverRow.value !== h.di || hoverCol.value !== h.ci) {
@@ -622,13 +680,27 @@ function onMouseMove(e) {
 }
 function onMouseLeave() { hoverRow.value = -1; hoverCol.value = -1; hoverTitle.value = ''; scheduleDraw() }
 
+/* 列宽记忆：按列名存（表结构变更对不上的列回退估算宽度） */
+function widthsByTitle() {
+  const out = {}
+  for (const { col } of visCols.value)
+    if (userWidths.value[col.key] !== undefined) out[col.title] = Math.round(userWidths.value[col.key])
+  return out
+}
+function applyInitialWidths() {
+  const init = props.initialWidths || {}
+  const next = {}
+  for (const col of props.columns)
+    if (init[col.title] !== undefined) next[col.key] = init[col.title]
+  userWidths.value = next
+}
 /* 列宽拖动 */
 let dragging = null, dragMoved = false
 function onMouseDown(e) {
   const ci = resizeColAt(e)
   if (ci < 0) { startDragSelect(e); return }
   e.preventDefault()
-  dragging = { ci, startX: e.clientX, startW: colWidths.value[ci] }
+  dragging = { ci, startX: e.clientX, startW: colWidths.value[viOfCi.value[ci]] }
   const move = ev => {
     const col = props.columns[dragging.ci]
     const min = col.minWidth || 40
@@ -638,6 +710,7 @@ function onMouseDown(e) {
   const up = () => {
     dragging = null
     removeEventListener('mousemove', move); removeEventListener('mouseup', up)
+    emit('widths-change', widthsByTitle())
     scheduleDraw()
   }
   addEventListener('mousemove', move); addEventListener('mouseup', up)
@@ -686,15 +759,16 @@ function autoFit(ci) {
   ctx.font = fontOf()
   let max = ctx.measureText(String(col.title ?? '')).width + 36
   for (const { row } of display.value.slice(0, 200)) {
-    const spec = cellSpec(row, col, 0)
+    const spec = cellSpec(row, col, 0, 'screen', ui.value)
     max = Math.max(max, ctx.measureText(spec.text || '').width + (col.pad ?? props.cellPad) * 2 + 4)
   }
   userWidths.value = { ...userWidths.value, [col.key]: Math.min(560, Math.max(col.minWidth || 40, Math.ceil(max))) }
+  emit('widths-change', widthsByTitle())
   scheduleDraw()
 }
 
 /* ---------- 编辑与键盘（见 canvas-grid-edit.js） ---------- */
-const { editStyle, inputRowVisible, inputCellStyle, startEdit, commitEdit, cancelEdit, ensureVisible, onKeyDown } = useCanvasGridEdit({ props, emit, display, editing, internalActive, editEl, scrollEl, scheduleDraw, isEditable, colX, colWidths, lockedCount, scrollLeft, scrollTop, headerH, snapTop, viewportH, anchor, setSelection, selectedSet, active, gutterW })
+const { editStyle, inputRowVisible, inputCellStyle, startEdit, commitEdit, cancelEdit, ensureVisible, onKeyDown } = useCanvasGridEdit({ props, emit, display, editing, internalActive, editEl, scrollEl, scheduleDraw, isEditable, colPos, visCols, effRowHeight, scrollLeft, scrollTop, headerH, snapTop, viewportH, anchor, setSelection, selectedSet, active, gutterW })
 
 /* ---------- 生命周期 ---------- */
 let ro = null, mo = null, offSettings = null
@@ -711,9 +785,11 @@ onMounted(() => {
 onBeforeUnmount(() => { offSettings?.(); ro?.disconnect(); mo?.disconnect(); if (rafId) cancelAnimationFrame(rafId) })
 watch(() => [props.rows, props.columns, props.selectedIndexes, props.activeIndex,
   props.activeCol, props.editedCells, props.deletedRows, props.inputRow?.values,
-  props.highlightRows, props.lockedCols, props.hideHeader],
-  () => scheduleDraw(), { deep: false })
-watch(() => props.columns.map(c => c.key).join(','), () => { userWidths.value = {}; scheduleDraw() })
+  props.highlightRows, props.lockedCols, props.hideHeader, props.tableUi, props.hiddenKeys],
+  () => scheduleDraw(), { deep: true })
+watch(() => props.columns.map(c => c.title).join(','), () => { applyInitialWidths(); scheduleDraw() })
+watch(() => props.initialWidths, () => { applyInitialWidths(); scheduleDraw() }, { deep: true })
+applyInitialWidths()
 
 defineExpose({
   redraw: scheduleDraw,
@@ -722,6 +798,8 @@ defineExpose({
   getSelection: () => [...selectedSet.value].sort((a, b) => a - b),
   setSelection: idx => setSelection(new Set(idx)),
   startEdit,
+  resetWidths: () => { userWidths.value = {}; emit('widths-change', {}); scheduleDraw() },
+  getWidths: widthsByTitle,
   getStats: () => ({ draws: drawCount, lastMs: drawMsLast,
     avgMs: drawCount ? drawMsTotal / drawCount : 0, visibleRows, totalRows: display.value.length }),
 })

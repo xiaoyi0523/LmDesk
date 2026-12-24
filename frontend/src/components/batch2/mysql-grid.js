@@ -24,25 +24,24 @@ export function useMysqlGrid({ columns, groupedRows, checked, dataCols, dataColT
     ...displayRows.value.map((r, di) => ({ key: 'v' + di, title: $t('行 ') + ((page.value - 1) * pageSize.value + di + 1),
       width: 170, format: row => { const v = pendingEdits.value[r._rowId + ':' + row.srcCol] !== undefined
           ? pendingEdits.value[r._rowId + ':' + row.srcCol] : row.values[di]
-        return v === null || v === undefined ? { text: 'NULL', null: true } : { text: fmtCell(v) } } })),
+        return v === null || v === undefined ? { text: 'NULL', null: true, raw: v } : { text: fmtCell(v), raw: v } } })),
   ])
   function onColumnCellEdit({ row, colIndex, value }) {
     const di = colIndex - 2, target = displayRows.value[di]
     if (!target) return
     editing.value = { r: target._idx, c: row.srcCol, val: value }; saveEdit()
   }
-  const resultGridCols = computed(() => resultCols.value.map((c, ci) => ({ key: ci, title: c, mono: true })))
+  const resultGridCols = computed(() => resultCols.value.map((c, ci) => ({ key: ci, title: c })))
   const dataGridCols = computed(() => dataCols.value.map((c, ci) => {
     const ty = dataColTypes.value[ci] || ''
     const comment = (dataColComments?.value?.[ci] || '').trim()
-    const subParts = [ty, comment].filter(Boolean)
-    return { key: ci, title: c, width: colWidth(c, ci), align: /int|decimal|float|double|numeric|real|money/i.test(ty) && ci > 0 ? 'right' : undefined,
-    sub: subParts.length ? subParts.join(' · ') : undefined,
+    return { key: ci, title: c, width: colWidth(c, ci), dataType: ty, align: /int|decimal|float|double|numeric|real|money/i.test(ty) && ci > 0 ? 'right' : undefined,
+    subType: ty || undefined, subComment: comment || undefined,
     subSuffix: isPk(c) && !comment.includes($t('主键')) ? $t('主键') : '',
     headerIcons: () => [{ icon: 'mdi-filter-outline', action: 'filter', title: $t('筛选') },
       { icon: dataSort.value.col === ci ? (dataSort.value.dir > 0 ? 'mdi-chevron-up' : 'mdi-chevron-down') : 'mdi-unfold-more-horizontal', action: 'sort', title: $t('排序'), active: dataSort.value.col === ci }],
     format: r => { const v = pendingEdits.value[r._rowId + ':' + ci] !== undefined ? pendingEdits.value[r._rowId + ':' + ci] : r[ci]
-      return v === null || v === undefined ? { text: 'NULL', null: true } : { text: fmtCell(v) } } }
+      return v === null || v === undefined ? { text: 'NULL', null: true, raw: v } : { text: fmtCell(v), raw: v } } }
   }))
   const dataEditedCells = computed(() => { const o = {}
     displayRows.value.forEach((r, di) => dataCols.value.forEach((c, ci) => {
@@ -57,7 +56,7 @@ export function useMysqlGrid({ columns, groupedRows, checked, dataCols, dataColT
     else if (draft.value) draft.value[colIndex] = value
   }
   function onDataRowClick(row, di, e, ci) { if (row && row._idx !== undefined) selectCell(row._idx, ci >= 0 ? ci : 0) }
-  function setGridCols(cols) { return (cols || []).map((c, ci) => ({ key: ci, title: c, mono: true })) }
+  function setGridCols(cols) { return (cols || []).map((c, ci) => ({ key: ci, title: c })) }
   function setGridRows(s) { return (s.rows || []).map(r => Array.isArray(r) ? r : (s.columns || []).map(c => r?.[c])) }
   return { listCols, listSelIdx, columnGridRows, columnGridCols, onColumnCellEdit, resultGridCols, dataGridCols, dataEditedCells, dataDeletedRows, dataActiveIdx, draftInputRow, dataGridRows, onDataHeaderAction, onDataCellEdit, onDataRowClick, setGridCols, setGridRows }
 }

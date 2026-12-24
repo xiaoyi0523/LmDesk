@@ -2,6 +2,7 @@
 // 颜色解析、单元格规格、复选框绘制（由 CanvasGrid.vue 内联拆出）。
 import { maskCell } from '../safety/safety.js'
 import { loadPrivacy } from '../safety/safety-runtime.js'
+import { formatDisplayValue } from './table-ui.js'
 
 
 export function cmpVal(a, b) {
@@ -75,22 +76,39 @@ export function resolveColor(c) {
   }
   return c
 }
-export function cellSpec(row, col, di, exit = 'screen') {
+export function cellSpec(row, col, di, exit = 'screen', ui = null) {
   // SAFE05：表格是用户看自己的数据，屏幕展示不脱敏（雪花 ID/手机号/余额
   // 曾被 screen 出口误伤）；只有复制等真正离开应用的出口才按策略脱敏。
   // 原值不被改写，编辑入口读 rawVal 原值，脱敏值禁存由提交侧拦截。
+  // 表格 UI 格式化（千分位/日期/布尔/空标记/NULL 文本）只许 screen 出口，
+  // 复制出口永远是原值文本——防数据事故红线。
   const mask = (text) => exit === 'screen' ? text
     : maskCell(col.title || col.key, text, exit, loadPrivacy())
+  const screenUi = exit === 'screen' ? ui : null
   if (col.format) {
     const f = col.format(row, di)
-    if (f && typeof f === 'object') return f.text ? { ...f, text: mask(String(f.text)) } : f
+    if (f && typeof f === 'object') {
+      if (screenUi && f.null) return { ...f, text: screenUi.nullText }
+      if (screenUi && 'raw' in f) {
+        const t = formatDisplayValue(f.raw, col, screenUi)
+        if (t !== null) return { ...f, text: t, muted: f.raw === '' ? true : f.muted }
+      }
+      return f.text ? { ...f, text: mask(String(f.text)) } : f
+    }
     return { text: f == null ? '' : mask(String(f)) }
   }
   const v = rawVal(row, col)
-  if (v === null || v === undefined) return { text: 'NULL', null: true }
-  if (typeof v === 'boolean') return { text: String(v), bool: true }
+  if (v === null || v === undefined) return { text: screenUi ? screenUi.nullText : 'NULL', null: true }
+  if (typeof v === 'boolean') {
+    const t = screenUi ? formatDisplayValue(v, col, screenUi) : null
+    return { text: t ?? String(v), bool: true, raw: v }
+  }
   if (typeof v === 'object') return { text: mask(JSON.stringify(v)) }
-  return { text: mask(String(v)), num: typeof v === 'number' }
+  if (screenUi) {
+    const t = formatDisplayValue(v, col, screenUi)
+    if (t !== null) return { text: t, num: typeof v === 'number', raw: v, muted: v === '' }
+  }
+  return { text: mask(String(v)), num: typeof v === 'number', raw: v }
 }
 export function drawCheckbox(ctx, cx, cy, state, theme) { // state: 0 空 1 选中 2 半选
   const s = 18, x = cx - s / 2, y = cy - s / 2

@@ -77,6 +77,36 @@ export const SETTING_ENUMS = {
     { value: 'repeatable-read', label: '可重复读', aliases: ['REPEATABLE READ', 'Repeatable read'] },
     { value: 'serializable', label: '串行化', aliases: ['SERIALIZABLE', 'Serializable'] },
   ],
+  'database/表格/斑马纹': [
+    { value: 'none', label: '关闭', aliases: ['Off'] },
+    { value: 'odd', label: '隔行', aliases: ['Alternating'] },
+    { value: 'third', label: '每三行', aliases: ['Every 3 rows'] },
+  ],
+  'database/表格/行高密度': [
+    { value: 'compact', label: '紧凑', aliases: ['Compact'] },
+    { value: 'standard', label: '标准', aliases: ['Standard'] },
+    { value: 'loose', label: '宽松', aliases: ['Loose'] },
+  ],
+  'database/表格/空字符串显示': [
+    { value: 'blank', label: '空白', aliases: ['Blank'] },
+    { value: 'empty', label: '(empty) 标记', aliases: ['(empty) marker'] },
+  ],
+  'database/表格/数字对齐': [
+    { value: 'auto', label: '自动', aliases: ['Auto'] },
+    { value: 'left', label: '全部左对齐', aliases: ['All left'] },
+    { value: 'right', label: '数字右对齐', aliases: ['Numbers right'] },
+  ],
+  'database/表格/日期时间格式': [
+    { value: 'original', label: '原样', aliases: ['Original'] },
+    { value: 'datetime', label: 'YYYY-MM-DD HH:mm:ss', aliases: [] },
+    { value: 'date', label: 'YYYY-MM-DD', aliases: [] },
+    { value: 'short', label: 'MM-DD HH:mm', aliases: [] },
+  ],
+  'database/表格/布尔显示': [
+    { value: 'truefalse', label: 'true/false', aliases: [] },
+    { value: '10', label: '1/0', aliases: [] },
+    { value: 'yesno', label: '是/否', aliases: ['Yes/No'] },
+  ],
 }
 
 export function enumOptions(key) {
