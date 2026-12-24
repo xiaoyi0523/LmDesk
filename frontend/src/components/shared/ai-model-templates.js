@@ -66,3 +66,11 @@ export function applyTemplateModel(form, template, model) {
   if (found) form.context_window = found.context_window
   return form
 }
+
+// 模型下拉选项：获取到的服务商列表优先，没获取/获取失败回退模板预置常用模型；
+// 当前选中不在列表里时保留在首位，避免下拉空白丢值
+export function modelOptionsFor(template, fetchedModels = [], current = '') {
+  const base = fetchedModels.length ? fetchedModels : (template?.models.map(m => m.model) || [])
+  const cur = String(current || '').trim()
+  return cur && !base.includes(cur) ? [cur, ...base] : [...base]
+}

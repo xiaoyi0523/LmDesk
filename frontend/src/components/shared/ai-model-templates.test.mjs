@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { AI_MODEL_TEMPLATES, templateById, uniqueTemplateName, applyTemplateToForm, applyTemplateModel } from './ai-model-templates.js'
+import { AI_MODEL_TEMPLATES, templateById, uniqueTemplateName, applyTemplateToForm, applyTemplateModel, modelOptionsFor } from './ai-model-templates.js'
 
 test('四家模板齐全且地址/模型/上下文都预填', () => {
   assert.deepEqual(AI_MODEL_TEMPLATES.map(t => t.id), ['deepseek', 'mimo', 'kimi', 'glm'])
@@ -45,4 +45,13 @@ test('模板内切换模型同步上下文窗口', () => {
   applyTemplateModel(form, templateById('kimi'), 'kimi-k3')
   assert.equal(form.model, 'kimi-k3')
   assert.equal(form.context_window, 1048576)
+})
+
+test('模型下拉：获取列表优先，失败回退模板预置，当前值不在列表时保留首位', () => {
+  const tpl = templateById('deepseek')
+  assert.deepEqual(modelOptionsFor(tpl, [], 'deepseek-flash'), ['deepseek-flash', 'deepseek-v4-pro'])
+  assert.deepEqual(modelOptionsFor(tpl, ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-ocr'], 'deepseek-flash'),
+    ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-ocr'])
+  assert.deepEqual(modelOptionsFor(tpl, ['other-model'], 'deepseek-flash'), ['deepseek-flash', 'other-model'])
+  assert.deepEqual(modelOptionsFor(null, [], ''), [])
 })
