@@ -87,7 +87,7 @@ MySQL、PostgreSQL、SQLite、Redis、DuckDB、SQLServer、MongoDB、ClickHouse�
 | Windows | `*_x64-setup.exe` 或 `*_x64_en-US.msi` |
 | Linux | `*_amd64.AppImage` 或 `*_amd64.deb` |
 
-macOS 版还没签名公证，第一次打开右键点应用图标选「打开」。Windows 弹 SmartScreen 就选「仍要运行」。装好之后应用内能自己检查更新。
+macOS 版带 ad-hoc 临时签名、还没公证，第一次打开如果提示无法验证开发者，右键点应用图标选「打开」，或去系统设置 → 隐私与安全性点「仍要打开」。Windows 弹 SmartScreen 就选「仍要运行」。装好之后应用内能自己检查更新。
 
 第一次用：左侧已经有一条本地终端，点开就能敲命令。新建连接在左下角。本机跑着 MySQL、Redis 之类的，用本机服务扫描直接导入，不用手填。
 

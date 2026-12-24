@@ -1,12 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- LmDesk macOS 硬化运行时权限（审计四-12）：签名公证启用时使用；
-     当前无 Developer ID 证书，signingIdentity 为 null，产物未签名未公证。 -->
+<!-- LmDesk macOS 签名权限（审计四-12）：当前无 Developer ID 证书，
+     signingIdentity 为 "-" 走 ad-hoc 临时签名（内置打包，不再提示损坏，
+     但未公证，首次打开仍可能要去隐私与安全性里放行）；
+     hardenedRuntime 关闭，下列权限为将来 Developer ID 签名公证预备。 -->
 <plist version="1.0">
 <dict>
   <key>com.apple.security.cs.allow-jit</key>
   <true/>
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <!-- 包内 libduckdb.dylib 无同一团队签名，硬化运行时下需豁免库校验 -->
+  <key>com.apple.security.cs.disable-library-validation</key>
   <true/>
   <key>com.apple.security.network.client</key>
   <true/>

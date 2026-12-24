@@ -15,6 +15,9 @@
 // 6. 编译 lmdesk-app 的 workflow（ci/test）cargo 前必须建 frontend/dist
 //    占位：tauri generate_context! 编译期嵌入 frontendDist，checkout 后
 //    dist 不存在（.gitignore）会直接 panic（2026-12-23 CI 失败）。
+// 7. macOS ad-hoc 临时签名必须内置：tauri.conf.json signingIdentity="-"，
+//    且 release workflow 打包后 codesign 校验步骤保留。改回 null 产物
+//    下载打开会报「已损坏」（无 Developer ID 时靠 ad-hoc 封印 bundle）。
 // 用法: node tools/check-packaging-guards.mjs
 import fs from 'node:fs'
 import path from 'node:path'
@@ -169,9 +172,22 @@ for (const name of ['ci.yml', 'test.yml']) {
   }
 }
 
+// ---- 7. macOS ad-hoc 临时签名内置 ----
+try {
+  const conf = JSON.parse(fs.readFileSync(path.join(ROOT, 'src-tauri/tauri.conf.json'), 'utf8'))
+  const identity = conf?.bundle?.macOS?.signingIdentity
+  if (identity !== '-')
+    fail(`tauri.conf.json bundle.macOS.signingIdentity 应为 "-"（ad-hoc 临时签名），实际 ${JSON.stringify(identity)}；改回 null 产物会报已损坏`)
+  const ent = conf?.bundle?.macOS?.entitlements
+  if (!ent || !fs.existsSync(path.join(ROOT, 'src-tauri', ent)))
+    fail(`tauri.conf.json bundle.macOS.entitlements 指向的文件不存在: ${ent}`)
+} catch (e) { fail(`tauri.conf.json 读取/解析失败：${e.message}`) }
+if (!release.includes('校验 macOS 应用签名') || !release.includes('codesign --verify'))
+  fail('release.yml 缺少 macOS 签名校验步骤（codesign --verify），ad-hoc 未生效会静默发坏包')
+
 if (errors.length) {
   console.error('打包防复发守卫失败：')
   for (const e of errors) console.error(' - ' + e)
   process.exit(1)
 }
-console.log('打包防复发守卫通过：引用文件入库、空证书不签名、版本守卫跨平台、双平台 cargo check、DuckDB matrix resources 显式注入与产物校验、frontend/dist 占位齐全')
+console.log('打包防复发守卫通过：引用文件入库、空证书不签名、版本守卫跨平台、双平台 cargo check、DuckDB matrix resources 显式注入与产物校验、frontend/dist 占位、macOS ad-hoc 签名内置齐全')

@@ -11,7 +11,10 @@
 # 平台与产物：
 #   macOS arm64 / x64（.dmg + .app）、Windows x64（.msi + .exe NSIS）、
 #   Linux x64（.AppImage + .deb）
-# macOS 未签名未公证（项目定版先不做），首次打开需右键 → 打开。
+# macOS 无 Developer ID 证书，走 ad-hoc 临时签名（tauri.conf.json
+# signingIdentity="-" 内置打包），不再提示「已损坏」；未公证，首次打开
+# 仍可能需右键 → 打开，或去系统设置 → 隐私与安全性点「仍要打开」。
+# 配齐 APPLE_* Secrets 后环境变量覆盖 ad-hoc，自动切 Developer ID 签名公证。
 #
 # 自动更新（Tauri updater）：产物经 minisign 签名，Release 附带 latest.json，
 # 客户端从 releases/latest/download/latest.json 检查并验签安装。
@@ -183,7 +186,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then
             if [ -n "$APPLE_CERTIFICATE" ]; then echo "macOS: Developer ID 签名+公证已启用"
-            else echo "::warning::macOS 产物未签名未公证（无 Developer ID 证书，见 docs/签名与公证.md）"; fi
+            else echo "::warning::macOS 产物为 ad-hoc 临时签名、未公证（无 Developer ID 证书，见 docs/签名与公证.md）"; fi
           elif [ "$RUNNER_OS" = "Windows" ]; then
             if [ -n "$WINDOWS_CERTIFICATE" ]; then echo "Windows: 代码签名已启用"
             else echo "::warning::Windows 产物未签名（无代码签名证书，见 docs/签名与公证.md）"; fi
@@ -255,7 +258,8 @@ jobs:
           # updater 签名：私钥只经 Secrets 注入，绝不写进仓库/日志
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # 平台签名（审计四-12）：配齐 Secrets 才签名公证，未配为未签名开发版
+          # 平台签名（审计四-12）：配齐 Secrets 才 Developer ID 签名公证；
+          # 未配走 tauri.conf.json 的 ad-hoc 临时签名（signingIdentity="-"）
           # 覆盖 .cargo/config.toml 里的本机 linux-x64 默认路径
           DUCKDB_LIB_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
           DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
@@ -271,6 +275,23 @@ jobs:
           projectPath: .
           tauriScript: npx --yes @tauri-apps/cli@2
           args: ${{ matrix.tauri_args }} --bundles ${{ matrix.bundles }} --verbose
+
+      # ad-hoc 临时签名必须真落到产物上：签名缺失/损坏正是 macOS 报
+      # 「已损坏」的根源，打包后当场验，验不过不许发（Developer ID 路径同样验）
+      - name: 校验 macOS 应用签名（ad-hoc 或 Developer ID）
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bundle="target/$TARGET/release/bundle"
+          app=$(find "$bundle" -maxdepth 2 -name '*.app' -type d | head -n 1)
+          test -n "$app" || { echo "::error::bundle 内找不到 .app"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | grep -E '^(Signature|Authority)=' || {
+            echo "::error::$app 无签名（ad-hoc 未生效），下载打开会报已损坏"; exit 1; }
+          echo "OK macOS 签名校验通过: $app"
 
       - name: 校验 DuckDB 库已打进产物（防 0.1.1 Mac 缺库崩溃复发）
         shell: bash

@@ -39,7 +39,7 @@
     ],
     "createUpdaterArtifacts": true,
     "macOS": {
-      "signingIdentity": null,
+      "signingIdentity": "-",
       "hardenedRuntime": false,
       "entitlements": "Entitlements.plist",
       "minimumSystemVersion": "11.0"
