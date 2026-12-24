@@ -32,7 +32,7 @@
 </template>
 <script setup>
 // 进程页：顶部五曲线 + 进程表（搜索/排序/列表与树/多选结束/固定排序）。
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import TopStrip from './TopStrip.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import { fmtBytes, fmtRate, fmtPct, heatCellClass, killProcess } from '../../api/monitor.js'
@@ -51,7 +51,10 @@ const sumDiskWrite = computed(() => (props.sample?.processes || []).reduce((a, p
 function onKey(e) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); searchEl.value?.focus() }
 }
+// KeepAlive 保活时隐藏页不抢快捷键：激活才监听，停用/卸载摘掉
 onMounted(() => window.addEventListener('keydown', onKey))
+onActivated(() => window.addEventListener('keydown', onKey))
+onDeactivated(() => window.removeEventListener('keydown', onKey))
 onUnmounted(() => window.removeEventListener('keydown', onKey))
 const sortKey = ref('cpu'), sortDir = ref(-1)
 const checked = ref(new Set()), killing = ref(false), killErr = ref(''), forceKill = ref(false)

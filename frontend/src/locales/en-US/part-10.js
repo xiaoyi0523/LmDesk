@@ -252,6 +252,8 @@ export default {
  "浏览器模拟": "Browser mock",
  "目录路径，如 /home 或 C:\\": "Directory path, e.g. /home or C:\\",
  "重新扫描": "Rescan",
+ "扫描于 {0}": "Scanned at {0}",
+ "数据可能已过期": "Data may be stale",
  "开始扫描": "Start scan",
  "取消": "Cancel",
  "收集器": "Collector",

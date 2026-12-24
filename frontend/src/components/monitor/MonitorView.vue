@@ -26,7 +26,7 @@
         {{ sample.source.hostname }} · {{ sample.source.os }} · {{ $t('运行') }} {{ fmtUptime(sample.source.uptimeSecs) }}
       </span>
     </div>
-    <div class="mv-body">
+    <div ref="bodyEl" class="mv-body">
       <div v-if="entry?.status==='error' && !sample" class="mon-card mv-error">
         <v-icon size="30" color="var(--danger)">mdi-alert-circle-outline</v-icon>
         <div class="mv-error-t">{{ $t('「{0}」采集失败', [source.name]) }}</div>
@@ -37,19 +37,16 @@
         <button class="lm-btn primary" @click="refreshSource(source,{force:true})">
           <v-icon size="14">mdi-refresh</v-icon>{{ $t('重试') }}</button>
       </div>
-      <div v-else-if="tab==='disk'"><MonitorDisk :source="source" /></div>
-      <div v-else-if="!sample" class="mon-empty mv-loading">
+      <div v-else-if="!sample && tab!=='disk'" class="mon-empty mv-loading">
         <span class="mv-spinner"></span>{{ $t('正在采集「{0}」指标…', [source.name]) }}
       </div>
-      <template v-else>
-        <MonitorOverview v-if="tab==='overview'" :source="source" :sample="sample" :entry="entry"
-                         @goto="setTab" />
-        <MonitorPerformance v-else-if="tab==='performance'" :source="source" :sample="sample" :entry="entry" />
-        <MonitorProcesses v-else-if="tab==='processes'" :source="source" :sample="sample" :entry="entry" />
-        <MonitorPorts v-else-if="tab==='ports'" :source="source" :sample="sample" :entry="entry" />
-        <MonitorDisk v-else-if="tab==='disk'" :source="source" />
-        <MonitorHistory v-else :source="source" :sample="sample" :entry="entry" />
-      </template>
+      <!-- KeepAlive 保活子页签：切走再回来保留各自状态（磁盘分析结果/
+           进行中扫描、进程搜索排序、性能选中项、历史范围），不重置。
+           按源+页签缓存，换源不串状态。 -->
+      <KeepAlive v-else :max="18">
+        <component :is="tabComponent" :key="source.id + ':' + tab"
+                   :source="source" :sample="sample" :entry="entry" @goto="setTab" />
+      </KeepAlive>
     </div>
     <div class="mv-status">
       <span>{{ $t('进程') }} {{ sample?.cpu.processes ?? sample?.processes.length ?? '—' }}
@@ -66,7 +63,7 @@
 <script setup>
 // 监控详情独立页（标签页/路由共用）：数据源切换、本机/SSH/Docker 同一套卡片，
 // 子页签 总览｜性能｜进程｜连接与端口｜历史。
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import MonitorOverview from './MonitorOverview.vue'
 import MonitorPerformance from './MonitorPerformance.vue'
 import MonitorProcesses from './MonitorProcesses.vue'
@@ -101,6 +98,14 @@ const tabs = computed(() => [
 ])
 const kindIcon = { local: 'mdi-laptop', ssh: 'mdi-server-network', docker: 'mdi-docker' }
 const kindColor = { local: '#3671E8', ssh: '#2E9E5B', docker: '#2496ED' }
+const TAB_COMPONENTS = {
+  overview: MonitorOverview, performance: MonitorPerformance,
+  processes: MonitorProcesses, ports: MonitorPorts,
+  disk: MonitorDisk, history: MonitorHistory,
+}
+const tabComponent = computed(() => TAB_COMPONENTS[tab.value] || MonitorOverview)
+const bodyEl = ref(null)
+const scrollByTab = new Map() // 源:页签 -> 滚动位置，切回来恢复
 const source = computed(() => selectedSource())
 const entry = computed(() => entryOf(source.value.id))
 const sample = computed(() => entry.value?.sample || null)
@@ -114,8 +119,14 @@ function applyAssetSource() {
   selectSource(ms.id)
 }
 function setTab(key) {
-  if (!MONITOR_TABS.includes(key)) return
+  if (!MONITOR_TABS.includes(key) || key === tab.value) return
+  if (bodyEl.value)
+    scrollByTab.set(source.value.id + ':' + tab.value, bodyEl.value.scrollTop)
   tab.value = key
+  nextTick(() => {
+    if (bodyEl.value)
+      bodyEl.value.scrollTop = scrollByTab.get(source.value.id + ':' + key) || 0
+  })
 }
 function writeMonitorHash() {
   const sid = source.value?.id || props.asset?.monitorSource?.id

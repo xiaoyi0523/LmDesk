@@ -28,7 +28,7 @@
 </template>
 <script setup>
 // 连接与端口页：监听/已建立/UDP 筛选、按端口查进程、结束占用进程。
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { killProcess, metricColor } from '../../api/monitor.js'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import { refreshSource } from '../../api/monitor-store.js'
@@ -116,7 +116,10 @@ watch(() => props.source.id, () => { keyword.value = ''; filter.value = 'all' })
 function onKey(e) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); searchEl.value?.focus() }
 }
+// KeepAlive 保活时隐藏页不抢快捷键：激活才监听，停用/卸载摘掉
 onMounted(() => window.addEventListener('keydown', onKey))
+onActivated(() => window.addEventListener('keydown', onKey))
+onDeactivated(() => window.removeEventListener('keydown', onKey))
 onUnmounted(() => window.removeEventListener('keydown', onKey))
 </script>
 <style scoped>

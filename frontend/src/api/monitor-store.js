@@ -5,6 +5,7 @@ import { reactive } from 'vue'
 import { fetchSnapshot, normalizeSnapshot, startSampler, stopSampler,
   forgetMonitorSource } from './monitor.js'
 import { inTauriEnv, onEvent } from './tauri.js'
+import { forgetDiskScan } from './disk-scan-store.js'
 import { t as $t } from '../locales/index.js'
 
 const RING = 300 // 1 秒间隔约 5 分钟
@@ -151,6 +152,7 @@ export function syncSources(assets) {
       lastEventAtById.delete(src.id)
       dueAt.delete(src.id)
       forgetMonitorSource(src.id)
+      forgetDiskScan(src.id)
     }
   }
   // 删源清理（MON-03）：已删连接的采样/曲线/调度/差分基线一并释放，
@@ -164,6 +166,7 @@ export function syncSources(assets) {
       lastEventAtById.delete(id)
       dueAt.delete(id)
       forgetMonitorSource(id)
+      forgetDiskScan(id)
     }
   }
   // 已删源可能没有 entry（从未采过）但有在途请求：同样 bump

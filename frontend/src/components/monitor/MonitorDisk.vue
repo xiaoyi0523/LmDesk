@@ -4,7 +4,9 @@
       <span class="dk-title"><v-icon size="15">mdi-harddisk</v-icon>{{ $t('磁盘分析') }}
         <span class="mon-chip">{{ source.kind === 'ssh' ? $t('SSH 服务器') : $t('本机') }}</span>
         <span v-if="scan" class="mon-chip ok">{{ scan.engine }}</span>
-        <span v-if="mock" class="mon-chip warn">{{ $t('浏览器模拟') }}</span></span>
+        <span v-if="mock" class="mon-chip warn">{{ $t('浏览器模拟') }}</span>
+        <span v-if="scan && scannedAt" class="mon-chip" :class="{ warn: stale }">
+          {{ $t('扫描于 {0}', [fmtClock(scannedAt)]) }}{{ stale ? ' · ' + $t('数据可能已过期') : '' }}</span></span>
       <input v-model="path" class="lm-input dk-path" :placeholder="source.kind === 'ssh' ? '/' : $t('目录路径，如 /home 或 C:\\')"
              @keydown.enter="startScan">
       <button v-if="!scanning" class="lm-btn primary" @click="startScan">
@@ -124,27 +126,45 @@
 <script setup>
 // 磁盘分析子页：本机/SSH 同页，左 CanvasGrid 列表 + 右 Canvas 矩形树图联动，
 // 分类着色、收集器攒清单统一确认删除（本地回收站/SSH 永久删）。
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import DiskTreemap from './DiskTreemap.vue'
 import { invoke, inTauriEnv } from '../../api/invoke.js'
-import { fmtBytes } from '../../api/monitor.js'
+import { fmtBytes, fmtClock } from '../../api/monitor.js'
+import { diskScanState, runDiskScan, bindDiskScanProgress, isScanStale }
+  from '../../api/disk-scan-store.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ source: { type: Object, required: true } })
-const path = ref('')
-const scan = ref(null)
-const scanning = ref(false)
-const progress = ref({ scanned: 0, bytes: 0 })
-const error = ref('')
-const mock = ref(false)
-const collector = ref([])
+// 状态活在 disk-scan-store（按源缓存）：切子页签/外层标签页回来，
+// 扫描结果、进行中进度、收集器、选中详情都保留，不重新分析。
+const st = computed(() => diskScanState(props.source))
+const field = (key) => computed({
+  get: () => st.value[key],
+  set: (v) => { st.value[key] = v },
+})
+const path = field('path')
+const scan = field('scan')
+const scanning = field('scanning')
+const progress = field('progress')
+const error = field('error')
+const mock = field('mock')
+const collector = field('collector')
+const resultMsg = field('resultMsg')
+const activeIndex = field('activeIndex')
+const detail = field('detail')
+const scannedAt = computed(() => st.value.scannedAt)
 const confirmOpen = ref(false)
 const deleting = ref(false)
-const resultMsg = ref('')
-const activeIndex = ref(-1)
-const detail = ref(null)
-let unlisten = null
+// 过期提示随时间走：挂载/激活时每 30 秒刷新一次「现在」
+const now = ref(Date.now())
+let nowTimer = null
+const stale = computed(() => isScanStale(st.value, now.value))
+function startNowTimer() {
+  now.value = Date.now()
+  if (!nowTimer) nowTimer = setInterval(() => { now.value = Date.now() }, 30000)
+}
+function stopNowTimer() { clearInterval(nowTimer); nowTimer = null }
 
 const CAT_COLORS = {
   '构建产物': '#7C5CD6', '日志': '#D9534F', '缓存': '#D98A1F', '临时/转储': '#E0B341',
@@ -213,27 +233,19 @@ function onRowClick(row, index) { activeIndex.value = index; detail.value = row 
 function onRowDbl(row) { if (row?.isDir) goto(row.path) }
 function goto(p) { path.value = p; startScan() }
 
-async function startScan() {
-  if (scanning.value) return
-  scanning.value = true; error.value = ''; resultMsg.value = ''
-  progress.value = { scanned: 0, bytes: 0 }
-  try {
+function startScan() {
+  // 已有扫描在跑时 runDiskScan 返回在途 Promise，不重复启动
+  return runDiskScan(props.source, async () => {
     if (!inTauriEnv()) {
       mock.value = true
       await new Promise(r => setTimeout(r, 500))
-      scan.value = mockScan(path.value || '/home/user')
-    } else {
-      mock.value = false
-      scan.value = props.source.kind === 'ssh'
-        ? await invoke('disk_scan_ssh', { asset: props.source.asset, path: path.value || '/' })
-        : await invoke('disk_scan_local', { path: path.value || defaultPath() })
+      return mockScan(path.value || '/home/user')
     }
-    path.value = scan.value.root
-    activeIndex.value = -1
-    detail.value = scan.value.children[0] || null
-    await nextTick()
-  } catch (e) { error.value = String(e?.message || e) }
-  scanning.value = false
+    mock.value = false
+    return props.source.kind === 'ssh'
+      ? await invoke('disk_scan_ssh', { asset: props.source.asset, path: path.value || '/' })
+      : await invoke('disk_scan_local', { path: path.value || defaultPath() })
+  })
 }
 function defaultPath() {
   return navigator.platform?.startsWith('Win') ? 'C:\\' : '/'
@@ -301,18 +313,15 @@ function mockScan(root) {
   }
 }
 
-watch(() => props.source.id, () => {
-  scan.value = null; collector.value = []; path.value = props.source.kind === 'ssh' ? '/' : ''
+onMounted(() => {
+  bindDiskScanProgress()
+  startNowTimer()
+  // 只有从没扫过才自动扫；有结果/扫描进行中都直接恢复现场
+  if (!scan.value && !scanning.value) startScan()
 })
-onMounted(async () => {
-  path.value = props.source.kind === 'ssh' ? '/' : ''
-  if (inTauriEnv()) {
-    const { listen } = await import('@tauri-apps/api/event')
-    unlisten = await listen('disk-scan-progress', e => { progress.value = e.payload })
-  }
-  startScan()
-})
-onUnmounted(() => { unlisten?.() })
+onActivated(startNowTimer)
+onDeactivated(stopNowTimer)
+onUnmounted(stopNowTimer)
 </script>
 <style scoped>
 .dk{display:flex;flex-direction:column;gap:10px;min-height:0}
