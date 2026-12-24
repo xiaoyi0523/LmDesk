@@ -317,6 +317,8 @@ export default {
  "剩余 18.2 GB，建议看磁盘分析找出大头": "18.2 GB left; check disk analysis for the biggest items",
  "动态": "Update",
  "双击下钻": "Double-click to drill down",
+ "其余 {0} 项": "{0} more items",
+ "未单独展示的小项合计": "Combined smaller items not shown individually",
  "启动时默认打开的页面": "Page opened by default at startup",
  "备份「订单库每日备份」失败了": "Backup “Orders daily backup” failed",
  "夜深了": "It's late",
