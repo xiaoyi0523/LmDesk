@@ -95,9 +95,11 @@ jobs:
         env:
           DUCKDB_LIB_DIR: ${{ github.workspace }}/vendor/duckdb/linux-x64
           DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/vendor/duckdb/linux-x64
-        run: cargo check -p lmdesk-app -p lm-cli
+        shell: bash
+        run: bash tools/ci-cargo.sh check -p lmdesk-app -p lm-cli
       - name: cargo test（核心/CLI/应用）
         env:
           DUCKDB_LIB_DIR: ${{ github.workspace }}/vendor/duckdb/linux-x64
           DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/vendor/duckdb/linux-x64
-        run: cargo test -p lm-core -p lm-cli -p lmdesk-app
+        shell: bash
+        run: bash tools/ci-cargo.sh test -p lm-core -p lm-cli -p lmdesk-app

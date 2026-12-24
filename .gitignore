@@ -53,6 +53,7 @@ vendor/duckdb/**/*.dll
 /tools/*
 !/tools/check-version.mjs
 !/tools/check-packaging-guards.mjs
+!/tools/ci-cargo.sh
 
 # Tauri updater 签名私钥（绝不提交，CI 用 GitHub Secrets 注入）
 .updater-keys/

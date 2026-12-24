@@ -36,7 +36,8 @@ jobs:
       - name: 缓存 Rust 构建
         uses: swatinem/rust-cache@v2
       - name: cargo test（SSH/传输/远程/Docker/Redis）
-        run: cargo test -p lm-ssh -p lm-transfer -p lm-remote -p lm-docker -p lm-driver-redis
+        shell: bash
+        run: bash tools/ci-cargo.sh test -p lm-ssh -p lm-transfer -p lm-remote -p lm-docker -p lm-driver-redis
 
   frontend:
     name: 前端单测 (${{ matrix.os }})
@@ -112,4 +113,4 @@ jobs:
         env:
           DUCKDB_LIB_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
           DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
-        run: cargo check --workspace --all-targets
+        run: bash tools/ci-cargo.sh check --workspace --all-targets
