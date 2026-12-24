@@ -1,0 +1,41 @@
+/* GSAP 动画辅助样式 */
+
+.hero-title__line {
+  display: block;
+}
+
+.hero-title__text {
+  display: inline-block;
+}
+
+.hero-title__line--accent .hero-title__text {
+  background: linear-gradient(135deg, #f0f2f4 0%, #8fd4ff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.security-card {
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+}
+
+.feature-ticker__track.ticker-gsap {
+  animation: none !important;
+}
+
+.terminal-gsap .console-pill i,
+.terminal-gsap .terminal-cursor i {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-title__line {
+    filter: none !important;
+  }
+
+  .hero-subtitle__cursor {
+    display: none !important;
+    animation: none !important;
+  }
+}

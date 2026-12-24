@@ -1,0 +1,430 @@
+/**
+ * 首页移动端 / 小屏布局适配
+ */
+
+/* ── 960px 平板与小屏 ── */
+@media (max-width: 960px) {
+  .home {
+    --home-display-hero: clamp(30px, 7.2vw, 42px);
+    --home-display-xl: clamp(24px, 5.4vw, 34px);
+    --home-body-lg: 15px;
+    --home-edge: clamp(12px, 4vw, 20px);
+    /* 全页统一内容栏宽度 */
+    --home-shell-width: min(1378px, calc(100% - var(--home-edge) * 2));
+  }
+
+  html.lm-mobile-menu-open,
+  html.lm-mobile-menu-open body {
+    overflow: hidden;
+    touch-action: none;
+  }
+
+  .lm-nav {
+    min-height: 72px;
+    padding: env(safe-area-inset-top) clamp(16px, 4vw, 20px) 0;
+  }
+
+  .lm-nav__mobile {
+    padding-top: calc(72px + env(safe-area-inset-top));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .lm-nav__mobile.is-open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .lm-nav__mobile-group a {
+    display: block;
+    padding: 14px 16px;
+    border: 1px dashed var(--adp-line);
+    color: var(--adp-text);
+    text-decoration: none;
+    font-size: 15px;
+  }
+
+  .lm-nav__mobile-inner {
+    padding: 20px var(--home-edge) calc(28px + env(safe-area-inset-bottom));
+  }
+
+  /* Hero 外层全宽背景，不叠加 side padding（避免 hero-frame 双重缩进） */
+  .section-hero {
+    width: 100%;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .hero-frame,
+  .section-security-intro,
+  .section-security-cards,
+  .section-cli,
+  .section-platform,
+  .section-process-cards,
+  .section-mission,
+  .section-faq-lumen,
+  .section-final-cta,
+  .lumen-footer,
+  .feature-ticker {
+    box-sizing: border-box;
+    width: var(--home-shell-width);
+    max-width: 100%;
+    margin-inline: auto;
+  }
+
+  .section-security-intro,
+  .section-faq-lumen,
+  .section-mission,
+  .platform-intro {
+    padding: clamp(36px, 8vw, 56px) clamp(20px, 4vw, 32px);
+    gap: clamp(24px, 5vw, 40px);
+  }
+
+  .platform-intro {
+    gap: 0;
+  }
+
+  .section-final-cta {
+    padding: clamp(40px, 8vw, 64px) clamp(20px, 4vw, 32px);
+  }
+
+  .lumen-footer {
+    padding: 24px var(--home-edge) calc(36px + env(safe-area-inset-bottom));
+  }
+
+  .hero-kicker {
+    font-size: 11px;
+    letter-spacing: 0.16em;
+  }
+
+  .hero-subtitle {
+    min-height: auto;
+    margin-top: 22px;
+    padding: 0 2px;
+    font-size: clamp(15px, 3.8vw, 17px);
+    line-height: 1.62;
+  }
+
+  .hero-cta-wrap {
+    margin-top: 28px;
+  }
+
+  .client-strip {
+    width: 100%;
+    margin-left: 0;
+    min-height: auto;
+    margin-top: clamp(32px, 6vw, 48px);
+    padding: 14px clamp(12px, 3vw, 20px);
+    font-size: 12px;
+    gap: 8px 10px;
+  }
+
+  .security-title {
+    margin-top: 20px;
+  }
+
+  .security-aside p {
+    font-size: var(--home-body-lg);
+  }
+
+  .security-actions {
+    gap: 14px 18px;
+    margin-top: 22px;
+  }
+
+  .security-card {
+    min-height: 0;
+    padding: 32px 20px 28px;
+  }
+
+  .security-card h3 {
+    font-size: 19px;
+  }
+
+  .security-card p {
+    font-size: 14px;
+    -webkit-line-clamp: 6;
+  }
+
+  .security-card__diagram {
+    flex: 0 0 180px;
+    margin-top: 18px;
+  }
+
+  .process-card {
+    min-height: 0;
+    grid-template-rows: auto 108px auto auto auto;
+    padding: 36px 20px 40px;
+  }
+
+  .process-card p {
+    max-width: none;
+  }
+
+  .cli-copy {
+    padding: clamp(32px, 6vw, 48px) clamp(20px, 4vw, 32px);
+  }
+
+  .cli-copy h2 {
+    font-size: clamp(22px, 5.5vw, 30px);
+  }
+
+  .cli-visual {
+    padding: clamp(20px, 4vw, 32px);
+  }
+
+  .terminal-window {
+    width: 100%;
+  }
+
+  .feature-ticker__track {
+    padding: 14px 0;
+  }
+
+  .feature-ticker__track span span {
+    padding: 0 18px;
+    font-size: 11px;
+    letter-spacing: 0.1em;
+  }
+
+  .mission-copy h2 {
+    margin-top: 20px;
+  }
+
+  .mission-links {
+    gap: 12px 18px;
+    margin-top: 22px;
+  }
+
+  .mission-visual blockquote {
+    margin-top: 16px;
+    font-size: 13px;
+    line-height: 1.7;
+    padding: 0 4px;
+  }
+
+  .faq-copy h2 {
+    margin-top: 20px;
+  }
+
+  .faq-contact {
+    margin-top: 24px;
+    padding: 16px;
+  }
+
+  .faq-item summary {
+    padding: 16px;
+    font-size: 14px;
+  }
+
+  .faq-item p {
+    padding: 0 16px 16px;
+    font-size: 13px;
+  }
+
+  .final-actions {
+    gap: 12px;
+  }
+}
+
+/* ── 640px 手机 ── */
+@media (max-width: 640px) {
+  .home {
+    --home-display-hero: clamp(26px, 8vw, 32px);
+    --home-display-xl: clamp(21px, 6.2vw, 26px);
+    --home-body-lg: 14px;
+    --home-edge: 12px;
+  }
+
+  .lm-nav {
+    padding-inline: 16px;
+  }
+
+  .lm-nav__brand-text {
+    gap: 6px;
+  }
+
+  .lm-nav__brand-badge {
+    padding: 2px 6px;
+    font-size: 9px;
+  }
+
+  .hero-stage {
+    min-height: 480px;
+    padding: 44px 12px 48px;
+  }
+
+  .hero-title {
+    max-width: 100%;
+    margin-top: 20px;
+    line-height: 1.18;
+  }
+
+  .hero-subtitle {
+    margin-top: 18px;
+  }
+
+  .hero-ghost-link {
+    font-size: 13px;
+  }
+
+  .hero-ghost-link::before {
+    display: none;
+  }
+
+  .client-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 10px;
+    column-gap: 8px;
+    font-size: 11px;
+  }
+
+  .client-strip__item {
+    text-align: center;
+  }
+
+  .section-security-intro,
+  .section-faq-lumen,
+  .section-mission,
+  .platform-intro {
+    padding: 32px 16px;
+  }
+
+  .platform-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .platform-stat:nth-child(2n) {
+    border-right: 0;
+  }
+
+  .platform-stat:nth-child(n + 3) {
+    border-top: 1px dashed var(--adp-line);
+  }
+
+  .platform-group {
+    padding: 24px 16px;
+  }
+
+  .platform-tag {
+    font-size: 9px;
+    white-space: normal;
+  }
+
+  .security-kicker,
+  .section-kicker {
+    font-size: 12px;
+    gap: 12px;
+  }
+
+  .security-card {
+    padding: 28px 16px 24px;
+  }
+
+  .security-card__diagram {
+    flex: 0 0 160px;
+  }
+
+  .zero-diagram .pill {
+    padding: 4px 8px;
+    font-size: 10px;
+  }
+
+  .zero-diagram .pill-a {
+    left: 8%;
+  }
+
+  .zero-diagram .pill-b {
+    left: 4%;
+  }
+
+  .zero-diagram .pill-c {
+    right: 6%;
+  }
+
+  .zero-diagram .pill-d {
+    right: 2%;
+  }
+
+  .workspace-box {
+    font-size: 10px;
+  }
+
+  .pollution-badge {
+    font-size: 9px;
+  }
+
+  .process-card {
+    padding: 32px 16px 36px;
+  }
+
+  .process-visual {
+    height: 108px;
+  }
+
+  .process-visual-create .stack-card {
+    width: 104px;
+    height: 64px;
+  }
+
+  .step-label {
+    font-size: 10px;
+  }
+
+  .cli-copy h2 br,
+  .mission-copy h2 br,
+  .security-title br {
+    display: none;
+  }
+
+  .terminal-body {
+    padding: 14px 14px 16px;
+    font-size: 11px;
+  }
+
+  .terminal-meta {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .section-final-cta h2 {
+    font-size: clamp(22px, 6.4vw, 28px);
+  }
+
+  .section-final-cta p {
+    font-size: 14px;
+  }
+
+  .glow-cta-button {
+    width: 100%;
+    max-width: 320px;
+  }
+
+  .glow-cta-button__link {
+    width: 100%;
+  }
+
+  .hero-cta-stack {
+    width: 100%;
+    padding: 0 4px;
+  }
+
+  .hero-cta-stack .hero-ghost-link {
+    justify-content: center;
+    width: 100%;
+  }
+}
+
+/* ── 触控设备：取消 hover 位移 ── */
+@media (hover: none) {
+  .security-card:hover,
+  .process-card:hover,
+  .cli-step:hover,
+  .platform-group:hover,
+  .lm-nav__brand:hover,
+  .hero-ghost-link:hover {
+    transform: none;
+  }
+}
