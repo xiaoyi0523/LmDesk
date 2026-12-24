@@ -456,7 +456,7 @@ html[data-theme="dark"] .gs-overlay{background:rgba(0,0,0,.5)}
 .gs-item{display:flex;align-items:center;gap:12px;min-height:56px;padding:8px 10px;border-radius:8px;
   cursor:pointer;transition:background-color .12s var(--ease)}
 .gs-item:hover{background:var(--hover)}
-.gs-item.sel{background:var(--primary-soft);box-shadow:inset 3px 0 0 var(--primary)}
+.gs-item.sel{background:var(--primary-soft)}
 .gs-item-icon{display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;flex:none;
   border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft)}
 .gs-item.sel .gs-item-icon{background:var(--surface)}
