@@ -683,4 +683,6 @@ export default {
   "本地派生：next_run_at 早于当前时间": "Derived locally: next_run_at is in the past",
   "错过策略设为恢复后补跑一次": "Set missed-run policy to run once after recovery",
   "本地回退仅按最近一次状态派生，无运行历史样本": "Local fallback derived from the last status only; no run-history samples",
+  "切换分类": "Switch category",
+  "搜索连接、表、容器、任务、文件…": "Search connections, tables, containers, tasks, files…",
 }

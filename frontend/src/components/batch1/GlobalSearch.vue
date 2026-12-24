@@ -1,15 +1,23 @@
 <template>
   <Teleport to="body">
     <Transition name="lm-pop" @after-leave="onAfterLeave"><div v-if="open" class="gs-overlay" @mousedown.self="close">
-      <div class="gs-dialog">
+      <div class="gs-dialog" role="dialog" aria-modal="true" :aria-label="$t('全局搜索')">
         <div class="gs-input-row">
-          <input ref="inputEl" v-model="keyword" class="gs-input" @keydown="onKey">
-          <v-icon size="14" color="var(--muted)">mdi-menu-down</v-icon>
+          <v-icon size="20" class="gs-search-icon">mdi-magnify</v-icon>
+          <input ref="inputEl" v-model="keyword" class="gs-input"
+                 :placeholder="$t('搜索连接、表、容器、任务、文件…')" @keydown="onKey">
+          <button v-if="keyword" class="gs-clear-input" :title="$t('清除')" @mousedown.prevent="clearKeyword">
+            <v-icon size="16">mdi-close-circle</v-icon>
+          </button>
+          <kbd class="gs-esc">Esc</kbd>
         </div>
-        <div class="gs-filters">
+        <div class="gs-filters" role="tablist">
           <button v-for="f in filters" :key="f.key" class="gs-filter" :class="{on:filter===f.key}"
-                  @click="filter=f.key">{{ f.label }}<span class="gs-count">{{ filterCount(f.key) }}</span></button>
-          <span class="gs-total">{{ $t('共 {0} 条', [visibleTotal]) }}</span>
+                  role="tab" :aria-selected="filter===f.key"
+                  @mousedown.prevent @click="filter=f.key">
+            <span class="gs-filter-label">{{ f.label }}</span>
+            <span class="gs-count">{{ filterCount(f.key) }}</span>
+          </button>
         </div>
         <div v-if="keyword.trim() && searchStatus" class="gs-status">{{ searchStatus }}</div>
         <div class="gs-list" ref="listEl" @scroll.passive="onListScroll">
@@ -21,14 +29,15 @@
             <div v-for="item in g.items" :key="item.id" class="gs-item" :class="{sel:selectedId===item.id}"
                  :data-gs-id="item.id"
                  @mouseenter="selectedId=item.id" @click="pick(item)">
-              <v-icon size="24" :color="typeColor[item.type]||'#888'">{{ typeIcon[item.type]||item.icon||'mdi-database' }}</v-icon>
+              <span class="gs-item-icon">
+                <v-icon size="20" :color="typeColor[item.type]||'var(--muted)'">{{ typeIcon[item.type]||item.icon||'mdi-database' }}</v-icon>
+              </span>
               <div class="gs-item-main">
                 <div class="gs-item-name"><template v-for="(part, pi) in highlightParts(item.name)" :key="pi"><mark v-if="part.mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></div>
                 <div class="gs-item-sub mono">{{ item.host||item.subtitle }}</div>
               </div>
-              <div class="right-area">
-                <span class="datetime">{{ item.time }}</span>
-                <span class="asset-path">{{ item.path }}</span>
+              <div class="gs-item-right">
+                <span v-if="metaText(item)" class="gs-meta" :title="metaText(item)">{{ metaText(item) }}</span>
                 <span v-if="nextSteps(item).length" class="gs-next">
                   <button v-for="a in nextSteps(item)" :key="a.key"
                     class="gs-next-btn" :title="$t(a.label)"
@@ -37,9 +46,24 @@
               </div>
             </div>
           </template>
-          <div v-if="keyword.trim() && !visibleTotal && !searchingTables" class="gs-empty">{{ $t('没有找到「{0}」相关的连接或表', [keyword]) }}</div>
-          <div v-else-if="!keyword.trim() && !recentEntries.length" class="gs-empty">{{ $t('输入关键词搜索连接、表、视图、集合、索引与 Redis 键名') }}</div>
-          <div v-else-if="renderedCount < visibleTotal" class="gs-empty">{{ $t('已显示 {0} / {1} 条，继续滚动加载', [renderedCount, visibleTotal]) }}</div>
+          <div v-if="keyword.trim() && !visibleTotal && !searchingTables" class="gs-empty">
+            <v-icon size="28">mdi-magnify-close</v-icon>
+            <span>{{ $t('没有找到「{0}」相关的连接或表', [keyword]) }}</span>
+          </div>
+          <div v-else-if="!keyword.trim() && !recentEntries.length" class="gs-empty">
+            <v-icon size="28">mdi-magnify</v-icon>
+            <span>{{ $t('输入关键词搜索连接、表、视图、集合、索引与 Redis 键名') }}</span>
+          </div>
+          <div v-else-if="renderedCount < visibleTotal" class="gs-more">{{ $t('已显示 {0} / {1} 条，继续滚动加载', [renderedCount, visibleTotal]) }}</div>
+        </div>
+        <div class="gs-footer">
+          <span class="gs-hints">
+            <kbd>↑</kbd><kbd>↓</kbd>{{ $t('选择') }}
+            <kbd>Enter</kbd>{{ $t('打开') }}
+            <kbd>Tab</kbd>{{ $t('切换分类') }}
+            <kbd>Esc</kbd>{{ $t('关闭') }}
+          </span>
+          <span class="gs-total">{{ $t('共 {0} 条', [visibleTotal]) }}</span>
         </div>
       </div>
     </div></Transition>
@@ -334,6 +358,10 @@ function onListScroll(e){
     renderLimit.value += 60
 }
 const selectedId = ref(null)
+/* 结果变化时保证有一行选中（键盘上下/回车与选中态始终有落点） */
+watch(results, list=>{
+  if(!list.some(i=>i.id===selectedId.value)) selectedId.value = list[0]?.id ?? null
+})
 function highlightParts(name){
   const kw = keyword.value.trim()
   if(!kw) return [{ text: name, mark: false }]
@@ -345,7 +373,15 @@ function highlightParts(name){
     { text: name.slice(i + kw.length), mark: false },
   ].filter(part => part.text)
 }
+const metaText = (item) => [item.path, item.time].filter(Boolean).join(' · ')
+function clearKeyword(){ keyword.value=''; nextTick(()=>inputEl.value?.focus()) }
 function onKey(e){
+  if (e.key==='Tab'){
+    e.preventDefault()
+    const i = filters.findIndex(f=>f.key===filter.value)
+    filter.value = filters[(i + (e.shiftKey?-1:1) + filters.length) % filters.length].key
+    return
+  }
   const list = results.value
   const idx = list.findIndex(i=>i.id===selectedId.value)
   const select = (i)=>{
@@ -383,35 +419,75 @@ function close(){ open.value=false }
 onMounted(()=>{ nextTick(()=>inputEl.value?.focus()); loadReal() })
 </script>
 <style scoped>
-/* 参考实现实测：宽400 top84 输入行高52 无占位符/筛选/底栏，结果行约64 图标24 名称14 host等宽12 右侧日期+路径 */
+/* 全局搜索弹窗：命令面板式布局——宽弹窗、分类横排不换行（计数徽标）、
+   结果行左图标中标题右操作单行对齐；颜色全走主题令牌，深浅色一致 */
 .gs-overlay{position:fixed;inset:0;background:rgba(0,0,0,.32);z-index:2000}
-.gs-dialog{position:absolute;top:84px;left:0;right:0;margin:0 auto;width:min(400px,94vw);
-  background:var(--surface);color:var(--text);border-radius:6px;box-shadow:var(--shadow);overflow:hidden}
-.gs-input-row{display:flex;align-items:center;gap:8px;height:52px;padding:0 16px}
-.gs-input{flex:1;border:none;outline:none;background:transparent;font-size:16px;color:var(--text)}
-.gs-filters{display:flex;align-items:center;gap:6px;padding:6px 16px;border-top:1px solid var(--border-soft)}
-.gs-filter{border:1px solid var(--border-soft);background:transparent;border-radius:999px;padding:2px 10px;font-size:12px;color:var(--muted);cursor:pointer}
-.gs-filter.on{background:var(--tree-selected);color:var(--text)}
-.gs-count{margin-left:5px;opacity:.75}
-.gs-total{margin-left:auto;font-size:12px;color:var(--muted)}
-.gs-group{display:flex;align-items:center;justify-content:space-between;padding:8px 16px 2px;font-size:12px;color:var(--muted);font-weight:600}
-.gs-clear{border:none;background:transparent;color:var(--muted);font-size:12px;cursor:pointer}
-.gs-clear:hover{color:var(--primary)}
+html[data-theme="dark"] .gs-overlay{background:rgba(0,0,0,.5)}
+.gs-dialog{position:absolute;top:72px;left:0;right:0;margin:0 auto;width:min(680px,94vw);
+  background:var(--surface);color:var(--text);border:1px solid var(--border-soft);
+  border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+.gs-input-row{display:flex;align-items:center;gap:10px;height:56px;padding:0 16px}
+.gs-search-icon{color:var(--muted);flex:none}
+.gs-input{flex:1;min-width:0;border:none;outline:none;background:transparent;font-size:16px;color:var(--text)}
+.gs-input::placeholder{color:var(--muted)}
+.gs-clear-input{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;
+  border-radius:50%;color:var(--muted);flex:none}
+.gs-clear-input:hover{color:var(--text);background:var(--hover)}
+.gs-esc{flex:none;font-family:inherit;font-size:11px;line-height:1;color:var(--muted);
+  border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;padding:3px 6px;background:var(--surface-2)}
+.gs-filters{display:flex;align-items:center;gap:6px;padding:8px 16px;flex-wrap:nowrap;
+  overflow-x:auto;scrollbar-width:none;border-top:1px solid var(--border-soft)}
+.gs-filters::-webkit-scrollbar{display:none}
+.gs-filter{display:inline-flex;align-items:center;gap:6px;flex:none;white-space:nowrap;height:28px;
+  padding:0 6px 0 12px;border:1px solid var(--border-soft);background:transparent;border-radius:999px;
+  font-size:12px;color:var(--muted);cursor:pointer;transition:background-color .15s var(--ease),color .15s var(--ease),border-color .15s var(--ease)}
+.gs-filter:hover{color:var(--text);background:var(--hover)}
+.gs-filter.on{background:var(--primary-soft);border-color:transparent;color:var(--primary);font-weight:600}
+.gs-count{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:18px;
+  padding:0 5px;border-radius:999px;background:var(--surface-2);color:var(--muted);
+  font-size:11px;font-weight:500;font-variant-numeric:tabular-nums}
+.gs-filter.on .gs-count{background:var(--primary);color:#fff}
 .gs-status{padding:6px 16px;font-size:12px;color:var(--muted);border-top:1px solid var(--border-soft)}
-.gs-list{max-height:52vh;overflow:auto;border-top:1px solid var(--border-soft)}
-.gs-item{display:flex;align-items:center;gap:14px;padding:10px 16px;transition:background-color .2s var(--ease);border-bottom:1px solid var(--border-soft);cursor:pointer}
-.gs-item:last-child{border-bottom:none}
-.gs-item.sel{background:var(--tree-selected)}
+.gs-list{max-height:min(52vh,520px);overflow:auto;border-top:1px solid var(--border-soft);padding:6px}
+.gs-group{position:sticky;top:-6px;z-index:1;display:flex;align-items:center;justify-content:space-between;
+  padding:8px 10px 4px;font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.04em;background:var(--surface)}
+.gs-clear{border:none;background:transparent;color:var(--muted);font-size:12px;cursor:pointer;padding:0}
+.gs-clear:hover{color:var(--primary)}
+.gs-item{display:flex;align-items:center;gap:12px;min-height:56px;padding:8px 10px;border-radius:8px;
+  cursor:pointer;transition:background-color .12s var(--ease)}
+.gs-item:hover{background:var(--hover)}
+.gs-item.sel{background:var(--primary-soft);box-shadow:inset 3px 0 0 var(--primary)}
+.gs-item-icon{display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;flex:none;
+  border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft)}
+.gs-item.sel .gs-item-icon{background:var(--surface)}
 .gs-item-main{flex:1;min-width:0}
-.gs-item-name{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gs-item-name{font-size:14px;font-weight:500;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .gs-item-name :deep(mark){background:rgba(217,147,13,.35);color:inherit;border-radius:2px;padding:0 1px}
-.gs-item-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.right-area{display:flex;flex-direction:column;align-items:flex-end;flex:none;max-width:150px}
-.datetime{font-size:12px;color:var(--muted)}
-.asset-path{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--muted)}
-.gs-next{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
-.gs-next-btn{border:1px solid var(--border-soft);background:transparent;border-radius:999px;padding:1px 8px;font-size:11px;color:var(--muted);cursor:pointer}
-.gs-next-btn:hover{color:var(--primary);border-color:var(--primary)}
-.gs-empty{padding:22px 16px;color:var(--muted);font-size:12px;text-align:center}
-html[data-theme="dark"] .gs-overlay{background:rgba(0,0,0,.18)}
+.gs-item-sub{font-size:12px;line-height:1.35;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gs-item-right{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:5px;flex:none;max-width:300px}
+.gs-meta{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.gs-next{display:flex;gap:6px;flex-wrap:nowrap;justify-content:flex-end}
+.gs-next-btn{flex:none;white-space:nowrap;height:26px;padding:0 11px;border:1px solid var(--border);
+  background:var(--surface);border-radius:6px;font-size:12px;color:var(--text-2);cursor:pointer;
+  transition:color .15s var(--ease),border-color .15s var(--ease),background-color .15s var(--ease)}
+.gs-next-btn:hover{color:var(--primary);border-color:var(--primary);background:var(--primary-soft)}
+.gs-empty{display:flex;flex-direction:column;align-items:center;gap:10px;padding:36px 16px;
+  color:var(--muted);font-size:13px;text-align:center}
+.gs-more{padding:10px 16px;color:var(--muted);font-size:12px;text-align:center}
+.gs-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:8px 16px;border-top:1px solid var(--border-soft);background:var(--surface-2);
+  font-size:11px;color:var(--muted)}
+.gs-hints{display:inline-flex;align-items:center;gap:5px;flex-wrap:nowrap;white-space:nowrap;overflow:hidden}
+.gs-hints kbd{font-family:inherit;font-size:11px;line-height:1;color:var(--muted);
+  border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;padding:2px 5px;background:var(--surface)}
+.gs-hints kbd:not(:first-child){margin-left:8px}
+.gs-total{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+@media (max-width:560px){
+  .gs-dialog{top:40px}
+  .gs-item-right{max-width:170px}
+  .gs-meta{display:none}
+  .gs-hints{display:none}
+  .gs-footer{justify-content:flex-end}
+}
 </style>
