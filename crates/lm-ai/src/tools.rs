@@ -1008,7 +1008,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn thirty_three_tools_unique_and_schemas_valid() {
+    fn thirty_six_tools_unique_and_schemas_valid() {
         let defs = tool_definitions(None);
         assert_eq!(defs.len(), 36);
         assert_eq!(TOOL_NAMES.len(), 36);

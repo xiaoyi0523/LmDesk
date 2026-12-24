@@ -1042,6 +1042,58 @@ mod tests {
         ));
     }
 
+    /// 审计 R14 落点：3 个场景链建议工具只发 suggestion 卡，不执行；
+    /// 自动化草稿强制停用未授权，终端命令剥换行只预填。
+    #[test]
+    fn suggestion_tools_only_prefill_never_execute() {
+        let executor = executor_with(vec![asset("db1", AssetKind::Mysql, false)]);
+        // open_designer -> designer 卡，带目标连接与建议索引
+        let out = executor.suggestion_tool("open_designer", &serde_json::json!({
+            "asset_id": "db1", "schema": "app", "table": "orders",
+            "indexes": [{"name": "idx_o_user", "columns": ["user_id"]}],
+            "reason": "慢查询",
+        })).unwrap();
+        assert!(!out.is_error);
+        let sug = &out.card.as_ref().unwrap()["suggestion"];
+        assert_eq!(sug["kind"], "designer");
+        assert_eq!(sug["asset_id"], "db1");
+        assert_eq!(sug["table"], "orders");
+        assert_eq!(sug["indexes"][0]["name"], "idx_o_user");
+        assert!(out.content.contains("未执行"), "{}", out.content);
+        // create_automation_draft -> 草稿恒停用未授权，哪怕参数想启用
+        let out = executor.suggestion_tool("create_automation_draft", &serde_json::json!({
+            "name": "巡检", "asset_id": "db1", "cron": "0 3 * * *",
+            "enabled": true, "authorized": true,
+            "steps": [{"name": "备份", "action": "backup_db",
+                       "config": {"database": "app"}, "approval": true}],
+        })).unwrap();
+        let sug = &out.card.as_ref().unwrap()["suggestion"];
+        assert_eq!(sug["kind"], "automation");
+        assert_eq!(sug["draft"]["enabled"], false);
+        assert_eq!(sug["draft"]["authorized"], false);
+        assert_eq!(sug["draft"]["steps"][0]["action"], "backup_db");
+        assert_eq!(sug["draft"]["steps"][0]["approval"], true);
+        assert_eq!(sug["draft"]["targets"][0]["asset_id"], "db1");
+        // open_terminal_prefill -> 命令剥换行只预填（防粘贴即执行多行）
+        let out = executor.suggestion_tool("open_terminal_prefill", &serde_json::json!({
+            "command": "df -h\nrm -rf /tmp/x",
+        })).unwrap();
+        let sug = &out.card.as_ref().unwrap()["suggestion"];
+        assert_eq!(sug["kind"], "terminal");
+        assert_eq!(sug["command"], "df -h rm -rf /tmp/x");
+        assert!(!sug["command"].as_str().unwrap().contains('\n'));
+        // 缺必填 / 未知连接如实报错，不构造假卡
+        assert!(executor.suggestion_tool("open_designer",
+            &serde_json::json!({"asset_id": "db1"})).is_err());
+        assert!(executor.suggestion_tool("create_automation_draft",
+            &serde_json::json!({"name": "x", "steps": []})).is_err());
+        assert!(executor.suggestion_tool("open_terminal_prefill",
+            &serde_json::json!({"command": "  "})).is_err());
+        assert!(executor.suggestion_tool("open_designer", &serde_json::json!({
+            "asset_id": "nope", "table": "orders",
+        })).is_err(), "未知连接不得生成建议卡");
+    }
+
     fn executor_with_store(assets: Vec<Asset>) -> (AiToolExecutor, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "lm-ai-policy-{}",

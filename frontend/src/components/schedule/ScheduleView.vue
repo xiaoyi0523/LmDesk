@@ -65,6 +65,10 @@
                 {{ task.payload.spec.group || $t('未分组') }}</span>
               <span class="sc-tag">{{ scheduleSummary(task) }}</span>
               <span v-if="task.payload.spec.danger_level==='high'" class="sc-tag danger">{{ $t('高危') }}</span>
+              <span v-if="task.payload.spec.edges?.length" class="sc-tag"
+                :title="$t('按 DAG 边依赖执行，不按步骤顺序')">{{ $t('DAG {0} 边', [task.payload.spec.edges.length]) }}</span>
+              <span v-if="isExternalDraft(task)" class="sc-tag warn"
+                :title="$t('外部草稿未审查：预授权已剥除，在编辑器确认后才能启用')">{{ $t('外部草稿待审查') }}</span>
             </div>
             <div class="sv-card-line">
               <span>{{ $t('目标') }}：{{ targetSummary(task) }}</span>
@@ -138,7 +142,8 @@ import ScheduleDialogs from './ScheduleDialogs.vue'
 import AutomationCenter from './AutomationCenter.vue'
 import { scheduleList, scheduleUpsert, scheduleDelete, scheduleRunNow, scheduleDryRun,
   scheduleExport, scheduleTemplateSave, scheduleMock, scheduleSummary, newSchedule,
-  normalizeSchedule, draftToSchedule, fmtTimeSec, fmtCountdownSec, runNowToast } from '../../api/schedule.js'
+  normalizeSchedule, draftToSchedule, fmtTimeSec, fmtCountdownSec, runNowToast,
+  validateScheduleDag, isExternalDraft, confirmExternalDraft } from '../../api/schedule.js'
 import { takePendingDraft, sanitizeExternalDraft, takePendingIntent,
   markIntentConsumed } from '../../app-intent.js'
 import { scheduleRetryFailed } from '../../api/schedule.js'
@@ -249,12 +254,25 @@ function useTemplate(tpl) {
   emit('toast', $t('已套用模板「{0}」，选好目标后保存', [tpl.name]))
 }
 function previewSave() {
+  // R01 保存前校验：DAG 不通过（环/悬空边/不可表达条件）不进保存确认
+  const v = validateScheduleDag(draft.value)
+  if (!v.ok) { emit('toast', $t('编排校验未通过，未保存：{0}', [v.errors[0]])); return }
+  // R02 启用外部草稿须重新确认：预授权已被剥除，启用即按当前
+  // 审查内容生效，用户自己勾选的预授权从这次保存起才算数。
+  if (isExternalDraft(draft.value) && draft.value.enabled
+      && !confirm($t('这是外部草稿（场景/AI/DAG），携带的预授权已被剥除。确认已审查目标与危险动作，并按当前设置启用？')))
+    return
   diffRows.value = diffSchedules(original.value || {}, draft.value)
   if (original.value && !diffRows.value.length) { emit('toast', $t('没有变更')); return }
   dialog.value = 'diff'
 }
 async function confirmSave() {
   try {
+    const v = validateScheduleDag(draft.value)
+    if (!v.ok) { emit('toast', $t('编排校验未通过，未保存：{0}', [v.errors[0]])); return }
+    // 审查确认启用后才清除外部草稿标记；停用保存保留标记与剥除
+    if (isExternalDraft(draft.value) && draft.value.enabled)
+      confirmExternalDraft(draft.value)
     const saved = await scheduleUpsert(JSON.parse(JSON.stringify(draft.value)))
     emit('toast', $t('已保存「{0}」', [draft.value.name]) + (mock ? $t('（浏览器模拟）') : ''))
     dialog.value = ''
@@ -270,6 +288,12 @@ async function dryRun(task) {
   catch (e) { emit('toast', friendlyError(e)); dialog.value = '' }
 }
 async function toggle(task, enabled) {
+  // R02 外部草稿不能在列表页直接启用绕过审查，进编辑器确认
+  if (enabled && isExternalDraft(task)) {
+    emit('toast', $t('外部草稿须先在编辑器审查目标与危险动作，确认后才能启用'))
+    openEdit(task)
+    return
+  }
   try {
     await scheduleUpsert({ ...task, enabled })
     emit('toast', enabled ? $t('已启用「{0}」', [task.name]) : $t('已停用「{0}」', [task.name]))
@@ -303,9 +327,15 @@ function toggleCheck(id, on) {
 }
 async function batchToggle(enabled) {
   try {
-    for (const task of tasks.value.filter(t => checked.value.has(t.id)))
+    const chosen = tasks.value.filter(t => checked.value.has(t.id))
+    // R02 批量启用跳过未审查的外部草稿，不绕过逐个确认
+    const blocked = enabled ? chosen.filter(t => isExternalDraft(t)) : []
+    for (const task of chosen.filter(t => !blocked.includes(t)))
       await scheduleUpsert({ ...task, enabled })
-    emit('toast', enabled ? $t('已批量启用') : $t('已批量停用'))
+    if (blocked.length)
+      emit('toast', $t('{0} 个外部草稿未批量启用，须逐个在编辑器审查确认', [blocked.length]))
+    if (!blocked.length)
+      emit('toast', enabled ? $t('已批量启用') : $t('已批量停用'))
     checked.value = new Set(); load()
   } catch (e) { emit('toast', friendlyError(e)) }
 }
@@ -334,9 +364,17 @@ function applyInitial(id) {
 function applyDraft(raw) {
   const clean = sanitizeExternalDraft(raw)
   if (!clean) return false
+  let task
+  try {
+    // draftToSchedule 是权威入口：递归剥预授权 + DAG 校验（R01/R02）
+    task = draftToSchedule(clean)
+  } catch (e) {
+    emit('toast', $t('草稿编排校验未通过，未带入：{0}', [friendlyError(e)]))
+    return false
+  }
   takePendingDraft() // 同一份草稿已由 prop/意图带入，清 pending 防重挂载重复带入
   original.value = null
-  draft.value = reactive(draftToSchedule(clean))
+  draft.value = reactive(task)
   editorKey.value++
   tab.value = 'editor'
   emit('toast', $t('草稿已带入编辑器（停用未授权，确认目标与危险动作后保存）'))

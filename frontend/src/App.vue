@@ -450,7 +450,6 @@ import { claimOf, releaseClaim } from './api/cli-claim.js'
 import { friendlyError } from './utils/errors.js'
 import { t as $t } from './locales/index.js'
 import { healthRecord, checkAssetHealth } from './api/health.js'
-import { taskAction } from './api/safety-tasks.js'
 import { installIntentRouter } from './app-intent-router.js'
 import { monitorState, syncSources } from './api/monitor-store.js'
 

@@ -105,7 +105,9 @@ export async function dbExecute(asset, sql, opts = {}) {
   if (assetReadonly(asset) && isWriteSql(sql)) {
     throw new Error($t('该连接已开启只读模式，已拦截写语句。如需写入，请在连接配置中关闭「只读模式」后重试'))
   }
-  const run = () => invoke('db_execute', { asset, sql })
+  // databaseLock（R07）：显式锁定目标库，后端改连接库执行；
+  // 与 opts.database（变更预览展示用）分开，避免旧调用被悄悄切库。
+  const run = () => invoke('db_execute', { asset, sql, database: opts.databaseLock || null })
   // SAFE02/03/06：写语句执行前弹变更预览（目标/摘要/删除数/预计影响，
   // 未知不显零）；危险语句原因并入预览摘要，不再单独 confirm。
   // 整批已确认的内部调用传 skipPreview，仍过生产守卫与审计。
@@ -488,7 +490,9 @@ export const dbImportDocuments = (asset, schema, table, path, format, hasHeader,
   () => invoke('db_import_documents', { asset, schema: schema || null, table, path, format, hasHeader: !!hasHeader, encoding: encoding || null }),
   { skipPreview: !!opts.skipPreview })
 // ---- ER 图 / 数据同步 / SSH 隧道 / 查询历史 ----
-export const dbSchema = (asset, schema) => invoke('db_schema', { asset, schema: schema || null })
+// database（R07 目标锁定）：与 schema 一起显式传，扫描不再靠连接默认库猜
+export const dbSchema = (asset, schema, database) =>
+  invoke('db_schema', { asset, schema: schema || null, database: database || null })
 export const dbSyncCompareSchema = (source, target, schema) => invoke('db_sync_compare_schema', { source, target, schema: schema || null })
 export const dbSyncCompareData = (source, target, schema, tables, allowFullReplace) =>
   invoke('db_sync_compare_data', { source, target, schema: schema || null, tables, allowFullReplace: !!allowFullReplace })

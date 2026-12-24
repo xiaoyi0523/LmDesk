@@ -11,6 +11,7 @@
 // confirm-execute 写或危险动作须统一确认。AI 发出的意图永远不能是
 // execute（AI 不自授权），路由器强制降为 prefill。
 import { hashConn, hashMonitor, hashSchedule, hashAgent, hashSetting } from './app-route.js'
+import { normalizeTrace } from './api/trace-chain.js'
 
 export const INTENT_KINDS = [
   'open-conn', 'open-table', 'open-query', 'open-designer', 'open-er',
@@ -42,6 +43,9 @@ export function createIntent(input = {}) {
     // 来源返回信息：落点可据此一键回来源（hash 或标签 id），不关来源标签
     returnHash: input.source?.returnHash || null,
     returnAssetId: input.source?.returnAssetId ?? null,
+    // 可追溯来源引用（incident/run/asset/revision）：随意图全链路传递，
+    // 落点据此点回原始记录；只存 id 类字段，不进 hash。
+    trace: normalizeTrace(input.source?.trace ?? input.payload?.trace),
   }
   if (isAiSource(source) && mode === 'execute') mode = 'prefill'
   const target = { ...(input.target || {}) }
@@ -318,7 +322,8 @@ export function recordIntentSource(intent, { storage = defaultStorage(),
     || (typeof location !== 'undefined' ? location.hash : '')
   const entry = { module: intent.source.module,
     label: intent.source.label, kind: intent.kind,
-    returnHash: back || '', at: now }
+    returnHash: back || '', at: now,
+    trace: normalizeTrace(intent.source.trace) }
   try { storage.setItem(INTENT_SOURCE_KEY, JSON.stringify(entry)) }
   catch { return null }
   return entry

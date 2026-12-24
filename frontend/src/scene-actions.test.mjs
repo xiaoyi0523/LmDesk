@@ -107,4 +107,20 @@ test('AI 建议意图恒 prefill，草稿停用未授权', () => {
   const fromTool = suggestionFromTool('open_terminal_prefill',
     { command: 'top' })
   assert.equal(fromTool.kind, 'terminal')
+  // R14：三个新增工具的工具卡落点都只生成 prefill 意图
+  const dTool = suggestionFromTool('open_designer',
+    { asset_id: 'a1', schema: 'app', table: 'orders',
+      indexes: [{ name: 'idx_o_user', columns: ['user_id'] }] })
+  assert.equal(dTool.kind, 'designer')
+  assert.equal(suggestionIntent(dTool).kind, 'open-designer')
+  assert.equal(suggestionIntent(dTool).mode, 'prefill')
+  const aTool = suggestionFromTool('create_automation_draft',
+    {}, { suggestion: { kind: 'automation', draft: {
+      name: '巡检', enabled: true, authorized: true,
+      steps: [{ id: 's1', action: 'patrol', config: {} }] } } })
+  assert.equal(aTool.kind, 'automation')
+  const aIntent = suggestionIntent(aTool)
+  assert.equal(aIntent.payload.draft.enabled, false)
+  assert.equal(aIntent.payload.draft.authorized, false)
+  assert.equal(suggestionFromTool('no_such_tool', {}), null)
 })

@@ -16,6 +16,7 @@ export const AUTOMATION_COMMANDS = {
   backupVerify: 'automation_backup_verify',
   alertEval: 'automation_alert_eval',
   agentDraft: 'automation_agent_draft',
+  modelDraft: 'automation_model_draft',
   teamExport: 'automation_team_export',
   learning: 'automation_learning',
 }
@@ -224,15 +225,19 @@ export function runCenterLocal(tasks = [], nowSec = Math.floor(Date.now() / 1000
     .sort((a, b) => b.last_run_at - a.last_run_at)
   const byNext = [...list].filter(t => t.enabled && t.next_run_at)
     .sort((a, b) => a.next_run_at - b.next_run_at)
-  const targets = new Map()
+  // R11 本地回退没有运行级采样：按稳定 target_id 列目标，
+  // 状态 unsampled，不按 label 合并、不显示成功
+  const targetProgress = []
   for (const t of list) {
     for (const tg of t.payload?.spec?.targets || []) {
-      const key = tg.label || tg.host || tg.type || '本机'
-      const row = targets.get(key) || { target: key, total: 0, failed: 0, running: 0 }
-      row.total++
-      if (t.last_status === 'failed' || t.last_status === 'partial') row.failed++
-      if (t.last_status === 'running') row.running++
-      targets.set(key, row)
+      const targetId = tg.asset_id || tg.target_id || tg.id
+        || (tg.type === 'local' ? 'local'
+          : tg.host || tg.container
+            ? `${tg.type || ''}:${tg.host || ''}:${tg.port || 0}:${tg.container || ''}`
+            : '')
+      targetProgress.push({ run_id: '', schedule_id: t.id,
+        target_id: targetId, target_label: tg.label || tg.host || tg.type || '',
+        step_id: '', action: '', status: 'unsampled', sampled: false })
     }
   }
   const pick = (t) => ({ id: t.id, name: t.name, status: t.last_status || '',
@@ -247,12 +252,14 @@ export function runCenterLocal(tasks = [], nowSec = Math.floor(Date.now() / 1000
       .includes(t.last_status)).map(pick),
     failed: list.filter(t => ['failed', 'partial', 'timeout']
       .includes(t.last_status)).map(pick),
-    targetProgress: [...targets.values()],
+    targetProgress,
+    targetSummary: [],
+    unsampledRuns: targetProgress.length,
     counts: { total: list.length, enabled: list.filter(t => t.enabled).length },
   }
 }
 export async function automationRunCenter(tasks = []) {
-  const r = await callAutomation(AUTOMATION_COMMANDS.runCenter, {},
+  const r = await callAutomation(AUTOMATION_COMMANDS.runCenter, { limit: 20, offset: 0 },
     () => runCenterLocal(tasks))
   // 后端形状未知时只认带 recent/upcoming 的对象，否则用本地派生
   if (r.source === 'backend' && !(r.data?.recent || r.data?.upcoming))
@@ -265,16 +272,36 @@ export function workerPlanLocal(platform = '') {
   const plans = [
     { platform: 'macos', name: 'macOS LaunchAgent', mechanism: 'LaunchAgent',
       location: '~/Library/LaunchAgents/com.lmdesk.worker.plist',
-      note: '登录后由 launchd 拉起 headless lm-worker，关闭应用仍可跑；机器睡眠/关机不执行，醒来按错过策略处理' },
+      installed: 'unknown', install_verified: false, cold_start_verified: false,
+      note: '安装计划仅生成未安装验证；登录后由 launchd 拉起，机器睡眠/关机不执行' },
     { platform: 'windows', name: 'Windows Task Scheduler', mechanism: 'Task Scheduler',
       location: '任务计划程序库 \\LmDesk\\Worker',
-      note: '由系统任务计划在登录/开机时拉起 Worker，关闭应用仍可跑；睡眠期间不保证执行' },
+      installed: 'unknown', install_verified: false, cold_start_verified: false,
+      note: '安装计划仅生成未安装验证；睡眠期间不保证执行' },
     { platform: 'linux', name: 'Linux systemd user service', mechanism: 'systemd --user',
       location: '~/.config/systemd/user/lmdesk-worker.service',
-      note: '用户级 systemd 服务随登录会话运行，关闭应用仍可跑；未启用 linger 时注销即停，睡眠不执行' },
+      installed: 'unknown', install_verified: false, cold_start_verified: false,
+      note: '安装计划仅生成未安装验证；未启用 linger 时注销即停，睡眠不执行' },
   ]
   return { plans: platform ? plans.filter(p => p.platform === platform) : plans,
-    current: '进程内调度：关闭应用不执行（Worker 落地前以此为准）',
+    modes: [
+      { mode: 'tray_keepalive', label: '托盘保活（已解锁应用关窗常驻）',
+        implementation: '进程内调度，关窗隐藏到托盘继续跑；退出应用即停',
+        available: true, requires_unlocked_store: true,
+        note: '已解锁应用关窗留托盘可跑；退出整个应用即停，库锁定后调度等待解锁' },
+      { mode: 'standalone_worker', label: '独立 Worker（系统调度冷启动）',
+        implementation: '系统调度以 --worker 隐藏拉起同一应用进程（非独立最小二进制）',
+        available: false, requires_unlocked_store: true,
+        install_verified: false, cold_start_verified: false,
+        unattended_ready: false,
+        note: '仅生成安装计划，未真机安装/冷启动验证，不宣称无人值守可用；冷启动后连接库未解锁时调度只能等待，不明文存主密码' },
+    ],
+    status: { worker_id: null, mode: null, pid: null, started_at: null,
+      last_heartbeat_at: null, heartbeat_fresh: false,
+      store_locked: null, store_lock: 'unknown',
+      cold_start_verified: false, install_verified: false,
+      master_password_stored: false, unattended_ready: false },
+    current: '托盘保活：已解锁应用关窗常驻可跑；独立 Worker 仅有安装计划，未验证冷启动',
     sleepNote: '不承诺睡眠/关机期间执行；错过计划在恢复后按错过策略补跑或跳过' }
 }
 export const automationWorkerPlan = (platform = '') =>
@@ -283,21 +310,29 @@ export const automationWorkerPlan = (platform = '') =>
 
 // ---------- 备份校验/演练/保留/加密 ----------
 export function backupVerifyLocal(input = {}) {
+  // R08 本地回退读不到实际文件：如实 unknown，绝不按用户填写的
+  // exists/size/checksum/drill_ok 判通过（填 not-a-hash 也不行）
+  const keepCount = Number(input.keep_count ?? input.keep) || 0
+  const keepDays = Number(input.keep_days) || 0
   const checks = [
-    { key: 'exists', label: '备份文件存在且非空', ok: !!input.exists && Number(input.size_bytes) > 0 },
-    { key: 'checksum', label: '校验和已记录并比对通过',
-      ok: !!input.checksum && input.checksum_ok !== false },
-    { key: 'encrypted', label: '备份已加密（或明确标记未加密）',
-      ok: input.encrypted === true, warn: input.encrypted !== true },
-    { key: 'retention', label: '保留策略已配置（份数/天数）',
-      ok: Number(input.keep) > 0 || Number(input.keep_days) > 0 },
-    { key: 'drill', label: '恢复演练已在隔离目标验证',
-      ok: input.drill_ok === true, warn: input.drill_ok !== true },
-    { key: 'alert', label: '备份失败有告警通道', ok: !!input.alert_channel },
+    { key: 'exists', label: '备份清单与文件存在（按 backup ID 解析）',
+      state: 'unknown', ok: false },
+    { key: 'checksum', label: '流式校验长度与 sha256（后端证据）',
+      state: 'unknown', ok: false },
+    { key: 'encrypted', label: '备份加密状态（业务库备份为明文 SQL）',
+      state: 'unknown', ok: false, warn: false },
+    { key: 'retention', label: '保留策略已配置（keep_count/keep_days）',
+      state: keepCount > 0 || keepDays > 0 ? 'ok' : 'failed',
+      ok: keepCount > 0 || keepDays > 0 },
+    { key: 'drill_isolation', label: '恢复演练目标与生产隔离（仅判定，未实际演练）',
+      state: 'unknown', ok: false },
   ]
-  return { checks, ok: checks.every(c => c.ok || c.warn),
+  return { checks, ok: false, status: 'unknown',
+    backup_id: input.backup_id || '', dir: input.dir || '',
+    manifest: null, evidence: [], keep_count: keepCount, keep_days: keepDays,
+    drill_executed: false,
     passed: checks.filter(c => c.ok).length, total: checks.length,
-    note: '仅生成备份文件不算成功：校验与恢复演练通过才算闭环' }
+    note: '本地回退无法读取备份文件，校验状态 unknown；请在桌面端按 backup ID 校验' }
 }
 export const automationBackupVerify = (input) =>
   callAutomation(AUTOMATION_COMMANDS.backupVerify, { input },
@@ -337,14 +372,16 @@ export function normalizeAlertEvalResult(data, rule, samples) {
 export async function automationAlertEval(rule, samples) {
   const canonical = normalizeAlertRule(rule)
   const wireSamples = normalizeAlertSamples(samples, canonical)
-  const { name, enabled, ...wireRule } = canonical
+  const { name: _name, enabled: _enabled, ...wireRule } = canonical
   const r = await callAutomation(AUTOMATION_COMMANDS.alertEval,
     { rule: wireRule, samples: wireSamples },
     () => alertEvalLocal(canonical, wireSamples))
   return { ...r, data: normalizeAlertEvalResult(r.data, canonical, wireSamples) }
 }
 
-// ---------- AI 草稿（只生成草稿+预览，绝不自动授权/直接执行） ----------
+// ---------- 起草（R13 两条路分开：本地规则快速起草 vs 已配置模型起草） ----------
+// 规则路是关键词解析不是语言模型；模型路只生成 schema 草稿，
+// 后端能力校验+影响预览+危险审批，失败保留草稿。两者都不自动授权。
 const DRAFT_RULES = [
   [/备份|backup/i, 'backup_db', '备份库/表'],
   [/证书|cert/i, 'cert_check', '证书检查'],
@@ -383,8 +420,8 @@ export function agentDraftLocal(text = '', assets = []) {
       target_label: hit ? `${hit.name}(${hit.kind})` : '',
       missing: hit ? [] : ['目标连接（未匹配到具体连接，保存前请确认）'] },
     preview: previewLocal({ nodes, edges }),
-    authorized: false, autoExecute: false,
-    note: 'AI 只生成结构化草稿与影响预览：不自动授权、不直接执行，启用前须人工确认目标与危险动作' }
+    authorized: false, autoExecute: false, source: 'rules', mode: 'rules',
+    note: '本地规则快速起草（关键词解析，非语言模型）：不自动授权、不直接执行，启用前须人工确认目标与危险动作' }
 }
 export function failureAdviceLocal(errorText = '') {
   const text = String(errorText || '')
@@ -420,7 +457,10 @@ export function normalizeAgentDraft(data, text = '') {
   if (data?.draft?.nodes) {
     return { ...data, draft: { ...data.draft, enabled: false,
       nodes: data.draft.nodes || [], edges: data.draft.edges || [] },
-      authorized: false, autoExecute: false }
+      authorized: false, autoExecute: false,
+      source: data.source || data.mode || 'rules',
+      mode: data.mode || data.source || 'rules',
+      preserved: !!data.preserved, error: data.error || '' }
   }
   const flat = data || {}
   const action = flat.action || 'patrol'
@@ -447,6 +487,27 @@ export async function automationAgentDraft(text, assets = []) {
   const knownTargets = knownTargetsFromAssets(assets)
   const r = await callAutomation(AUTOMATION_COMMANDS.agentDraft,
     { text, knownTargets }, () => agentDraftLocal(text, assets))
+  return { ...r, data: normalizeAgentDraft(r.data, text) }
+}
+/** R13 模型起草：无后端/无模型时保留草稿骨架并明示失败，
+ *  绝不拿规则解析冒充模型结果。 */
+export function modelDraftUnavailableLocal(text = '', error = '') {
+  return { draft: { name: String(text || '').slice(0, 40) || '模型草稿',
+      schedule: '触发方式待确认', cron: null, nodes: [], edges: [],
+      enabled: false, original_text: String(text || ''),
+      missing: ['模型起草失败，草稿已保留：请修改描述重试或改用本地规则快速起草'],
+      ambiguities: [] },
+    preview: null, missing: ['模型起草失败，草稿已保留'], ambiguities: [],
+    authorized: false, autoExecute: false, source: 'model', mode: 'model',
+    preserved: true,
+    error: error || '当前环境无法调用已配置模型（浏览器预览或后端未就绪）',
+    note: '使用已配置模型起草失败，草稿已保留未启用；模型只生成 schema 草稿，后端校验与影响预览通过、人工确认后才保存' }
+}
+export async function automationModelDraft(text, assets = [], modelId = null) {
+  const knownTargets = knownTargetsFromAssets(assets)
+  const r = await callAutomation(AUTOMATION_COMMANDS.modelDraft,
+    { text, knownTargets, modelId },
+    () => modelDraftUnavailableLocal(text))
   return { ...r, data: normalizeAgentDraft(r.data, text) }
 }
 

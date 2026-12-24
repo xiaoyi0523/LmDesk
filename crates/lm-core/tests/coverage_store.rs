@@ -452,9 +452,9 @@ fn store_guard_state_and_snapshot() {
         .unwrap();
     assert_eq!(store.custom_redact_rules().len(), 1);
     drop(store);
-    // guard_state 损坏 JSON
+    // guard_state 损坏 JSON（R04：独立 guard_state 表 + 版本列）
     db.raw()
-        .execute("UPDATE settings SET value='enc:garbage' WHERE key='guard:safety_policy'", [])
+        .execute("UPDATE guard_state SET value_enc='enc:garbage' WHERE key='safety_policy'", [])
         .unwrap();
     let store = db.open();
     assert!(store.guard_state_get("safety_policy").is_err());

@@ -119,24 +119,15 @@ pub(crate) fn make_task(schedule: &lm_core::Schedule, trigger: &str) -> lm_core:
     // S07：递归副作用分类（url method/loop 内层/subtask/report/notify）
     task.supports_retry = true; task.is_write = spec_of(schedule).get("steps").and_then(|v| v.as_array())
         .map(|ss| ss.iter().any(step_is_write)) .unwrap_or(true); task }
-/// S06 persist 防覆盖：先读库中状态，已落库 Cancelled/Unknown
-/// 时内存旧状态不得覆盖（除非新状态同为 Cancelled/Unknown）；
-/// 读状态失败保守拒绝写入，不盲写。注：读-写之间仍有竞态窗口，
-/// 真 CAS 需 lm-core 提供带状态条件的 upsert（不在本次文件范围）。
+/// R10 persist 防覆盖真 CAS：guarded upsert 在 BEGIN IMMEDIATE
+/// 内读状态/owner 再写，跨进程原子；被挡下返回 Err，调用方
+/// 不得继续派发（persist_run 据此判取消）。
 pub(crate) fn save_task(state: &AppState, task: &lm_core::TaskRecord) -> Result<(), String> {
-    if !task.id.is_empty() {
-        let existing = with_store_state(state, |st| st.task_get(&task.id).map_err(friendly))?;
-        if let Some(old) = existing {
-            if matches!(old.status, lm_core::TaskStatus::Cancelled
-                | lm_core::TaskStatus::Unknown)
-                && !matches!(task.status, lm_core::TaskStatus::Cancelled
-                    | lm_core::TaskStatus::Unknown) {
-                return Ok(());
-            }
-        }
-    }
-    with_store_state(state, |st| st.task_upsert(task.clone()).map_err(friendly))
-        .map(|_| ()) }
+    match with_store_state(state, |st| st.task_upsert_guarded(
+        task.clone(), Some(process_owner())).map_err(friendly))? {
+        Some(_) => Ok(()),
+        None => Err("任务状态已被其他进程更新（取消/未知/终态或 owner 不符），拒绝覆盖".into()),
+    } }
 /// S04 一次性 occurrence 消费标记键（写在 schedule.payload 顶层，
 /// 不进 spec）：advance 消费时记下消费它的 run_id，recheck 据此
 /// 区分「已被本 run 正常消费」与「用户停用」。
@@ -157,8 +148,9 @@ fn advance_schedule(state: &AppState, schedule: &lm_core::Schedule, ran: bool,
     run_id: &str) {
     // AUTO-02：以库中最新版本为基底推进，绝不用触发时的旧快照覆盖
     // 期间的禁用/删除/编辑（旧快照 upsert 会把已禁用任务复活）。
-    let fresh = with_store_state(state, |st| st.schedule_list().map_err(friendly))
-        .ok().and_then(|list| list.into_iter().find(|x| x.id == schedule.id));
+    // 引用形态即可（upsert 保留 SecretRef），不取回密钥。
+    let fresh = with_store_state(state, |st| st.schedule_get_masked(&schedule.id)
+        .map_err(friendly)).ok().flatten();
     let Some(mut updated) = fresh else { return; };
     if ran { updated.last_run_at = now_secs(); }
     if updated.kind == "once" && ran {
@@ -181,7 +173,8 @@ fn advance_schedule(state: &AppState, schedule: &lm_core::Schedule, ran: bool,
 pub(crate) fn start_pipeline_run<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
     schedule: &lm_core::Schedule, trigger: &str, extra: Value, manual: bool)
     -> lm_core::TaskRecord {
-    start_pipeline_run_inner(app, state, schedule, trigger, extra, manual, None)
+    start_pipeline_run_inner(app, state, schedule, trigger, extra, manual,
+        None, None)
 }
 /// spec_override：只重试失败目标时传入裁剪后的 spec（步骤/目标子集），
 /// 此时不以库中全量 spec 覆盖（任务本体仍须存在），运行记录仍挂原任务。
@@ -190,27 +183,44 @@ pub(crate) fn start_pipeline_run_with_spec<R: tauri::Runtime>(
     schedule: &lm_core::Schedule, trigger: &str, extra: Value,
     spec_override: Value) -> lm_core::TaskRecord {
     start_pipeline_run_inner(app, state, schedule, trigger, extra, true,
-        Some(spec_override))
+        Some(spec_override), None)
+}
+/// R10 定时 slot 启动：occurrence 唯一键与 run stub/queue 行
+/// 同事务登记，崩溃不漏跑不重跑。
+pub(crate) fn start_pipeline_run_occurrence<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>, state: AppState,
+    schedule: &lm_core::Schedule, trigger: &str, extra: Value,
+    scheduled_at: i64) -> lm_core::TaskRecord {
+    start_pipeline_run_inner(app, state, schedule, trigger, extra, false,
+        None, Some((scheduled_at, None)))
+}
+/// R10 崩溃恢复重派：未派发 stub 同 id 重新 claim 后派发。
+pub(crate) fn start_pipeline_run_recovery<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>, state: AppState,
+    schedule: &lm_core::Schedule, trigger: &str, extra: Value,
+    scheduled_at: i64, stub: lm_core::TaskRecord) -> lm_core::TaskRecord {
+    start_pipeline_run_inner(app, state, schedule, trigger, extra, false,
+        None, Some((scheduled_at, Some(stub))))
 }
 fn start_pipeline_run_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
     schedule: &lm_core::Schedule, trigger: &str, extra: Value, manual: bool,
-    spec_override: Option<Value>)
+    spec_override: Option<Value>,
+    occurrence: Option<(i64, Option<lm_core::TaskRecord>)>)
     -> lm_core::TaskRecord {
     let _gate = start_gate().lock().unwrap_or_else(|e| e.into_inner());
-    // 最新快照：查得到就用库里的（enabled/spec 都是最新的）；
-    // 查不到且非 manual = 已删除，取消；库读失败非 manual 也取消
-    // （查不清状态时不裸跑），manual 才退回传入快照。
-    let fresh = with_store_state(&state, |st| st.schedule_list().map_err(friendly))
-        .map(|list| list.into_iter().find(|x| x.id == schedule.id));
+    // 最新快照（已解析密钥）：查得到就用库里的；查不到且非
+    // manual = 已删除，取消；密钥引用缺失明确取消不拿空值跑；
+    // manual 且任务不在库才退回传入快照。
+    let fresh = with_store_state(&state, |st| st.schedule_get_resolved(
+        &schedule.id).map_err(friendly));
     let (mut schedule_owned, mut skip_reason): (lm_core::Schedule, Option<String>) =
         match fresh {
             Ok(Some(f)) => (f, None),
             Ok(None) if manual => (schedule.clone(), None),
             Ok(None) => (schedule.clone(),
                 Some("任务已被删除，取消本次运行".into())),
-            Err(e) if manual => (schedule.clone(), None),
             Err(e) => (schedule.clone(),
-                Some(format!("读取任务状态失败，取消本次运行：{e}"))),
+                Some(format!("读取任务状态/密钥失败，取消本次运行：{e}"))),
         };
     // 裁剪 spec 写回本次运行的 schedule 快照（不落库），执行线程同源
     if let Some(over) = &spec_override {
@@ -240,47 +250,159 @@ fn start_pipeline_run_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: 
             && today_count(&state, schedule) >= quota as usize { skip_reason = Some(format!("已达每日配额 {quota} 次，跳过")); } }
     let overlap = { let o = s(&policies, "overlap");
         if o.is_empty() { "skip".into() } else { o } };
-    let mut task = make_task(schedule, trigger);
+    let mut task = occurrence.as_ref()
+        .and_then(|(_, stub)| stub.clone())
+        .unwrap_or_else(|| make_task(schedule, trigger));
+    // 恢复重派 stub 保持原 id/payload，状态回 queued
+    if occurrence.as_ref().map(|(_, s)| s.is_some()).unwrap_or(false) {
+        task.status = lm_core::TaskStatus::Queued;
+        task.error = String::new();
+        task.finished_at = 0;
+    }
+    let mut queue_decision = false;
     if skip_reason.is_none() && overlap != "parallel" {
         // 快路径查重（决定 skip/queue 文案）；权威判定在下面事务领取，
-        // 跨进程竞态下领取失败再按 overlap 策略落位。
-        match active_count(&state, &schedule.id) {
-            Ok(0) => {}
-            Ok(_) if overlap == "queue" => {
-                skip_reason = Some(match queue_pending_run(
-                    &state, &schedule.id, trigger, extra.clone()) {
-                    Ok(_) => "上次未结束，已排队等待".into(),
-                    Err(e) => format!("上次未结束且排队持久化失败，未排队：{e}"),
-                }); }
-            Ok(_) => skip_reason = Some("上次未结束，按防重入策略跳过".into()),
-            Err(e) => skip_reason = Some(format!(
-                "防重入状态读取失败，取消本次运行：{e}")),
-        }
-    }
-    if skip_reason.is_none() {
-        task.status = lm_core::TaskStatus::Queued;
-        match try_claim_run(&state, &task, overlap == "parallel") {
-            Ok(lm_core::ScheduleClaim::Claimed) => {}
-            Ok(lm_core::ScheduleClaim::ActiveExists(_)) => {
-                // 另一实例刚领走：按 overlap 策略排队或跳过
-                skip_reason = Some(if overlap == "queue" {
-                    match queue_pending_run(&state, &schedule.id, trigger, extra.clone()) {
-                        Ok(_) => "上次未结束，已排队等待".into(),
-                        Err(e) => format!("上次未结束且排队持久化失败，未排队：{e}"),
+        // 跨进程竞态下领取失败再按 overlap 策略落位。恢复重派的
+        // stub 本身是 queued，active_count 会算到自己，跳过快路径
+        // 由 occurrence_register 事务内判定（排除自身）。
+        let is_recovery = occurrence.as_ref()
+            .map(|(_, s)| s.is_some()).unwrap_or(false);
+        if !is_recovery {
+            match active_count(&state, &schedule.id) {
+                Ok(0) => {}
+                Ok(_) if overlap == "queue" => {
+                    queue_decision = true;
+                    skip_reason = Some("上次未结束，已排队等待".into());
+                    if occurrence.is_none() {
+                        // 无 occurrence 的排队走旧队列入队
+                        if let Err(e) = queue_pending_run(
+                            &state, &schedule.id, trigger, extra.clone()) {
+                            queue_decision = false;
+                            skip_reason = Some(format!(
+                                "上次未结束且排队持久化失败，未排队：{e}"));
+                        }
                     }
-                } else { "上次未结束，按防重入策略跳过".into() });
+                }
+                Ok(_) => skip_reason = Some("上次未结束，按防重入策略跳过".into()),
+                Err(e) => skip_reason = Some(format!(
+                    "防重入状态读取失败，取消本次运行：{e}")),
             }
-            Err(e) => skip_reason = Some(format!(
-                "启动占位持久化失败，拒绝启动：{e}")),
         }
     }
-    if let Some(reason) = skip_reason { task.status = lm_core::TaskStatus::Cancelled; task.started_at = now_secs();
-        task.finished_at = now_secs(); task.error = reason.clone();
-        let _ = save_task(&state, &task);
-        advance_schedule(&state, schedule, false, &task.id);
-        audit_event(&state, "schedule", "schedule_skip", lm_core::AuditResult::Cancelled, &schedule.id,
-            &format!("定时任务「{}」{reason}（触发：{trigger}）", schedule.name));
-        return task; }
+    if let Some((scheduled_at, _)) = &occurrence {
+        // R10：slot + stub/queue 原子登记。Run 领取撞活跃时
+        // 按 overlap 改登记 queued/cancelled（slot 尚未登记，
+        // 第二次登记仍原子）；AlreadyExists 不重复派发。
+        let scheduled_at = *scheduled_at;
+        let register = |status: &str, task: &lm_core::TaskRecord,
+            queue: Option<(&str, &Value)>|
+            -> Result<lm_core::OccurrenceRegister, String> {
+            with_store_state(&state, |st| st.occurrence_register(
+                &schedule.id, scheduled_at, status, Some(task), queue,
+                process_owner(), RUN_LEASE_SECS, overlap == "parallel",
+                now_secs()).map_err(friendly))
+        };
+        if skip_reason.is_none() {
+            task.status = lm_core::TaskStatus::Queued;
+            match register("claimed", &task, None) {
+                Ok(lm_core::OccurrenceRegister::Claimed) => {}
+                Ok(lm_core::OccurrenceRegister::AlreadyExists {
+                    status, run_id }) => {
+                    audit_event(&state, "schedule",
+                        "schedule_occurrence_duplicate",
+                        lm_core::AuditResult::Cancelled, &schedule.id,
+                        &format!("slot {scheduled_at} 已登记（{status}），不重复派发"));
+                    if let Ok(Some(existing)) = with_store_state(&state,
+                        |st| st.task_get(&run_id).map_err(friendly)) {
+                        return existing;
+                    }
+                    task.status = lm_core::TaskStatus::Cancelled;
+                    task.error = format!(
+                        "同一计划时刻已登记（{status}），不重复执行");
+                    task.started_at = now_secs();
+                    task.finished_at = now_secs();
+                    return task;
+                }
+                Ok(lm_core::OccurrenceRegister::ActiveExists(_)) => {
+                    if overlap == "queue" {
+                        queue_decision = true;
+                        skip_reason = Some("上次未结束，已排队等待".into());
+                    } else {
+                        skip_reason = Some(
+                            "上次未结束，按防重入策略跳过".into());
+                    }
+                }
+                Err(e) => skip_reason = Some(format!(
+                    "occurrence 登记失败，拒绝启动：{e}")),
+            }
+        }
+        if let Some(reason) = skip_reason.clone() {
+            task.status = lm_core::TaskStatus::Cancelled;
+            task.started_at = now_secs();
+            task.finished_at = now_secs();
+            task.error = reason.clone();
+            let status = if queue_decision { "queued" } else { "cancelled" };
+            let queue = if queue_decision {
+                Some((trigger, &extra))
+            } else { None };
+            match register(status, &task, queue) {
+                Ok(lm_core::OccurrenceRegister::Claimed) => {}
+                Ok(lm_core::OccurrenceRegister::AlreadyExists {
+                    status: old, run_id }) => {
+                    audit_event(&state, "schedule",
+                        "schedule_occurrence_duplicate",
+                        lm_core::AuditResult::Cancelled, &schedule.id,
+                        &format!("slot {scheduled_at} 已登记（{old}），不重复派发"));
+                    if let Ok(Some(existing)) = with_store_state(&state,
+                        |st| st.task_get(&run_id).map_err(friendly)) {
+                        return existing;
+                    }
+                    return task;
+                }
+                Ok(lm_core::OccurrenceRegister::ActiveExists(_)) => {
+                    // cancelled/queued 登记不查活跃，理论不达
+                    let _ = save_task(&state, &task);
+                }
+                Err(e) => {
+                    audit_event(&state, "schedule",
+                        "schedule_occurrence_failed",
+                        lm_core::AuditResult::Failed, &schedule.id,
+                        &format!("slot {scheduled_at} 登记失败：{e}"));
+                    task.error = format!("{reason}（occurrence 登记失败：{e}）");
+                }
+            }
+            advance_schedule(&state, schedule, false, &task.id);
+            audit_event(&state, "schedule", "schedule_skip",
+                lm_core::AuditResult::Cancelled, &schedule.id,
+                &format!("定时任务「{}」{reason}（触发：{trigger}）", schedule.name));
+            return task;
+        }
+    } else {
+        if skip_reason.is_none() {
+            task.status = lm_core::TaskStatus::Queued;
+            match try_claim_run(&state, &task, overlap == "parallel") {
+                Ok(lm_core::ScheduleClaim::Claimed) => {}
+                Ok(lm_core::ScheduleClaim::ActiveExists(_)) => {
+                    // 另一实例刚领走：按 overlap 策略排队或跳过
+                    skip_reason = Some(if overlap == "queue" {
+                        match queue_pending_run(&state, &schedule.id, trigger, extra.clone()) {
+                            Ok(_) => "上次未结束，已排队等待".into(),
+                            Err(e) => format!("上次未结束且排队持久化失败，未排队：{e}"),
+                        }
+                    } else { "上次未结束，按防重入策略跳过".into() });
+                }
+                Err(e) => skip_reason = Some(format!(
+                    "启动占位持久化失败，拒绝启动：{e}")),
+            }
+        }
+        if let Some(reason) = skip_reason { task.status = lm_core::TaskStatus::Cancelled; task.started_at = now_secs();
+            task.finished_at = now_secs(); task.error = reason.clone();
+            let _ = save_task(&state, &task);
+            advance_schedule(&state, schedule, false, &task.id);
+            audit_event(&state, "schedule", "schedule_skip", lm_core::AuditResult::Cancelled, &schedule.id,
+                &format!("定时任务「{}」{reason}（触发：{trigger}）", schedule.name));
+            return task; }
+    }
     advance_schedule(&state, schedule, true, &task.id);
     let jitter = if trigger == "time" || trigger == "miss" {
         let j = spec.pointer("/schedule/jitter_sec").and_then(|v| v.as_u64()) .unwrap_or(0).min(3600);
@@ -307,4 +429,3 @@ fn start_pipeline_run_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: 
         // 等审批暂停时不释放租约语义由 paused 状态兜底；终态释放
         release_run_lease(&state, &task2.id);
     }); task }
-

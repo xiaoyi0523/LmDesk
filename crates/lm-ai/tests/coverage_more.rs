@@ -168,9 +168,13 @@ fn chart_and_diff_edges() {
     let big_old = "x\n".repeat(500);
     let big_new = "y\n".repeat(500);
     assert!(unified_diff("f", &big_old, &big_new).contains("diff 省略"));
-    // tool_definitions 子集为空/全集
+    // tool_definitions 子集为空/全集（36 = 原 33 + 3 个场景链建议工具）
     assert!(tool_definitions(Some(&[])).is_empty());
-    assert_eq!(tool_definitions(Some(&TOOL_NAMES.iter().map(|s| s.to_string()).collect::<Vec<_>>())).len(), 33);
+    let all = tool_definitions(Some(&TOOL_NAMES.iter().map(|s| s.to_string()).collect::<Vec<_>>()));
+    assert_eq!(all.len(), 36);
+    assert_eq!(all.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), TOOL_NAMES.to_vec());
+    assert_eq!(&TOOL_NAMES[33..],
+        ["open_designer", "create_automation_draft", "open_terminal_prefill"]);
 }
 
 #[test]
@@ -262,7 +266,12 @@ fn config_tokens_payload_edges() {
     assert!(p.get("tools").is_none() && p["messages"][0]["role"] == "tool");
     cfg.stream = false; cfg.temperature = None; cfg.max_tokens = Some(0);
     let p = build_tool_round_payload(&cfg, &[], &tool_definitions(None));
-    assert_eq!(p["tools"].as_array().unwrap().len(), 33);
+    assert_eq!(p["tools"].as_array().unwrap().len(), 36);
+    let payload_names: Vec<&str> = p["tools"].as_array().unwrap().iter()
+        .map(|t| t["function"]["name"].as_str().unwrap()).collect();
+    for name in ["open_designer", "create_automation_draft", "open_terminal_prefill"] {
+        assert!(payload_names.contains(&name), "payload 应含新增工具 {name}");
+    }
     // AiError Display 全变体
     assert_eq!(AiError::Timeout.to_string().contains("超时"), true);
     assert_eq!(AiError::Cancelled.to_string(), "已取消");
@@ -1067,4 +1076,73 @@ async fn web_fetch_and_search_error_paths() {
     assert!(out.content.contains("截断"));
     // 连接拒绝
     assert!(web_fetch_approved(&json!({"url": "http://127.0.0.1:1/x"}), true).await.is_err());
+}
+
+/// 审计 R14：新增 3 个场景链建议工具的 schema / 审批分类 / 参数校验。
+/// 落点（执行层只发 suggestion 卡、草稿停用未授权、命令只预填）由
+/// src-tauri ai_tools 的 suggestion_tool 测试与前端 scene-actions
+/// 测试覆盖；这里锁 lm-ai 侧契约，防工具数/字段悄悄漂移。
+#[test]
+fn scene_suggestion_tools_schema_and_approval() {
+    use ApprovalDecision::*;
+    let defs = tool_definitions(None);
+    assert_eq!(defs.len(), 36);
+    let def = |name: &str| defs.iter().find(|d| d.name == name)
+        .unwrap_or_else(|| panic!("缺工具定义 {name}"));
+    let required = |name: &str| -> Vec<String> {
+        def(name).parameters["required"].as_array().unwrap().iter()
+            .map(|v| v.as_str().unwrap().to_string()).collect()
+    };
+    // schema：必填字段、严格 additionalProperties、嵌套 items 必填
+    assert_eq!(required("open_designer"), ["asset_id", "table"]);
+    assert_eq!(required("create_automation_draft"), ["name", "steps"]);
+    assert_eq!(required("open_terminal_prefill"), ["command"]);
+    for name in ["open_designer", "create_automation_draft", "open_terminal_prefill"] {
+        let d = def(name);
+        assert_eq!(d.parameters["type"], "object", "{name}");
+        assert_eq!(d.parameters["additionalProperties"], false, "{name}");
+        assert!(d.description.contains("建议"), "{name} 描述应明示只发建议: {}", d.description);
+        // 只发意图不执行 -> 审批分类恒 Direct（危险内容在落点页由用户核对）
+        assert_eq!(classify_tool(name, &json!({})), Direct, "{name}");
+    }
+    let idx_items = &def("open_designer").parameters["properties"]["indexes"]["items"];
+    assert_eq!(idx_items["required"], json!(["columns"]));
+    assert_eq!(idx_items["properties"]["columns"]["items"]["type"], "string");
+    let step_items = &def("create_automation_draft").parameters["properties"]["steps"]["items"];
+    assert_eq!(step_items["required"], json!(["action"]));
+    assert_eq!(step_items["properties"]["approval"]["type"], "boolean");
+    assert_eq!(def("open_terminal_prefill").parameters["properties"]["command"]["type"], "string");
+    // 参数校验：合法通过；缺必填/未知键/类型错拒绝（不执行）
+    assert!(validate_tool_args(def("open_designer"), &json!({
+        "asset_id": "a1", "table": "orders",
+        "indexes": [{"name": "idx_o_user", "columns": ["user_id"], "unique": false}],
+    })).is_ok());
+    assert!(validate_tool_args(def("open_designer"), &json!({"asset_id": "a1"})).is_err());
+    assert!(validate_tool_args(def("open_designer"), &json!({
+        "asset_id": "a1", "table": "orders", "execute": true,
+    })).is_err(), "schema 外参数（如 execute）必须拒绝");
+    assert!(validate_tool_args(def("open_designer"), &json!({
+        "asset_id": "a1", "table": "orders", "indexes": [{"name": "x"}],
+    })).is_err(), "索引缺 columns 必须拒绝");
+    assert!(validate_tool_args(def("create_automation_draft"), &json!({
+        "name": "巡检", "steps": [{"action": "patrol", "approval": true}],
+    })).is_ok());
+    assert!(validate_tool_args(def("create_automation_draft"), &json!({
+        "name": "巡检", "steps": [{"name": "无动作"}],
+    })).is_err(), "步骤缺 action 必须拒绝");
+    assert!(validate_tool_args(def("create_automation_draft"), &json!({
+        "name": "巡检", "steps": "patrol",
+    })).is_err());
+    assert!(validate_tool_args(def("open_terminal_prefill"),
+        &json!({"command": "df -h"})).is_ok());
+    assert!(validate_tool_args(def("open_terminal_prefill"), &json!({})).is_err());
+    assert!(validate_tool_args(def("open_terminal_prefill"),
+        &json!({"command": 42})).is_err());
+    // 即使命令/步骤本身危险，分类仍 Direct：落点只预填/停用草稿，
+    // 真正执行前由用户在终端/编辑器核对（见 ai_tools 落点测试）
+    assert_eq!(classify_tool("open_terminal_prefill",
+        &json!({"command": "rm -rf /tmp/x"})), Direct);
+    assert_eq!(classify_tool("create_automation_draft", &json!({
+        "name": "清理", "steps": [{"action": "shell", "approval": true}],
+    })), Direct);
 }

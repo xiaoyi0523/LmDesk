@@ -52,6 +52,7 @@
           {{ inc.source_name || inc.source_id }} · {{ metricLabel(inc.metric) }}
           {{ Math.round(inc.value) }}%（{{ $t('阈值') }} {{ inc.threshold }}%，×{{ inc.count }}）
           <div class="rh-sub">{{ inc.rule_name }} · {{ fmtTime(inc.last_at * 1000) }}</div>
+          <div><TraceLinks :trace="traceFromIncident(inc)" /></div>
         </span>
         <AlertNextSteps v-if="inc.state !== 'recovered'" :incident="inc" manage />
       </div>
@@ -148,6 +149,8 @@ import { ref, computed, onMounted } from 'vue'
 import { alertEvaluate, alertPreview, alertAction, desktopNotify, diskForecast, certLevel } from '../../api/roadmap-d.js'
 import { guardGet, guardSet } from '../../api/guard-state.js'
 import AlertNextSteps from '../monitor/AlertNextSteps.vue'
+import TraceLinks from '../shared/TraceLinks.vue'
+import { traceFromIncident } from '../../api/trace-chain.js'
 import { alertCenter, loadAlertCenter, saveAlertRules,
   normalizeAlertRule, METRIC_LABEL } from '../../api/alert-engine.js'
 import { t as $t } from '../../locales/index.js'

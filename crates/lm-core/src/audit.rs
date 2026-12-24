@@ -98,7 +98,28 @@ pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
            owner_token TEXT NOT NULL DEFAULT '', heartbeat_at INTEGER NOT NULL DEFAULT 0,
            lease_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0);
          CREATE INDEX IF NOT EXISTS idx_schedule_active_lease
-           ON schedule_active_runs(schedule_id, lease_until);")?;
+           ON schedule_active_runs(schedule_id, lease_until);
+         CREATE TABLE IF NOT EXISTS guard_state(
+           key TEXT PRIMARY KEY, version INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL DEFAULT 0, value_enc TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS task_secrets(
+           ref_id TEXT PRIMARY KEY, owner_kind TEXT NOT NULL,
+           owner_id TEXT NOT NULL, field_path TEXT NOT NULL,
+           version INTEGER NOT NULL DEFAULT 1, value_enc TEXT NOT NULL,
+           created_at INTEGER NOT NULL DEFAULT 0,
+           updated_at INTEGER NOT NULL DEFAULT 0);
+         CREATE INDEX IF NOT EXISTS idx_task_secrets_owner
+           ON task_secrets(owner_kind, owner_id);
+         CREATE TABLE IF NOT EXISTS schedule_occurrences(
+           schedule_id TEXT NOT NULL, scheduled_at INTEGER NOT NULL,
+           status TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '',
+           owner_token TEXT NOT NULL DEFAULT '',
+           dispatch_state TEXT NOT NULL DEFAULT 'not_dispatched',
+           created_at INTEGER NOT NULL DEFAULT 0,
+           updated_at INTEGER NOT NULL DEFAULT 0,
+           PRIMARY KEY(schedule_id, scheduled_at));
+         CREATE TABLE IF NOT EXISTS schedule_occurrence_cursor(
+           schedule_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0);")?;
     // 审计链式哈希 + 任务 payload/日志/尝试 列（幂等补列）
     for (table, col, ddl) in [
         ("audit_log","prev_hash","ALTER TABLE audit_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''"),
@@ -109,6 +130,7 @@ pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
         ("task_records","attempt","ALTER TABLE task_records ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1"),
         ("task_records","parent_id","ALTER TABLE task_records ADD COLUMN parent_id TEXT NOT NULL DEFAULT ''"),
         ("task_records","schedule_id","ALTER TABLE task_records ADD COLUMN schedule_id TEXT NOT NULL DEFAULT ''"),
+        ("task_records","owner_token","ALTER TABLE task_records ADD COLUMN owner_token TEXT NOT NULL DEFAULT ''"),
     ] {
         let exists: i64 = conn.query_row(
             "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name=?2",
@@ -118,7 +140,9 @@ pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
     // schedule_id 列补齐后才能建索引（旧库/新库首建时列尚不存在）
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_tasks_schedule_status \
-         ON task_records(schedule_id, status);")?;
+         ON task_records(schedule_id, status);\
+         CREATE INDEX IF NOT EXISTS idx_tasks_source_schedule_status_started \
+         ON task_records(source, schedule_id, status, started_at DESC);")?;
     // S17：旧队列以 schedule_id 为主键（一任务一行、不同 payload 被合并丢弃），
     // 迁移为逐 occurrence 一行，保留已有排队项不丢。
     let has_occurrence: i64 = conn.query_row(

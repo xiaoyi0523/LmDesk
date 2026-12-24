@@ -4,6 +4,7 @@
             :disabled="busy && a.key === 'retry'" @click="go(a)">
       <v-icon size="14">{{ ICONS[a.key] }}</v-icon>{{ $t(a.label) }}</button>
     <span v-if="basis" class="fns-basis">{{ $t(basis) }}</span>
+    <TraceLinks :trace="runTrace" />
   </div>
 </template>
 <script setup>
@@ -16,6 +17,8 @@ import { failureActions } from '../../scene-actions.js'
 import { loadSceneUsage, recordSceneUsage, orderByUsage, usageBasisText }
   from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
+import TraceLinks from '../shared/TraceLinks.vue'
+import { traceFromRun, mergeTrace } from '../../api/trace-chain.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({
@@ -26,6 +29,9 @@ const emit = defineEmits(['retry', 'open-run', 'edit-task'])
 const ICONS = { retry: 'mdi-restart', log: 'mdi-text-box-outline',
   'ask-ai': 'mdi-creation-outline', edit: 'mdi-pencil-outline' }
 const usage = ref(loadSceneUsage())
+// 运行复盘可追溯：点回原始 run/任务 revision/资产，并保留上游告警引用
+const runTrace = computed(() =>
+  mergeTrace(props.run?.trace, traceFromRun(props.run)))
 const rawActions = computed(() => failureActions(props.run, props.recentRuns))
 // 阶段 3 动态学习：按钮按使用习惯排序，依据可展示
 const actions = computed(() => orderByUsage(

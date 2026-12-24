@@ -246,6 +246,7 @@ pub(crate) async fn create_backup(
         file: file.clone(),
         bytes: content.len() as u64,
         checksum: wb::fnv1a_hex(&content),
+        sha256: lm_core::automation_backup::sha256_hex(&content),
         table_rows,
         index_count,
         constraint_count,

@@ -253,7 +253,9 @@ pub(crate) fn audit_prune(state: State<'_, AppState>, cutoff: i64, confirm: bool
 /// 生产者统一注册（32）：传输/备份/同步/巡检/诊断等外部任务镜像进
 /// 任务中心，详情/取消/历史同一入口。失败只记日志不阻断原任务。
 pub(crate) fn record_external_task(state: &AppState, task: lm_core::TaskRecord) {
-    let _ = with_store_state(state, |s| s.task_upsert(task).map_err(friendly));
+    // guarded：已取消/终态的镜像不被旧进度覆盖（R10）
+    let _ = with_store_state(state, |s| s.task_upsert_guarded(task, None)
+        .map_err(friendly));
 }
 #[tauri::command]
 pub(crate) fn task_upsert(state: State<'_, AppState>, task: lm_core::TaskRecord)
@@ -266,7 +268,10 @@ pub(crate) fn task_upsert(state: State<'_, AppState>, task: lm_core::TaskRecord)
             }
         }
     }
-    with_store(&state, |s| s.task_upsert(task).map_err(friendly))
+    // R10：guarded CAS 写，终态/取消不被旧状态覆盖
+    with_store(&state, |s| s.task_upsert_guarded(task, Some(process_owner()))
+        .map_err(friendly))?
+        .ok_or_else(|| "任务状态已被更新（取消/未知/终态），拒绝覆盖".to_string())
 }
 #[tauri::command]
 pub(crate) fn task_list(state: State<'_, AppState>, project: Option<String>,
@@ -332,6 +337,7 @@ pub(crate) async fn task_action<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
         .ok_or_else(|| "任务不存在".to_string())?;
     let ctl = task_controls().lock().ok()
         .and_then(|m| m.get(&id).cloned());
+    let from_status = task.status;
     match action.as_str() {
         "pause" => {
             let ctl = ctl.ok_or("任务不在运行中，无法暂停")?;
@@ -400,7 +406,24 @@ pub(crate) async fn task_action<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
         }
         other => return Err(format!("未知任务操作：{other}")),
     }
-    let saved = with_store(&state, |s| s.task_upsert(task).map_err(friendly))?;
+    // R10：状态转移带 status/owner 条件，竞态下只有一个生效；
+    // 转移成功后再 guarded 写详情，终态不被旧状态覆盖。
+    if task.status != from_status {
+        let claimed = with_store(&state, |s| s.task_transition_status_owned(
+            &id, from_status, task.status, process_owner(), now_secs())
+            .map_err(friendly))?;
+        if !claimed {
+            return Err("任务状态已被其他窗口更新，请刷新后重试".into());
+        }
+        if matches!(task.status, lm_core::TaskStatus::Cancelled
+            | lm_core::TaskStatus::Unknown) {
+            let _ = with_store(&state, |s| s.occurrence_finish(
+                &id, task.status.as_str()).map_err(friendly));
+        }
+    }
+    let saved = with_store(&state, |s| s.task_upsert_guarded(
+        task, Some(process_owner())).map_err(friendly))?
+        .ok_or_else(|| "任务状态已被更新，拒绝覆盖".to_string())?;
     audit_event(state.inner(), "task", &format!("task_{action}"),
         lm_core::AuditResult::Completed, &saved.id,
         &format!("任务「{}」{}", saved.title, saved.status.label()));
@@ -472,13 +495,24 @@ fn start_schedule_run<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppSta
     schedule: &lm_core::Schedule, trigger: &str, scheduled_at: i64)
     -> lm_core::TaskRecord {
     // 大模块：流水线规格走 schedule_exec 引擎（含门禁/策略）；
-    // S11 计划时刻随 extra 透传，运行记录可追溯到具体 slot
+    // S11 计划时刻随 extra 透传，运行记录可追溯到具体 slot。
+    // R10：定时 slot 走 occurrence 原子登记（slot+stub 同事务）。
     if is_pipeline(schedule) {
-        return start_pipeline_run(app, state, schedule, trigger,
-            serde_json::json!({ "scheduled_at": scheduled_at,
-                "occurrence_key": format!("{}:{scheduled_at}", schedule.id) }),
-            trigger == "manual");
+        let extra = serde_json::json!({ "scheduled_at": scheduled_at,
+            "occurrence_key": format!("{}:{scheduled_at}", schedule.id) });
+        return if scheduled_at > 0 {
+            start_pipeline_run_occurrence(app, state, schedule, trigger,
+                extra, scheduled_at)
+        } else {
+            start_pipeline_run(app, state, schedule, trigger, extra,
+                trigger == "manual")
+        };
     }
+    // 非流水线：先取回密钥的最新 schedule（传入可能是引用形态）
+    let resolved = with_store_state(&state, |s| s.schedule_get_resolved(
+        &schedule.id).map_err(friendly)).ok().flatten()
+        .unwrap_or_else(|| schedule.clone());
+    let schedule = &resolved;
     let action = schedule.payload.get("action").and_then(|v| v.as_str())
         .unwrap_or("remind").to_string();
     let mut task = lm_core::TaskRecord::new(&action, &schedule.name);
@@ -498,8 +532,71 @@ fn start_schedule_run<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppSta
     task.supports_pause = action == "script";
     task.is_write = matches!(action.as_str(),
         "sql" | "script" | "transfer" | "sync" | "backup");
-    let saved = with_store_state(&state, |s| s.task_upsert(task).map_err(friendly))
-        .unwrap_or_else(|_| lm_core::TaskRecord::new(&action, &schedule.name));
+    task.status = lm_core::TaskStatus::Queued;
+    let saved = if scheduled_at > 0 {
+        // R10：occurrence + run stub + 租约同事务登记
+        let allow_parallel = schedule.concurrency
+            == lm_core::task_center::ConcurrencyPolicy::AllowParallel;
+        match with_store_state(&state, |s| s.occurrence_register(
+            &schedule.id, scheduled_at, "claimed", Some(&task), None,
+            process_owner(), RUN_LEASE_SECS, allow_parallel, now_secs())
+            .map_err(friendly)) {
+            Ok(lm_core::OccurrenceRegister::Claimed) => {
+                with_store_state(&state, |s| s.task_get(&task.id)
+                    .map_err(friendly)).ok().flatten()
+                    .unwrap_or_else(|| task.clone())
+            }
+            Ok(lm_core::OccurrenceRegister::AlreadyExists {
+                status, run_id }) => {
+                audit_event(&state, "schedule",
+                    "schedule_occurrence_duplicate",
+                    lm_core::AuditResult::Cancelled, &schedule.id,
+                    &format!("slot {scheduled_at} 已登记（{status}），不重复派发"));
+                return with_store_state(&state, |s| s.task_get(&run_id)
+                    .map_err(friendly)).ok().flatten()
+                    .unwrap_or_else(|| {
+                        let mut dup = task.clone();
+                        dup.status = lm_core::TaskStatus::Cancelled;
+                        dup.error = format!(
+                            "同一计划时刻已登记（{status}），不重复执行");
+                        dup
+                    });
+            }
+            Ok(lm_core::OccurrenceRegister::ActiveExists(_)) => {
+                let mut skipped = task.clone();
+                skipped.status = lm_core::TaskStatus::Cancelled;
+                skipped.error = "上次未结束，按防重入策略跳过".into();
+                skipped.started_at = now_secs();
+                skipped.finished_at = now_secs();
+                let _ = with_store_state(&state, |s| s.occurrence_register(
+                    &schedule.id, scheduled_at, "cancelled",
+                    Some(&skipped), None, process_owner(),
+                    RUN_LEASE_SECS, true, now_secs()).map_err(friendly));
+                return skipped;
+            }
+            Err(e) => {
+                audit_event(&state, "schedule",
+                    "schedule_occurrence_failed",
+                    lm_core::AuditResult::Failed, &schedule.id,
+                    &format!("slot {scheduled_at} 登记失败，未启动：{e}"));
+                let mut failed = task.clone();
+                failed.status = lm_core::TaskStatus::Cancelled;
+                failed.error = format!("occurrence 登记失败，未启动：{e}");
+                return failed;
+            }
+        }
+    } else {
+        match with_store_state(&state, |s| s.task_upsert(task.clone())
+            .map_err(friendly)) {
+            Ok(saved) => saved,
+            Err(e) => {
+                let mut failed = task.clone();
+                failed.status = lm_core::TaskStatus::Cancelled;
+                failed.error = format!("运行记录落库失败，未启动：{e}");
+                return failed;
+            }
+        }
+    };
     let mut updated = schedule.clone();
     updated.last_run_at = now_secs();
     updated.next_run_at = updated.next_run(now_secs()).unwrap_or(0);
@@ -508,14 +605,88 @@ fn start_schedule_run<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppSta
     saved
 }
 
+/// R10 崩溃恢复：未派发 occurrence 重派（同 stub），已派发
+/// 结果未知只审计不重跑，已结束收尾。每 tick 调用。
+pub(crate) fn recover_occurrences<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>, state: &AppState) {
+    let items = match with_store_state(state, |s| s.occurrence_recover(
+        now_secs()).map_err(friendly)) {
+        Ok(v) => v,
+        Err(e) => {
+            audit_event(state, "schedule", "schedule_occurrence_recover_failed",
+                lm_core::AuditResult::Failed, "",
+                &format!("occurrence 崩溃恢复失败：{e}"));
+            return;
+        }
+    };
+    for item in items {
+        match item.action.as_str() {
+            "redispatch" => {
+                let schedule = with_store_state(state, |s| s
+                    .schedule_get_masked(&item.schedule_id)
+                    .map_err(friendly)).ok().flatten();
+                let stub = with_store_state(state, |s| s.task_get(
+                    &item.run_id).map_err(friendly)).ok().flatten();
+                let (Some(schedule), Some(stub)) = (schedule, stub)
+                else {
+                    audit_event(state, "schedule",
+                        "schedule_occurrence_recover_skip",
+                        lm_core::AuditResult::Cancelled, &item.schedule_id,
+                        &format!("slot {} 未派发但任务/stub 缺失，未重派",
+                            item.scheduled_at));
+                    continue;
+                };
+                if !schedule.enabled {
+                    let _ = with_store_state(state, |s| s
+                        .occurrence_transition(&item.schedule_id,
+                            item.scheduled_at, &["recoverable"],
+                            "cancelled", Some("finished"), None)
+                        .map_err(friendly));
+                    continue;
+                }
+                audit_event(state, "schedule",
+                    "schedule_occurrence_redispatch",
+                    lm_core::AuditResult::Unknown, &item.schedule_id,
+                    &format!("slot {} 崩溃前未派发，恢复重派",
+                        item.scheduled_at));
+                if is_pipeline(&schedule) {
+                    start_pipeline_run_recovery(app.clone(), state.clone(),
+                        &schedule, "recover",
+                        serde_json::json!({
+                            "scheduled_at": item.scheduled_at,
+                            "occurrence_key": format!("{}:{}",
+                                item.schedule_id, item.scheduled_at) }),
+                        item.scheduled_at, stub);
+                } else {
+                    // 非流水线：重新 claim 同 stub 后派发
+                    let claimed = with_store_state(state, |s| s
+                        .occurrence_register(&item.schedule_id,
+                            item.scheduled_at, "claimed", Some(&stub),
+                            None, process_owner(), RUN_LEASE_SECS,
+                            true, now_secs()).map_err(friendly));
+                    if matches!(claimed,
+                        Ok(lm_core::OccurrenceRegister::Claimed)) {
+                        spawn_task_execution(app.clone(), state.clone(),
+                            stub);
+                    }
+                }
+            }
+            "unknown" => audit_event(state, "schedule",
+                "schedule_occurrence_unknown",
+                lm_core::AuditResult::Unknown, &item.schedule_id,
+                &format!("slot {} 派发后进程退出，结果未知，未自动重跑",
+                    item.scheduled_at)),
+            _ => {}
+        }
+    }
+}
+
 pub(crate) fn spawn_task_execution<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
     task: lm_core::TaskRecord) {
     // 流水线任务重试：按 schedule_id 取原规格真重跑
     if task.payload.get("action").and_then(|v| v.as_str()) == Some("pipeline") {
-        let schedule = with_store_state(&state, |s| s.schedule_list()
-            .map_err(friendly)).ok()
-            .and_then(|list| list.into_iter()
-                .find(|x| x.id == task.schedule_id));
+        let schedule = with_store_state(&state, |s| s.schedule_get_resolved(
+            &task.schedule_id).map_err(friendly)).ok().flatten();
         if let Some(schedule) = schedule {
             tauri::async_runtime::spawn(async move {
                 execute_pipeline(app, state, task, schedule, "retry".into(),
@@ -523,6 +694,12 @@ pub(crate) fn spawn_task_execution<R: tauri::Runtime>(app: tauri::AppHandle<R>, 
             });
             return;
         }
+    }
+    // 非流水线执行取回密钥（payload 可能是引用形态）
+    let mut task = task;
+    if let Ok(payload) = with_store_state(&state, |s| s.resolve_secret_refs(
+        &task.payload).map_err(friendly)) {
+        task.payload = payload;
     }
     tauri::async_runtime::spawn(async move {
         let _ = execute_task(app, state, task).await;
@@ -534,10 +711,20 @@ async fn execute_task<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppSta
     let action = task.payload.get("action").and_then(|v| v.as_str())
         .unwrap_or("").to_string();
     let ctl = register_task_control(&task.id, &action);
+    // R10 派发意图先落盘：之后崩溃按 unknown 分类不自动重跑
+    let _ = with_store_state(&state, |s| s.occurrence_mark_dispatched(
+        &task.id, process_owner()).map_err(friendly));
     task.status = lm_core::TaskStatus::Running;
-    task.started_at = now_secs();
-    let _ = with_store_state(&state, |s| s.task_upsert(task.clone()).map_err(friendly));
-    let _ = app.emit("task-updated", &task);
+    if task.started_at == 0 { task.started_at = now_secs(); }
+    if save_task(&state, &task).is_err() {
+        // 已被取消/未知：不派发
+        unregister_task_control(&task.id);
+        return Ok(());
+    }
+    let mut emit_task = task.clone();
+    emit_task.payload = lm_core::schedule_logic::strip_secrets(
+        &emit_task.payload).0;
+    let _ = app.emit("task-updated", &emit_task);
     let timeout = task.payload.get("timeout_secs").and_then(|v| v.as_u64())
         .filter(|t| *t > 0).unwrap_or(600).min(86400);
     let result = tokio::time::timeout(
@@ -575,8 +762,14 @@ async fn execute_task<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppSta
             }
         }
     }
-    let _ = with_store_state(&state, |s| s.task_upsert(task.clone()).map_err(friendly));
-    let _ = app.emit("task-updated", &task);
+    let _ = save_task(&state, &task);
+    let _ = with_store_state(&state, |s| s.occurrence_finish(
+        &task.id, task.status.as_str()).map_err(friendly));
+    release_run_lease(&state, &task.id);
+    let mut emit_task = task.clone();
+    emit_task.payload = lm_core::schedule_logic::strip_secrets(
+        &emit_task.payload).0;
+    let _ = app.emit("task-updated", &emit_task);
     audit_event(&state, "task", "task_execute",
         match task.status {
             lm_core::TaskStatus::Completed => lm_core::AuditResult::Completed,
@@ -809,6 +1002,8 @@ pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R
         let mut prev_tick_at: i64 = 0;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            // R10 崩溃恢复：未派发重派、已派发未知不重跑
+            recover_occurrences(app.clone(), &state);
             let schedules = match with_store_state(&state, |s| {
                 s.schedule_list().map_err(friendly)
             }) {
@@ -823,7 +1018,7 @@ pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R
             for schedule in schedules.iter().filter(|s| s.enabled) {
                 // 枚举 (cursor, now] 全部计划时刻，保留
                 // scheduled_at 身份；cursor/slot 登记持久化在
-                // schedule_state.occurrences，skip 也登记，
+                // schedule_occurrences 表，skip 也登记，
                 // 重启不重算已跳过、同一 slot 不重复执行
                 let stored_cursor = occurrence_cursor(&state, &schedule.id);
                 let base = if stored_cursor > 0 {
@@ -897,36 +1092,12 @@ pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R
                     continue;
                 }
                 for slot in run_slots {
-                    // 先登记 occurrence 唯一键再启动：登记失败
-                    // fail-closed 不启动，重复登记说明同一 slot
-                    // 已处理过（重启/多实例）直接跳过
-                    match claim_occurrence(&state, &schedule.id, slot,
-                        "claimed") {
-                        Ok(true) => {}
-                        Ok(false) => continue,
-                        Err(e) => {
-                            audit_event(&state, "task",
-                                "schedule_occurrence_failed",
-                                lm_core::AuditResult::Failed,
-                                &schedule.id,
-                                &format!("slot {slot} 登记失败，未启动：{e}"));
-                            break;
-                        }
-                    }
-                    let started = start_schedule_run(app.clone(),
+                    // R10：occurrence 唯一键与 run stub/queue 在
+                    // start_schedule_run 内同事务登记，登记失败
+                    // fail-closed 不启动，重复登记不重复派发。
+                    let _started = start_schedule_run(app.clone(),
                         state.clone(), schedule,
                         if missed_mode { "miss" } else { "time" }, slot);
-                    mark_occurrence_status(&state, &schedule.id, slot,
-                        if started.error.contains("已排队等待") {
-                            "queued"
-                        } else {
-                            match started.status {
-                                lm_core::TaskStatus::Cancelled =>
-                                    "cancelled",
-                                lm_core::TaskStatus::Queued => "queued",
-                                _ => "started",
-                            }
-                        });
                 }
             }
             first_tick = false;

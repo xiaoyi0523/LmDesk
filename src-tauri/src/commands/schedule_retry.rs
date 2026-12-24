@@ -243,6 +243,12 @@ struct TargetOutcome {
     retryable: bool,
     started: bool,
 }
+/// R11 稳定目标身份（不用 label）：asset_id > id >
+/// type:host:port:container > local，落盘供运行中心按
+/// run_id+target_id 展示，同名不同资产不合并。
+fn target_stable_id(target: &Value) -> String {
+    lm_core::automation_run::stable_target_id(target)
+}
 fn target_label(target: &Value) -> String {
     let l = s(target, "label");
     if l.is_empty() { s(target, "type") } else { l }
@@ -298,6 +304,7 @@ where
                 (exec.clone(), sem.clone(), limiter.clone(), cancel.clone());
             set.spawn(async move {
                 let label = target_label(&target);
+                let stable_id = target_stable_id(&target);
                 let idem_key = target.get("_idempotency_key")
                     .and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let t0 = now_secs();
@@ -305,7 +312,8 @@ where
                 let started2 = started.clone();
                 let base = |status: &str, output: String, error: String,
                             timed_out: bool, class: Option<EffectClass>| {
-                    json!({ "target": label, "target_index": idx, "status": status,
+                    json!({ "target": label, "target_id": stable_id,
+                        "target_index": idx, "status": status,
                         "started_at": t0, "finished_at": now_secs(),
                         "output": output, "error": error, "timed_out": timed_out,
                         "effect_class": class.map(|c| c.as_str()),
@@ -512,7 +520,9 @@ where
             if !seen.contains(&idx) && !succeeded.contains_key(&idx) {
                 retryable.insert(idx, false);
                 latest.insert(idx, json!({
-                    "target": target_label(&targets[idx]), "target_index": idx,
+                    "target": target_label(&targets[idx]),
+                    "target_id": target_stable_id(&targets[idx]),
+                    "target_index": idx,
                     "status": "failed", "output": "", "timed_out": false,
                     "effect_class": EffectClass::UnknownEffect.as_str(),
                     "idempotency_key": targets[idx].get("_idempotency_key")

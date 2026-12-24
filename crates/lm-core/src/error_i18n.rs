@@ -51,6 +51,7 @@ impl Bilingual for CoreError {
             CoreError::ExportPasswordRequired => "core.export_password_required",
             CoreError::WrongExportPassword => "core.wrong_export_password",
             CoreError::Invalid(_) => "core.invalid_params",
+            CoreError::Conflict(_) => "core.conflict",
         }
     }
 
@@ -72,6 +73,7 @@ impl Bilingual for CoreError {
                 "Incorrect export password or corrupted encrypted export file".into()
             }
             CoreError::Invalid(e) => format!("Invalid parameters: {e}"),
+            CoreError::Conflict(e) => format!("Conflict: {e}"),
         }
     }
 }

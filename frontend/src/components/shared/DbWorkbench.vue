@@ -168,7 +168,7 @@ let draftTimer = null
 const active = computed(() => tabs.value.find((t) => t.id === activeId.value) || tabs.value[0])
 const running = computed(() => active.value?.taskState && !isTaskTerminal(active.value.taskState))
 const currentOutcome = computed(() => active.value?.outcomes[active.value.activeOutcome] || null)
-const fmtCell = (v, col) => {
+const fmtCell = (v, _col) => {
   if (v === null || v === undefined) return 'NULL'
   const text = (v && typeof v === 'object' && Object.keys(v).length === 1 && typeof v.$lm_bigint === 'string')
     ? v.$lm_bigint // DB-05 大整数标签显示十进制原文

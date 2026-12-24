@@ -342,6 +342,165 @@ pub fn safe_retry_plan(failed: &[FailedTarget], max_attempts: u32) -> RetryPlan 
     plan
 }
 
+// ---------- R11 每运行每目标进度（run_id + target_id） ----------
+/// 一次运行中一个目标在一步上的真实进度行。身份用稳定 target_id
+/// （asset_id 或类型+主机+端口+容器），label 只作展示，同名不同
+/// 资产不合并。sampled=false 表示该运行没有目标级采样（旧记录/
+/// 未执行），状态 unknown，绝不显示成功。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunTargetRow {
+    pub run_id: String,
+    pub schedule_id: String,
+    pub target_id: String,
+    pub target_label: String,
+    pub step_id: String,
+    pub action: String,
+    /// success/failed/cancelled/running/unknown/unsampled 等原文归一
+    pub status: String,
+    pub sampled: bool,
+    pub attempt: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effect_class: String,
+    pub started_at: i64,
+    pub finished_at: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+/// 从目标对象提取稳定身份（不用 label）：asset_id > target_id > id >
+/// type:host:port:container > local。都缺失返回空串由调用方标 unknown。
+pub fn stable_target_id(target: &Value) -> String {
+    let get = |k: &str| target.get(k).and_then(|v| v.as_str())
+        .unwrap_or("").trim().to_string();
+    for key in ["asset_id", "target_id", "id"] {
+        let v = get(key);
+        if !v.is_empty() { return v; }
+    }
+    let ty = get("type");
+    if ty == "local" { return "local".into(); }
+    let host = get("host");
+    let container = get("container");
+    if !host.is_empty() || !container.is_empty() {
+        let port = target.get("port").and_then(|v| v.as_i64()).unwrap_or(0);
+        return format!("{ty}:{host}:{port}:{container}");
+    }
+    String::new()
+}
+
+fn normalize_target_status(raw: &str) -> String {
+    match raw {
+        "success" | "completed" | "ok" => "success".into(),
+        "failed" | "timeout" | "error" => "failed".into(),
+        "cancelled" | "canceled" => "cancelled".into(),
+        "running" | "queued" | "paused" | "awaiting_approval" => raw.into(),
+        "partial" => "partial".into(),
+        _ => "unknown".into(),
+    }
+}
+
+/// 把运行记录展开为每目标进度行。无 steps/targets 采样的运行产出
+/// 一行 unsampled（sampled=false），不冒充成功也不消失。
+pub fn run_target_rows(runs: &[crate::task_center::TaskRecord]) -> Vec<RunTargetRow> {
+    let mut rows = Vec::new();
+    for run in runs {
+        let steps = run.payload.pointer("/run_detail/steps")
+            .and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let mut sampled_any = false;
+        for step in &steps {
+            let targets = step.get("targets").and_then(|v| v.as_array())
+                .cloned().unwrap_or_default();
+            for (idx, t) in targets.iter().enumerate() {
+                sampled_any = true;
+                // 执行器新记录带 target_id；旧记录只有 label+index，
+                // 身份退化为 run 内位置并标 sampled 但 id 带 legacy 前缀，
+                // 不与其它运行的同名目标合并。
+                let recorded = t.get("target_id").and_then(|v| v.as_str())
+                    .unwrap_or("").trim().to_string();
+                let target_id = if !recorded.is_empty() { recorded }
+                    else { format!("legacy:{}:{}:{}", run.id,
+                        step.get("step_id").and_then(|v| v.as_str()).unwrap_or(""),
+                        t.get("target_index").and_then(|v| v.as_i64())
+                            .unwrap_or(idx as i64)) };
+                rows.push(RunTargetRow {
+                    run_id: run.id.clone(),
+                    schedule_id: run.schedule_id.clone(),
+                    target_id,
+                    target_label: t.get("target").and_then(|v| v.as_str())
+                        .unwrap_or("").to_string(),
+                    step_id: step.get("step_id").and_then(|v| v.as_str())
+                        .unwrap_or("").to_string(),
+                    action: step.get("action").and_then(|v| v.as_str())
+                        .unwrap_or("").to_string(),
+                    status: normalize_target_status(
+                        t.get("status").and_then(|v| v.as_str()).unwrap_or("")),
+                    sampled: true,
+                    attempt: run.attempt.max(1),
+                    effect_class: t.get("effect_class").and_then(|v| v.as_str())
+                        .unwrap_or("").to_string(),
+                    started_at: t.get("started_at").and_then(|v| v.as_i64())
+                        .unwrap_or(run.started_at),
+                    finished_at: t.get("finished_at").and_then(|v| v.as_i64())
+                        .unwrap_or(0),
+                    error: t.get("error").and_then(|v| v.as_str())
+                        .unwrap_or("").chars().take(300).collect(),
+                });
+            }
+        }
+        if !sampled_any {
+            rows.push(RunTargetRow {
+                run_id: run.id.clone(), schedule_id: run.schedule_id.clone(),
+                target_id: String::new(), target_label: String::new(),
+                step_id: String::new(), action: String::new(),
+                status: "unsampled".into(), sampled: false,
+                attempt: run.attempt.max(1), effect_class: String::new(),
+                started_at: run.started_at, finished_at: run.finished_at,
+                error: String::new(),
+            });
+        }
+    }
+    rows
+}
+
+/// 每目标汇总：按 target_id（非 label）聚合已采样行；未采样单列，
+/// 成功率只在有采样时给出（None=无样本，不显示 100%）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TargetRunSummary {
+    pub target_id: String,
+    pub target_label: String,
+    pub sampled: usize,
+    pub success: usize,
+    pub failed: usize,
+    pub running: usize,
+    pub unknown: usize,
+    pub success_rate: Option<f64>,
+}
+
+pub fn summarize_run_targets(rows: &[RunTargetRow]) -> Vec<TargetRunSummary> {
+    let mut map: BTreeMap<String, TargetRunSummary> = BTreeMap::new();
+    for row in rows.iter().filter(|r| r.sampled && !r.target_id.is_empty()) {
+        let entry = map.entry(row.target_id.clone()).or_insert_with(|| {
+            TargetRunSummary { target_id: row.target_id.clone(),
+                target_label: row.target_label.clone(), ..Default::default() }
+        });
+        if entry.target_label.is_empty() {
+            entry.target_label = row.target_label.clone();
+        }
+        entry.sampled += 1;
+        match row.status.as_str() {
+            "success" => entry.success += 1,
+            "failed" | "partial" => entry.failed += 1,
+            "running" | "queued" | "paused" | "awaiting_approval" => entry.running += 1,
+            _ => entry.unknown += 1,
+        }
+    }
+    for entry in map.values_mut() {
+        entry.success_rate = if entry.sampled > 0 {
+            Some(entry.success as f64 / entry.sampled as f64)
+        } else { None };
+    }
+    map.into_values().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +586,49 @@ mod tests {
         ], 3);
         assert_eq!(plan.retry, vec!["a", "c"]);
         assert_eq!(plan.blocked.len(), 3);
+    }
+
+    #[test]
+    fn run_target_rows_r11() {
+        let mk = |id: &str, payload: Value| {
+            let mut r = crate::task_center::TaskRecord::new("schedule", "t");
+            r.id = id.into(); r.schedule_id = "s1".into();
+            r.source = "schedule".into(); r.payload = payload;
+            r.started_at = 100; r
+        };
+        // 同名 label、不同 asset_id：不合并
+        let runs = vec![
+            mk("run1", json!({"run_detail": {"steps": [
+                {"step_id": "n1", "action": "health", "targets": [
+                    {"target": "生产库", "target_id": "asset-a", "status": "success"},
+                    {"target": "生产库", "target_id": "asset-b", "status": "failed",
+                     "error": "连接失败"}]}]}})),
+            // 无采样运行：unsampled，不显示成功
+            mk("run2", json!({"run_detail": {"steps": []}})),
+            // 旧记录只有 label：legacy 身份不跨运行合并
+            mk("run3", json!({"run_detail": {"steps": [
+                {"step_id": "n1", "action": "health", "targets": [
+                    {"target": "生产库", "target_index": 0, "status": "success"}]}]}})),
+        ];
+        let rows = run_target_rows(&runs);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].target_id, "asset-a");
+        assert_eq!(rows[1].status, "failed");
+        assert_eq!(rows[2].status, "unsampled");
+        assert!(!rows[2].sampled);
+        assert!(rows[3].target_id.starts_with("legacy:run3:"));
+        let summary = summarize_run_targets(&rows);
+        assert_eq!(summary.len(), 3, "同名不同资产不合并: {summary:?}");
+        assert_eq!(summary.iter().find(|t| t.target_id == "asset-a")
+            .unwrap().success_rate, Some(1.0));
+        assert_eq!(summary.iter().find(|t| t.target_id == "asset-b")
+            .unwrap().success_rate, Some(0.0));
+        // 空输入成功率不编造
+        assert!(summarize_run_targets(&[]).is_empty());
+        assert_eq!(stable_target_id(&json!({"label": "x"})), "");
+        assert_eq!(stable_target_id(&json!({"type": "ssh", "host": "h", "port": 22})),
+            "ssh:h:22:");
+        assert_eq!(stable_target_id(&json!({"type": "local", "label": "本机"})), "local");
     }
 
     #[test]

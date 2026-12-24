@@ -248,16 +248,26 @@ pub(crate) async fn fetch_schema_duckdb(
     driver: &dyn DbDriver,
     p: &ConnectionParams,
     schema: Option<&str>,
+    // catalog 锁定（R07）：显式传时所有结构查询都按 catalog+schema 过滤
+    catalog: Option<&str>,
 ) -> Result<SchemaInfo> {
     let database = clean_filter(schema).unwrap_or("main").to_string();
     let lit = sql_literal("duckdb", &database);
+    let catalog_filter = match clean_filter(catalog) {
+        Some(c) => format!(" AND table_catalog = {}", sql_literal("duckdb", c)),
+        None => String::new(),
+    };
+    let db_name_filter = match clean_filter(catalog) {
+        Some(c) => format!(" AND database_name = {}", sql_literal("duckdb", c)),
+        None => String::new(),
+    };
     let columns = query_one(
         driver,
         p,
         &format!(
             "SELECT table_name, column_name, data_type, is_nullable, column_default \
              FROM information_schema.columns \
-             WHERE table_schema = {lit} ORDER BY table_name, ordinal_position"
+             WHERE table_schema = {lit}{catalog_filter} ORDER BY table_name, ordinal_position"
         ),
     )
     .await?;
@@ -284,7 +294,7 @@ pub(crate) async fn fetch_schema_duckdb(
         p,
         &format!(
             "SELECT table_name, comment FROM duckdb_tables() \
-             WHERE schema_name = {lit} AND comment IS NOT NULL"
+             WHERE schema_name = {lit}{db_name_filter} AND comment IS NOT NULL"
         ),
     )
     .await
@@ -306,7 +316,7 @@ pub(crate) async fn fetch_schema_duckdb(
         p,
         &format!(
             "SELECT table_name, column_name, comment FROM duckdb_columns() \
-             WHERE schema_name = {lit} AND comment IS NOT NULL"
+             WHERE schema_name = {lit}{db_name_filter} AND comment IS NOT NULL"
         ),
     )
     .await
@@ -337,7 +347,7 @@ pub(crate) async fn fetch_schema_duckdb(
         &format!(
             "SELECT table_name, constraint_type, constraint_column_names, \
              referenced_table, referenced_column_names \
-             FROM duckdb_constraints() WHERE schema_name = {lit}"
+             FROM duckdb_constraints() WHERE schema_name = {lit}{db_name_filter}"
         ),
     )
     .await
@@ -392,7 +402,7 @@ pub(crate) async fn fetch_schema_duckdb(
         p,
         &format!(
             "SELECT table_name, index_name, is_unique, expressions \
-             FROM duckdb_indexes() WHERE schema_name = {lit}"
+             FROM duckdb_indexes() WHERE schema_name = {lit}{db_name_filter}"
         ),
     )
     .await

@@ -125,10 +125,13 @@ pub(crate) fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 后台 Worker 模式（系统调度拉起）：隐藏到托盘常驻，自动化执行器
-/// 随进程运行，关闭主窗口不退出。睡眠/关机期间不承诺运行。
+/// 独立 Worker 入口（系统调度拉起）：当前实现仍是隐藏 GUI 拉起
+/// 同一进程（非最小 headless 二进制），连接库未解锁时调度等待，
+/// 不明文存主密码；未真机验证前不宣称冷启动无人值守可用。
+/// 睡眠/关机期间不承诺运行。
 pub fn run_worker() {
     std::env::set_var("LMDESK_START_HIDDEN", "1");
+    std::env::set_var("LMDESK_WORKER_MODE", "standalone_worker");
     run()
 }
 
@@ -182,6 +185,55 @@ pub fn run() {
             spawn_cli_request_poller(app.handle().clone(), patrol_state.clone());
             spawn_backup_scheduler(patrol_state.clone());
             start_schedule_executor(app.handle().clone(), patrol_state.clone());
+            // R09 Worker 状态心跳：记录 worker ID/模式/启动/心跳/库锁定，
+            // 供运行中心如实展示；不写主密码，冷启动/安装验证恒 false
+            // （真机实测前不宣称无人值守可用）。
+            {
+                let hb_state = patrol_state.clone();
+                let worker_mode = std::env::var("LMDESK_WORKER_MODE")
+                    .map(|v| v.trim() == "standalone_worker")
+                    .unwrap_or(false);
+                std::thread::spawn(move || {
+                    let started_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64).unwrap_or(0);
+                    let worker_id = format!("{}-{}", std::process::id(), started_at);
+                    loop {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64).unwrap_or(0);
+                        let locked = hb_state.store.lock()
+                            .map(|g| g.is_none()).unwrap_or(true);
+                        let status = lm_core::automation_worker::WorkerStatus {
+                            worker_id: worker_id.clone(),
+                            mode: if worker_mode {
+                                lm_core::automation_worker::WorkerMode::StandaloneWorker
+                            } else {
+                                lm_core::automation_worker::WorkerMode::TrayKeepalive
+                            },
+                            pid: std::process::id(),
+                            started_at,
+                            last_heartbeat_at: now,
+                            store_lock: if locked {
+                                lm_core::automation_worker::StoreLockState::Locked
+                            } else {
+                                lm_core::automation_worker::StoreLockState::Unlocked
+                            },
+                            cold_start_verified: false,
+                            install_verified: false,
+                            master_password_stored: false,
+                        };
+                        let path = worker_status_path();
+                        if let Some(parent) = path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        if let Ok(body) = serde_json::to_string(&status) {
+                            let _ = std::fs::write(&path, body);
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(30));
+                    }
+                });
+            }
             // LMDESK_START_HIDDEN=1：启动即隐藏到托盘（开机自启常驻用，
             // 也便于实测隐藏态内存）；窗口可能短暂闪现后隐藏。
             // 自动化验证钩子（无托盘宿主时测关窗销毁/重开流程用，正常使用不设）：
@@ -319,7 +371,7 @@ pub fn run() {
             schedule_replay, schedule_retry_failed, schedule_global_vars_get, schedule_global_vars_set,
             automation_registry, automation_validate_dag, automation_preview,
             automation_run_center, automation_worker_plan, automation_backup_verify,
-            automation_alert_eval, automation_agent_draft, automation_team_export,
+            automation_alert_eval, automation_agent_draft, automation_model_draft, automation_team_export,
             automation_learning,
             ssh_admin, file_roadmap, docker_roadmap,
             wb_query_start, wb_query_status, wb_query_stop, wb_query_abandon, wb_query_export_result,

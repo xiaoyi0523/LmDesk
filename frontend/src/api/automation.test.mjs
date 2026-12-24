@@ -7,6 +7,7 @@ import {
   LOCAL_ACTION_REGISTRY, actionById, actionSupportsTarget, validateDagLocal,
   previewLocal, runCenterLocal, workerPlanLocal, backupVerifyLocal,
   alertEvalLocal, agentDraftLocal, failureAdviceLocal, teamExportLocal,
+  modelDraftUnavailableLocal, automationModelDraft,
   stripSecrets, automationRegistry, AUTOMATION_COMMANDS,
   learningLocal, normalizeLearning, automationLearning,
   normalizeAlertRule, normalizeAlertSamples, normalizeAlertEvalResult,
@@ -107,7 +108,9 @@ test('运行中心本地派生：最近/下一/错过/队列/审批/核对/失�
   assert.deepEqual(c.needsReconcile.map(t => t.id), ['3'])
   assert.deepEqual(c.failed.map(t => t.id), ['3'])
   assert.deepEqual(c.queue.map(t => t.id), ['4'])
-  assert.equal(c.targetProgress.find(t => t.target === '生产库').total, 2)
+  // R11：本地无采样如实 unsampled，同名 label 不合并、无成功状态
+  assert.equal(c.targetProgress.length, 3)
+  assert.ok(c.targetProgress.every(t => t.status === 'unsampled' && !t.sampled))
 })
 
 test('Worker 计划：三平台机制齐全且不承诺睡眠执行', () => {
@@ -115,15 +118,32 @@ test('Worker 计划：三平台机制齐全且不承诺睡眠执行', () => {
   assert.deepEqual(w.plans.map(p => p.platform), ['macos', 'windows', 'linux'])
   assert.match(w.sleepNote, /不承诺睡眠/)
   assert.equal(workerPlanLocal('linux').plans.length, 1)
+  // R09 两模式分开，未验证不宣称冷启动可用，不明文存主密码
+  assert.deepEqual(w.modes.map(m => m.mode), ['tray_keepalive', 'standalone_worker'])
+  assert.equal(w.modes[1].available, false)
+  assert.equal(w.modes[1].cold_start_verified, false)
+  assert.equal(w.status.unattended_ready, false)
+  assert.equal(w.status.master_password_stored, false)
+  assert.equal(w.status.store_lock, 'unknown')
+  assert.ok(w.plans.every(p => p.installed === 'unknown'
+    && p.cold_start_verified === false))
 })
 
-test('备份校验：生成文件不等于闭环，加密/演练缺失给警告', () => {
-  const bare = backupVerifyLocal({ exists: true, size_bytes: 10 })
-  assert.equal(bare.checks.find(c => c.key === 'checksum').ok, false)
-  assert.equal(bare.checks.find(c => c.key === 'encrypted').warn, true)
-  const full = backupVerifyLocal({ exists: true, size_bytes: 10, checksum: 'sha256:x',
+test('备份校验 R08：用户填写状态不是证据，本地回退如实 unknown', () => {
+  // 审计复现：填 not-a-hash 也曾显示通过；现在一律 unknown 不判通过
+  const forged = backupVerifyLocal({ backup_id: 'b1', exists: true,
+    size_bytes: 10, checksum: 'not-a-hash', checksum_ok: true,
     encrypted: true, keep: 7, drill_ok: true, alert_channel: 'feed' })
-  assert.equal(full.passed, full.total)
+  assert.equal(forged.ok, false)
+  assert.equal(forged.status, 'unknown')
+  assert.equal(forged.checks.find(c => c.key === 'checksum').state, 'unknown')
+  assert.equal(forged.checks.find(c => c.key === 'exists').ok, false)
+  assert.equal(forged.drill_executed, false)
+  // keep 字段对齐：keep_count 为准、旧 keep 兼容读入
+  assert.equal(forged.keep_count, 7)
+  assert.equal(backupVerifyLocal({ keep_count: 3 }).keep_count, 3)
+  assert.equal(backupVerifyLocal({}).checks
+    .find(c => c.key === 'retention').state, 'failed')
 })
 
 test('告警评估：持续阈值才触发、恢复、静默与证据链', () => {
@@ -173,8 +193,8 @@ test('命令名约定与本地回退（无 Tauri 环境）', async () => {
   assert.deepEqual(Object.values(AUTOMATION_COMMANDS), [
     'automation_registry', 'automation_validate_dag', 'automation_preview',
     'automation_run_center', 'automation_worker_plan', 'automation_backup_verify',
-    'automation_alert_eval', 'automation_agent_draft', 'automation_team_export',
-    'automation_learning'])
+    'automation_alert_eval', 'automation_agent_draft', 'automation_model_draft',
+    'automation_team_export', 'automation_learning'])
   const r = await automationRegistry()
   assert.equal(r.source, 'local')
   assert.equal(r.actions.length, 35)
@@ -257,7 +277,7 @@ test('阶段0 告警字段 canonical：mem/duration_sec 迁移，后端形状归
   assert.equal(merged.shouldNotify, true)
 })
 
-test('阶段0 AI 草稿 known_targets 真传与形状对齐', () => {
+test('阶段0 AI 草稿 known_targets 真传与形状对齐', async () => {
   const targets = knownTargetsFromAssets([
     { id: 7, name: '生产库', type: 'MySQL', raw: { id: 'a7', kind: 'mysql' } },
     { id: 8, name: '跳板机', type: 'SSH' },
@@ -285,4 +305,17 @@ test('阶段0 AI 草稿 known_targets 真传与形状对齐', () => {
   const local = agentDraftLocal('每晚备份生产库',
     [{ id: 'a7', name: '生产库', type: 'MySQL' }])
   assert.equal(local.draft.target_asset_id, 'a7')
+  // R13 规则路明示来源，模型路失败保留草稿不冒充
+  assert.equal(local.source, 'rules')
+  assert.match(local.note, /本地规则快速起草/)
+  const kept = modelDraftUnavailableLocal('每晚备份生产库', '模型超时')
+  assert.equal(kept.source, 'model')
+  assert.equal(kept.preserved, true)
+  assert.equal(kept.draft.enabled, false)
+  assert.equal(kept.draft.original_text, '每晚备份生产库')
+  assert.match(kept.error, /超时/)
+  const viaApi = await automationModelDraft('每晚备份生产库', [])
+  assert.equal(viaApi.data.source, 'model')
+  assert.equal(viaApi.data.preserved, true)
+  assert.equal(viaApi.data.draft.enabled, false)
 })

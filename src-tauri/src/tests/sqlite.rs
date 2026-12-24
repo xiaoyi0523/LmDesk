@@ -18,6 +18,7 @@ let results = db_execute(
      INSERT INTO users VALUES (1, 'alpha'), (2, 'beta'); \
      SELECT id, name FROM users ORDER BY id"
         .into(),
+    None,
 )
 .await
 .unwrap();
@@ -28,7 +29,7 @@ let history = history_list(state.clone(), None, Some(asset.id.clone()), false, 1
 assert_eq!(history.len(), 1);
 assert!(history[0].success);
 // 失败执行也记录
-assert!(db_execute(state.clone(), asset.clone(), "SELECT * FROM no_such".into()).await.is_err());
+assert!(db_execute(state.clone(), asset.clone(), "SELECT * FROM no_such".into(), None).await.is_err());
 let history = history_list(state.clone(), None, Some(asset.id.clone()), false, 10).unwrap();
 assert_eq!(history.len(), 2);
 assert!(history.iter().any(|h| !h.success && h.error.is_some()));
@@ -109,7 +110,7 @@ assert!(db_export_table(
 
 let import_csv = dir.join("import.csv");
 std::fs::write(&import_csv, "id,name\n3,gamma\n4,delta\n").unwrap();
-db_execute(state.clone(), asset.clone(), "CREATE TABLE imported (id INTEGER, name TEXT)".into())
+db_execute(state.clone(), asset.clone(), "CREATE TABLE imported (id INTEGER, name TEXT)".into(), None)
     .await
     .unwrap();
 let report = db_import_csv(
@@ -153,13 +154,13 @@ let report = db_import_csv(
 .await
 .unwrap();
 assert_eq!(report.inserted, 1);
-let rows = db_execute(state.clone(), asset.clone(), "SELECT name FROM imported WHERE id = 5".into())
+let rows = db_execute(state.clone(), asset.clone(), "SELECT name FROM imported WHERE id = 5".into(), None)
     .await
     .unwrap();
 assert_eq!(rows[0].rows[0][0], serde_json::json!("中文"));
 
 // ER 结构 + 同步对比（两个 SQLite 文件）
-let schema = db_schema(state.clone(), asset.clone(), None).await.unwrap();
+let schema = db_schema(state.clone(), asset.clone(), None, None).await.unwrap();
 assert!(schema.tables.iter().any(|t| t.name == "users"), "{schema:?}");
 let db2_path = dir.join("app2.db");
 let mut asset2 = Asset::new("目标 SQLite", AssetKind::Sqlite);
@@ -169,6 +170,7 @@ db_execute(
     state.clone(),
     asset2.clone(),
     "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO users VALUES (1, 'alpha')".into(),
+    None,
 )
 .await
 .unwrap();

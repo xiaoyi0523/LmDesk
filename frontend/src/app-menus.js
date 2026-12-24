@@ -8,7 +8,6 @@ import { DB_KINDS } from './api/tools.js'
 import { appSettings, setAppSetting } from './api/app-settings.js'
 import { transferTasks } from './api/transfers.js'
 import { isBuiltinAsset } from './builtin-assets.js'
-import { monitorSourceIdForAsset } from './scene-actions.js'
 import { crossModuleMenuItems } from './scene-actions2.js'
 import { t as $t } from './locales/index.js'
 

@@ -51,10 +51,13 @@ impl DbDriver for MatchDriver {
         if self.fail_contains.is_some_and(|n| sql.contains(n)) {
             return Err(DbError::Query("boom".into()));
         }
-        for (needle, rows) in &self.rules {
-            if sql.contains(needle) {
-                return Ok(vec![QueryResult::new(vec!["c".into()], rows.clone())]);
-            }
+        // 按语句签名精确匹配：多条规则命中时取最长（最具体）的一条，
+        // 避免 "sys.tables t" 这类宽泛子串抢走索引/外键查询（审计附录）。
+        let best = self.rules.iter()
+            .filter(|(needle, _)| sql.contains(needle))
+            .max_by_key(|(needle, _)| needle.len());
+        if let Some((_, rows)) = best {
+            return Ok(vec![QueryResult::new(vec!["c".into()], rows.clone())]);
         }
         Ok(vec![QueryResult::new(vec!["c".into()], vec![])])
     }
@@ -72,22 +75,24 @@ fn params() -> ConnectionParams {
 fn fetch_sqlserver_duckdb_clickhouse() {
     // SQLServer：类型长度/精度/max、索引、外键、畸形行
     let d = MatchDriver::new("sql_server")
-        .rule("sys.tables t", vec![
-            vec![json!("users"), json!("id"), json!("bigint"), json!(8), json!(19), json!(0), json!(false), json!(null), json!(true), json!(1), json!("主键")],
-            vec![json!("users"), json!("name"), json!("nvarchar"), json!(200), json!(0), json!(0), json!(true), json!("('x')"), json!(false), json!(0), json!(null)],
-            vec![json!("users"), json!("bio"), json!("nvarchar"), json!(-1), json!(0), json!(0), json!(true), json!(null), json!(false), json!(0), json!("")],
-            vec![json!("users"), json!("amount"), json!("decimal"), json!(9), json!(10), json!(2), json!(true), json!(null), json!(false), json!(0), json!(null)],
-            vec![json!("users"), json!("org_id"), json!("bigint"), json!(8), json!(19), json!(0), json!(true), json!(null), json!(false), json!(0), json!(null)],
-            vec![json!("orgs"), json!("id"), json!("bigint"), json!(8), json!(19), json!(0), json!(false), json!(null), json!(true), json!(1), json!(null)],
-            vec![json!(null), json!("x"), json!("int"), json!(4), json!(10), json!(0), json!(true), json!(null), json!(false), json!(0), json!(null)],
+        // 列查询独有签名（JOIN sys.types + 表注释 tep）；索引/外键查询
+        // 也含 sys.tables t，不能用它作列查询的匹配键
+        .rule("JOIN sys.types ty", vec![
+            vec![json!("users"), json!("id"), json!("bigint"), json!(8), json!(19), json!(0), json!(false), json!(null), json!(true), json!(1), json!("主键"), json!("用户表")],
+            vec![json!("users"), json!("name"), json!("nvarchar"), json!(200), json!(0), json!(0), json!(true), json!("('x')"), json!(false), json!(0), json!(null), json!("用户表")],
+            vec![json!("users"), json!("bio"), json!("nvarchar"), json!(-1), json!(0), json!(0), json!(true), json!(null), json!(false), json!(0), json!(""), json!("用户表")],
+            vec![json!("users"), json!("amount"), json!("decimal"), json!(9), json!(10), json!(2), json!(true), json!(null), json!(false), json!(0), json!(null), json!("用户表")],
+            vec![json!("users"), json!("org_id"), json!("bigint"), json!(8), json!(19), json!(0), json!(true), json!(null), json!(false), json!(0), json!(null), json!("用户表")],
+            vec![json!("orgs"), json!("id"), json!("bigint"), json!(8), json!(19), json!(0), json!(false), json!(null), json!(true), json!(1), json!(null), json!(null)],
+            vec![json!(null), json!("x"), json!("int"), json!(4), json!(10), json!(0), json!(true), json!(null), json!(false), json!(0), json!(null), json!(null)],
         ])
-        .rule("sys.indexes", vec![
+        .rule("FROM sys.indexes i", vec![
             vec![json!("users"), json!("idx_name"), json!(true), json!("name")],
             vec![json!("users"), json!("idx_name"), json!(true), json!("org_id")],
             vec![json!("ghost"), json!("idx_g"), json!(false), json!("x")],
             vec![json!("users"), json!(null), json!(false), json!("x")],
         ])
-        .rule("sys.foreign_keys", vec![
+        .rule("FROM sys.foreign_keys fk", vec![
             vec![json!("users"), json!("fk_org"), json!("org_id"), json!("orgs"), json!("id"), json!("CASCADE"), json!("NO_ACTION")],
             vec![json!("users"), json!("fk_org"), json!("org_id"), json!("orgs"), json!("id"), json!("CASCADE"), json!("NO_ACTION")],
         ]);
@@ -99,6 +104,8 @@ fn fetch_sqlserver_duckdb_clickhouse() {
     assert!(users.columns[2].data_type.contains("max"));
     assert!(users.columns[3].data_type.contains("10,2"));
     assert!(users.columns[0].auto_increment && users.columns[0].primary_key);
+    assert_eq!(users.comment.as_deref(), Some("用户表"), "表注释应从 tep 列落入");
+    assert_eq!(users.columns[0].comment.as_deref(), Some("主键"));
     assert_eq!(users.indexes[0].columns.len(), 2);
     assert_eq!(users.foreign_keys[0].columns.len(), 2);
     assert!(!info.logical_relations.is_empty());
@@ -399,14 +406,33 @@ fn compare_table_data_branches() {
         let tgt = page_driver(kind, tgt_pages);
         block_on(compare_table_data(&src, &p, &tgt, &p, kind, Some("app"), Some("app"), table_name, s, t, allow)).unwrap()
     };
-    // 增删改 + 空主键行跳过
+    // 增删改 + 空主键行跳过（审计附录：逐操作类型断言，不只数总数。
+    // 源 id=1 相同、id=2 更新、id=4 新增、空主键跳过；目标独有 id=3 删除）
     let diff = run(
-        vec![tpage(&["id", "name"], vec![vec![json!(1), json!("a")], vec![json!(2), json!("b2")], vec![json!(null), json!("x")]])],
+        vec![tpage(&["id", "name"], vec![
+            vec![json!(1), json!("a")], vec![json!(2), json!("b2")],
+            vec![json!(4), json!("d")], vec![json!(null), json!("x")],
+        ])],
         vec![tpage(&["id", "name"], vec![vec![json!(1), json!("a")], vec![json!(2), json!("b")], vec![json!(3), json!("c")]])],
         "mysql", false, &src_schema, &tgt_schema, "users",
     );
     assert_eq!(diff.items.len(), 3);
-    assert!(diff.warning.is_some());
+    // 执行顺序删 -> 改 -> 插（避免唯一键冲突），每类恰一项
+    let cats: Vec<&str> = diff.items.iter().map(|i| i.category.as_str()).collect();
+    assert_eq!(cats, ["delete_row", "update_row", "insert_row"]);
+    // 真实影响：SQL 必须指向正确的行与新值
+    assert!(diff.items[0].sql.contains("DELETE") && diff.items[0].sql.contains("`id` = 3"),
+        "{}", diff.items[0].sql);
+    assert!(diff.items[1].sql.contains("UPDATE")
+        && diff.items[1].sql.contains("'b2'") && diff.items[1].sql.contains("`id` = 2"),
+        "{}", diff.items[1].sql);
+    assert!(diff.items[1].description.contains("变化列：name"), "{}", diff.items[1].description);
+    assert!(diff.items[2].sql.contains("INSERT") && diff.items[2].sql.contains("(4, 'd')"),
+        "{}", diff.items[2].sql);
+    // 相同行 id=1 与空主键行不得产生任何同步项
+    assert!(diff.items.iter().all(|i| !i.sql.contains("`id` = 1") && !i.sql.contains("'x'")));
+    let warning = diff.warning.expect("空主键行应有警告");
+    assert!(warning.contains("主键为空"), "{warning}");
     // 重复主键拒绝
     let diff = run(
         vec![tpage(&["id", "name"], vec![vec![json!(1), json!("a")], vec![json!(1), json!("a2")]])],
@@ -496,4 +522,24 @@ fn compare_data_entry_and_fetch_all_rows() {
     let tgt = mk();
     let diffs = block_on(compare_data(&src, &p, &tgt, &p, "mysql", Some("app"), Some("app"), &[], false)).unwrap();
     assert_eq!(diffs.len(), 1);
+}
+
+#[test]
+fn fetch_duckdb_catalog_lock_filters_schema_queries() {
+    // R07：显式 catalog 时结构查询必须带 catalog 过滤，
+    // 否则同名 schema 的其他附加库会串表。规则按过滤子串匹配，
+    // 过滤缺失则拿不到行、断言失败。
+    let d = MatchDriver::new("duckdb")
+        .rule("table_catalog = 'analytics'", vec![
+            vec![json!("users"), json!("id"), json!("BIGINT"), json!("NO"), json!(null)],
+        ])
+        .rule("database_name = 'analytics'", vec![
+            vec![json!("users"), json!("用户表")],
+        ]);
+    let info = block_on(fetch_schema_with_database(
+        &d, &params(), "duckdb", Some("main"), Some("analytics"),
+    ))
+    .unwrap();
+    let users = info.table("users").expect("catalog 过滤后应拉到 users");
+    assert_eq!(users.comment.as_deref(), Some("用户表"));
 }

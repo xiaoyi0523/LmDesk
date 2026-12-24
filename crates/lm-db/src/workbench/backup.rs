@@ -50,6 +50,10 @@ pub struct BackupManifest {
     pub bytes: u64,
     /// 文件校验和（fnv1a64:…，防截断/损坏，不冒充签名）。
     pub checksum: String,
+    /// 文件 SHA-256（R08 流式校验依据；旧清单无此字段为空串，
+    /// 校验时如实 unknown，不拿 fnv 冒充 sha256）。
+    #[serde(default)]
+    pub sha256: String,
     /// 每表行数（备份时统计，恢复核对基准）。
     #[serde(default)]
     pub table_rows: Vec<(String, u64)>,

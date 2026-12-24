@@ -114,24 +114,56 @@ export function headerSubText(col, ui) {
 }
 
 /* ---------- 显示层格式化（只许 screen 出口调用） ---------- */
-const NUMERIC_TYPE = /int|decimal|float|double|numeric|real|money|serial/i
-const DATE_TYPE = /date|time|timestamp/i
-const BOOL_TYPE = /bool/i
-export const isNumericCol = (col) => NUMERIC_TYPE.test(col?.dataType || col?.subType || '')
-export const isBoolCol = (col) => BOOL_TYPE.test(col?.dataType || col?.subType || '')
+// 列类型优先（审计 R12）：有明确列类型时，日期/数字/布尔格式化只认
+// 对应类型，varchar/text/json/uuid 等普通文本哪怕以日期开头也原样显示，
+// 不截断。无列类型时才按值推断，且字符串必须严格完整解析（整串都是
+// 合法日期时间），前缀匹配一律不算。
+const NUMERIC_TYPE = /\b(tinyint|smallint|mediumint|bigint|u?int\d*|integer|decimal\d*|dec|numeric|float\d*|double|binary_double|binary_float|real|money|smallmoney|serial|bigserial|smallserial|number|fixed)\b/i
+const DATE_TYPE = /\b(datetimeoffset|datetime64|datetimev2|datetime2|datetime|smalldatetime|timestamptz|timestamp|date32|date|timetz|time)\b/i
+const BOOL_TYPE = /\b(bool|boolean)\b/i
+const colType = (col) => String(col?.dataType || col?.subType || '').trim()
+export const isNumericCol = (col) => NUMERIC_TYPE.test(colType(col))
+export const isBoolCol = (col) => BOOL_TYPE.test(colType(col))
+export const isDateCol = (col) => DATE_TYPE.test(colType(col))
 
 function thousandsText(v) {
+  // 纯字符串分组：高精度 decimal 以字符串进来时逐位保留，不经 Number
   const s = String(v)
   const m = s.match(/^(-?)(\d+)(\.\d+)?$/)
   if (!m) return s
   return m[1] + m[2].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (m[3] || '')
 }
+const daysInMonth = (y, mo) => [31, (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28,
+  31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1]
+/**
+ * 严格完整解析日期时间字符串：整串必须是
+ * YYYY-MM-DD[ T]HH:MM[:SS[.小数]][Z|±HH:MM|±HHMM] 或纯日期，
+ * 且是真实日历日期（2026-02-30、2026-13-01 不算）。
+ * 时区与小数秒原样保留在结果里，显示时不静默丢弃/换算。
+ */
 function parseDateValue(v) {
   if (v instanceof Date) return isNaN(v) ? null : v
   if (typeof v !== 'string') return null
-  const m = v.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/)
+  const m = v.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/)
   if (!m) return null
-  return { y: m[1], mo: m[2], d: m[3], h: m[4] || '00', mi: m[5] || '00', s: m[6] || '00' }
+  const [, y, mo, d, h = '00', mi = '00', s = '00', frac = '', tz = ''] = m
+  const [yn, mon, dn, hn, min, sn] = [y, mo, d, h, mi, s].map(Number)
+  if (mon < 1 || mon > 12 || dn < 1 || dn > daysInMonth(yn, mon)) return null
+  if (hn > 23 || min > 59 || sn > 59) return null
+  if (tz && tz !== 'Z') {
+    const tzm = tz.match(/^[+-](\d{2}):?(\d{2})$/)
+    if (!tzm || Number(tzm[1]) > 14 || Number(tzm[2]) > 59) return null
+  }
+  return { y, mo, d, h, mi, s, frac, tz, hasTime: m[4] !== undefined }
+}
+/** 纯时间列（time 类型）的值 HH:MM[:SS[.小数]] 严格解析。 */
+function parseTimeValue(v) {
+  if (typeof v !== 'string') return null
+  const m = v.match(/^(\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?$/)
+  if (!m) return null
+  const [, h, mi, s = '00', frac = ''] = m
+  if (Number(h) > 23 || Number(mi) > 59 || Number(s) > 59) return null
+  return { h, mi, s, frac }
 }
 function dateText(v, format) {
   const p = parseDateValue(v)
@@ -142,9 +174,17 @@ function dateText(v, format) {
       h: pad(p.getHours()), mi: pad(p.getMinutes()), s: pad(p.getSeconds()) }
     return dateText(`${q.y}-${q.mo}-${q.d} ${q.h}:${q.mi}:${q.s}`, format)
   }
-  if (format === 'date') return `${p.y}-${p.mo}-${p.d}`
-  if (format === 'short') return `${p.mo}-${p.d} ${p.h}:${p.mi}`
-  return `${p.y}-${p.mo}-${p.d} ${p.h}:${p.mi}:${p.s}`
+  // 时区后缀保留：date 格式也不丢，避免跨时区时日期含义被静默改掉
+  if (format === 'date') return `${p.y}-${p.mo}-${p.d}${p.tz}`
+  if (format === 'short') return `${p.mo}-${p.d} ${p.h}:${p.mi}${p.tz}`
+  return `${p.y}-${p.mo}-${p.d} ${p.h}:${p.mi}:${p.s}${p.frac}${p.tz}`
+}
+function timeText(v, format) {
+  const p = parseTimeValue(v)
+  if (!p) return null
+  if (format === 'short') return `${p.h}:${p.mi}`
+  if (format === 'date') return null // 纯时间没有日期可显示，保持原值
+  return `${p.h}:${p.mi}:${p.s}${p.frac}`
 }
 /**
  * 把原值格式化为显示文本。返回 null 表示不格式化（调用方用原文本）。
@@ -159,9 +199,18 @@ export function formatDisplayValue(raw, col, ui) {
     if (ui.boolFormat === 'yesno') return b ? '是' : '否'
     return b ? 'true' : 'false'
   }
-  if (ui.dateFormat !== 'original' && (DATE_TYPE.test(col?.dataType || col?.subType || '') || typeof raw === 'string')) {
-    const t = dateText(raw, ui.dateFormat)
-    if (t !== null) return t
+  if (ui.dateFormat !== 'original') {
+    const type = colType(col)
+    // 有明确列类型：只有日期/时间类型才格式化，普通文本永不截断；
+    // 无列类型：只认严格完整解析的字符串或 Date 对象
+    if (!type || DATE_TYPE.test(type)) {
+      // 纯时间值只认 time/timetz 类型列；无类型的时间样字符串不动
+      const timeOnly = /\b(timetz|time)\b/i.test(type)
+        && !/\b(datetimeoffset|datetime64|datetimev2|datetime2|datetime|smalldatetime|timestamptz|timestamp|date32|date)\b/i.test(type)
+      const t = dateText(raw, ui.dateFormat)
+        ?? (timeOnly ? timeText(raw, ui.dateFormat) : null)
+      if (t !== null) return t
+    }
   }
   if (ui.thousands && (typeof raw === 'number' || (isNumericCol(col) && /^-?\d+(\.\d+)?$/.test(String(raw))))) {
     return thousandsText(raw)

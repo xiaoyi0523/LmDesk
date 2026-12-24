@@ -5,6 +5,15 @@
       <div class="about-name">LmDesk</div>
       <div class="about-line">{{ $t('环境: {0}', [env]) }}</div>
       <div class="about-line">{{ $t('App版本: {0}', [version]) }}</div>
+      <div class="about-line">{{ $t('Commit: {0}', [build.commitShort || $t('未注入')]) }}
+        <button v-if="build.commit" class="lm-btn ghost mini" @click="copyCommit">{{ $t('复制') }}</button>
+        <span v-if="!build.commit" class="about-sub">
+          {{ build.commitMissingReason === 'preview'
+            ? $t('（浏览器预览无构建注入）') : $t('（该构建未注入 commit，无法与发布 tag 对账）') }}</span>
+      </div>
+      <div v-if="build.buildTime" class="about-line">{{ $t('构建时间: {0}', [build.buildTime]) }}</div>
+      <div v-if="build.profile || build.target" class="about-line">
+        {{ $t('构建: {0}', [[build.profile, build.target].filter(Boolean).join(' · ')]) }}</div>
       <div class="about-line">{{ $t('更新通道: {0}', [channelLabel]) }}</div>
       <div class="about-line">
         {{ $t('安装ID: {0}', [installId || '—']) }}
@@ -33,12 +42,14 @@ import { ref, computed, onMounted } from 'vue'
 import LmDialog from '../shared/LmDialog.vue'
 import { inTauriEnv, appInfo, invoke } from '../../api/tauri.js'
 import { appSettings } from '../../api/app-settings.js'
+import { normalizeBuildInfo } from '../../api/build-info.js'
 import { t as $t } from '../../locales/index.js'
 defineProps({ asset:Object, preview:Boolean })
 const emit = defineEmits(['close'])
 const open = ref(true); const note = ref('')
 const env = ref(inTauriEnv() ? 'production' : $t('浏览器预览'))
 const version = ref('0.1.0')
+const build = ref(normalizeBuildInfo({}, { preview: !inTauriEnv() }))
 const installId = ref('')
 const os = ref(navigator.platform || 'unknown')
 const arch = ref(/arm|aarch64/i.test(navigator.userAgent) ? 'arm64' : 'x86_64')
@@ -50,6 +61,10 @@ async function openExternal(url) {
   }
   window.open(url, '_blank', 'noopener')
 }
+async function copyCommit() {
+  try { await navigator.clipboard.writeText(build.value.commit); note.value = $t('Commit 已复制') }
+  catch { note.value = $t('复制失败，请手动选中复制') }
+}
 async function copyId() {
   try { await navigator.clipboard.writeText(installId.value); note.value = $t('安装ID已复制') }
   catch { note.value = $t('复制失败，请手动选中复制') }
@@ -58,6 +73,7 @@ onMounted(async ()=>{
   if(!inTauriEnv()) return
   try{
     const info = await appInfo()
+    build.value = normalizeBuildInfo(info || {})
     if(info?.version) version.value = info.version
     if(info?.os) os.value = info.os
     if(info?.arch) arch.value = info.arch
@@ -72,4 +88,5 @@ onMounted(async ()=>{
 .about-line a{color:var(--primary)}
 .about-note{text-align:center;color:var(--muted);font-size:12px;margin-top:8px}
 .mini{padding:0 6px;font-size:12px}
+.about-sub{color:var(--muted);font-size:12px}
 </style>

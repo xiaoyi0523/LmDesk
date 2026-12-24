@@ -8,6 +8,7 @@
           <div class="uc-main">
             <div class="uc-name">LmDesk <span class="mono">v{{ currentVersion || '—' }}</span></div>
             <div class="uc-tip">{{ $t('当前通道：{0}。下载包经签名校验后才安装', [channelLabel]) }}</div>
+            <div class="uc-tip mono">{{ buildSummary }}</div>
           </div>
           <button class="lm-btn" :disabled="checking || downloading" @click="onCheck">
             {{ checking ? $t('正在检查…') : $t('检查更新') }}
@@ -76,10 +77,12 @@ import { relaunchApp, formatBytes, progressPercent } from '../../api/updater.js'
 import { appSettings } from '../../api/app-settings.js'
 import { onEvent } from '../../api/tauri.js'
 import { friendlyError } from '../../utils/errors.js'
+import { buildInfoSummary } from '../../api/build-info.js'
 import { t as $t } from '../../locales/index.js'
 
 const realEnv = inTauriEnv()
 const currentVersion = ref('')
+const buildSummary = ref(buildInfoSummary({}, { preview: !inTauriEnv() }))
 const checking = ref(false)
 const downloading = ref(false)
 const installed = ref(false)
@@ -292,7 +295,11 @@ async function clearLogs() {
 
 onMounted(async () => {
   if (realEnv) {
-    try { currentVersion.value = (await invoke('app_info'))?.version || '' } catch { /* 版本显示非关键 */ }
+    try {
+      const appInfo = await invoke('app_info')
+      currentVersion.value = appInfo?.version || ''
+      buildSummary.value = buildInfoSummary(appInfo || {})
+    } catch { /* 版本显示非关键 */ }
   } else {
     currentVersion.value = '0.1.0'
   }

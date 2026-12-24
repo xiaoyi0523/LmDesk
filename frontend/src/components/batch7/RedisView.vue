@@ -714,7 +714,7 @@ function emitState() {
 async function locateKey(name, dbRaw) {
   const idx = dbRaw == null || dbRaw === '' ? null
     : parseInt(String(dbRaw).replace(/^db/i, ''), 10)
-  keyword.value = String(name).replace(/([*?\[\]\\])/g, '\\$1')
+  keyword.value = String(name).replace(/([*?[\]\\])/g, '\\$1')
   searchMode.value = 'pattern'
   if (Number.isFinite(idx) && idx !== db.value) selectDb(idx)
   else if (real.value) await loadKeys(true)

@@ -470,6 +470,197 @@ impl AgentRunState {
     }
 }
 
+// ---------- R13 模型起草：schema 草稿 + 后端能力校验 ----------
+// 与 parse_natural（本地规则快速起草）明确分开：模型只产出 JSON
+// schema 草稿，本函数做后端权威校验——动作须在注册表且 supported、
+// 目标只能引用已知连接（编造/跨连接推断拒绝）、危险动作强制审批、
+// 预授权字段递归剥离、enabled 恒 false。校验不过返回全部原因，
+// 调用方保留草稿原文供用户改，不丢弃、不启用。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelDraftNode {
+    pub id: String,
+    pub action: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_asset_id: Option<String>,
+    pub target_type: String,
+    pub config: Value,
+    pub timeout_secs: u64,
+    pub approval: bool,
+    pub danger: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelDraft {
+    pub name: String,
+    pub cron: Option<String>,
+    pub nodes: Vec<ModelDraftNode>,
+    pub edges: Vec<Value>,
+    pub missing: Vec<String>,
+    pub ambiguities: Vec<String>,
+    /// 恒 false：模型草稿永不自带启用/授权。
+    pub enabled: bool,
+}
+
+fn strip_authorization(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|k, _| !matches!(k.to_ascii_lowercase().as_str(),
+                "preauthorized" | "authorized" | "auto_execute"
+                | "autoexecute" | "enabled"));
+            for v in map.values_mut() { strip_authorization(v); }
+        }
+        Value::Array(items) => {
+            for v in items { strip_authorization(v); }
+        }
+        _ => {}
+    }
+}
+
+pub fn validate_model_draft(raw: &Value, known_targets: &[KnownTarget])
+    -> Result<ModelDraft, Vec<String>> {
+    let mut errors = Vec::new();
+    let Some(obj) = raw.as_object() else {
+        return Err(vec!["模型草稿不是 JSON 对象".into()]);
+    };
+    let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("")
+        .chars().take(80).collect::<String>();
+    let cron = obj.get("cron").and_then(|v| v.as_str())
+        .map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    if let Some(c) = &cron {
+        if crate::schedule_logic::cron_next_runs_naive(c, 1_700_000_000, 1).is_err() {
+            errors.push(format!("cron 表达式不合法：{c}"));
+        }
+    }
+    let Some(nodes_raw) = obj.get("nodes").and_then(|v| v.as_array()) else {
+        errors.push("nodes 必须是数组".into());
+        return Err(errors);
+    };
+    if nodes_raw.is_empty() {
+        errors.push("nodes 为空，模型没有给出可执行步骤".into());
+    }
+    if nodes_raw.len() > 20 {
+        errors.push(format!("nodes 共 {} 个，超过上限 20", nodes_raw.len()));
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut nodes = Vec::new();
+    for (i, node) in nodes_raw.iter().enumerate() {
+        let Some(node) = node.as_object() else {
+            errors.push(format!("节点 {} 不是对象", i + 1));
+            continue;
+        };
+        let id = node.get("id").and_then(|v| v.as_str())
+            .map(str::trim).filter(|v| !v.is_empty())
+            .map(str::to_string).unwrap_or_else(|| format!("n{}", i + 1));
+        if !ids.insert(id.clone()) {
+            errors.push(format!("节点 id 重复：{id}"));
+        }
+        let action = node.get("action").and_then(|v| v.as_str()).unwrap_or("");
+        let Some(spec) = action_spec(action) else {
+            errors.push(format!("节点 {id} 动作未知：{action}（不在注册表内）"));
+            continue;
+        };
+        if !spec.supported {
+            errors.push(format!("节点 {id} 动作 {} 不支持新建：{}",
+                spec.name_zh, spec.unsupported_reason.unwrap_or("未实现")));
+            continue;
+        }
+        let target_asset_id = node.get("target_asset_id")
+            .and_then(|v| v.as_str()).map(str::trim)
+            .filter(|v| !v.is_empty()).map(str::to_string);
+        if let Some(tid) = &target_asset_id {
+            if !known_targets.iter().any(|t| &t.asset_id == tid) {
+                errors.push(format!(
+                    "节点 {id} 目标连接 {tid} 不存在（模型不得编造或跨连接推断目标）"));
+            }
+        } else if spec.needs_asset {
+            errors.push(format!("节点 {id}（{}）缺少目标连接，保存前须人工指定",
+                spec.name_zh));
+        }
+        let mut config = node.get("config").cloned().unwrap_or_else(|| json!({}));
+        if !config.is_object() {
+            errors.push(format!("节点 {id} config 必须是对象"));
+            config = json!({});
+        }
+        strip_authorization(&mut config);
+        // 后端能力校验：参数形状走注册表 validate_step
+        let step = json!({"id": id, "action": action, "config": config});
+        for e in validate_step(&step, None) {
+            // 缺目标已单独报，validate_step 的同类提示不重复刷
+            if !e.contains("目标") { errors.push(format!("节点 {id}：{e}")); }
+        }
+        let danger = spec.danger >= 2;
+        nodes.push(ModelDraftNode {
+            id, action: action.to_string(), name: spec.name_zh.to_string(),
+            target_asset_id,
+            target_type: spec.target_types.first().copied().unwrap_or("any").into(),
+            config,
+            timeout_secs: node.get("timeout_secs").and_then(|v| v.as_u64())
+                .unwrap_or(600).clamp(1, 86400),
+            // 危险动作强制审批，模型写 approval:false 不算数
+            approval: danger || node.get("approval")
+                .and_then(|v| v.as_bool()).unwrap_or(false),
+            danger,
+        });
+    }
+    let edges_raw = obj.get("edges").cloned().unwrap_or_else(|| json!([]));
+    let mut edges = Vec::new();
+    match edges_raw.as_array() {
+        Some(list) => {
+            for e in list {
+                let from = e.get("from").and_then(|v| v.as_str()).unwrap_or("");
+                let to = e.get("to").and_then(|v| v.as_str()).unwrap_or("");
+                if !ids.contains(from) || !ids.contains(to) {
+                    errors.push(format!("边引用不存在的节点：{from} → {to}"));
+                    continue;
+                }
+                let condition = e.get("condition").and_then(|v| v.as_str())
+                    .unwrap_or("success");
+                if !matches!(condition, "success" | "failure" | "always" | "") {
+                    errors.push(format!("边 {from} → {to} 条件不合法：{condition}"));
+                    continue;
+                }
+                edges.push(json!({"from": from, "to": to,
+                    "condition": if condition.is_empty() { "success" } else { condition }}));
+            }
+        }
+        None => errors.push("edges 必须是数组".into()),
+    }
+    let strings = |key: &str| obj.get(key).and_then(|v| v.as_array())
+        .map(|list| list.iter().filter_map(|v| v.as_str())
+            .map(|v| v.chars().take(200).collect()).collect())
+        .unwrap_or_default();
+    if errors.is_empty() {
+        Ok(ModelDraft { name, cron, nodes, edges,
+            missing: strings("missing"), ambiguities: strings("ambiguities"),
+            enabled: false })
+    } else {
+        Err(errors)
+    }
+}
+
+/// 模型起草失败时保留的草稿骨架：原文+错误都在，停用未授权，
+/// 界面展示后用户可改原文重试或转本地规则起草，不静默丢弃。
+pub fn preserved_failed_draft(text: &str, error: &str) -> Value {
+    json!({
+        "draft": {
+            "name": text.chars().take(40).collect::<String>(),
+            "schedule": "触发方式待确认", "cron": null,
+            "nodes": [], "edges": [], "enabled": false,
+            "original_text": text,
+            "missing": ["模型起草失败，草稿已保留：请修改描述重试或改用本地规则快速起草"],
+            "ambiguities": [],
+        },
+        "preview": null,
+        "missing": ["模型起草失败，草稿已保留"],
+        "ambiguities": [],
+        "authorized": false, "autoExecute": false,
+        "source": "model", "mode": "model", "preserved": true,
+        "error": error,
+        "note": "使用已配置模型起草失败，草稿已保留未启用；模型只生成 schema 草稿，后端校验与影响预览通过、人工确认后才保存",
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

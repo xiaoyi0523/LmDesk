@@ -14,10 +14,11 @@ use std::collections::HashMap as StdHashMap; use std::sync::{Mutex as StdMutex, 
 // schedule_calendar{from,to}、schedule_next_runs{expr,n}。
 /// 区分「任务不存在」与「存储读取失败」：队列消费（S17）不能把
 /// 读取失败一律当删除 ack 掉。
+/// 执行入口取回密钥的 schedule（SecretRef 还原）；展示路径用
+/// schedule_list 引用形态，不经此函数。
 pub(crate) fn find_schedule_opt(state: &AppState, id: &str)
     -> Result<Option<lm_core::Schedule>, String> {
-    Ok(with_store_state(state, |st| st.schedule_list().map_err(friendly))?
-        .into_iter().find(|x| x.id == id)) }
+    with_store_state(state, |st| st.schedule_get_resolved(id).map_err(friendly)) }
 fn find_schedule(state: &AppState, id: &str) -> Result<lm_core::Schedule, String> {
     find_schedule_opt(state, id)?.ok_or_else(|| "定时任务不存在".to_string()) }
 /// S20：task_list 无 schedule_id 参数且单查上限 1000，全局取 1000
@@ -52,34 +53,25 @@ fn schedule_runs_of(state: &AppState, schedule_id: &str, limit: usize)
 // ---------- schedule_state 原子按键更新（S13/S11/S17/S18 共用） ----------
 // 旧实现整份 KV 读-改-写 + 进程内缓存，fire_trigger 写 cooldown
 // 会被 trigger_tick 尾部旧 kv 整体覆盖。现在每次只改目标键路径，
-// 用 guard_state 的 expected_version 做 CAS（冲突重读重试），
-// 进程内再加一把锁串行化本进程更新；失败把 Err 抛给调用方感知。
+// R04：guard_state_update 在 BEGIN IMMEDIATE 内原子读-改-写
+// （独立版本列 + 条件 UPDATE），跨进程真 CAS；进程内锁仅串行化
+// 本进程更新。失败把 Err 抛给调用方感知。
 fn schedule_state_lock() -> &'static StdMutex<()> {
     static LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| StdMutex::new(())) }
 pub(crate) fn update_schedule_state<T>(state: &AppState,
-    mut f: impl FnMut(&mut Value) -> T) -> Result<T, String> {
+    f: impl FnOnce(&mut Value) -> T) -> Result<T, String> {
     let _guard = schedule_state_lock().lock()
         .unwrap_or_else(|e| e.into_inner());
-    let mut last_err = String::new();
-    for _ in 0..8 {
-        let cur = with_store_state(state, |st| {
-            st.guard_state_get("schedule_state").map_err(friendly) })?;
-        let (mut root, version) = match cur {
-            Some(g) => (g.value, g.version),
-            None => (json!({}), 0),
-        };
-        if !root.is_object() { root = json!({}); }
-        let out = f(&mut root);
-        match with_store_state(state, |st| {
-            st.guard_state_set("schedule_state", root, Some(version))
-                .map_err(friendly) }) {
-            Ok(_) => return Ok(out),
-            Err(e) if e.contains("已被其他窗口修改") => { last_err = e; }
-            Err(e) => return Err(e),
-        }
-    }
-    Err(format!("schedule_state CAS 重试耗尽：{last_err}")) }
+    // R04：读-改-写在同一 BEGIN IMMEDIATE 内（guard_state_update），
+    // 跨进程靠 DB 写锁 + 条件 UPDATE，不再文本判断冲突重试。
+    let mut f = Some(f);
+    with_store_state(state, |st| {
+        st.guard_state_update("schedule_state", |root| {
+            if !root.is_object() { *root = json!({}); }
+            f.take().expect("update closure once")(root)
+        }).map(|(out, _)| out).map_err(friendly)
+    }) }
 /// 只写一个键路径（如 ["metric","{id}:0"]），不覆盖其他键。
 pub(crate) fn state_set_path(state: &AppState, path: &[&str], value: Value)
     -> Result<(), String> {
@@ -115,75 +107,32 @@ pub(crate) fn sanitize_imported(mut sch: lm_core::Schedule)
     sch.last_run_at = 0;
     sch.next_run_at = 0;
     strip_preauthorized(&mut sch.payload);
+    // R03：导入不继承密钥原值也不继承 SecretRef（引用指向源库
+    // 记录），标密字段置空待用户重新填写。
+    sch.payload = sl::strip_secrets(&sch.payload).0;
     // 旧式导入无动作字段时补「仅提醒」草稿，不静默丢任务
     if sch.payload.get("action").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
         if !sch.payload.is_object() { sch.payload = json!({}); }
         sch.payload["action"] = json!("remind");
     }
     sch }
-/// occurrence 唯一键 (schedule_id, scheduled_at)：已登记返回
-/// false（同一 slot 不重复执行），新登记返回 true 并推进 cursor。
-/// skip 也登记，重启后 cursor/slots 都在，不会重算已跳过 slot。
-pub(crate) fn claim_occurrence_value(root: &mut Value, schedule_id: &str,
-    scheduled_at: i64, status: &str, now: i64) -> bool {
-    if !root.is_object() { *root = json!({}); }
-    let occ = root.as_object_mut().expect("object")
-        .entry("occurrences".to_string()).or_insert_with(|| json!({}));
-    if !occ.is_object() { *occ = json!({}); }
-    let entry = occ.as_object_mut().expect("object")
-        .entry(schedule_id.to_string())
-        .or_insert_with(|| json!({ "cursor": 0, "slots": {} }));
-    if !entry.is_object() { *entry = json!({ "cursor": 0, "slots": {} }); }
-    let obj = entry.as_object_mut().expect("object");
-    let cursor = obj.get("cursor").and_then(|v| v.as_i64()).unwrap_or(0);
-    let slots = obj.entry("slots".to_string())
-        .or_insert_with(|| json!({}));
-    if !slots.is_object() { *slots = json!({}); }
-    let key = scheduled_at.to_string();
-    if slots.as_object().map(|m| m.contains_key(&key)).unwrap_or(false) {
-        return false;
-    }
-    slots.as_object_mut().expect("object").insert(key,
-        json!({ "status": status, "at": now }));
-    // 槽位表有界：保留最近 500 个，更旧的靠 cursor 挡住重算
-    if let Some(map) = slots.as_object_mut() {
-        if map.len() > 500 {
-            let mut keys: Vec<i64> = map.keys()
-                .filter_map(|k| k.parse().ok()).collect();
-            keys.sort_unstable();
-            for k in keys.into_iter().take(map.len() - 500) {
-                map.remove(&k.to_string());
-            }
-        }
-    }
-    if scheduled_at > cursor {
-        entry.as_object_mut().expect("object")
-            .insert("cursor".into(), json!(scheduled_at));
-    }
-    true }
+/// R10：skip slot 原子登记到 schedule_occurrences 表（唯一键
+/// + cursor 同事务）；已登记返回 false。run slot 的登记与
+/// run stub/queue 同事务，见 schedule_gate::start_pipeline_run_occurrence。
 pub(crate) fn claim_occurrence(state: &AppState, schedule_id: &str,
     scheduled_at: i64, status: &str) -> Result<bool, String> {
-    let now = now_secs();
-    update_schedule_state(state, |root| {
-        claim_occurrence_value(root, schedule_id, scheduled_at, status, now)
-    }) }
+    let status = if status == "skipped_running" { "skipped" } else { status };
+    match with_store_state(state, |st| st.occurrence_register(
+        schedule_id, scheduled_at, status, None, None,
+        process_owner(), RUN_LEASE_SECS, true, now_secs())
+        .map_err(friendly))? {
+        lm_core::OccurrenceRegister::Claimed => Ok(true),
+        lm_core::OccurrenceRegister::AlreadyExists { .. } => Ok(false),
+        lm_core::OccurrenceRegister::ActiveExists(_) => Ok(false),
+    } }
 pub(crate) fn occurrence_cursor(state: &AppState, schedule_id: &str) -> i64 {
-    trigger_state(state)
-        .pointer(&format!("/occurrences/{schedule_id}/cursor"))
-        .and_then(|v| v.as_i64()).unwrap_or(0) }
-pub(crate) fn mark_occurrence_status(state: &AppState, schedule_id: &str,
-    scheduled_at: i64, status: &str) {
-    if scheduled_at <= 0 { return; }
-    let now = now_secs();
-    let _ = update_schedule_state(state, |root| {
-        let path = format!("/occurrences/{schedule_id}/slots/{scheduled_at}");
-        if root.pointer(&path).is_some() {
-            set_path_value(root,
-                &["occurrences", schedule_id, "slots",
-                    &scheduled_at.to_string()],
-                json!({ "status": status, "at": now }));
-        }
-    }); }
+    with_store_state(state, |st| st.occurrence_cursor(schedule_id)
+        .map_err(friendly)).unwrap_or(0) }
 /// 枚举 (base, now] 内全部计划时刻（保留 scheduled_at 身份），
 /// cap 截断时返回 truncated=true 供调用方按 missed 策略收敛。
 pub(crate) fn enumerate_slots(schedule: &lm_core::Schedule, base: i64,
@@ -244,24 +193,12 @@ pub(crate) fn select_slots(slots: Vec<i64>, missed_mode: bool,
 pub(crate) fn record_version_before_save(state: &AppState, incoming: &lm_core::Schedule) {
     if incoming.id.trim().is_empty() { return; }
     let Ok(old) = find_schedule(state, &incoming.id) else { return; };
-    if serde_json::to_string(&old).ok() == serde_json::to_string(incoming).ok() {
-        return; }
-    let mut kv = kv_read(state, "schedule_versions");
-    if let Some(obj) = kv.as_object_mut() {
-        let list = obj.entry(incoming.id.clone()).or_insert_with(|| json!([]));
-        if let Some(arr) = list.as_array_mut() {
-            let version = arr.len() as u64 + 1; arr.push(json!({ "version": version, "at": now_secs(), "note": "保存前版本",
-                "schedule": serde_json::to_value(&old).unwrap_or(Value::Null) }));
-            if arr.len() > 20 { arr.drain(..arr.len() - 20); } } }
-    kv_write(state, "schedule_versions", kv); }
+    // core 版：事务化 + 版本号最大+1 + 快照只存 SecretRef 形态
+    let _ = with_store_state(state, |st| st.schedule_record_version(
+        &old, incoming, "保存前版本").map_err(friendly)); }
 pub(crate) fn record_trash(state: &AppState, schedule: &lm_core::Schedule) {
-    let mut kv = kv_read(state, "schedule_trash");
-    if let Some(obj) = kv.as_object_mut() {
-        let list = obj.entry("items").or_insert_with(|| json!([]));
-        if let Some(arr) = list.as_array_mut() { arr.push(json!({ "deleted_at": now_secs(),
-                "schedule": serde_json::to_value(schedule).unwrap_or(Value::Null) }));
-            if arr.len() > 50 { arr.drain(..arr.len() - 50); } } }
-    kv_write(state, "schedule_trash", kv); }
+    let _ = with_store_state(state, |st| st.schedule_record_trash(schedule)
+        .map_err(friendly)); }
 pub(crate) fn validate_dep_cycle(state: &AppState, incoming: &lm_core::Schedule) -> Result<(), String> {
     let mut schedules = with_store_state(state, |st| st.schedule_list().map_err(friendly)).unwrap_or_default();
     schedules.retain(|x| x.id != incoming.id); schedules.push(incoming.clone());
@@ -279,10 +216,18 @@ pub(crate) fn schedule_dry_run(state: State<'_, AppState>, schedule: lm_core::Sc
     let mut warnings = Vec::new();
     if let Err(e) = schedule.validate() { warnings.push(e); }
     if let Err(e) = validate_dep_cycle(state.inner(), &schedule) { warnings.push(e); }
+    // 输入可能是引用形态（编辑已保存任务）：先取回再预览，
+    // 预览输出仍经 strip_secrets+redact，不回显原值。
+    let mut schedule = schedule;
+    match with_store_state(state.inner(), |st| st.resolve_secret_refs(
+        &schedule.payload).map_err(friendly)) {
+        Ok(payload) => schedule.payload = payload,
+        Err(e) => warnings.push(format!("密钥引用取回失败：{e}")),
+    }
     let spec = spec_of(&schedule);
     let mut vars = global_vars(state.inner());
-    if let Some(v) = spec.get("variables").and_then(|x| x.as_object()) {
-        for (k, val) in v { vars.insert(k.clone(), val.clone()); } }
+    if let Some(v) = spec.get("variables") {
+        for (k, val) in sl::parse_variables(v) { vars.insert(k, val); } }
     for (k, val) in builtin_vars_pub(&schedule) { vars.insert(k, val); }
     let assets = with_store_state(state.inner(), |st| st.list(None).map_err(friendly)).unwrap_or_default();
     let targets: Vec<Value> = spec.get("targets").and_then(|v| v.as_array()) .cloned().unwrap_or_default().iter().map(|t| {
@@ -333,13 +278,19 @@ fn run_shape(r: &lm_core::TaskRecord) -> Value {
                     "output": "", "error": "", "targets": [] })); } else {
                 for t in &targets { steps.push(json!({ "id": step["step_id"], "name": step["name"], "action": step["action"],
                         "status": t["status"], "duration_ms": step["duration_ms"],
-                        "target_label": t["target"], "output": t["output"], "error": t["error"],
+                        "target_label": t["target"],
+                        "output": json!(lm_core::guard::redact_str(
+                            t["output"].as_str().unwrap_or(""))),
+                        "error": json!(lm_core::guard::redact_str(
+                            t["error"].as_str().unwrap_or(""))),
                         "targets": targets })); } } } }
     json!({ "id": r.id, "task_id": r.schedule_id, "task_name": r.title,
         "trigger": detail.get("trigger").cloned().unwrap_or_else(|| json!("")),
         "status": status, "started_at": r.started_at * 1000, "finished_at": r.finished_at * 1000,
         "duration_ms": if r.finished_at > r.started_at { (r.finished_at - r.started_at) * 1000 } else { 0 },
-        "summary": r.log.chars().take(500).collect::<String>(), "error": r.error, "steps": steps }) }
+        "summary": lm_core::guard::redact_str(&r.log)
+            .chars().take(500).collect::<String>(),
+        "error": lm_core::guard::redact_str(&r.error), "steps": steps }) }
 #[tauri::command]
 pub(crate) fn schedule_runs(state: State<'_, AppState>, task_id: String, limit: usize) -> Result<Vec<Value>, String> {
     Ok(schedule_runs_of(state.inner(), &task_id, limit.min(500)).iter() .map(run_shape).collect()) }
@@ -399,20 +350,31 @@ pub(crate) fn schedule_templates(state: State<'_, AppState>)
         for (i, t) in arr.iter().enumerate() { out.push(json!({ "id": format!("user-{i}"), "name": t["name"],
                 "desc": template_desc(t), "builtin": false, "schedule": { "kind": t["kind"], "hour": t["hour"],
                     "minute": t["minute"], "cron_expr": t["cron_expr"], "interval_minutes": t["interval_minutes"],
-                    "weekday": t["weekday"], "payload": t["payload"] } })); } }
+                    "weekday": t["weekday"],
+                    "payload": sl::strip_secrets(&t["payload"]).0 } })); } }
     Ok(out) }
 #[tauri::command]
 pub(crate) fn schedule_template_save(state: State<'_, AppState>, task_id: String, name: String) -> Result<Value, String> {
     let schedule = find_schedule(state.inner(), &task_id)?;
-    let mut kv = kv_read(state.inner(), "schedule_templates");
     let item = json!({ "name": if name.trim().is_empty() { schedule.name.clone() } else { name },
         "kind": schedule.kind, "builtin": false, "created_at": now_secs() * 1000,
-        "payload": schedule.payload, "cron_expr": schedule.cron_expr, "interval_minutes": schedule.interval_minutes,
+        // 模板不带密钥原值也不带 SecretRef，套用后重新填写
+        "payload": sl::strip_secrets(&schedule.payload).0,
+        "cron_expr": schedule.cron_expr, "interval_minutes": schedule.interval_minutes,
         "hour": schedule.hour, "minute": schedule.minute, "weekday": schedule.weekday });
-    if let Some(obj) = kv.as_object_mut() {
-        let list = obj.entry("items").or_insert_with(|| json!([]));
-        if let Some(arr) = list.as_array_mut() { arr.push(item.clone()); } }
-    kv_write(state.inner(), "schedule_templates", kv); audit_event(state.inner(), "schedule", "schedule_template_save",
+    let item_for_kv = item.clone();
+    with_store_state(state.inner(), |st| st.guard_state_update(
+        "schedule_templates", |kv| {
+            if !kv.is_object() { *kv = json!({}); }
+            if let Some(obj) = kv.as_object_mut() {
+                let list = obj.entry("items")
+                    .or_insert_with(|| json!([]));
+                if let Some(arr) = list.as_array_mut() {
+                    arr.push(item_for_kv);
+                }
+            }
+        }).map_err(friendly))?;
+    audit_event(state.inner(), "schedule", "schedule_template_save",
         lm_core::AuditResult::Completed, &task_id, "任务另存为模板"); Ok(item) }
 #[tauri::command]
 pub(crate) fn schedule_export(state: State<'_, AppState>, ids: Vec<String>)
@@ -481,7 +443,8 @@ pub(crate) fn schedule_versions(state: State<'_, AppState>, id: String)
     -> Result<Vec<Value>, String> {
     let kv = kv_read(state.inner(), "schedule_versions"); Ok(kv.get(&id).and_then(|v| v.as_array()).cloned().unwrap_or_default()
         .iter().map(|e| json!({ "version": e["version"], "at": e["at"].as_i64().unwrap_or(0) * 1000,
-            "note": e.get("note").cloned() .unwrap_or_else(|| json!("保存前版本")), "schedule": e["schedule"] })).collect()) }
+            "note": e.get("note").cloned() .unwrap_or_else(|| json!("保存前版本")),
+            "schedule": sl::strip_secrets(&e["schedule"]).0 })).collect()) }
 #[tauri::command]
 pub(crate) fn schedule_rollback(state: State<'_, AppState>, id: String, version: u64) -> Result<lm_core::Schedule, String> {
     let kv = kv_read(state.inner(), "schedule_versions");
@@ -501,7 +464,8 @@ pub(crate) fn schedule_trash_list(state: State<'_, AppState>)
     -> Result<Vec<Value>, String> {
     let kv = kv_read(state.inner(), "schedule_trash");
     Ok(kv.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default() .iter().map(|e| json!({
-            "deleted_at": e["deleted_at"].as_i64().unwrap_or(0) * 1000, "schedule": e["schedule"] })).collect()) }
+            "deleted_at": e["deleted_at"].as_i64().unwrap_or(0) * 1000,
+            "schedule": sl::strip_secrets(&e["schedule"]).0 })).collect()) }
 #[tauri::command]
 pub(crate) fn schedule_trash_restore(state: State<'_, AppState>, id: String)
     -> Result<lm_core::Schedule, String> {
@@ -518,18 +482,22 @@ pub(crate) fn schedule_trash_restore(state: State<'_, AppState>, id: String)
     // upsert 失败时回收站副本不丢
     sch.enabled = false;
     let saved = with_store_state(state.inner(), |st| st.schedule_upsert(sch).map_err(friendly))?;
-    let mut kv = kv_read(state.inner(), "schedule_trash");
-    if let Some(arr) = kv.get_mut("items").and_then(|v| v.as_array_mut()) {
-        arr.retain(|e| e.pointer("/schedule/id")
-            .and_then(|v| v.as_str()) != Some(id.as_str()));
-    }
-    kv_write(state.inner(), "schedule_trash", kv);
+    // 原子移除回收站条目（guard_state_update 同事务读-改-写）
+    let _ = with_store_state(state.inner(), |st| st.guard_state_update(
+        "schedule_trash", |kv| {
+            if let Some(arr) = kv.get_mut("items")
+                .and_then(|v| v.as_array_mut()) {
+                arr.retain(|e| e.pointer("/schedule/id")
+                    .and_then(|v| v.as_str()) != Some(id.as_str()));
+            }
+        }).map_err(friendly));
     purge_pending_queue(state.inner(), &saved.id);
     audit_event(state.inner(), "schedule", "schedule_trash_restore", lm_core::AuditResult::Completed, &id,
         "定时任务从回收站恢复（已禁用，审查后手动启用）");
     Ok(saved) }
 fn save_task_pub(state: &AppState, task: &lm_core::TaskRecord) {
-    let _ = with_store_state(state, |st| st.task_upsert(task.clone()).map_err(friendly)); }
+    // R10：guarded CAS 写，取消/未知/终态不被旧状态覆盖
+    let _ = save_task(state, task); }
 #[tauri::command]
 pub(crate) fn schedule_approve<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: State<'_, AppState>, run_id: String, approved: bool)
     -> Result<lm_core::TaskRecord, String> {
@@ -544,18 +512,25 @@ pub(crate) fn schedule_approve<R: tauri::Runtime>(app: tauri::AppHandle<R>, stat
             if approved { "通过" } else { "拒绝" }));
     if !approved {
         // S05 拒绝也走 CAS：与另一窗口的批准竞争时只有一个生效
-        let claimed = with_store_state(state.inner(), |st| st.task_transition_status(
-            &run_id, lm_core::TaskStatus::Paused, lm_core::TaskStatus::Failed)
+        let claimed = with_store_state(state.inner(), |st| st.task_transition_status_owned(
+            &run_id, lm_core::TaskStatus::Paused, lm_core::TaskStatus::Failed,
+            process_owner(), now_secs())
             .map_err(friendly))?;
         if !claimed { return Err("该运行已被其他窗口处理，不再等待审批".into()); }
         task.status = lm_core::TaskStatus::Failed; task.finished_at = now_secs(); task.error = "审批被拒绝，流水线终止".into();
         task.detail = String::new();
         if let Some(obj) = task.payload.as_object_mut() { obj["run_detail"]["waiting_approval"] = Value::Null; }
         save_task_pub(state.inner(), &task);
+        let _ = with_store_state(state.inner(), |st| st.occurrence_finish(
+            &run_id, "failed").map_err(friendly));
         let _ = app.emit("schedule-run-finished", json!({ "run_id": task.id, "schedule_id": schedule.id,
             "status": "failed", "error": task.error }));
         return Ok(task); }
-    let resume_json = task.payload.pointer("/run_detail/resume") .cloned().unwrap_or_else(|| json!({}));
+    // R03：resume.vars 落库是 SecretRef，审批恢复显式取回原值；
+    // task 本体保持引用形态落库/返回，密钥不进历史与日志。
+    let resolved_task = with_store_state(state.inner(), |st| st.task_get_resolved(&run_id).map_err(friendly))?
+        .ok_or_else(|| "运行记录不存在".to_string())?;
+    let resume_json = resolved_task.payload.pointer("/run_detail/resume") .cloned().unwrap_or_else(|| json!({}));
     let mut vars: Map<String, Value> = resume_json.get("vars") .and_then(|v| v.as_object()).cloned().unwrap_or_default();
     for (k, v) in global_vars(state.inner()) { vars.entry(k).or_insert(v); }
     let resume = Resume { start_index: resume_json["step_index"].as_u64().unwrap_or(0) as usize, vars,
@@ -564,8 +539,9 @@ pub(crate) fn schedule_approve<R: tauri::Runtime>(app: tauri::AppHandle<R>, stat
         any_failed: resume_json["any_failed"].as_bool().unwrap_or(false),
         approved_step: resume_json["step_index"].as_u64().map(|n| n as usize), };
     // R11 原子转换：多窗口重复审批只有一个能把 paused 切到 running
-    let claimed = with_store_state(state.inner(), |st| st.task_transition_status(
-        &run_id, lm_core::TaskStatus::Paused, lm_core::TaskStatus::Running)
+    let claimed = with_store_state(state.inner(), |st| st.task_transition_status_owned(
+        &run_id, lm_core::TaskStatus::Paused, lm_core::TaskStatus::Running,
+        process_owner(), now_secs())
         .map_err(friendly))?;
     if !claimed { return Err("该运行已被其他窗口处理，不再等待审批".into()); }
     task.status = lm_core::TaskStatus::Running;
@@ -649,7 +625,10 @@ pub(crate) fn schedule_replay<R: tauri::Runtime>(app: tauri::AppHandle<R>, state
     let mut extra = Map::new();
     if let Some(vars) = run.payload.pointer("/run_detail/variables") .and_then(|v| v.as_object()) {
         for (k, v) in vars {
-            let text = v.as_str().unwrap_or(""); extra.insert(k.clone(),
+            let text = v.as_str().unwrap_or("");
+            // 标密变量展示值是 ***，回放不拿掩码覆盖已解析的密钥变量
+            if text == "***" { continue; }
+            extra.insert(k.clone(),
                 serde_json::from_str(text).unwrap_or_else(|_| json!(text))); } }
     audit_event(state.inner(), "schedule", "schedule_replay", lm_core::AuditResult::Completed, &run_id, "用历史输入变量回放重跑");
     Ok(start_pipeline_run(app, state.inner().clone(), &schedule, &format!("replay:{run_id}"), Value::Object(extra), true)) }
@@ -742,16 +721,63 @@ pub(crate) fn schedule_global_vars_set(state: State<'_, AppState>, variables: Va
         return Err("全局变量须为 [{key,value,secret}] 或对象".into()); };
     let old = kv_read(state.inner(), "schedule_global_vars");
     let old_vars = old.get("variables").and_then(|v| v.as_object()) .cloned().unwrap_or_default();
+    // R03：标密全局变量原值进 task_secrets，KV 只留 SecretRef；
+    // 空值回存保留已有引用（不回显原值的编辑约定）。
     let mut out = Map::new();
+    let mut keep_refs = std::collections::HashSet::new();
     for (k, v) in &normalized {
         let secret = v.get("secret").and_then(|x| x.as_bool()).unwrap_or(false);
-        let mut value = v.get("value").cloned().unwrap_or_else(|| v.clone());
-        if secret && value.as_str().map(|x| x.is_empty()).unwrap_or(false) {
-            if let Some(old_v) = old_vars.get(k) { value = old_v.get("value").cloned().unwrap_or(Value::Null); } }
-        out.insert(k.clone(), json!({ "value": value, "secret": secret })); }
-    kv_write(state.inner(), "schedule_global_vars", json!({ "variables": out }));
+        let value = v.get("value").cloned().unwrap_or_else(|| v.clone());
+        if secret {
+            let empty = value.is_null()
+                || value.as_str().map(|x| x.is_empty()).unwrap_or(false);
+            if empty {
+                if let Some(old_ref) = old_vars.get(k)
+                    .and_then(|o| o.get("secret_ref"))
+                    .and_then(|r| r.as_str()) {
+                    keep_refs.insert(old_ref.to_string());
+                    out.insert(k.clone(), json!({ "value": "",
+                        "secret": true, "secret_ref": old_ref }));
+                    continue;
+                }
+                // 旧形态明文在加密 KV 里：空值回存时迁入 secret 表
+                if let Some(old_value) = old_vars.get(k)
+                    .and_then(|o| o.get("value")).cloned()
+                    .filter(|x| !x.is_null()
+                        && !x.as_str().map(|t| t.is_empty()).unwrap_or(false)) {
+                    let ref_id = with_store_state(state.inner(), |st| st.secret_put(
+                        "global", "schedule_global_vars",
+                        &format!("variables.{k}"), &old_value)
+                        .map_err(friendly))?;
+                    keep_refs.insert(ref_id.clone());
+                    out.insert(k.clone(), json!({ "value": "",
+                        "secret": true, "secret_ref": ref_id }));
+                    continue;
+                }
+                out.insert(k.clone(), json!({ "value": "",
+                    "secret": true }));
+            } else {
+                let ref_id = with_store_state(state.inner(), |st| st.secret_put(
+                    "global", "schedule_global_vars",
+                    &format!("variables.{k}"), &value).map_err(friendly))?;
+                keep_refs.insert(ref_id.clone());
+                out.insert(k.clone(), json!({ "value": "",
+                    "secret": true, "secret_ref": ref_id }));
+            }
+        } else {
+            out.insert(k.clone(), json!({ "value": value, "secret": false }));
+        }
+    }
+    let out_len = out.len();
+    with_store_state(state.inner(), |st| {
+        st.guard_state_set("schedule_global_vars",
+            json!({ "variables": out }), None).map_err(friendly)?;
+        st.secret_prune_owner("global", "schedule_global_vars",
+            &keep_refs).map_err(friendly)?;
+        Ok::<(), String>(())
+    })?;
     audit_event(state.inner(), "schedule", "schedule_global_vars_set", lm_core::AuditResult::Completed, "",
-        &format!("全局变量更新 {} 个（密钥加密存、不回显）", out.len())); schedule_global_vars_get(state) }
+        &format!("全局变量更新 {out_len} 个（密钥分离加密存、不回显）")); schedule_global_vars_get(state) }
 // ---------- 通知渠道 ----------
 fn trunc_pub(text: &str) -> String { lm_core::guard::redact_str(text).chars().take(500).collect() }
 pub(crate) async fn send_channels<R: tauri::Runtime>(ctx: &Ctx<R>, channels: &[String], cfg: &Value,
@@ -1097,8 +1123,16 @@ pub(crate) async fn trigger_tick<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
                         &format!("排队运行已取消：任务「{}」已被禁用", sch.name));
                     ack_or_audit(&state, &item); }
                 Ok(Some(sch)) => match active_count(&state, id) {
-                    Ok(0) => { let started = start_pipeline_run(app.clone(),
-                        state.clone(), &sch, trigger, extra, false);
+                    Ok(0) => { let scheduled_at = extra.get("scheduled_at")
+                            .and_then(|v| v.as_i64()).unwrap_or(0);
+                        let started = if scheduled_at > 0 {
+                            start_pipeline_run_occurrence(app.clone(),
+                                state.clone(), &sch, trigger, extra,
+                                scheduled_at)
+                        } else {
+                            start_pipeline_run(app.clone(),
+                                state.clone(), &sch, trigger, extra, false)
+                        };
                         // S17：启动失败（持久化/读取失败）不 ack，
                         // 留队列重试，达上限进 dead-letter；已排队
                         // 等待 release；策略跳过/真启动才 ack
@@ -1885,21 +1919,6 @@ mod tests {
         assert!(clean.payload.pointer("/spec/preauthorized").is_none());
         assert!(clean.payload
             .pointer("/spec/steps/0/config/preauthorized").is_none());
-    }
-    #[test]
-    fn s11_occurrence_unique_and_skip_survives_restart() {
-        let mut root = json!({});
-        assert!(claim_occurrence_value(&mut root, "s1", 1060,
-            "skipped", 2000));
-        // 同一 slot 重复登记（重启重算/多实例）被唯一键挡住
-        assert!(!claim_occurrence_value(&mut root, "s1", 1060,
-            "claimed", 2001));
-        assert!(claim_occurrence_value(&mut root, "s1", 1120,
-            "claimed", 2002));
-        assert_eq!(root.pointer("/occurrences/s1/cursor")
-            .and_then(|v| v.as_i64()), Some(1120));
-        assert_eq!(root.pointer("/occurrences/s1/slots/1060/status")
-            .and_then(|v| v.as_str()), Some("skipped"));
     }
     #[test]
     fn s11_enumerate_and_select_slots() {

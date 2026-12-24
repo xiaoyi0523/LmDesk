@@ -14,6 +14,7 @@
       </template>
       <span class="lm-vline"></span>
       <button class="lm-btn ghost" :disabled="loading" @click="load"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
+      <button class="lm-btn ghost" :disabled="!tables.length" @click="dictOpen = true"><v-icon size="14">mdi-book-open-variant-outline</v-icon>{{ $t('数据字典') }}</button>
       <button class="lm-btn ghost" @click="autoLayout(true)"><v-icon size="14">mdi-auto-fix</v-icon>{{ $t('自动布局') }}</button>
       <button class="lm-btn ghost" @click="fit"><v-icon size="14">mdi-arrow-expand</v-icon>{{ $t('适应画布') }}</button>
       <button class="lm-icon-btn" :title="$t('缩小')" @click="zoomBy(0.85)"><v-icon size="16">mdi-minus</v-icon></button>
@@ -117,6 +118,9 @@
     </div>
     <TableDesigner v-if="designerOpen && selTable" :asset="props.asset" :schema="curSchema"
       :table="selTable.name" :kind="kind" @close="designerOpen = false" @done="onDesignerDone" />
+    <DataDictionaryDialog v-if="dictOpen" :asset="props.asset" :schema="curSchema"
+      :database="database" :schema-data="{ database, tables }"
+      @close="dictOpen = false" />
   </div>
 </template>
 <script setup>
@@ -125,6 +129,7 @@ import TableDesigner from './TableDesigner.vue'
 import CanvasGrid from './CanvasGrid.vue'
 import { dbSchema, dbExportDdl } from '../../api/tauri.js'
 import DesignerSavedNext from './DesignerSavedNext.vue'
+import DataDictionaryDialog from './DataDictionaryDialog.vue'
 import { erTableActions } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
 import { isReal, rawOf } from '../../api/real.js'
@@ -142,6 +147,7 @@ const kind = computed(() => props.asset?.raw?.kind || typeKind[props.asset?.type
 const curSchema = ref(props.schema || '')
 watch(() => props.schema, v => { if (v && v !== curSchema.value) { curSchema.value = v; load() } })
 const tables = ref([]), database = ref(''), loading = ref(false), err = ref(''), msg = ref(''), msgOk = ref(true)
+const dictOpen = ref(false)
 const logicalRelations = ref([]), savedRelations = ref({ confirmed: [], manual: [], removed: [] })
 const manualFrom = ref(''), manualToTable = ref(''), manualTo = ref('')
 const page = ref(0), pageSize = 200

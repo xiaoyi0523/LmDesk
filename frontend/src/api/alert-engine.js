@@ -6,6 +6,8 @@
 // 静默窗口过后才 reminder、恢复发 recovered。告警统一落告警中心
 // （去重、静默、确认、恢复通知），喂首页 feed 与 feed 触发器。
 import { reactive } from 'vue'
+import { traceFromIncident, attachTraceToDraft, tracePromptSuffix }
+  from './trace-chain.js'
 
 export const ALERT_METRICS = ['cpu', 'memory', 'disk', 'port']
 export const METRIC_LABEL = { cpu: 'CPU', memory: '内存', disk: '磁盘', port: '监听端口' }
@@ -404,7 +406,9 @@ export function alertDiagnoseCommand(incident) {
   }
 }
 const sourceOf = (incident) => ({
-  module: 'alert', label: `告警：${incident?.rule_name || incident?.metric || ''}` })
+  module: 'alert', label: `告警：${incident?.rule_name || incident?.metric || ''}`,
+  // 全链路可追溯：诊断/AI/草稿落点都能点回原始告警与连接
+  trace: traceFromIncident(incident) })
 /** 本机源跳本地终端、SSH 源跳对应连接；Docker 源无终端落点返回 null
  *  （按钮禁用并说明，不做假按钮）。localTerminalId 由调用方给内置 id。 */
 export function alertTerminalIntent(incident, localTerminalId) {
@@ -435,7 +439,7 @@ export function alertAutomationDraftIntent(incident) {
     hysteresis: 5, duration_secs: 120 }
   return { kind: 'open-automation-draft', mode: 'prefill',
     source: sourceOf(incident), target: {},
-    payload: { draft: {
+    payload: { draft: attachTraceToDraft({
       name: `${incident?.source_name || '本机'} ${METRIC_LABEL[metric] || metric}巡检`,
       enabled: false, authorized: false,
       targets: [{ type: incident?.source_kind === 'ssh' ? 'ssh' : 'local',
@@ -444,7 +448,7 @@ export function alertAutomationDraftIntent(incident) {
       steps: [{ id: 's1', name: '一键巡检', action: 'patrol', config: {},
         timeout_secs: 600, approval: false }],
       triggers: [{ type: 'metric', config: triggerConfigFromRule(rule) }],
-    } } }
+    }, traceFromIncident(incident)) } }
 }
 export function alertAskAiIntent(incident) {
   const s = incident?.snapshot || {}
@@ -458,7 +462,8 @@ export function alertAskAiIntent(incident) {
     lines.push(`最耗资源进程：${s.top_process.name}（PID ${s.top_process.pid}，CPU ${s.top_process.cpu}%，内存 ${s.top_process.mem_pct}%）`)
   return { kind: 'ask-ai', mode: 'prefill', source: sourceOf(incident),
     target: incident?.ssh_asset_id ? { assetId: incident.ssh_asset_id } : {},
-    payload: { text: lines.join('\n') } }
+    payload: { text: lines.join('\n')
+      + tracePromptSuffix(traceFromIncident(incident)) } }
 }
 /** 告警 -> 首页 feed 卡（与后端 feed item 同形状，action 带意图）。 */
 export function alertFeedItems(incidents = activeIncidents()) {

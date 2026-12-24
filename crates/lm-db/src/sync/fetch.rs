@@ -124,13 +124,27 @@ pub async fn fetch_schema(
     kind: &str,
     schema: Option<&str>,
 ) -> Result<SchemaInfo> {
+    fetch_schema_with_database(driver, p, kind, schema, None).await
+}
+
+/// 带目标 database 锁定的结构拉取（审计 R07）。
+/// DuckDB 的 `database` 是 catalog，按 catalog+schema 过滤，避免多附加库
+/// 同名 schema 串表；其他方言的 database 锁定由命令层改连接参数完成，
+/// 这里不重复处理（MySQL 兼容/CH 的 schema 即 database）。
+pub async fn fetch_schema_with_database(
+    driver: &dyn DbDriver,
+    p: &ConnectionParams,
+    kind: &str,
+    schema: Option<&str>,
+    database: Option<&str>,
+) -> Result<SchemaInfo> {
     let canonical = ensure_supported(kind, "结构拉取/同步")?;
     match canonical {
         "mysql" => fetch_schema_mysql(driver, p, schema).await,
         "postgres" => fetch_schema_postgres(driver, p, schema).await,
         "sqlite" => fetch_schema_sqlite(driver, p, schema).await,
         "sql_server" => fetch_schema_sqlserver(driver, p, schema).await,
-        "duckdb" => fetch_schema_duckdb(driver, p, schema).await,
+        "duckdb" => fetch_schema_duckdb(driver, p, schema, database).await,
         "clickhouse" => fetch_schema_clickhouse(driver, p, schema).await,
         "doris" | "starrocks" => {
             fetch_schema_mysql_compat(driver, p, schema, canonical).await

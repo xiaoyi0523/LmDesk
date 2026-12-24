@@ -235,7 +235,7 @@
 <DbWorkbench v-if="showWorkbench" :asset="rawOf(props.asset)" :asset-name="props.asset?.name||''" :database="db" :schemas="dbs" @close="closeWorkbench" />
 <SyncDialog v-if="showSync" :source-asset="props.asset" :schema="db" @close="closeSync" />
 <AiSqlDialog v-if="showAiSql" :asset="props.asset" :database="db" dialect="MySQL" @close="showAiSql=false" @fill="onFillSql($event,false)" />
-<AiCommentDialog v-if="showAiComment" :asset="props.asset" :scope="db" kind="mysql" dialect="MySQL" @close="showAiComment=false" @done="refresh" />
+<AiCommentDialog v-if="showAiComment" :asset="props.asset" :database="db" :schema="db" kind="mysql" dialect="MySQL" @close="showAiComment=false" @done="refresh" />
 </template>
 <script setup>
 import { errText } from '../../utils/errors.js'

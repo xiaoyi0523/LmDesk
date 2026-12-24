@@ -51,6 +51,9 @@ pub enum CoreError {
     WrongExportPassword,
     #[error("参数无效: {0}")]
     Invalid(String),
+    /// 乐观锁/CAS 真冲突（R04）：调用方按类型重试，不靠错误文本判断。
+    #[error("{0}")]
+    Conflict(String),
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;
@@ -95,7 +98,10 @@ pub mod guard;
 pub mod ai_policy;
 /// R11 调度队列原子领取 + 防重入租约/心跳（SQLite 事务）。
 pub mod schedule_queue;
-pub use schedule_queue::{QueuedScheduleRun, ScheduleClaim};
+/// R03 任务密钥分离存储：payload 只留 SecretRef，原值加密存 task_secrets。
+pub mod secret_refs;
+pub use schedule_queue::{OccurrenceRecovery, OccurrenceRegister,
+    QueuedScheduleRun, ScheduleClaim};
 pub use task_center::{system_tz_offset_minutes, Schedule, TaskRecord, TaskStatus};
 /// 自动化（原定时任务）后端核心：动作注册表。
 pub mod automation_registry;

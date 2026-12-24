@@ -5,68 +5,111 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// SHA-256（FIPS 180-4）纯实现，lm-core 无 sha2 依赖，避免为清单校验加依赖。
-pub fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64) * 8;
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
+/// 增量式：大备份文件流式喂入，不整文件读进内存（R08）。
+pub struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+impl Sha256 {
+    pub fn new() -> Self {
+        Self { h: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+            0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
+            buf: [0; 64], buf_len: 0, total_len: 0 }
     }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
+    fn compress(h: &mut [u32; 8], chunk: &[u8]) {
         let mut w = [0u32; 64];
         for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+            w[i] = u32::from_be_bytes([chunk[i*4], chunk[i*4+1], chunk[i*4+2], chunk[i*4+3]]);
         }
         for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
+            let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
+            let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
+            w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
         }
         let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
             (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
-            let t1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch)
+                .wrapping_add(SHA256_K[i]).wrapping_add(w[i]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let t2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
         }
         for (hi, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
             *hi = hi.wrapping_add(v);
         }
     }
-    h.iter().map(|x| format!("{x:08x}")).collect()
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.h, &block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            Self::compress(&mut self.h, &data[..64]);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+    pub fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.buf_len != 56 { self.update(&[0]); }
+        // 长度字段不计入 total_len 的语义已结束，直接拼块
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buf;
+        Self::compress(&mut self.h, &block);
+        self.h.iter().map(|x| format!("{x:08x}")).collect()
+    }
+}
+impl Default for Sha256 { fn default() -> Self { Self::new() } }
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize_hex()
+}
+
+/// 流式读文件算 (长度, sha256)，64KiB 分块，不整文件进内存。
+pub fn stream_file_digest(path: &std::path::Path) -> std::io::Result<FileDigest> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut size = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 { break; }
+        size += n as u64;
+        hasher.update(&buf[..n]);
+    }
+    Ok(FileDigest { size, sha256: hasher.finalize_hex() })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,9 +189,19 @@ pub struct VerifyReport {
     pub extra: Vec<String>,
 }
 
-/// 对照实际文件（路径->内容）校验 manifest。ok 仅当文件齐全且
-/// 大小与 sha256 全对；多余文件记 extra 但不判失败（目录可共存）。
-pub fn verify_manifest(manifest: &BackupManifest, actual: &BTreeMap<String, Vec<u8>>) -> VerifyReport {
+/// 实际文件的后端证据（流式读出，不接受用户填写的长度/哈希）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileDigest {
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// 对照实际文件摘要（路径->长度+sha256）校验 manifest。ok 仅当文件
+/// 齐全且大小与 sha256 全对；多余文件记 extra 但不判失败。
+/// R08：摘要必须由后端流式读真实文件生成，调用方不得把用户填写的
+/// exists/size/checksum 塞进来冒充证据。
+pub fn verify_manifest(manifest: &BackupManifest,
+    actual: &BTreeMap<String, FileDigest>) -> VerifyReport {
     let mut r = VerifyReport::default();
     if manifest.files.is_empty() {
         return r; // 空清单永远不算校验通过
@@ -158,10 +211,11 @@ pub fn verify_manifest(manifest: &BackupManifest, actual: &BTreeMap<String, Vec<
     for entry in &manifest.files {
         match actual.get(&entry.path) {
             None => r.missing.push(entry.path.clone()),
-            Some(bytes) => {
-                if bytes.len() as u64 != entry.size {
+            Some(digest) => {
+                if digest.size != entry.size {
                     r.size_mismatch.push(entry.path.clone());
-                } else if sha256_hex(bytes) != entry.sha256.to_ascii_lowercase() {
+                } else if digest.sha256.to_ascii_lowercase()
+                    != entry.sha256.to_ascii_lowercase() {
                     r.hash_mismatch.push(entry.path.clone());
                 }
             }
@@ -174,6 +228,96 @@ pub fn verify_manifest(manifest: &BackupManifest, actual: &BTreeMap<String, Vec<
     }
     r.ok = r.missing.is_empty() && r.size_mismatch.is_empty() && r.hash_mismatch.is_empty();
     r
+}
+
+/// 内存字节版（小文件/测试）：先算摘要再走同一 verify_manifest。
+pub fn verify_manifest_bytes(manifest: &BackupManifest,
+    actual: &BTreeMap<String, Vec<u8>>) -> VerifyReport {
+    let digests = actual.iter().map(|(path, bytes)| (path.clone(),
+        FileDigest { size: bytes.len() as u64, sha256: sha256_hex(bytes) })).collect();
+    verify_manifest(manifest, &digests)
+}
+
+/// 单文件校验证据：状态由后端生成，缺失/不可读为 unknown 语义
+/// （status=missing/unreadable），绝不默认通过。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileVerifyEvidence {
+    pub path: String,
+    /// ok / missing / size_mismatch / hash_mismatch / unreadable / invalid_path
+    pub status: String,
+    pub expected_size: u64,
+    pub actual_size: Option<u64>,
+    pub expected_sha256: String,
+    pub actual_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamingVerify {
+    pub report: VerifyReport,
+    pub evidence: Vec<FileVerifyEvidence>,
+    /// verified（全对）/ failed（大小或哈希不符）/ unknown（缺失或不可读）
+    pub status: String,
+}
+
+/// 按 manifest 在 base_dir 下流式验证实际文件：逐文件分块读长度与
+/// sha256 后调用 verify_manifest。清单路径必须是 base_dir 内的相对
+/// 路径（拒绝绝对路径与 .. 穿越，防清单指向目录外任意文件）。
+pub fn verify_manifest_files(manifest: &BackupManifest,
+    base_dir: &std::path::Path) -> StreamingVerify {
+    let mut digests: BTreeMap<String, FileDigest> = BTreeMap::new();
+    let mut evidence = Vec::new();
+    for entry in &manifest.files {
+        let rel = std::path::Path::new(&entry.path);
+        let safe = !entry.path.trim().is_empty() && !rel.is_absolute()
+            && rel.components().all(|c| matches!(c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir));
+        if !safe {
+            evidence.push(FileVerifyEvidence { path: entry.path.clone(),
+                status: "invalid_path".into(), expected_size: entry.size,
+                actual_size: None, expected_sha256: entry.sha256.clone(),
+                actual_sha256: None, error: "清单路径不是备份目录内的相对路径".into() });
+            continue;
+        }
+        match stream_file_digest(&base_dir.join(rel)) {
+            Ok(digest) => {
+                let status = if digest.size != entry.size { "size_mismatch" }
+                    else if digest.sha256.to_ascii_lowercase()
+                        != entry.sha256.to_ascii_lowercase() { "hash_mismatch" }
+                    else { "ok" };
+                evidence.push(FileVerifyEvidence { path: entry.path.clone(),
+                    status: status.into(), expected_size: entry.size,
+                    actual_size: Some(digest.size),
+                    expected_sha256: entry.sha256.clone(),
+                    actual_sha256: Some(digest.sha256.clone()), error: String::new() });
+                digests.insert(entry.path.clone(), digest);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                evidence.push(FileVerifyEvidence { path: entry.path.clone(),
+                    status: "missing".into(), expected_size: entry.size,
+                    actual_size: None, expected_sha256: entry.sha256.clone(),
+                    actual_sha256: None, error: "备份文件不存在".into() });
+            }
+            Err(e) => {
+                evidence.push(FileVerifyEvidence { path: entry.path.clone(),
+                    status: "unreadable".into(), expected_size: entry.size,
+                    actual_size: None, expected_sha256: entry.sha256.clone(),
+                    actual_sha256: None, error: format!("读取备份文件失败：{e}") });
+            }
+        }
+    }
+    let report = verify_manifest(manifest, &digests);
+    let status = if report.ok && evidence.iter().all(|e| e.status == "ok")
+        && !evidence.is_empty() {
+        "verified"
+    } else if evidence.iter().any(|e| matches!(e.status.as_str(),
+        "size_mismatch" | "hash_mismatch" | "invalid_path")) {
+        "failed"
+    } else {
+        "unknown"
+    }.to_string();
+    StreamingVerify { report, evidence, status }
 }
 
 /// 备份是否可判成功：清单非空且校验通过。仅生成文件不算。
@@ -363,15 +507,15 @@ mod tests {
         let mut actual = BTreeMap::new();
         actual.insert("a.sql".to_string(), b"hello".to_vec());
         actual.insert("b.sql".to_string(), b"worle".to_vec()); // 同大小改内容
-        let report = verify_manifest(&manifest, &actual);
+        let report = verify_manifest_bytes(&manifest, &actual);
         assert!(!report.ok);
         assert_eq!(report.hash_mismatch, vec!["b.sql"]);
         assert!(!backup_succeeded(&manifest, &report), "校验不过不能判成功");
         actual.insert("b.sql".to_string(), b"world".to_vec());
-        let report = verify_manifest(&manifest, &actual);
+        let report = verify_manifest_bytes(&manifest, &actual);
         assert!(report.ok && backup_succeeded(&manifest, &report));
         actual.remove("a.sql");
-        assert_eq!(verify_manifest(&manifest, &actual).missing, vec!["a.sql"]);
+        assert_eq!(verify_manifest_bytes(&manifest, &actual).missing, vec!["a.sql"]);
     }
 
     #[test]
@@ -402,6 +546,54 @@ mod tests {
         let plan = restore_drill_plan(&manifest, "prod-db", "drill-db").unwrap();
         assert!(!plan.steps.is_empty());
         assert!(!plan.warnings.is_empty(), "未加密应警告");
+    }
+
+    #[test]
+    fn streaming_verify_real_files_r08() {
+        // 增量哈希与一次性一致（跨 64 字节块边界分片喂入）
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let mut h = Sha256::new();
+        for chunk in data.chunks(63) { h.update(chunk); }
+        assert_eq!(h.finalize_hex(), sha256_hex(&data));
+        for len in [55usize, 56, 57, 63, 64, 65, 119, 120, 128] {
+            let d = vec![b'x'; len];
+            let mut h = Sha256::new();
+            h.update(&d[..len / 2]); h.update(&d[len / 2..]);
+            assert_eq!(h.finalize_hex(), sha256_hex(&d), "len={len}");
+        }
+        let dir = std::env::temp_dir().join(format!("lm-r08-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.sql"), &data).unwrap();
+        let manifest = build_manifest("b1", 0, "prod",
+            &[("a.sql".into(), data.clone())], false, None).unwrap();
+        let v = verify_manifest_files(&manifest, &dir);
+        assert_eq!(v.status, "verified");
+        assert!(v.report.ok);
+        assert_eq!(v.evidence[0].actual_size, Some(data.len() as u64));
+        assert_eq!(v.evidence[0].actual_sha256.as_deref(),
+            Some(manifest.files[0].sha256.as_str()));
+        // 同大小篡改 -> hash_mismatch / failed，用户填什么都不算
+        let mut bad = data.clone(); bad[10] ^= 1;
+        std::fs::write(dir.join("a.sql"), &bad).unwrap();
+        let v = verify_manifest_files(&manifest, &dir);
+        assert_eq!(v.status, "failed");
+        assert_eq!(v.report.hash_mismatch, vec!["a.sql"]);
+        // 截断 -> size_mismatch
+        std::fs::write(dir.join("a.sql"), &data[..100]).unwrap();
+        assert_eq!(verify_manifest_files(&manifest, &dir).status, "failed");
+        // 缺失 -> unknown，不是成功
+        std::fs::remove_file(dir.join("a.sql")).unwrap();
+        let v = verify_manifest_files(&manifest, &dir);
+        assert_eq!(v.status, "unknown");
+        assert_eq!(v.evidence[0].status, "missing");
+        assert!(!v.report.ok);
+        // 路径穿越拒绝
+        let evil = build_manifest("b2", 0, "prod",
+            &[("../outside.sql".into(), b"x".to_vec())], false, None).unwrap();
+        let v = verify_manifest_files(&evil, &dir);
+        assert_eq!(v.evidence[0].status, "invalid_path");
+        assert_eq!(v.status, "failed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

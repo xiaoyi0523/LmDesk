@@ -188,7 +188,7 @@ const AGENT_SYSTEM_PROMPT: &str = "\
 /// 发起 Agent 工具调用对话：事件经 `ai-agent-data` 推送，
 /// 审批经 ai_tool_approve 回填，停止生成用 ai_chat_cancel。
 /// max_steps 缺省 10（工具轮数上限），approval_timeout_secs 缺省 120，
-/// enabled_tools 缺省全部 33 个。
+/// enabled_tools 缺省全部 36 个。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn ai_agent_stream(

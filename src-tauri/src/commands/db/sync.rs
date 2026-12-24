@@ -59,12 +59,64 @@ fn sync_schema_fallback(asset: &Asset, schema: &Option<String>) -> Option<String
 
 /// ER 图/结构编辑用：拉取库结构（表/列/索引/外键）。
 #[tauri::command]
-pub(crate) async fn db_schema(state: State<'_, AppState>, asset: Asset, schema: Option<String>) -> Result<lm_db::sync::SchemaInfo, String> {
+pub(crate) async fn db_schema(
+    state: State<'_, AppState>,
+    asset: Asset,
+    schema: Option<String>,
+    // 目标数据库锁定（R07）：与 schema 一起显式传。
+    // PG/SQLServer 改连接库；MySQL 兼容/CH 的 schema 即 database，两者须一致；
+    // DuckDB 的 database 是 catalog，按 catalog+schema 过滤结构。
+    database: Option<String>,
+) -> Result<lm_db::sync::SchemaInfo, String> {
     let driver = driver_for(asset.kind)?;
-    let params = resolve_db_params(state.inner(), &asset).await?;
-    lm_db::sync::fetch_schema(driver.as_ref(), &params, asset.kind.as_str(), schema.as_deref())
+    let mut params = resolve_db_params(state.inner(), &asset).await?;
+    let schema = schema.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let database = database.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    match asset.kind {
+        AssetKind::Postgres | AssetKind::SqlServer => {
+            lock_params_database(&mut params, asset.kind, database)?;
+            lm_db::sync::fetch_schema(driver.as_ref(), &params, asset.kind.as_str(), schema)
+                .await
+                .map_err(friendly)
+        }
+        AssetKind::Mysql
+        | AssetKind::Clickhouse
+        | AssetKind::Doris
+        | AssetKind::Starrocks
+        | AssetKind::Tdengine
+        | AssetKind::Cassandra => {
+            if let (Some(db), Some(sc)) = (database, schema) {
+                if db != sc {
+                    return Err(format!(
+                        "目标未锁定：database「{db}」与 schema「{sc}」不一致"
+                    ));
+                }
+            }
+            lm_db::sync::fetch_schema(
+                driver.as_ref(),
+                &params,
+                asset.kind.as_str(),
+                schema.or(database),
+            )
+            .await
+            .map_err(friendly)
+        }
+        AssetKind::Duckdb => lm_db::sync::fetch_schema_with_database(
+            driver.as_ref(),
+            &params,
+            asset.kind.as_str(),
+            schema,
+            database,
+        )
         .await
-        .map_err(friendly)
+        .map_err(friendly),
+        _ => {
+            lock_params_database(&mut params, asset.kind, database)?;
+            lm_db::sync::fetch_schema(driver.as_ref(), &params, asset.kind.as_str(), schema)
+                .await
+                .map_err(friendly)
+        }
+    }
 }
 
 /// 结构同步对比：返回差异清单（勾选后走 db_sync_execute 执行，绝不自动覆盖）。

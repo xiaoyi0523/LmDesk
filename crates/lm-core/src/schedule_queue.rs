@@ -40,10 +40,15 @@ pub enum ScheduleClaim {
 }
 
 impl AssetStore {
-    /// BEGIN IMMEDIATE 事务包裹：多实例下写锁串行化领取临界区，
+    /// BEGIN IMMEDIATE 事务包裹：多实例下写锁串行化临界区，
     /// busy_timeout（open 时已设 5s）内等锁，超时报错不假装成功。
-    fn immediate_tx<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    /// 已在外层事务内时直接加入（外层须为 BEGIN IMMEDIATE，
+    /// 本仓所有外层事务均如此），不嵌套 BEGIN。
+    pub(crate) fn immediate_tx<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         ensure_safety_tables(&self.conn)?;
+        if !self.conn.is_autocommit() {
+            return f(&self.conn);
+        }
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         match f(&self.conn) {
             Ok(v) => {
@@ -90,6 +95,22 @@ impl AssetStore {
         Ok(self.conn.execute(
             "UPDATE task_records SET status=?3 WHERE id=?1 AND status=?2",
             params![id, from.as_str(), to.as_str()])? > 0)
+    }
+    /// R10 带 owner/fencing 的状态转移：当前状态须等于 from，且
+    /// owner 为空/本人/租约已过期才允许（旧 worker 不能抢审批）；
+    /// 取消/未知是安全动作，任何窗口都可发起。
+    pub fn task_transition_status_owned(&self, id: &str, from: TaskStatus,
+        to: TaskStatus, owner: &str, now: i64) -> Result<bool> {
+        ensure_safety_tables(&self.conn)?;
+        Ok(self.conn.execute(
+            "UPDATE task_records SET status=?3,owner_token=?4 \
+             WHERE id=?1 AND status=?2 \
+               AND (?3 IN ('cancelled','unknown') \
+                 OR owner_token='' OR owner_token=?4 \
+                 OR NOT EXISTS (SELECT 1 FROM schedule_active_runs \
+                   WHERE run_id=task_records.id AND lease_until>=?5 \
+                     AND owner_token<>?4))",
+            params![id, from.as_str(), to.as_str(), owner, now])? > 0)
     }
 
     /// 入队（S17 逐 occurrence）：同任务不同 trigger/payload 各占一行，
@@ -246,6 +267,7 @@ impl AssetStore {
                 }
             }
             conn.execute("DELETE FROM settings WHERE key='guard:schedule_pending_queue'", [])?;
+            conn.execute("DELETE FROM guard_state WHERE key='schedule_pending_queue'", [])?;
             conn.execute(
                 "INSERT OR REPLACE INTO meta(key,value) \
                  VALUES('schedule_queue_migrated',?1)",
@@ -296,6 +318,9 @@ impl AssetStore {
             }
             self.task_upsert(task.clone())?;
             conn.execute(
+                "UPDATE task_records SET owner_token=?2 WHERE id=?1",
+                params![task.id, owner])?;
+            conn.execute(
                 "INSERT INTO schedule_active_runs\
                  (run_id,schedule_id,owner_token,heartbeat_at,lease_until,created_at) \
                  VALUES(?1,?2,?3,?4,?5,?4)",
@@ -326,6 +351,395 @@ impl AssetStore {
         Ok(self.conn.execute(
             "DELETE FROM schedule_active_runs WHERE run_id=?1 AND owner_token=?2",
             params![run_id, owner])? > 0)
+    }
+}
+
+
+// ---------------- R10 occurrence 原子登记与崩溃恢复 ----------------
+/// occurrence 登记结果：Claimed=本调用原子登记成功（slot+queue/
+/// run stub 同事务）；AlreadyExists=同一 slot 已被登记（不重复
+/// 派发）；ActiveExists=已有活跃运行，本 slot 未登记，调用方按
+/// overlap 策略改登记 queued/skipped。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OccurrenceRegister {
+    Claimed,
+    AlreadyExists { status: String, run_id: String },
+    ActiveExists(usize),
+}
+/// 崩溃恢复分类：redispatch=未派发可安全重派；unknown=已派发
+/// 结果未知禁止自动重跑；finished=已结束只做状态收尾。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OccurrenceRecovery {
+    pub schedule_id: String,
+    pub scheduled_at: i64,
+    pub run_id: String,
+    pub action: String,
+}
+
+impl AssetStore {
+    /// 旧 schedule_state.occurrences（加密 KV）一次性迁入
+    /// schedule_occurrences 表：claimed/started 无 run stub 的
+    /// 旧记录按 unknown 分类，绝不因迁移重跑。
+    fn migrate_legacy_occurrences(&self) -> Result<()> {
+        crate::audit::ensure_safety_tables(&self.conn)?;
+        let done: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM meta WHERE key='occurrence_migration_v1'",
+            [], |r| r.get(0)).unwrap_or(0);
+        if done > 0 { return Ok(()); }
+        let legacy = self.guard_state_get("schedule_state")?
+            .map(|g| g.value).unwrap_or_else(|| serde_json::json!({}));
+        self.immediate_tx(|_| {
+            let done: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM meta \
+                 WHERE key='occurrence_migration_v1'",
+                [], |r| r.get(0)).unwrap_or(0);
+            if done > 0 { return Ok(()); }
+            if let Some(occ) = legacy.get("occurrences")
+                .and_then(|v| v.as_object()) {
+                for (schedule_id, entry) in occ {
+                    let cursor = entry.get("cursor")
+                        .and_then(|v| v.as_i64()).unwrap_or(0);
+                    if cursor > 0 {
+                        self.conn.execute(
+                            "INSERT INTO schedule_occurrence_cursor\
+                             (schedule_id,cursor) VALUES(?1,?2) \
+                             ON CONFLICT(schedule_id) DO UPDATE SET \
+                             cursor=MAX(cursor,excluded.cursor)",
+                            params![schedule_id, cursor])?;
+                    }
+                    if let Some(slots) = entry.get("slots")
+                        .and_then(|v| v.as_object()) {
+                        for (slot, info) in slots {
+                            let Ok(scheduled_at) = slot.parse::<i64>()
+                            else { continue };
+                            let status = info.get("status")
+                                .and_then(|v| v.as_str()).unwrap_or("unknown");
+                            let dispatch = match status {
+                                "skipped" | "cancelled" => "finished",
+                                "queued" => "not_dispatched",
+                                _ => "unknown",
+                            };
+                            let at = info.get("at")
+                                .and_then(|v| v.as_i64()).unwrap_or(0);
+                            self.conn.execute(
+                                "INSERT OR IGNORE INTO schedule_occurrences\
+                                 (schedule_id,scheduled_at,status,run_id,\
+                                  owner_token,dispatch_state,created_at,\
+                                  updated_at) VALUES(?1,?2,?3,'','',?4,?5,?5)",
+                                params![schedule_id, scheduled_at, status,
+                                    dispatch, at])?;
+                        }
+                    }
+                }
+            }
+            self.conn.execute(
+                "INSERT OR REPLACE INTO meta(key,value) \
+                 VALUES('occurrence_migration_v1',?1)",
+                params![now_secs().to_string()])?;
+            Ok(())
+        })
+    }
+    pub fn occurrence_cursor(&self, schedule_id: &str) -> Result<i64> {
+        self.migrate_legacy_occurrences()?;
+        let cursor: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(cursor),0) FROM \
+             schedule_occurrence_cursor WHERE schedule_id=?1",
+            params![schedule_id], |r| r.get(0)).unwrap_or(0);
+        let slot: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(scheduled_at),0) FROM \
+             schedule_occurrences WHERE schedule_id=?1",
+            params![schedule_id], |r| r.get(0)).unwrap_or(0);
+        Ok(cursor.max(slot))
+    }
+    fn occurrence_prune_locked(&self, schedule_id: &str) -> Result<()> {
+        // 有界保留最近 500 个已结束 slot；未结束永不裁剪，
+        // 更旧的靠 cursor 挡住重算。
+        self.conn.execute(
+            "DELETE FROM schedule_occurrences WHERE schedule_id=?1 \
+             AND status IN ('skipped','cancelled','completed','failed',\
+                            'unknown','started') \
+             AND scheduled_at NOT IN (SELECT scheduled_at FROM \
+               schedule_occurrences WHERE schedule_id=?1 \
+               ORDER BY scheduled_at DESC LIMIT 500)",
+            params![schedule_id])?;
+        Ok(())
+    }
+    /// 原子登记 occurrence：slot 唯一键、queue 行、run stub、
+    /// 租约、cursor 在同一 BEGIN IMMEDIATE 事务内落库，进程在
+    /// 任意点崩溃要么全有要么全无，不再「slot 已去重但无 run
+    /// 永久漏跑」。status=claimed/queued/skipped/cancelled。
+    #[allow(clippy::too_many_arguments)]
+    pub fn occurrence_register(&self, schedule_id: &str,
+        scheduled_at: i64, status: &str, task: Option<&TaskRecord>,
+        queue: Option<(&str, &serde_json::Value)>, owner: &str,
+        lease_secs: i64, allow_parallel: bool, now: i64)
+        -> Result<OccurrenceRegister> {
+        self.migrate_legacy_occurrences()?;
+        let task = task.cloned();
+        let queue = queue.map(|(t, e)| (t.to_string(), e.clone()));
+        self.immediate_tx(|_| {
+            let existing: Option<(String, String)> = self.conn.query_row(
+                "SELECT status,run_id FROM schedule_occurrences \
+                 WHERE schedule_id=?1 AND scheduled_at=?2",
+                params![schedule_id, scheduled_at],
+                |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            // queued/recoverable -> claimed 是合法推进（排队消费/
+            // 崩溃恢复重派），其余已存在一律不重复登记。
+            let advancing = matches!(&existing,
+                Some((s, _)) if ((s == "queued" || s == "recoverable")
+                        && status == "claimed")
+                    || (s == "recoverable"
+                        && matches!(status, "queued" | "cancelled"))
+                    || (s == "queued" && status == "cancelled"));
+            if let Some((old_status, old_run)) = &existing {
+                if !advancing {
+                    return Ok(OccurrenceRegister::AlreadyExists {
+                        status: old_status.clone(),
+                        run_id: old_run.clone() });
+                }
+            }
+            if status == "claimed" && !allow_parallel {
+                // 先回收死租约再数活跃（同 schedule_try_claim_run）
+                self.conn.execute(
+                    "UPDATE task_records SET \
+                       status=CASE WHEN is_write<>0 THEN 'unknown' \
+                                   ELSE 'cancelled' END,\
+                       finished_at=?2,\
+                       error='运行进程已退出（租约过期），结果需核对，未自动重跑' \
+                     WHERE schedule_id=?1 AND status IN ('queued','running') \
+                       AND id IN (SELECT run_id FROM schedule_active_runs \
+                                  WHERE lease_until<?2) \
+                       AND id<>?3",
+                    params![schedule_id, now,
+                        task.as_ref().map(|t| t.id.as_str()).unwrap_or("")])?;
+                let active: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM task_records WHERE schedule_id=?1 \
+                     AND status IN ('queued','running','paused') AND id<>?2",
+                    params![schedule_id,
+                        task.as_ref().map(|t| t.id.as_str()).unwrap_or("")],
+                    |r| r.get(0))?;
+                if active > 0 {
+                    return Ok(OccurrenceRegister::ActiveExists(
+                        active as usize));
+                }
+            }
+            let run_id = task.as_ref().map(|t| t.id.clone())
+                .unwrap_or_default();
+            let dispatch = if matches!(status, "skipped" | "cancelled") {
+                "finished"
+            } else { "not_dispatched" };
+            if advancing {
+                let changed = self.conn.execute(
+                    "UPDATE schedule_occurrences SET status=?6,\
+                     run_id=?3,owner_token=?4,\
+                     dispatch_state=?7,updated_at=?5 \
+                     WHERE schedule_id=?1 AND scheduled_at=?2 \
+                       AND status IN ('queued','recoverable')",
+                    params![schedule_id, scheduled_at, run_id, owner, now,
+                        status, dispatch])?;
+                if changed != 1 {
+                    let (s, r) = existing.unwrap_or_default();
+                    return Ok(OccurrenceRegister::AlreadyExists {
+                        status: s, run_id: r });
+                }
+            } else {
+                self.conn.execute(
+                    "INSERT INTO schedule_occurrences(schedule_id,\
+                     scheduled_at,status,run_id,owner_token,dispatch_state,\
+                     created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
+                    params![schedule_id, scheduled_at, status, run_id,
+                        owner, dispatch, now])?;
+            }
+            if let Some((trigger, extra)) = &queue {
+                // queue 行与 occurrence 同事务，确定性 occurrence_id
+                // 防重复入队；extra 加密存。
+                let enc = encrypt_with(&self.cipher,
+                    &serde_json::to_string(extra)?)?;
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO schedule_queue(occurrence_id,\
+                     schedule_id,trigger,extra_enc,queued_at) \
+                     VALUES(?1,?2,?3,?4,?5)",
+                    params![format!("occ:{schedule_id}:{scheduled_at}"),
+                        schedule_id, trigger, enc, now])?;
+            }
+            if let Some(task) = &task {
+                self.task_upsert(task.clone())?;
+                if status == "claimed" {
+                    self.conn.execute(
+                        "UPDATE task_records SET owner_token=?2 WHERE id=?1",
+                        params![task.id, owner])?;
+                    self.conn.execute(
+                        "INSERT INTO schedule_active_runs(run_id,\
+                         schedule_id,owner_token,heartbeat_at,lease_until,\
+                         created_at) VALUES(?1,?2,?3,?4,?5,?4) \
+                         ON CONFLICT(run_id) DO UPDATE SET \
+                         owner_token=excluded.owner_token,\
+                         heartbeat_at=excluded.heartbeat_at,\
+                         lease_until=excluded.lease_until \
+                         WHERE schedule_active_runs.owner_token=\
+                                 excluded.owner_token \
+                            OR schedule_active_runs.lease_until<?4",
+                        params![task.id, schedule_id, owner, now,
+                            now + lease_secs.max(1)])?;
+                }
+            }
+            self.conn.execute(
+                "INSERT INTO schedule_occurrence_cursor(schedule_id,cursor) \
+                 VALUES(?1,?2) ON CONFLICT(schedule_id) DO UPDATE SET \
+                 cursor=MAX(cursor,excluded.cursor)",
+                params![schedule_id, scheduled_at])?;
+            self.occurrence_prune_locked(schedule_id)?;
+            Ok(OccurrenceRegister::Claimed)
+        })
+    }
+    /// 条件状态转移：WHERE status IN (from) 且 owner 匹配才生效，
+    /// 取消/未知等终态不被旧进程覆盖。返回是否真转移。
+    pub fn occurrence_transition(&self, schedule_id: &str,
+        scheduled_at: i64, from: &[&str], to_status: &str,
+        dispatch_state: Option<&str>, owner: Option<&str>)
+        -> Result<bool> {
+        self.migrate_legacy_occurrences()?;
+        if from.is_empty() { return Ok(false); }
+        let placeholders = from.iter().map(|_| "?").collect::<Vec<_>>()
+            .join(",");
+        let mut sql = format!(
+            "UPDATE schedule_occurrences SET status=?,updated_at=? \
+             WHERE schedule_id=? AND scheduled_at=? \
+               AND status IN ({placeholders})");
+        let mut vals: Vec<rusqlite::types::Value> = vec![
+            to_status.to_string().into(), now_secs().into(),
+            schedule_id.to_string().into(), scheduled_at.into()];
+        for f in from { vals.push(f.to_string().into()); }
+        if let Some(d) = dispatch_state {
+            sql = sql.replace("SET status=?,updated_at=?",
+                "SET status=?,dispatch_state=?,updated_at=?");
+            vals.insert(1, d.to_string().into());
+        }
+        if let Some(o) = owner {
+            sql.push_str(" AND (owner_token='' OR owner_token=?)");
+            vals.push(o.to_string().into());
+        }
+        Ok(self.conn.execute(&sql,
+            rusqlite::params_from_iter(vals.iter()))? > 0)
+    }
+    /// 派发意图落盘：执行入口先把 not_dispatched -> dispatched
+    /// （带 owner 条件），之后崩溃按 unknown 分类不自动重跑。
+    pub fn occurrence_mark_dispatched(&self, run_id: &str, owner: &str)
+        -> Result<bool> {
+        self.migrate_legacy_occurrences()?;
+        Ok(self.conn.execute(
+            "UPDATE schedule_occurrences SET status='started',\
+             dispatch_state='dispatched',updated_at=?3 \
+             WHERE run_id=?1 AND dispatch_state='not_dispatched' \
+               AND status IN ('claimed','recoverable') \
+               AND (owner_token='' OR owner_token=?2)",
+            params![run_id, owner, now_secs()])? > 0)
+    }
+    pub fn occurrence_finish(&self, run_id: &str, status: &str)
+        -> Result<bool> {
+        self.migrate_legacy_occurrences()?;
+        Ok(self.conn.execute(
+            "UPDATE schedule_occurrences SET status=?2,\
+             dispatch_state='finished',updated_at=?3 \
+             WHERE run_id=?1 \
+               AND status IN ('claimed','started','queued','recoverable')",
+            params![run_id, status, now_secs()])? > 0)
+    }
+    /// 崩溃恢复分类（每 tick/启动调用）：未派发且租约过期 ->
+    /// recoverable 待重派；已派发且租约过期 -> unknown 且 stub
+    /// 落 unknown/cancelled，禁止自动重跑；stub 已结束 -> 收尾。
+    /// paused（等审批）与租约未过期一律不动。
+    pub fn occurrence_recover(&self, now: i64)
+        -> Result<Vec<OccurrenceRecovery>> {
+        self.migrate_legacy_occurrences()?;
+        self.immediate_tx(|_| {
+            let rows: Vec<(String, i64, String, String, String,
+                Option<String>, Option<i64>, Option<i64>)> = {
+                let mut stmt = self.conn.prepare(
+                    "SELECT o.schedule_id,o.scheduled_at,o.status,o.run_id,\
+                     o.dispatch_state,t.status,t.is_write,l.lease_until \
+                     FROM schedule_occurrences o \
+                     LEFT JOIN task_records t ON t.id=o.run_id \
+                     LEFT JOIN schedule_active_runs l ON l.run_id=o.run_id \
+                     WHERE o.status IN ('claimed','started','recoverable')")?;
+                let rows = stmt.query_map([], |r| Ok((
+                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
+                    r.get(5)?, r.get(6)?, r.get(7)?)))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                rows
+            };
+            let mut out = Vec::new();
+            for (schedule_id, scheduled_at, status, run_id, dispatch,
+                 task_status, is_write, lease_until) in rows {
+                let push = |out: &mut Vec<OccurrenceRecovery>, action: &str| {
+                    out.push(OccurrenceRecovery {
+                        schedule_id: schedule_id.clone(), scheduled_at,
+                        run_id: run_id.clone(), action: action.into() });
+                };
+                if status == "recoverable" {
+                    push(&mut out, "redispatch");
+                    continue;
+                }
+                let Some(task_status) = task_status else {
+                    // stub 缺失（旧数据/被删）：结果不可知，不重跑
+                    self.conn.execute(
+                        "UPDATE schedule_occurrences SET status='unknown',\
+                         dispatch_state='unknown',updated_at=?3 \
+                         WHERE schedule_id=?1 AND scheduled_at=?2 \
+                           AND status IN ('claimed','started')",
+                        params![schedule_id, scheduled_at, now])?;
+                    push(&mut out, "unknown");
+                    continue;
+                };
+                if task_status == "paused" { continue; }
+                if matches!(task_status.as_str(),
+                    "completed" | "partial" | "failed" | "cancelled") {
+                    self.conn.execute(
+                        "UPDATE schedule_occurrences SET status=?3,\
+                         dispatch_state='finished',updated_at=?4 \
+                         WHERE schedule_id=?1 AND scheduled_at=?2 \
+                           AND status IN ('claimed','started')",
+                        params![schedule_id, scheduled_at, task_status,
+                            now])?;
+                    push(&mut out, "finished");
+                    continue;
+                }
+                if lease_until.map(|l| l >= now).unwrap_or(false) {
+                    continue; // 持有者还活着
+                }
+                if dispatch == "not_dispatched"
+                    && task_status == "queued" {
+                    // 未派发：安全重派（同 stub 重新 claim）
+                    self.conn.execute(
+                        "UPDATE schedule_occurrences \
+                         SET status='recoverable',owner_token='',\
+                         updated_at=?3 \
+                         WHERE schedule_id=?1 AND scheduled_at=?2 \
+                           AND status='claimed' \
+                           AND dispatch_state='not_dispatched'",
+                        params![schedule_id, scheduled_at, now])?;
+                    push(&mut out, "redispatch");
+                } else {
+                    // 已派发/状态含糊：外部效果未知，禁止自动重跑
+                    self.conn.execute(
+                        "UPDATE schedule_occurrences SET status='unknown',\
+                         dispatch_state='unknown',updated_at=?3 \
+                         WHERE schedule_id=?1 AND scheduled_at=?2 \
+                           AND status IN ('claimed','started')",
+                        params![schedule_id, scheduled_at, now])?;
+                    self.conn.execute(
+                        "UPDATE task_records SET status=?2,finished_at=?3,\
+                         error='运行进程已退出，派发后结果未知，未自动重跑' \
+                         WHERE id=?1 AND status IN ('queued','running')",
+                        params![run_id,
+                            if is_write.unwrap_or(0) != 0 {
+                                "unknown" } else { "cancelled" },
+                            now])?;
+                    push(&mut out, "unknown");
+                }
+            }
+            Ok(out)
+        })
     }
 }
 

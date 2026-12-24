@@ -21,12 +21,37 @@ pub(crate) fn trunc(text: &str, max: usize) -> String {
 pub(crate) fn is_pipeline(schedule: &lm_core::Schedule) -> bool { schedule.spec().is_some() }
 pub(crate) fn spec_of(schedule: &lm_core::Schedule) -> Value { schedule.spec().cloned().unwrap_or_else(|| json!({})) }
 /// 全局变量原始值（含密钥，仅引擎内部用，命令层返回时掩码）。
+/// R03：标密变量 KV 只留 SecretRef，此处显式取回；旧形态
+/// 明文（加密 KV 内）兼容读，下次保存自动迁入 secret 表。
 pub(crate) fn global_vars(state: &AppState) -> Map<String, Value> {
     let raw = kv_read(state, "schedule_global_vars");
     let mut out = Map::new();
     if let Some(obj) = raw.get("variables").and_then(|v| v.as_object()) .or_else(|| raw.as_object()) {
-        for (k, v) in obj { out.insert(k.clone(), v.get("value").cloned().unwrap_or_else(|| v.clone())); } }
+        for (k, v) in obj {
+            if let Some(ref_id) = v.get("secret_ref").and_then(|r| r.as_str()) {
+                if let Ok(Some(value)) = with_store_state(state, |st| st
+                    .secret_get_by_ref(ref_id).map_err(friendly)) {
+                    out.insert(k.clone(), value);
+                    continue;
+                }
+            }
+            out.insert(k.clone(), v.get("value").cloned().unwrap_or_else(|| v.clone())); } }
     out }
+/// 标密变量名集合（spec 变量 + 全局变量），展示/日志脱敏用。
+pub(crate) fn secret_var_keys(state: &AppState, spec: &Value)
+    -> std::collections::HashSet<String> {
+    let mut keys: std::collections::HashSet<String> = spec.get("variables")
+        .map(|v| sl::secret_variable_keys(v).into_iter().collect())
+        .unwrap_or_default();
+    let raw = kv_read(state, "schedule_global_vars");
+    if let Some(obj) = raw.get("variables").and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            if v.get("secret").and_then(|x| x.as_bool()) == Some(true) {
+                keys.insert(k.clone());
+            }
+        }
+    }
+    keys }
 fn find_asset_id(state: &AppState, id: &str) -> Result<Asset, String> {
     if id.trim().is_empty() { return Err("目标未选择连接（asset_id 为空）".into()); }
     with_store_state(state, |st| st.list(None).map_err(friendly))? .into_iter() .find(|a| lm_core::safety::normalize_id(&a.id)
@@ -106,6 +131,7 @@ pub(crate) fn spec_fingerprint(spec: &Value) -> String {
     use std::hash::{Hash, Hasher};
     let canonical = json!({
         "steps": spec.get("steps").cloned().unwrap_or(Value::Null),
+        "edges": spec.get("edges").cloned().unwrap_or(Value::Null),
         "targets": spec.get("targets").cloned().unwrap_or(Value::Null),
         "policies": spec.get("policies").cloned().unwrap_or(Value::Null),
     }).to_string();
@@ -135,9 +161,29 @@ pub(crate) fn validate_approval_resume(
     }
     Ok(())
 }
+#[path = "schedule_dag.rs"]
+mod schedule_dag;
+pub(crate) use schedule_dag::{
+    dag_ready, is_external_draft, step_needs_approval,
+    strip_authorization_fields, validate_dag_spec, DagIr, NodeState,
+};
+
 fn step_targets(spec: &Value, step: &Value) -> Vec<Value> {
     if let Some(ts) = step.pointer("/config/targets").and_then(|v| v.as_array()) {
         if !ts.is_empty() { return ts.clone(); } }
+    // R01 节点实际目标：target_asset_id 是该节点自己的目标，
+    // 不被 spec.targets 首个资产覆盖；target_type=local 显式本机。
+    let node_asset = s(step, "target_asset_id");
+    if !node_asset.is_empty() {
+        let ty = s(step, "target_type");
+        return vec![json!({ "type": if ty.is_empty() { "db".into() } else { ty },
+            "asset_id": node_asset,
+            "label": s(step, "target_label"), "host": "", "port": 0,
+            "container": s(step, "target_container") })];
+    }
+    if s(step, "target_type") == "local" {
+        return vec![json!({ "type": "local", "label": "本机" })];
+    }
     let action = s(step, "action");
     let single = matches!(action.as_str(), "notify" | "report" | "approval"
         | "condition" | "loop" | "subtask" | "remind" | "js_script" | "python")
@@ -183,13 +229,27 @@ async fn run_step<R: tauri::Runtime>(ctx: &Ctx<R>, step: &Value, vars: &Map<Stri
     (ok, detail, extracted)
 }
 fn persist_run(state: &AppState, task: &mut lm_core::TaskRecord, results: &[Value], vars: &Map<String, Value>, waiting: Value) -> bool {
+    // R03 来源追踪脱敏：spec/全局标密变量 + resume 变量名，
+    // 普通名密钥也不进运行记录展示值。
+    let spec = task.payload.pointer("/spec").cloned()
+        .unwrap_or_else(|| json!({}));
+    let mut secret_keys = secret_var_keys(state, &spec);
+    if let Some(keys) = task.payload.pointer("/run_detail/resume/secret_keys")
+        .and_then(|v| v.as_array()) {
+        for k in keys.iter().filter_map(|x| x.as_str()) {
+            secret_keys.insert(k.to_string());
+        }
+    }
     if let Some(obj) = task.payload.as_object_mut() {
         let detail = obj.entry("run_detail").or_insert_with(|| json!({})); detail["steps"] = json!(results);
-        // 提取变量落库前脱敏截断（密钥不进运行记录）
         detail["variables"] = Value::Object(vars.iter() .filter(|(k, _)| !matches!(k.as_str(),
                 "now" | "date" | "timestamp" | "env" | "task" | "run" | "trigger"))
-            .map(|(k, v)| (k.clone(), json!(trunc(&v.to_string(), 512)))) .collect()); detail["waiting_approval"] = waiting; }
-    // S06：save_task 先读状态防覆盖 Cancelled/Unknown；读失败不盲写
+            .map(|(k, v)| (k.clone(), if secret_keys.contains(k) {
+                json!("***")
+            } else {
+                json!(trunc(&v.to_string(), 512))
+            })) .collect()); detail["waiting_approval"] = waiting; }
+    // R10：save_task guarded CAS，取消/未知不被旧状态覆盖
     save_task(state, task).is_ok() && !run_cancelled(state, &task.id) }
 /// 库中任务是否已被取消/落未知（等待期间用户取消）：是则不得再
 /// 用内存状态覆盖它，更不得继续派发后续步骤。
@@ -239,10 +299,17 @@ pub(crate) async fn execute_pipeline_child<R: tauri::Runtime>(
     release_run_lease(&state, &task.id);
 }
 async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
-    mut task: lm_core::TaskRecord, schedule: lm_core::Schedule, trigger: String,
+    mut task: lm_core::TaskRecord, mut schedule: lm_core::Schedule, trigger: String,
     extra: Value, resume: Option<Resume>, depth: u32, recheck_enabled: bool,
     parent_held_locks: Vec<String>) {
-    let spec = spec_of(&schedule);
+    let mut spec = spec_of(&schedule);
+    // R02 后端权威剥除：未确认的外部草稿在派发前递归清除全部
+    // 授权字段（spec 与 payload 两处都剥，危险门禁读哪处都干净），
+    // 即使绕过前端直接落库也继承不了隐藏预授权。
+    if is_external_draft(&spec) {
+        strip_authorization_fields(&mut spec);
+        strip_authorization_fields(&mut schedule.payload);
+    }
     let policies = spec.get("policies").cloned().unwrap_or_else(|| json!({}));
     // S14：子任务（depth>0）由父同步等待，父已持 permit，
     // 子任务不再申请，避免 8 个父任务等待子任务耗尽全局并发。
@@ -288,6 +355,8 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
             task.status = lm_core::TaskStatus::Cancelled;
             task.finished_at = now_secs(); task.error = reason.clone();
             let _ = save_task(&state, &task); }
+        let _ = with_store_state(&state, |st| st.occurrence_finish(
+            &task.id, "cancelled").map_err(friendly));
         audit_event(&state, "schedule", "schedule_skip",
             lm_core::AuditResult::Cancelled, &schedule.id,
             &format!("定时任务「{}」{reason}", schedule.name));
@@ -302,6 +371,10 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
         task.error = format!("资源锁 {lock_key} 被占用，等待 {lock_wait} 秒后放弃"); let _ = save_task(&state, &task);
         finish_run(&app, &state, &task, &schedule, &spec).await;
         return; }
+    // R10 派发意图落盘（带 owner 条件）：之后崩溃按 unknown
+    // 分类不自动重跑；此前崩溃是未派发，可安全重派。
+    let _ = with_store_state(&state, |st| st.occurrence_mark_dispatched(
+        &task.id, process_owner()).map_err(friendly));
     let mut held_locks = parent_held_locks.clone();
     if locked && !held_locks.contains(&lock_key) { held_locks.push(lock_key.clone()); }
     set_run_held_locks(&task.id, held_locks);
@@ -335,9 +408,167 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
         set_run_approved_step(&task.id, Some(s(&steps[approved_idx], "id")));
     }
     let mut completed: Vec<usize> = Vec::new();
-    let mut i = start_index;
     let mut waiting = false;
     let mut aborted = false;
+    // R01 DAG IR 校验：不通过明确失败、一步不派发（不降级线性）。
+    // retry: 触发是内部派生 spec，允许剪除指向已裁剪步骤的边。
+    let dag_ir = match validate_dag_spec(&spec, trigger.starts_with("retry:")) {
+        Ok(ir) => ir,
+        Err(reason) => {
+            if owns_lock { if let Ok(mut locks) = resource_locks().lock() {
+                if locks.get(&lock_key) == Some(&task.id) { locks.remove(&lock_key); } } }
+            task.status = lm_core::TaskStatus::Failed;
+            task.finished_at = now_secs(); task.error = reason;
+            persist_run(&state, &mut task, &results, &vars, Value::Null);
+            finish_run(&app, &state, &task, &schedule, &spec).await;
+            return;
+        }
+    };
+    if let Some(ir) = &dag_ir {
+        // DAG 调度：就绪节点并发、边谓词决定分支、汇合策略决定
+        // 是否跳过；approval 节点/approval=true 作安全屏障，暂停
+        // 前不派发本轮任何就绪节点，恢复凭 dag_outcomes 续跑。
+        let mut states = vec![NodeState::Pending; steps.len()];
+        if approved.is_some() {
+            let outcomes = task.payload.pointer("/run_detail/resume/dag_outcomes")
+                .and_then(|v| v.as_object()).cloned().unwrap_or_default();
+            for (idx, step) in steps.iter().enumerate() {
+                states[idx] = match outcomes.get(&s(step, "id"))
+                    .and_then(|v| v.as_str()) {
+                    Some("success") => NodeState::Success,
+                    Some("failure") => NodeState::Failure,
+                    Some("skipped") => NodeState::Skipped,
+                    _ => NodeState::Pending,
+                };
+                if states[idx] == NodeState::Success { completed.push(idx); }
+            }
+        }
+        let mut approved_id: Option<String> =
+            approved.map(|idx| s(&steps[idx], "id"));
+        loop {
+            if run_cancelled(&state, &task.id) { aborted = true; break; }
+            if states.iter().all(|st| st.terminal()) { break; }
+            let (ready, skip) = dag_ready(ir, &states);
+            for idx in &skip {
+                states[*idx] = NodeState::Skipped;
+                results.push(json!({ "step_id": s(&steps[*idx], "id"),
+                    "name": s(&steps[*idx], "name"),
+                    "action": s(&steps[*idx], "action"), "status": "skipped",
+                    "attempts": 0, "targets": [],
+                    "started_at": now_secs(), "finished_at": now_secs() }));
+            }
+            if ready.is_empty() {
+                if skip.is_empty() {
+                    // 已验环不应发生；保守失败，不假装完成
+                    any_failed = true;
+                    results.push(json!({ "step_id": "", "name": "DAG 调度",
+                        "action": "", "status": "unknown", "attempts": 0,
+                        "has_unknown": true,
+                        "targets": [{ "target": "?", "status": "failed",
+                            "effect_class": "unknown_effect",
+                            "error": "DAG 无就绪节点且未终结，调度异常，未继续派发" }],
+                        "started_at": now_secs(), "finished_at": now_secs() }));
+                    break;
+                }
+                persist_run(&state, &mut task, &results, &vars, Value::Null);
+                continue;
+            }
+            // 审批屏障：本轮任一就绪节点需审批且未批准，先暂停
+            if let Some(&idx) = ready.iter().find(|&&idx|
+                step_needs_approval(&steps[idx])
+                    && approved_id.as_deref() != Some(s(&steps[idx], "id").as_str())) {
+                task.status = lm_core::TaskStatus::Paused;
+                task.detail = format!("等待审批：{}", s(&steps[idx], "name"));
+                let dag_outcomes: Map<String, Value> = steps.iter()
+                    .enumerate().filter(|(i, _)| states[*i].terminal())
+                    .map(|(i, step)| (s(step, "id"), json!(states[i].as_str())))
+                    .collect();
+                let resume_json = json!({ "step_index": idx,
+                    "step_id": s(&steps[idx], "id"),
+                    "spec_hash": spec_fingerprint(&spec),
+                    "issued_at": now_secs(), "prev_ok": !any_failed,
+                    "any_failed": any_failed, "results": results,
+                    "dag_outcomes": Value::Object(dag_outcomes),
+                    "vars": Value::Object(vars.iter()
+                        .map(|(k, v)| (k.clone(), v.clone())).collect()) });
+                if let Some(obj) = task.payload.as_object_mut() {
+                    obj["run_detail"]["resume"] = resume_json; }
+                persist_run(&state, &mut task, &results, &vars,
+                    json!({ "step_index": idx, "step_id": s(&steps[idx], "id"),
+                        "spec_hash": spec_fingerprint(&spec),
+                        "name": s(&steps[idx], "name"), "since": now_secs() }));
+                let _ = app.emit("schedule-approval", json!({
+                    "run_id": task.id, "schedule_id": schedule.id,
+                    "name": schedule.name, "step": s(&steps[idx], "name") }));
+                audit_event(&state, "schedule", "schedule_wait_approval",
+                    lm_core::AuditResult::Unknown, &task.id,
+                    &format!("任务「{}」等待审批", schedule.name));
+                waiting = true;
+                break;
+            }
+            let mut set = tokio::task::JoinSet::new();
+            for &idx in &ready {
+                states[idx] = NodeState::Running;
+                let step = steps[idx].clone();
+                let (ctx2, vars2) = (ctx.clone(), vars.clone());
+                set.spawn(Box::pin(async move {
+                    (idx, run_step(&ctx2, &step, &vars2).await) }));
+            }
+            let mut batch: Vec<(usize, bool, Value, Map<String, Value>)> =
+                Vec::new();
+            let mut join_failed = false;
+            while let Some(joined) = set.join_next().await {
+                match joined {
+                    Ok((idx, (ok, detail, extracted))) => {
+                        states[idx] = if ok { NodeState::Success }
+                            else { NodeState::Failure };
+                        if ok { completed.push(idx); }
+                        else { any_failed = true; }
+                        batch.push((idx, ok, detail, extracted));
+                    }
+                    Err(e) => {
+                        join_failed = true;
+                        any_failed = true;
+                        results.push(json!({ "step_id": "", "name": "DAG 节点",
+                            "action": "", "status": "unknown", "attempts": 0,
+                            "has_unknown": true,
+                            "targets": [{ "target": "?", "status": "failed",
+                                "effect_class": "unknown_effect",
+                                "error": format!("节点执行任务异常，结果未知：{e}") }],
+                            "started_at": now_secs(),
+                            "finished_at": now_secs() }));
+                    }
+                }
+            }
+            if join_failed {
+                // 异常任务对应节点未知：仍 Running 的一律记失败终结，
+                // 不让调度死等，也不重跑结果未知的节点。
+                for st in states.iter_mut() {
+                    if *st == NodeState::Running { *st = NodeState::Failure; }
+                }
+            }
+            // 提取变量按节点下标序合并，同名变量结果确定
+            batch.sort_by_key(|(idx, _, _, _)| *idx);
+            for (idx, _, detail, extracted) in batch {
+                let step_name = {
+                    let n = s(&steps[idx], "name");
+                    if n.is_empty() { s(&steps[idx], "id") } else { n } };
+                let mut steps_obj = vars.get("steps")
+                    .and_then(|v| v.as_object()).cloned().unwrap_or_default();
+                steps_obj.insert(step_name, Value::Object(extracted.clone()));
+                vars.insert("steps".into(), Value::Object(steps_obj));
+                for (k, v) in extracted { vars.insert(k, v); }
+                results.push(detail);
+            }
+            approved_id = None;
+            prev_ok = !any_failed;
+            persist_run(&state, &mut task, &results, &vars, Value::Null);
+            let _ = app.emit("schedule-step-progress", json!({
+                "run_id": task.id, "schedule_id": schedule.id,
+                "done_steps": results.len(), "total_steps": steps.len() }));
+        }
+    } else {
+    let mut i = start_index;
     while i < steps.len() {
         if run_cancelled(&state, &task.id) { aborted = true; break; }
         // 并行组：连续同 parallel_group 的步骤并发
@@ -346,8 +577,9 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
         if !group.is_empty() {
             let mut j = i + 1;
             while j < steps.len() && s(&steps[j], "parallel_group") == group { group_idx.push(j); j += 1; } }
-        // 审批步（单步组）：落库等待，schedule_approve 恢复
-        if group_idx.len() == 1 && s(&steps[i], "action") == "approval"
+        // 审批屏障（单步组）：显式审批步或 approval=true 的普通步
+        // 都落库等待，schedule_approve 恢复后才派发该步（R01）
+        if group_idx.len() == 1 && step_needs_approval(&steps[i])
             && approved != Some(i) {
             let cond = s(&steps[i], "condition");
             let cond_ok = cond == "always" || (cond == "failure") != prev_ok;
@@ -368,7 +600,7 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
         // S05：审批步在并行组明确拒绝（不许直接放行成「已通过」），
         // 整组不派发，记失败进回滚/后续 failure 步。
         if group_idx.len() > 1 && group_idx.iter()
-            .any(|idx| s(&steps[*idx], "action") == "approval") {
+            .any(|idx| step_needs_approval(&steps[*idx])) {
             for idx in &group_idx {
                 results.push(json!({ "step_id": s(&steps[*idx], "id"),
                     "name": s(&steps[*idx], "name"), "action": s(&steps[*idx], "action"),
@@ -433,6 +665,7 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
             let has_handler = steps[i..].iter().any(|st| { matches!(s(st, "condition").as_str(), "failure" | "always") });
             let cont = group_idx.iter().any(|idx| b( steps[*idx].get("config").unwrap_or(&Value::Null), "continue_on_failure"));
             if !has_handler && !cont { break; } } }
+    }
     // S14：等待审批才释放锁（长暂停不占锁）；正常/失败路径
     // 补偿在锁内串行执行完才释放，不与别的任务并发补偿。
     let release_lock = |owns: bool| {
@@ -483,7 +716,12 @@ async fn execute_pipeline_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, sta
     persist_run(&state, &mut task, &results, &vars, Value::Null); finish_run(&app, &state, &task, &schedule, &spec).await; }
 async fn finish_run<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState,
     task: &lm_core::TaskRecord, schedule: &lm_core::Schedule, spec: &Value) {
-    let _ = app.emit("task-updated", task);
+    let _ = with_store_state(state, |st| st.occurrence_finish(
+        &task.id, task.status.as_str()).map_err(friendly));
+    // emit 只发引用/脱敏形态，resume 密钥不进前端事件
+    let mut emit_task = task.clone();
+    emit_task.payload = sl::strip_secrets(&emit_task.payload).0;
+    let _ = app.emit("task-updated", &emit_task);
     let _ = app.emit("schedule-run-finished", json!({
         "run_id": task.id, "schedule_id": schedule.id, "status": task.status.as_str(), "error": task.error }));
     audit_event(state, "schedule", "schedule_execute", match task.status {
@@ -1141,8 +1379,8 @@ fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target_o: Value, 
                 if i.is_empty() { s(&cfg, "task_id") } else { i } };
             if sub_id.is_empty() { return Err("子任务须填 schedule_id".into()); }
             if sub_id == ctx.schedule.id { return Err("子任务不能调用自己".into()); }
-            let sub = with_store_state(&ctx.state, |st| st.schedule_list().map_err(friendly))?
-                .into_iter().find(|x| x.id == sub_id) .ok_or_else(|| format!("子任务不存在：{sub_id}"))?;
+            let sub = with_store_state(&ctx.state, |st| st.schedule_get_resolved(&sub_id).map_err(friendly))?
+                .ok_or_else(|| format!("子任务不存在：{sub_id}"))?;
             if !is_pipeline(&sub) {
                 return Err("子任务须为流水线任务（旧格式任务请先升级）".into()); }
             // S14：子任务统一 enabled 检查 + 原子 claim（防重入），

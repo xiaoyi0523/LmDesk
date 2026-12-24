@@ -138,6 +138,42 @@ pub(crate) fn db_semaphore(state: &State<'_, AppState>, asset: &Asset, pool_size
     Arc::new(tokio::sync::Semaphore::new(pool_size))
 }
 
+/// 目标数据库锁定（审计 R07）：调用方显式传 database 时，把连接参数的
+/// 默认库改到该库，扫描与写回不再靠连接原配置猜当前库。
+/// SQLite/DuckDB 的 database 是文件路径，不能用库名覆盖（DuckDB 用
+/// catalog.schema.table 三段限定名锁定），显式传参直接报错不静默忽略。
+pub(crate) fn lock_params_database(
+    params: &mut ConnectionParams,
+    kind: AssetKind,
+    database: Option<&str>,
+) -> Result<(), String> {
+    let Some(db) = database.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    if db.chars().count() > 255 || db.chars().any(|c| c.is_control()) {
+        return Err("目标数据库名不合法".to_string());
+    }
+    match kind {
+        AssetKind::Mysql
+        | AssetKind::Postgres
+        | AssetKind::SqlServer
+        | AssetKind::Clickhouse
+        | AssetKind::Doris
+        | AssetKind::Starrocks
+        | AssetKind::Cassandra
+        | AssetKind::Mongo
+        | AssetKind::Tdengine => {
+            params.database = Some(db.to_string());
+            Ok(())
+        }
+        AssetKind::Sqlite | AssetKind::Duckdb => Err(format!(
+            "{} 的 database 是文件路径，不能用库名「{db}」覆盖连接；请用限定名锁定目标",
+            kind.as_str()
+        )),
+        other => Err(format!("{} 不支持按 database 锁定连接", other.as_str())),
+    }
+}
+
 /// 只读连接的写操作拦截（非 SQL 路径：Redis/Mongo/导入/同步/表设计等）。
 pub(crate) fn ensure_asset_writable(asset: &Asset, what: &str) -> Result<(), String> {
     let params = ConnectionParams::from(asset);
@@ -160,3 +196,35 @@ mod workbench_data;
 pub(crate) use workbench_data::*;
 mod workbench_backup;
 pub(crate) use workbench_backup::*;
+
+#[cfg(test)]
+mod lock_database_tests {
+    use super::*;
+
+    #[test]
+    fn lock_database_overrides_connection_database() {
+        let mut params = ConnectionParams {
+            database: Some("old_db".into()),
+            ..Default::default()
+        };
+        lock_params_database(&mut params, AssetKind::Postgres, Some("appdb")).unwrap();
+        assert_eq!(params.database.as_deref(), Some("appdb"));
+        // 不传保持旧行为
+        lock_params_database(&mut params, AssetKind::Mysql, None).unwrap();
+        assert_eq!(params.database.as_deref(), Some("appdb"));
+        lock_params_database(&mut params, AssetKind::Mysql, Some("  ")).unwrap();
+        assert_eq!(params.database.as_deref(), Some("appdb"));
+    }
+
+    #[test]
+    fn lock_database_rejects_file_databases_and_bad_names() {
+        let mut params = ConnectionParams {
+            database: Some("/tmp/app.duckdb".into()),
+            ..Default::default()
+        };
+        assert!(lock_params_database(&mut params, AssetKind::Duckdb, Some("analytics")).is_err());
+        assert!(lock_params_database(&mut params, AssetKind::Sqlite, Some("main")).is_err());
+        assert_eq!(params.database.as_deref(), Some("/tmp/app.duckdb"));
+        assert!(lock_params_database(&mut params, AssetKind::Mysql, Some("a\u{0}b")).is_err());
+    }
+}

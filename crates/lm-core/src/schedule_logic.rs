@@ -493,7 +493,7 @@ pub fn parse_variables(v: &Value) -> VarMap {
     match v {
         Value::Object(o) => {
             for (k, x) in o {
-                if k.trim().is_empty() { continue; }
+                if k.trim().is_empty() || k.ends_with("_secret_ref") { continue; }
                 // {value,secret} 包装解包为真实值（前端 wire 形态）
                 let v = match x { Value::Object(w) if w.contains_key("value")
                     && (w.contains_key("secret") || w.len() == 1) =>
@@ -639,17 +639,40 @@ pub fn find_cycle(edges: &HashMap<String, Vec<String>>) -> Option<Vec<String>> {
     None }
 const SECRET_KEY_PARTS: &[&str] = &["password", "passwd", "pwd", "token", "secret",
     "api_key", "apikey", "authorization", "private_key", "credential", "cookie", "passphrase", "密钥", "密码", "令牌"];
-fn is_secret_key(key: &str) -> bool {
+pub(crate) fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     SECRET_KEY_PARTS.iter().any(|p| k.contains(p))
         || k == "auth" || k.ends_with("_auth") || k == "bearer" || k == "basic" }
-/// 导出前剥离密钥：敏感键值置空，返回 (剥离后, 被剥离的键路径)。
-/// S08：除字段名外，还识别任务变量数组形式 {key,value,secret:true}
-/// （及 key 本身是敏感名），掩码其 value，不让明文进导出/落库 payload。
+/// 导出/历史/日志/AI 上下文前剥离密钥：敏感键值置空、SecretRef
+/// 引用一并移除（引用本身不导出），返回 (剥离后, 被剥离的键路径)。
+/// R03：除字段名与 {key,value,secret:true} 变量条目外，审批
+/// resume.vars 全部按密钥处理（普通变量名也可能源自 secret 变量），
+/// run_detail.variables 中与 resume 变量同名/标密的展示值一并掩码。
 pub fn strip_secrets(v: &Value) -> (Value, Vec<String>) {
     fn nonempty(x: &Value) -> bool {
         !x.is_null() && x.as_str().map(|s| !s.is_empty()).unwrap_or(true) }
-    fn walk(v: &Value, path: &str, stripped: &mut Vec<String>) -> Value {
+    // resume 变量名集合（来源追踪）：展示变量同名即掩码
+    fn collect_resume_keys(v: &Value, out: &mut std::collections::HashSet<String>) {
+        match v {
+            Value::Object(o) => {
+                if let Some(vars) = o.get("resume")
+                    .and_then(|r| r.get("vars")).and_then(|x| x.as_object()) {
+                    for k in vars.keys() {
+                        if !k.ends_with("_secret_ref") { out.insert(k.clone()); } }
+                }
+                if let Some(keys) = o.get("resume")
+                    .and_then(|r| r.get("secret_keys")).and_then(|x| x.as_array()) {
+                    for k in keys.iter().filter_map(|x| x.as_str()) {
+                        out.insert(k.to_string()); } }
+                for x in o.values() { collect_resume_keys(x, out); } }
+            Value::Array(a) => for x in a { collect_resume_keys(x, out); },
+            _ => {} } }
+    let mut resume_keys = std::collections::HashSet::new();
+    collect_resume_keys(v, &mut resume_keys);
+    fn walk(v: &Value, path: &str, in_resume_vars: bool,
+        in_display_vars: bool,
+        resume_keys: &std::collections::HashSet<String>,
+        stripped: &mut Vec<String>) -> Value {
         match v {
             Value::Object(o) => {
                 // {key, value, secret:true} 变量条目：掩码 value
@@ -657,20 +680,38 @@ pub fn strip_secrets(v: &Value) -> (Value, Vec<String>) {
                 let is_secret_var = o.contains_key("value") && !var_key.is_empty()
                     && (o.get("secret").and_then(|x| x.as_bool()) == Some(true)
                         || is_secret_key(var_key));
-                Value::Object(o.iter().map(|(k, x)| {
-                    let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
-                    if k == "value" && is_secret_var && nonempty(x) {
-                        stripped.push(format!("{path}.value({var_key})"));
-                        (k.clone(), json!("")) }
-                    else if is_secret_key(k) && nonempty(x)
-                        && !(k == "secret" && x.is_boolean()) {
+                // {value, secret:true} 包装（variables 对象形态）
+                let is_secret_wrap = o.contains_key("value")
+                    && o.get("secret").and_then(|x| x.as_bool()) == Some(true);
+                let mut out = Map::new();
+                for (k, x) in o {
+                    let p = if path.is_empty() { k.clone() }
+                        else { format!("{path}.{k}") };
+                    if k == "secret_ref" || k.ends_with("_secret_ref") {
+                        stripped.push(p); continue; }
+                    let mask = (k == "value" && (is_secret_var || is_secret_wrap))
+                        || (in_resume_vars && !k.ends_with("_secret_ref"))
+                        || (in_display_vars
+                            && (resume_keys.contains(k) || is_secret_key(k)))
+                        || (is_secret_key(k)
+                            && !(k == "secret" && x.is_boolean()));
+                    if mask && nonempty(x) {
                         stripped.push(p);
-                        (k.clone(), json!("")) }
-                    else { (k.clone(), walk(x, &p, stripped)) } }).collect()) }
+                        out.insert(k.clone(), json!(""));
+                    } else {
+                        let child_resume = k == "vars"
+                            && path.ends_with("resume");
+                        let child_display = k == "variables"
+                            && path.ends_with("run_detail");
+                        out.insert(k.clone(), walk(x, &p, child_resume,
+                            child_display, resume_keys, stripped)); } }
+                Value::Object(out) }
             Value::Array(a) => Value::Array(a.iter().enumerate()
-                .map(|(i, x)| walk(x, &format!("{path}[{i}]"), stripped)).collect()), other => other.clone(), } }
+                .map(|(i, x)| walk(x, &format!("{path}[{i}]"), false, false,
+                    resume_keys, stripped)).collect()),
+            other => other.clone(), } }
     let mut stripped = Vec::new();
-    let out = walk(v, "", &mut stripped);
+    let out = walk(v, "", false, false, &resume_keys, &mut stripped);
     (out, stripped) }
 /// crontab 文本 → [(cron 表达式, 命令, 注释名)]，跳过环境变量/空行。
 pub fn parse_crontab(text: &str) -> Vec<(String, String, String)> {

@@ -250,7 +250,7 @@ pub struct AgentOptions {
     pub approval_timeout_secs: u64,
     /// 单个工具执行超时（秒）兜底，默认 300（bash 自带更短的超时参数）。
     pub tool_timeout_secs: u64,
-    /// 只暴露这些工具（None=全部 33 个）。
+    /// 只暴露这些工具（None=全部 36 个）。
     pub enabled_tools: Option<Vec<String>>,
     /// 回填模型的单条工具结果字符上限，默认 100_000。
     pub tool_result_cap_chars: usize,

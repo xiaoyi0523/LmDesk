@@ -3,6 +3,7 @@
 // 不再各拼各的。草稿恒停用未授权（sanitizeExternalDraft 再兜底），
 // 命令/SQL/设计器变更恒 prefill 只填不执行。
 import { sanitizeExternalDraft } from './app-intent.js'
+import { traceFromRun, mergeTrace, tracePromptSuffix } from './api/trace-chain.js'
 
 export const targetOf = (asset, type = 'database') => ({
   type, asset_id: String(asset?.raw?.id ?? asset?.id ?? ''),
@@ -107,12 +108,12 @@ export function slowQueryActions({ asset, db = '', table = '', sql = '',
   statsText = statsText || evidence
   // 表名/列从 SQL 提取（提取不到如实留空，设计器里由用户补）
   if (!table && sql) {
-    const m = String(sql).match(/\bfrom\s+[`"\[]?([\w.]+)/i)
+    const m = String(sql).match(/\bfrom\s+[`"[]?([\w.]+)/i)
     if (m) { const parts = m[1].split('.'); table = parts[parts.length - 1]
       if (!db && parts.length > 1) db = parts[parts.length - 2] }
   }
   if (!columns.length && sql) {
-    const wm = String(sql).match(/\bwhere\s+[`"\[]?(\w+)/i)
+    const wm = String(sql).match(/\bwhere\s+[`"[]?(\w+)/i)
     if (wm) columns = [wm[1]]
   }
   const assetId = String(asset?.raw?.id ?? asset?.id ?? '')
@@ -146,7 +147,8 @@ export function slowQueryActions({ asset, db = '', table = '', sql = '',
  *  重试恒 confirm-execute 且只重试失败目标（后端 schedule_retry_failed
  *  按 run_detail 失败目标过滤，识别不了明确报错不整任务重跑）。 */
 export function failureActions(run, recentRuns = []) {
-  const src = { module: 'automation-failure', label: `失败：${run?.task_name || ''}` }
+  const src = { module: 'automation-failure', label: `失败：${run?.task_name || ''}`,
+    trace: mergeTrace(run?.trace, traceFromRun(run)) }
   const target = { taskId: run?.task_id || '', runId: run?.id || '' }
   const failedTargets = [...new Set((run?.steps || []).flatMap(st =>
     (st.targets || []).filter(t => ['failed', 'timeout'].includes(t.status))
@@ -169,7 +171,7 @@ export function failureActions(run, recentRuns = []) {
           `失败目标：${failedTargets.join('、') || run?.target_label || '未识别'}`,
           `错误：${run?.error || '（无错误文本，看运行日志）'}`,
           recentText ? `最近三次运行：\n${recentText}` : '',
-        ].filter(Boolean).join('\n') } } },
+        ].filter(Boolean).join('\n') + tracePromptSuffix(src.trace) } } },
     { key: 'edit', label: '改任务',
       intent: { kind: 'open-run', mode: 'execute', source: src,
         target: { taskId: run?.task_id || '' },

@@ -10,6 +10,8 @@ import {
   parseCron, nextCronRuns, scheduleArgs, normalizeRun, runNowToast,
   configToWire, configFromWire, MISSED_POLICIES, CONCURRENCY_POLICIES,
   triggerFromWire, triggerToWire, draftToSchedule,
+  validateDagIr, dagScheduleStep, stripAuthorizationFields,
+  isExternalDraft, confirmExternalDraft,
 } from './schedule.js'
 
 test('S01 新建 DTO 与 Rust Schedule 兼容：枚举字符串 + 时间非 null 数字', () => {
@@ -316,4 +318,127 @@ test('阶段0 draftToSchedule 三种入参恒停用未授权', () => {
   assert.equal(spec.enabled, false)
   assert.equal(spec.payload.spec.triggers[0].type, 'conn')
   assert.ok(spec.payload.spec.steps.length >= 1)
+})
+
+test('R01 DAG IR：[second,first,third] 边保留、按依赖调度不按数组序', () => {
+  const task = draftToSchedule({ name: '编排',
+    nodes: [
+      { id: 'second', action: 'notify', target_asset_id: 'ssh-1',
+        target_type: 'ssh', approval: true },
+      { id: 'first', action: 'health', target_asset_id: 'db-1',
+        target_type: 'db' },
+      { id: 'third', action: 'notify', target_asset_id: 'redis-1',
+        target_type: 'redis' },
+    ],
+    edges: [
+      { id: 'e-ok', from: 'first', to: 'second', condition: 'success' },
+      { id: 'e-bad', from: 'first', to: 'third', condition: 'failure' },
+    ] })
+  const spec = task.payload.spec
+  // 节点顺序原样保留（IR），边完整持久化且 id 不变
+  assert.deepEqual(spec.steps.map(s => s.id), ['second', 'first', 'third'])
+  assert.deepEqual(spec.edges, [
+    { id: 'e-ok', from: 'first', to: 'second', condition: 'success' },
+    { id: 'e-bad', from: 'first', to: 'third', condition: 'failure' },
+  ])
+  // 节点各自目标不被压成首个资产，approval 屏障保留
+  assert.deepEqual(spec.steps.map(s => s.target_asset_id),
+    ['ssh-1', 'db-1', 'redis-1'])
+  assert.deepEqual(spec.targets.map(t => t.asset_id).sort(),
+    ['db-1', 'redis-1', 'ssh-1'])
+  assert.equal(spec.steps[0].approval, true)
+  // 调度：first 未终结时只有 first 就绪；成功→second 就绪 third 跳过；
+  // 失败→third 就绪 second 跳过
+  assert.deepEqual(dagScheduleStep(spec.steps, spec.edges, {}),
+    { ready: ['first'], skipped: [] })
+  assert.deepEqual(
+    dagScheduleStep(spec.steps, spec.edges, { first: 'success' }),
+    { ready: ['second'], skipped: ['third'] })
+  assert.deepEqual(
+    dagScheduleStep(spec.steps, spec.edges, { first: 'failure' }),
+    { ready: ['third'], skipped: ['second'] })
+  // wire 往返不丢边/目标/审批
+  const wire = toWireSchedule(task)
+  assert.deepEqual(wire.payload.spec.edges, spec.edges)
+  assert.equal(wire.payload.spec.steps[0].target_asset_id, 'ssh-1')
+  assert.equal(wire.payload.spec.steps[0].approval, true)
+  const back = normalizeSchedule(wire)
+  assert.deepEqual(back.payload.spec.edges, spec.edges)
+})
+
+test('R01 DAG 校验：环/悬空边/不可表达条件/重复 id 拒绝保存不丢弃', () => {
+  assert.throws(() => draftToSchedule({ name: 'x',
+    nodes: [{ id: 'a', action: 'health' }, { id: 'b', action: 'notify' }],
+    edges: [{ from: 'a', to: 'b', condition: 'cpu>90' }] }), /不可表达/)
+  assert.throws(() => draftToSchedule({ name: 'x',
+    nodes: [{ id: 'a', action: 'health' }, { id: 'b', action: 'notify' }],
+    edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'a' }] }), /环/)
+  assert.throws(() => draftToSchedule({ name: 'x',
+    nodes: [{ id: 'a', action: 'health' }],
+    edges: [{ from: 'a', to: 'ghost' }] }), /不存在的节点/)
+  assert.equal(validateDagIr(
+    [{ id: 'a' }, { id: 'a' }], []).ok, false)
+  // join any：任一入边满足即就绪；all：须全部满足
+  const nodes = [{ id: 'a' }, { id: 'b' }, { id: 'c', join_policy: 'any' },
+    { id: 'd', join_policy: 'all' }]
+  const edges = [
+    { from: 'a', to: 'c', condition: 'success' },
+    { from: 'b', to: 'c', condition: 'success' },
+    { from: 'a', to: 'd', condition: 'success' },
+    { from: 'b', to: 'd', condition: 'success' },
+  ]
+  assert.deepEqual(dagScheduleStep(nodes, edges,
+    { a: 'success', b: 'failure' }), { ready: ['c'], skipped: ['d'] })
+})
+
+test('R02 外部草稿嵌套预授权全部剥除：顶层/loop/rollback/subtask 参数', () => {
+  const task = draftToSchedule({ name: '外部', enabled: true,
+    preauthorized: true, authorized: true,
+    payload: { action: 'pipeline', preauthorized: true, spec: {
+      preauthorized: true, pre_authorized: true,
+      targets: [{ type: 'db', asset_id: 'db-1', label: '库' }],
+      steps: [
+        { id: 's1', action: 'loop', config: { preauthorized: true,
+          inner: { action: 'sql', config: { sql: 'delete',
+            preauthorized: true, pre_authorized: true } } },
+          rollback: { action: 'sql', config: { preauthorized: true } } },
+        { id: 's2', action: 'subtask', config: { task_id: 't1',
+          params: 'preauthorized=true\nfoo=bar',
+          variables: { preauthorized: 'true', keep: '1' } } },
+      ],
+      triggers: [], schedule: { cron: '0 3 * * *' },
+    } } })
+  assert.equal(task.enabled, false)
+  assert.equal(isExternalDraft(task), true)
+  const text = JSON.stringify(task.payload)
+  assert.ok(!text.includes('preauthorized'), text)
+  assert.ok(!text.includes('pre_authorized'), text)
+  assert.ok(!text.includes('"authorized"'), text)
+  // subtask 合法参数保留（variables 形态归一为 params 文本）
+  assert.ok(text.includes('keep=1'), text)
+  // 未确认时即使改成启用落 wire，授权仍被剥、标记仍在
+  const sneaky = JSON.parse(JSON.stringify(task))
+  sneaky.enabled = true
+  sneaky.payload.spec.steps[0].config.preauthorized = true
+  sneaky.payload.spec.preauthorized = true
+  const wire = toWireSchedule(sneaky)
+  assert.ok(!JSON.stringify(wire.payload).includes('preauthorized'))
+  assert.equal(wire.payload.spec.external_draft, true)
+  // 用户审查确认后标记清除，自己勾选的预授权才保留
+  confirmExternalDraft(sneaky)
+  const confirmed = toWireSchedule(sneaky)
+  assert.equal(confirmed.payload.spec.external_draft, undefined)
+  assert.equal(confirmed.payload.spec.steps[0].config.preauthorized, true)
+  // DAG 草稿形态同样递归剥除（节点 config 与 rollback 对象内）
+  const dag = draftToSchedule({ name: 'dag', preauthorized: true,
+    nodes: [{ id: 'n1', action: 'sql',
+      config: { sql: 'delete', preauthorized: true },
+      rollback: { action: 'sql', config: { preauthorized: true } } }],
+    edges: [] })
+  assert.ok(!JSON.stringify(dag.payload).includes('preauthorized'))
+  assert.equal(isExternalDraft(dag), true)
+  // stripAuthorizationFields 本身递归数组/对象
+  const raw = stripAuthorizationFields(
+    { a: [{ preauthorized: 1, b: { skip_approval: true, c: 2 } }] })
+  assert.deepEqual(raw, { a: [{ b: { c: 2 } }] })
 })

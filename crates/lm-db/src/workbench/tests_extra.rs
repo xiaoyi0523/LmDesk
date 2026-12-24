@@ -479,7 +479,7 @@ fn manifest(id: &str, created: i64) -> BackupManifest {
         scope: BackupScope::default(),
         file: format!("{id}.sql"),
         bytes: 3,
-        checksum: fnv1a_hex(b"abc"),
+        checksum: fnv1a_hex(b"abc"), sha256: String::new(),
         table_rows: vec![("users".into(), 10), ("orders".into(), 5)],
         index_count: 2,
         constraint_count: 1,

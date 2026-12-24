@@ -7,6 +7,15 @@ pub struct AppInfo {
     pub name: String,
     pub version: String,
     pub shell: String,
+    /// 构建时注入的 git commit（build.rs 捕获）；空串=未注入，
+    /// 前端如实显示，不拿版本号冒充。
+    pub commit: String,
+    /// CI 注入的构建时间（LMDESK_BUILD_TIME）；空串=未注入。
+    pub build_time: String,
+    /// debug / release
+    pub profile: String,
+    /// 目标三元组（编译期 TARGET）
+    pub target: String,
 }
 
 #[tauri::command]
@@ -15,6 +24,10 @@ pub(crate) fn app_info() -> AppInfo {
         name: "LmDesk".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         shell: "Tauri 2".into(),
+        commit: option_env!("LMDESK_GIT_COMMIT").unwrap_or_default().into(),
+        build_time: option_env!("LMDESK_BUILD_TIME").unwrap_or_default().into(),
+        profile: if cfg!(debug_assertions) { "debug" } else { "release" }.into(),
+        target: option_env!("LMDESK_TARGET").unwrap_or_default().into(),
     }
 }
 

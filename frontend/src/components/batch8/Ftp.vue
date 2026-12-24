@@ -123,7 +123,7 @@ async function findSameHostSsh(){
   if(props.asset?.type==='SSH') return props.asset
   const myHost=String(props.asset?.host||'').toLowerCase()
   if(!myHost) return null
-  let candidates=[]
+  let candidates
   if(inTauriEnv()){
     try{
       const list=await assetList(null)||[]

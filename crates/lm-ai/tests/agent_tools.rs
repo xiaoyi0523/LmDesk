@@ -257,7 +257,10 @@ async fn full_tool_loop_stream_approval_and_cards() {
     let requests = captured.lock().unwrap();
     assert_eq!(requests.len(), 3);
     assert!(requests[0].contains("\"tools\""), "首轮应带 tools 定义");
-    assert!(requests[0].contains("list_db_objects"), "应含 33 工具定义");
+    assert!(requests[0].contains("list_db_objects"), "应含 36 工具定义");
+    for name in ["open_designer", "create_automation_draft", "open_terminal_prefill"] {
+        assert!(requests[0].contains(name), "首轮 tools 应含新增工具 {name}");
+    }
     assert!(requests[1].contains("\"role\":\"tool\""), "{}", requests[1]);
     assert!(requests[1].contains("call_sql"));
     assert!(requests[1].contains("42"), "tool 结果应回填");

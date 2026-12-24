@@ -377,7 +377,7 @@ fn backup_manifest_verify_retention_and_due() {
         scope: BackupScope::default(),
         file: "b1.sql".into(),
         bytes: content.len() as u64,
-        checksum: fnv1a_hex(content),
+        checksum: fnv1a_hex(content), sha256: String::new(),
         table_rows: vec![("orders".into(), 100)],
         index_count: 3,
         constraint_count: 1,

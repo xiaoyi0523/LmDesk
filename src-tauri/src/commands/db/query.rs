@@ -96,9 +96,13 @@ pub(crate) async fn db_execute(
     state: State<'_, AppState>,
     asset: Asset,
     sql: String,
+    // 目标数据库锁定（R07）：显式传时连接改到该库执行，
+    // 不再靠资产原配置的默认库；不传保持旧行为。
+    database: Option<String>,
 ) -> Result<Vec<QueryResult>, String> {
     let driver = driver_for(asset.kind)?;
-    let params = resolve_db_params(state.inner(), &asset).await?;
+    let mut params = resolve_db_params(state.inner(), &asset).await?;
+    lock_params_database(&mut params, asset.kind, database.as_deref())?;
     let started = std::time::Instant::now();
     // 只读拦截在各驱动 execute 内执行；行数上限下传 execute_limited，
     // 驱动按 limit+1 探行停拉（truncated 标记供前端提示）。

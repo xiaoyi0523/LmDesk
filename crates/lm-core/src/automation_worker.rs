@@ -5,6 +5,14 @@
 //! 本模块只生成计划与文件内容，绝不实际执行安装/卸载；命令计划
 //! 交给上层在用户确认后执行。睡眠/关机期间不承诺运行（见
 //! SLEEP_DISCLAIMER），错过的计划靠运行中心 missed 判定补报。
+//!
+//! R09 两模式必须分清，不得混称「后台 Worker 已可用」：
+//! - TrayKeepalive 托盘保活：已解锁的应用关窗留托盘，调度在进程内
+//!   跑；退出整个应用即停。当前实现即此模式（--worker 也是隐藏
+//!   GUI 拉起同一进程，见 WorkerMode::implementation）。
+//! - StandaloneWorker 独立 worker：系统调度冷启动拉起。安装计划可
+//!   生成，但未经真机安装/冷启动验证前 cold_start_verified 恒为
+//!   false；连接库未解锁时调度只能等待，绝不为此明文存主密码。
 use serde::{Deserialize, Serialize};
 
 pub const SLEEP_DISCLAIMER: &str = "注意：电脑睡眠、关机或未登录期间，系统调度不会运行自动化任务；\
@@ -50,6 +58,21 @@ impl WorkerConfig {
             && !self.program.contains(":/")
         {
             errs.push(format!("program 应为绝对路径：{}", self.program));
+        }
+        if self.workdir.trim().is_empty() {
+            errs.push("workdir 不能为空（安装计划须写明工作目录）".into());
+        }
+        if self.log_path.trim().is_empty() {
+            errs.push("log_path 不能为空（安装计划须写明日志路径）".into());
+        }
+        // R09：主密码绝不进计划/参数/配置文件明文
+        let secretish = |t: &str| {
+            let l = t.to_ascii_lowercase();
+            l.contains("password") || l.contains("master_key")
+                || l.contains("主密码")
+        };
+        if self.args.iter().any(|a| secretish(a)) {
+            errs.push("worker 参数不得携带主密码/密钥明文".into());
         }
         match &self.schedule {
             WorkerSchedule::Interval { secs } if *secs < 10 => {
@@ -243,6 +266,9 @@ pub fn headless_config_json(cfg: &WorkerConfig) -> String {
         "log_path": cfg.log_path,
         "schedule": schedule,
         "headless": true,
+        "mode": "standalone_worker",
+        "master_password_stored": false,
+        "cold_start_verified": false,
         "note": SLEEP_DISCLAIMER,
     })
     .to_string()
@@ -267,6 +293,74 @@ pub struct InstallPlan {
     pub disclaimer: String,
 }
 
+/// R09 运行模式：托盘保活 vs 独立 worker，界面必须分开如实展示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerMode {
+    TrayKeepalive,
+    StandaloneWorker,
+}
+impl WorkerMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::TrayKeepalive => "托盘保活（已解锁应用关窗常驻）",
+            Self::StandaloneWorker => "独立 Worker（系统调度冷启动）",
+        }
+    }
+    /// 当前真实实现形态，不夸大：--worker 仍是隐藏 GUI 同一进程，
+    /// 不是无界面的最小 worker 二进制。
+    pub fn implementation(&self) -> &'static str {
+        match self {
+            Self::TrayKeepalive => "进程内调度，关窗隐藏到托盘继续跑；退出应用即停",
+            Self::StandaloneWorker => "系统调度以 --worker 隐藏拉起同一应用进程（非独立最小二进制）",
+        }
+    }
+}
+
+/// 连接库锁定状态：locked 时调度拿不到连接只能等待，
+/// 不自动解锁、不明文存主密码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoreLockState { Locked, Unlocked, Unknown }
+
+/// Worker 运行状态记录（心跳文件形状）：worker ID/启动/最后心跳/
+/// 库锁定/验证标记。cold_start_verified 与 install_verified 只能由
+/// 真机安装+冷启动实测后置 true，生成计划不算验证。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerStatus {
+    pub worker_id: String,
+    pub mode: WorkerMode,
+    pub pid: u32,
+    pub started_at: i64,
+    pub last_heartbeat_at: i64,
+    pub store_lock: StoreLockState,
+    #[serde(default)]
+    pub cold_start_verified: bool,
+    #[serde(default)]
+    pub install_verified: bool,
+    /// 明文存主密码恒为 false（结构上无此字段，展示层明示）。
+    #[serde(default)]
+    pub master_password_stored: bool,
+}
+impl WorkerStatus {
+    /// 心跳新鲜度：超过 stale_after_secs 未心跳视为不在线（unknown，
+    /// 不把旧记录当正在运行）。
+    pub fn heartbeat_fresh(&self, now: i64, stale_after_secs: i64) -> bool {
+        self.last_heartbeat_at > 0
+            && now - self.last_heartbeat_at <= stale_after_secs.max(1)
+            && self.last_heartbeat_at <= now + 60
+    }
+    /// 能否宣称无人值守冷启动可用：独立模式 + 真安装验证 + 冷启动
+    /// 验证 + 心跳新鲜 + 库已解锁，缺一不可。
+    pub fn unattended_ready(&self, now: i64) -> bool {
+        self.mode == WorkerMode::StandaloneWorker
+            && self.install_verified && self.cold_start_verified
+            && self.heartbeat_fresh(now, 180)
+            && self.store_lock == StoreLockState::Unlocked
+            && !self.master_password_stored
+    }
+}
+
 /// 生成某 OS 的完整安装计划（文件内容 + 命令），不实际执行。
 pub fn install_plan(cfg: &WorkerConfig, os: WorkerOs) -> Result<InstallPlan, String> {
     let errs = cfg.validate();
@@ -278,7 +372,9 @@ pub fn install_plan(cfg: &WorkerConfig, os: WorkerOs) -> Result<InstallPlan, Str
             let path = format!("~/Library/LaunchAgents/{}.plist", cfg.label);
             InstallPlan {
                 os,
-                files: vec![(path.clone(), launch_agent_plist(cfg))],
+                files: vec![(path.clone(), launch_agent_plist(cfg)),
+                    (format!("{}/worker-config.json", cfg.workdir.trim_end_matches('/')),
+                     headless_config_json(cfg))],
                 install_commands: vec![
                     format!("launchctl bootout gui/$(id -u) {path} 2>/dev/null || true"),
                     format!("launchctl bootstrap gui/$(id -u) {path}"),
@@ -295,7 +391,9 @@ pub fn install_plan(cfg: &WorkerConfig, os: WorkerOs) -> Result<InstallPlan, Str
             let path = format!("%TEMP%\\{}.xml", cfg.label);
             InstallPlan {
                 os,
-                files: vec![(path.clone(), windows_task_xml(cfg))],
+                files: vec![(path.clone(), windows_task_xml(cfg)),
+                    (format!("{}\\worker-config.json", cfg.workdir.trim_end_matches(['/', '\\'])),
+                     headless_config_json(cfg))],
                 install_commands: vec![format!(
                     "schtasks /Create /TN \"LmDesk\\{}\" /XML \"{path}\" /F",
                     cfg.label
@@ -315,6 +413,8 @@ pub fn install_plan(cfg: &WorkerConfig, os: WorkerOs) -> Result<InstallPlan, Str
                 files: vec![
                     (format!("{base}.service"), service),
                     (format!("{base}.timer"), timer),
+                    (format!("{}/worker-config.json", cfg.workdir.trim_end_matches('/')),
+                     headless_config_json(cfg)),
                 ],
                 install_commands: vec![
                     "systemctl --user daemon-reload".into(),
@@ -396,10 +496,39 @@ mod tests {
         bad = cfg();
         bad.schedule = WorkerSchedule::Interval { secs: 1 };
         assert!(!bad.validate().is_empty());
+        // R09：workdir/log_path 缺失的计划不完整，必须拒绝
+        let mut incomplete = cfg(); incomplete.workdir = String::new();
+        assert!(install_plan(&incomplete, WorkerOs::Linux).is_err());
+        let mut incomplete = cfg(); incomplete.log_path = String::new();
+        assert!(install_plan(&incomplete, WorkerOs::MacOs).is_err());
+        // 参数携带主密码拒绝
+        let mut secret = cfg();
+        secret.args = vec!["--worker".into(), "--master-password=x".into()];
+        assert!(!secret.validate().is_empty());
+        // 计划含配置文件且写明 workdir/log_path
+        let plan = install_plan(&cfg(), WorkerOs::Linux).unwrap();
+        assert!(plan.files.iter().any(|(p, _)| p.ends_with("worker-config.json")));
+        assert!(plan.files[0].1.contains("/home/user/.lmdesk"));
+        assert!(plan.files[0].1.contains("worker.log"));
+        // 未验证不宣称冷启动可用；心跳过期不算在线；库锁定不算就绪
+        let mut st = WorkerStatus { worker_id: "w1".into(),
+            mode: WorkerMode::StandaloneWorker, pid: 42, started_at: 100,
+            last_heartbeat_at: 1000, store_lock: StoreLockState::Unlocked,
+            cold_start_verified: false, install_verified: false,
+            master_password_stored: false };
+        assert!(!st.unattended_ready(1010), "未真机验证不得宣称冷启动可用");
+        st.install_verified = true; st.cold_start_verified = true;
+        assert!(st.unattended_ready(1010));
+        assert!(!st.unattended_ready(1000 + 1000), "心跳过期不在线");
+        st.store_lock = StoreLockState::Locked;
+        assert!(!st.unattended_ready(1010), "库锁定调度只能等待");
+        st.mode = WorkerMode::TrayKeepalive;
+        st.store_lock = StoreLockState::Unlocked;
+        assert!(!st.unattended_ready(1010), "托盘保活不是无人值守冷启动");
         // headless 配置不含密钥且带免责说明
         let json = headless_config_json(&cfg());
         assert!(json.contains("s1"));
         assert!(json.contains("睡眠"));
-        assert!(!json.contains("password"));
+        assert!(json.contains("\"master_password_stored\":false"), "明示不存主密码且无明文值");
     }
 }

@@ -203,7 +203,7 @@ import { takePendingFill } from '../../api/tools.js'
 import LmTable from '../shared/LmTable.vue'
 import LmDialog from '../shared/LmDialog.vue'
 import { t as $t } from '../../locales/index.js'
-import { tableMetaCells, fmtBytes } from '../../utils/table-meta.js'
+import { tableMetaCells } from '../../utils/table-meta.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
 const tabs = isReal(props.asset) ? [$t('概览'), $t('表'), $t('数据'), $t('视图'), $t('宏（Macro）'), $t('SQL 查询'), $t('实时信息'), $t('账号'), $t('索引'), $t('ER 图'), $t('查询历史')] : [$t('概览'), $t('表'), $t('视图'), $t('宏（Macro）'), $t('SQL 查询'), $t('ER 图'), $t('查询历史')]
 const tab = ref(tabs[0]); const kw = ref(''); const filter = ref(''); const msg = ref(''); const ran = ref('')

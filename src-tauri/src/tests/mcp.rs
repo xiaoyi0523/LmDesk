@@ -131,6 +131,7 @@ rt.block_on(async {
         state.clone(),
         asset.clone(),
         "CREATE TABLE t(id INTEGER); INSERT INTO t VALUES(1),(2),(3),(4),(5)".into(),
+        None,
     )
     .await
     .unwrap();
@@ -139,6 +140,7 @@ rt.block_on(async {
         state.clone(),
         asset.clone(),
         "SELECT id FROM t ORDER BY id".into(),
+        None,
     )
     .await
     .unwrap();
@@ -148,11 +150,11 @@ rt.block_on(async {
     // 只读连接：写语句被拦截、读放行
     let mut readonly = asset.clone();
     readonly.extra = serde_json::json!({"config": {"readonly": true}});
-    let err = db_execute(state.clone(), readonly.clone(), "DELETE FROM t".into())
+    let err = db_execute(state.clone(), readonly.clone(), "DELETE FROM t".into(), None)
         .await
         .unwrap_err();
     assert!(err.contains("只读模式"), "{err}");
-    let results = db_execute(state.clone(), readonly, "SELECT COUNT(*) AS c FROM t".into())
+    let results = db_execute(state.clone(), readonly, "SELECT COUNT(*) AS c FROM t".into(), None)
         .await
         .unwrap();
     assert_eq!(results[0].rows[0][0], serde_json::json!(5), "数据不应被删");

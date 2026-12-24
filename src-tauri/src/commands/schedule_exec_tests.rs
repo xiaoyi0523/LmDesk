@@ -522,3 +522,145 @@ fn audit_s18_url_encoding_origin_and_sensitive_headers() {
     assert_eq!(resolve_redirect("https://a.com/x", "https://b.com/y").unwrap(),
         "https://b.com/y");
 }
+
+// ---------- R01/R02 第五轮审计回归 ----------
+#[test]
+fn r01_dag_second_first_third_schedules_by_edges_not_array_order() {
+    // 节点排列 [second, first, third]，first→second 成功、
+    // first→third 失败：先跑 first，成功走 second 跳 third，
+    // 失败走 third 跳 second，与数组顺序无关。
+    let spec = json!({
+        "steps": [
+            { "id": "second", "action": "notify", "approval": true,
+              "target_asset_id": "ssh-1", "target_type": "ssh" },
+            { "id": "first", "action": "health",
+              "target_asset_id": "db-1", "target_type": "db" },
+            { "id": "third", "action": "notify",
+              "target_asset_id": "redis-1", "target_type": "redis" },
+        ],
+        "edges": [
+            { "id": "e-ok", "from": "first", "to": "second",
+              "condition": "success" },
+            { "id": "e-bad", "from": "first", "to": "third",
+              "condition": "failure" },
+        ],
+        "targets": [{ "type": "db", "asset_id": "db-1", "label": "库" }],
+    });
+    let ir = validate_dag_spec(&spec, false).unwrap().expect("DAG IR");
+    assert_eq!(ir.edges.len(), 2);
+    assert_eq!(ir.edges[0].id, "e-ok");
+    let mut states = vec![NodeState::Pending; 3];
+    let (ready, skip) = dag_ready(&ir, &states);
+    assert_eq!(ready, vec![1], "只有 first 就绪");
+    assert!(skip.is_empty());
+    states[1] = NodeState::Success;
+    let (ready, skip) = dag_ready(&ir, &states);
+    assert_eq!(ready, vec![0], "成功走 second");
+    assert_eq!(skip, vec![2], "third 跳过");
+    states[1] = NodeState::Failure;
+    let (ready, skip) = dag_ready(&ir, &states);
+    assert_eq!(ready, vec![2], "失败走 third");
+    assert_eq!(skip, vec![0], "second 跳过");
+    // approval=true 是屏障；节点目标各自保留不压成首个资产
+    let steps = spec["steps"].as_array().unwrap();
+    assert!(step_needs_approval(&steps[0]));
+    assert!(!step_needs_approval(&steps[1]));
+    assert_eq!(step_targets(&spec, &steps[0])[0]["asset_id"], "ssh-1");
+    assert_eq!(step_targets(&spec, &steps[2])[0]["asset_id"], "redis-1");
+    // 无 edges 是线性模式
+    assert!(validate_dag_spec(&json!({ "steps": [] }), false)
+        .unwrap().is_none());
+}
+
+#[test]
+fn r01_dag_invalid_ir_rejected_not_dropped() {
+    let base = |edges: Value| json!({
+        "steps": [{ "id": "a", "action": "health" },
+                  { "id": "b", "action": "notify" }],
+        "edges": edges,
+    });
+    // 不可表达的边条件
+    let err = validate_dag_spec(&base(json!([
+        { "from": "a", "to": "b", "condition": "cpu>90" }])), false)
+        .unwrap_err();
+    assert!(err.contains("不可表达"), "{err}");
+    // 环
+    assert!(validate_dag_spec(&base(json!([
+        { "from": "a", "to": "b" }, { "from": "b", "to": "a" }])), false)
+        .unwrap_err().contains("环"));
+    // 悬空边（持久化任务拒绝；内部 retry 派生才剪除）
+    assert!(validate_dag_spec(&base(json!([
+        { "from": "a", "to": "ghost" }])), false)
+        .unwrap_err().contains("不存在的节点"));
+    assert!(validate_dag_spec(&base(json!([
+        { "from": "a", "to": "ghost" }])), true).unwrap().is_some());
+    // 重复节点 id / 自环 / 坏 join 策略
+    assert!(validate_dag_spec(&json!({
+        "steps": [{ "id": "a" }, { "id": "a" }], "edges": [] }), false)
+        .unwrap_err().contains("重复"));
+    assert!(validate_dag_spec(&base(json!([
+        { "from": "a", "to": "a" }])), false).is_err());
+    assert!(validate_dag_spec(&json!({
+        "steps": [{ "id": "a", "join_policy": "most" }], "edges": [] }),
+        false).unwrap_err().contains("汇合策略"));
+    // join any/all 与 skipped 传播：always 边在前驱跳过后仍触发
+    let spec = json!({
+        "steps": [{ "id": "a" }, { "id": "b" },
+                  { "id": "c", "join_policy": "any" },
+                  { "id": "d", "join_policy": "all" },
+                  { "id": "e" }],
+        "edges": [
+            { "from": "a", "to": "c", "condition": "success" },
+            { "from": "b", "to": "c", "condition": "success" },
+            { "from": "a", "to": "d", "condition": "success" },
+            { "from": "b", "to": "d", "condition": "success" },
+            { "from": "d", "to": "e", "condition": "always" },
+        ],
+    });
+    let ir = validate_dag_spec(&spec, false).unwrap().unwrap();
+    let states = vec![NodeState::Success, NodeState::Failure,
+        NodeState::Pending, NodeState::Pending, NodeState::Pending];
+    let (ready, skip) = dag_ready(&ir, &states);
+    assert_eq!(ready, vec![2], "join any 任一满足即跑");
+    assert_eq!(skip, vec![3], "join all 未全满足跳过");
+    let states = vec![NodeState::Success, NodeState::Failure,
+        NodeState::Success, NodeState::Skipped, NodeState::Pending];
+    let (ready, _) = dag_ready(&ir, &states);
+    assert_eq!(ready, vec![4], "always 边在前驱 skipped 后触发");
+}
+
+#[test]
+fn r02_strip_authorization_fields_recurses_everywhere() {
+    let mut payload = json!({
+        "action": "pipeline", "preauthorized": true, "authorized": true,
+        "spec": {
+            "preauthorized": true, "pre_authorized": true,
+            "external_draft": true,
+            "steps": [
+                { "id": "s1", "action": "loop",
+                  "config": { "preauthorized": true,
+                      "inner": { "action": "sql", "config": {
+                          "sql": "delete", "preauthorized": true,
+                          "skip_approval": true } } },
+                  "rollback": { "action": "sql", "config": {
+                      "preauthorized": true } } },
+                { "id": "s2", "action": "subtask",
+                  "config": { "task_id": "t1",
+                      "params": "preauthorized=true\nfoo=bar",
+                      "variables": { "preauthorized": "true",
+                          "keep": "1" } } },
+            ],
+        },
+    });
+    assert!(is_external_draft(&payload["spec"]));
+    strip_authorization_fields(&mut payload);
+    let text = payload.to_string();
+    assert!(!text.contains("preauthorized"), "{text}");
+    assert!(!text.contains("pre_authorized"), "{text}");
+    assert!(!text.contains("skip_approval"), "{text}");
+    assert!(!text.contains("\"authorized\""), "{text}");
+    // 合法内容与外部草稿标记保留
+    assert!(text.contains("foo=bar"), "{text}");
+    assert!(text.contains("\"keep\":\"1\""), "{text}");
+    assert_eq!(payload["spec"]["external_draft"], json!(true));
+}

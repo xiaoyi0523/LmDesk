@@ -680,7 +680,7 @@ async fn sqlite_designer_sync_workbench_errors() {
     asset.database = Some(db_path.to_string_lossy().into_owned());
     let asset = asset_create(state.clone(), asset).unwrap();
     db_execute(state.clone(), asset.clone(),
-        "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t VALUES (1,'a')".into())
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t VALUES (1,'a')".into(), None)
         .await.unwrap();
     // designer types / design / preview
     assert!(!db_design_types("sqlite".into()).await.unwrap().is_empty());
@@ -688,7 +688,7 @@ async fn sqlite_designer_sync_workbench_errors() {
     let _ = db_table_design(state.clone(), asset.clone(), None, "t".into()).await;
     assert!(db_table_design(state.clone(), asset.clone(), None, "missing".into()).await.is_err());
     // sync schema 同库对比
-    let schema = db_schema(state.clone(), asset.clone(), None).await.unwrap();
+    let schema = db_schema(state.clone(), asset.clone(), None, None).await.unwrap();
     assert!(!schema.tables.is_empty());
     let cmp = db_sync_compare_schema(state.clone(), asset.clone(), asset.clone(), None).await.unwrap();
     let _ = cmp;

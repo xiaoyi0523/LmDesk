@@ -225,7 +225,7 @@
 <DbWorkbench v-if="showWorkbench" :asset="rawOf(props.asset)" :asset-name="props.asset?.name||''" :database="db" :schemas="dbs" @close="closeWorkbench" />
 <SyncDialog v-if="showSync" :source-asset="props.asset" :schema="schema||db" @close="closeSync" />
 <AiSqlDialog v-if="showAiSql" :asset="props.asset" :database="db" :dialect="props.asset?.type||''" :query-kind="cfg.queryKind||'sql'" @close="showAiSql=false" @fill="onFillSql($event,false)" />
-<AiCommentDialog v-if="showAiComment" :asset="props.asset" :scope="schema||db" :kind="cfg.designerKind" :dialect="props.asset?.type||''" @close="showAiComment=false" @done="refresh" />
+<AiCommentDialog v-if="showAiComment" :asset="props.asset" :database="db" :schema="cfg.schemaLevel ? schema : db" :kind="cfg.designerKind" :dialect="props.asset?.type||''" @close="showAiComment=false" @done="refresh" />
 </template>
 <script setup>
 // 其他数据源参考实现形态共享视图（第4批）：面板树/工具栏/网格列/右键/详情页签/面包屑

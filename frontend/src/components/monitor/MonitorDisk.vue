@@ -94,6 +94,42 @@
           <div><div class="mon-sub">{{ $t('建议清理方式') }}</div><div>{{ detail.advice }}</div></div>
         </div>
       </div>
+      <div class="mon-card dk-compare">
+        <div class="mon-card-h"><v-icon size="14">mdi-chart-line</v-icon>{{ $t('与上次扫描对比') }}
+          <span class="sp"></span>
+          <span v-if="comparison" class="mon-sub">{{ fmtClock(comparison.prevAt) }} → {{ fmtClock(comparison.curAt) }}</span></div>
+        <div v-if="!comparison" class="mon-sub">
+          {{ history.length
+            ? $t('上次扫描根目录不同或只有一次真实扫描，暂不可比；同目录再扫一次即可看增长')
+            : $t('暂无历史扫描；真实扫描会自动保留最近两次，下次同目录扫描即可对比增长') }}</div>
+        <template v-else>
+          <div class="dk-cmp-total">
+            <span>{{ $t('总量') }} {{ fmtBytes(comparison.prevTotal) }} → {{ fmtBytes(comparison.curTotal) }}</span>
+            <b :class="comparison.totalDelta > 0 ? 'dk-up' : 'dk-down'">
+              {{ comparison.totalDelta > 0 ? '+' : '' }}{{ fmtBytes(comparison.totalDelta) }}</b>
+          </div>
+          <div v-if="comparison.growth.length" class="dk-cmp-list">
+            <div v-for="g in comparison.growth.slice(0, 8)" :key="g.path" class="mon-kv">
+              <span class="k dk-path-cell">{{ g.path }}
+                <span v-if="g.isNew" class="mon-chip warn">{{ $t('新增') }}</span>
+                <span class="mon-sub"> · {{ g.title || g.category }}</span></span>
+              <span class="v dk-up">+{{ fmtBytes(g.delta) }}</span>
+            </div>
+          </div>
+          <div v-else class="mon-sub">{{ $t('没有子项增长') }}</div>
+          <div class="dk-cand-h">{{ $t('清理候选清单（只列候选，不自动删除；加入收集器后仍需人工确认）') }}</div>
+          <div v-if="!comparison.candidates.length" class="mon-sub">{{ $t('暂无清理候选（仅安全等级的大项/增长项入选）') }}</div>
+          <div v-for="c in comparison.candidates.slice(0, 10)" :key="c.path" class="mon-kv">
+            <span class="k dk-path-cell">{{ c.path }}
+              <span class="dk-level" :class="c.level">{{ levelText(c.level) }}</span>
+              <span class="mon-sub"> · {{ c.title || c.category }} · {{ c.reason === 'growth' ? $t('增长明显') : $t('体积较大') }}</span></span>
+            <span class="v">{{ fmtBytes(c.allocated) }}
+              <span v-if="c.delta" class="dk-up">+{{ fmtBytes(c.delta) }}</span>
+              <button class="lm-btn" @click="addCandidate(c)">
+                {{ inCollector(c) ? $t('已在收集器') : $t('加入收集器') }}</button></span>
+          </div>
+        </template>
+      </div>
       <div v-for="n in scan.notes" :key="n" class="mon-note"><v-icon size="14">mdi-information-outline</v-icon><span>{{ n }}</span></div>
       <div v-if="resultMsg" class="mon-note"><v-icon size="14">mdi-check-circle-outline</v-icon><span>{{ resultMsg }}</span></div>
     </template>
@@ -135,8 +171,8 @@ import CanvasGrid from '../shared/CanvasGrid.vue'
 import DiskTreemap from './DiskTreemap.vue'
 import { invoke, inTauriEnv } from '../../api/invoke.js'
 import { fmtBytes, fmtClock } from '../../api/monitor.js'
-import { diskScanState, runDiskScan, bindDiskScanProgress, isScanStale }
-  from '../../api/disk-scan-store.js'
+import { diskScanState, runDiskScan, bindDiskScanProgress, isScanStale,
+  scanComparison } from '../../api/disk-scan-store.js'
 import { t as $t } from '../../locales/index.js'
 import { diskDirActions } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
@@ -164,6 +200,14 @@ const diskActions = computed(() => detail.value
   ? diskDirActions({ source: props.source, path: detail.value.path,
       level: detail.value.level, asset: props.source.asset }) : [])
 const scannedAt = computed(() => st.value.scannedAt)
+const history = computed(() => st.value.history || [])
+const comparison = computed(() => scanComparison(st.value))
+// 清理候选只进收集器清单，删除仍走收集器人工确认，绝不自动删
+function addCandidate(c) {
+  if (inCollector(c)) return
+  const full = (scan.value?.children || []).find(x => x.path === c.path)
+  collector.value = [...collector.value, full || c]
+}
 const confirmOpen = ref(false)
 const deleting = ref(false)
 // 过期提示随时间走：挂载/激活时每 30 秒刷新一次「现在」
@@ -255,7 +299,7 @@ function startScan() {
     return props.source.kind === 'ssh'
       ? await invoke('disk_scan_ssh', { asset: props.source.asset, path: path.value || '/' })
       : await invoke('disk_scan_local', { path: path.value || defaultPath() })
-  })
+  }, { persist: inTauriEnv() })
 }
 function defaultPath() {
   return navigator.platform?.startsWith('Win') ? 'C:\\' : '/'
@@ -380,4 +424,8 @@ onUnmounted(stopNowTimer)
 .dk-level.safe{color:#2EA36B}.dk-level.caution{color:#D98A1F}
 .dk-level.forbidden{color:#D9534F}.dk-level.unknown{color:#8A94A6}
 .dk-group-h{display:flex;align-items:center;gap:8px;margin:10px 0 4px}
+.dk-compare{display:flex;flex-direction:column;gap:6px}
+.dk-cmp-total{display:flex;align-items:center;gap:10px;font-size:13px}
+.dk-up{color:#D9534F}.dk-down{color:#2EA36B}
+.dk-cand-h{font-size:12px;font-weight:700;margin-top:8px}
 </style>

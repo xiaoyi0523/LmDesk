@@ -74,6 +74,14 @@ export function emptyStep(action = 'local_command') {
     timeout_secs: 600, retry_count: 0, extract: { var: '', path: '' }, rollback: '' }
 }
 
+// DAG IR 与预授权剥除纯函数在 schedule-dag.js，此处转出口
+import { normalizeEdges, validateDagIr, stripAuthorizationFields }
+  from './schedule-dag.js'
+export { EDGE_CONDITIONS, normalizeEdgeCondition, normalizeEdges,
+  validateDagIr, dagScheduleStep, validateScheduleDag,
+  AUTHORIZATION_KEYS, stripAuthorizationFields, isExternalDraft,
+  confirmExternalDraft } from './schedule-dag.js'
+
 // ----- 动作 config：编辑器形状 <-> 后端执行器读取的字段（S12）-----
 // 后端字段以 schedule_exec.rs / schedule_url.rs / schedule.rs 实际读取为准。
 const linesToObject = (text, sep) => {
@@ -358,17 +366,33 @@ export function normalizeSchedule(raw = {}) {
   spec.policies.overlap = OVERLAP_OF[concurrency]
   spec.targets = (Array.isArray(spec.targets) ? spec.targets : [])
     .map(tg => ({ ...tg, port: numOf(tg?.port) }))
-  spec.steps = (Array.isArray(spec.steps) ? spec.steps : []).map(st => ({
-    ...emptyStep(st.action), ...st,
-    config: configFromWire(st.action, st.config || {}),
-    timeout_secs: numOf(st.timeout_secs) > 0 ? numOf(st.timeout_secs) : 600,
-    retry_count: numOf(st.retry_count),
-    extract: { var: '', path: '', ...(st.extract || {}) },
-  }))
+  spec.steps = (Array.isArray(spec.steps) ? spec.steps : []).map(st => {
+    const step = {
+      ...emptyStep(st.action), ...st,
+      config: configFromWire(st.action, st.config || {}),
+      timeout_secs: numOf(st.timeout_secs) > 0 ? numOf(st.timeout_secs) : 600,
+      retry_count: numOf(st.retry_count),
+      extract: { var: '', path: '', ...(st.extract || {}) },
+    }
+    // R01 节点字段：approval 屏障、节点实际目标、汇合策略只在
+    // 原始节点带了时保留归一，不给存量线性步骤无谓加字段。
+    if (st.approval !== undefined) step.approval = !!st.approval
+    if (st.target_asset_id !== undefined)
+      step.target_asset_id = String(st.target_asset_id || '')
+    if (st.target_type !== undefined) step.target_type = String(st.target_type || '')
+    if (st.target_label !== undefined) step.target_label = String(st.target_label || '')
+    const join = st.join_policy || st.join
+    if (join !== undefined) { step.join_policy = join; delete step.join }
+    return step
+  })
   spec.triggers = (Array.isArray(spec.triggers) ? spec.triggers : [])
     .map(triggerFromWire)
   spec.variables = variablesToEditor(specIn.variables)
   spec.dependencies = Array.isArray(spec.dependencies) ? spec.dependencies : []
+  // R01 DAG IR：edges 存在即 DAG 模式，原样归一保留（id/条件规范化）；
+  // 无 edges 的存量线性任务不补字段，避免无谓改变其执行语义。
+  if (Array.isArray(specIn.edges)) spec.edges = normalizeEdges(specIn.edges)
+  else delete spec.edges
   return {
     id: s.id || '', name: s.name || '', kind: s.kind || 'cron',
     interval_minutes: numOf(s.interval_minutes, 60) || 60,
@@ -419,7 +443,18 @@ export function toWireSchedule(raw = {}) {
       timeout_secs: numOf(st.timeout_secs) > 0 ? numOf(st.timeout_secs) : 600,
       retry_count: numOf(st.retry_count),
     }))
+    if (Array.isArray(spec.edges)) spec.edges = normalizeEdges(spec.edges)
     payload = { ...s.payload, action: 'pipeline', spec }
+    // R02：未确认的外部草稿落库前递归剥除全部授权字段（含 spec/
+    // payload 顶层与嵌套 loop/rollback/subtask），标记保留到用户
+    // 在编辑器确认启用（confirmExternalDraft）为止。
+    if (spec.external_draft === true) stripAuthorizationFields(payload)
+    // R01 保存前校验：启用中或外部草稿的 DAG 必须校验通过才落库；
+    // 停用存量任务允许先停用再修，不被校验挡住停用操作。
+    if (Array.isArray(spec.edges) && (s.enabled || spec.external_draft === true)) {
+      const v = validateDagIr(spec.steps, spec.edges)
+      if (!v.ok) throw new Error(v.errors.join('；'))
+    }
   } else {
     // 旧 payload：剥离编辑器占位 spec，其余字段原样发回，不静默删除。
     payload = { ...s.payload }
@@ -490,37 +525,85 @@ export function triggerToWire(raw = {}, targets = []) {
 /** 外部/AI/DAG 草稿 -> 编辑器任务形状。支持三种入参：
  *  1. 完整任务 {name, payload:{spec}}；2. spec 骨架 {name, targets, steps, triggers}；
  *  3. AI/DAG 草稿 {name, schedule/cron, nodes, edges, target_asset_id}。
- *  结果恒停用未授权（enabled=false、剥 preauthorized），id 清空为新任务。 */
+ *  结果恒停用未授权（enabled=false、递归剥全部授权字段、打
+ *  external_draft 标记待用户审查确认），id 清空为新任务。
+ *  DAG 校验不通过（环/悬空边/不可表达的边条件）直接抛错拒绝保存。 */
 export function draftToSchedule(draft = {}) {
-  const d = clone(draft) || {}
+  // R02：先对整份外部草稿递归剥授权（顶层/spec/嵌套 loop/
+  // rollback/subtask 参数），转换后再剥一次防字段改名带回。
+  const d = stripAuthorizationFields(clone(draft) || {})
   let task
   if (Array.isArray(d.nodes)) {
-    const condByTo = {}
-    for (const e of d.edges || []) if (e?.to && e.condition) condByTo[e.to] = e.condition
-    const steps = d.nodes.map((n, i) => ({
-      ...emptyStep(n.action || 'patrol'),
-      id: n.id || `s${i + 1}`, name: n.name || '',
-      action: n.action || 'patrol',
-      config: { ...(n.config || {}) },
-      condition: condByTo[n.id] || n.condition || 'success',
-      parallel_group: n.parallel_group || '',
-      rollback: typeof n.rollback === 'string' ? n.rollback : '',
-      approval: !!n.approval,
-      timeout_secs: numOf(n.timeout_secs) > 0 ? numOf(n.timeout_secs) : 600,
-    }))
+    // R01：节点/边原样进入持久化 DAG IR，不再压成线性 condition。
+    const edges = normalizeEdges(Array.isArray(d.edges) ? d.edges : [])
+    const draftAsset = d.target_asset_id || d.targetAssetId || ''
+    const usedIds = new Set(d.nodes.map(n => String(n?.id || '')).filter(Boolean))
+    const steps = d.nodes.map((n, i) => {
+      let id = String(n.id || '')
+      if (!id) {
+        id = `s${i + 1}`
+        let k = 2
+        while (usedIds.has(id)) id = `s${i + 1}-${k++}`
+        usedIds.add(id)
+      }
+      const ownAsset = n.target_asset_id || n.targetAssetId
+        || n.target?.asset_id || ''
+      const assetId = ownAsset || draftAsset
+      const config = { ...(n.config || {}) }
+      // 编排器子任务节点把 subtask_id 放在节点上，执行器读 config.task_id
+      if (n.action === 'subtask' && n.subtask_id && !config.task_id)
+        config.task_id = n.subtask_id
+      const incoming = edges.filter(e => e.to === id)
+        .map(e => e.condition)
+      const uniqCond = [...new Set(incoming)]
+      return {
+        ...emptyStep(n.action || 'patrol'),
+        id, name: n.name || '',
+        action: n.action || 'patrol',
+        config,
+        // condition 仅展示兼容：单入边取其谓词，多入边以 edges+join 为准
+        condition: uniqCond.length === 1 ? uniqCond[0]
+          : (n.condition || 'always'),
+        parallel_group: n.parallel_group || '',
+        // rollback 可为节点 id 或内嵌步骤对象（对象内授权已递归剥除）
+        rollback: (typeof n.rollback === 'string' || (n.rollback && typeof n.rollback === 'object'))
+          ? n.rollback : '',
+        approval: !!n.approval,
+        join_policy: n.join_policy || n.join || 'all',
+        // 节点实际目标各自保留，不压成首个资产/默认类型
+        target_asset_id: assetId ? String(assetId) : '',
+        target_type: n.target_type || n.target?.type
+          || (!ownAsset && draftAsset ? (d.target_type || '') : ''),
+        target_label: n.target_label || n.target?.label
+          || (!ownAsset && draftAsset ? (d.target_label || '') : ''),
+        timeout_secs: numOf(n.timeout_secs) > 0 ? numOf(n.timeout_secs) : 600,
+        retry_count: numOf(n.retry_count),
+      }
+    })
+    const v = validateDagIr(steps, edges)
+    if (!v.ok) throw new Error(v.errors.join('；'))
+    // spec.targets 是全部节点目标的并集（列表/编辑器展示与无目标
+    // 节点的回退），执行时每节点优先用自己的 target_asset_id。
     const targets = []
-    const assetId = d.target_asset_id || d.targetAssetId
-      || d.nodes.find(n => n.target_asset_id)?.target_asset_id
-    if (assetId) targets.push({ type: d.target_type || 'db',
-      asset_id: String(assetId), label: d.target_label || '', host: '',
-      port: 0, container: '' })
+    const seenTarget = new Set()
+    for (const st of steps) {
+      if (!st.target_asset_id || seenTarget.has(st.target_asset_id)) continue
+      seenTarget.add(st.target_asset_id)
+      targets.push({ type: st.target_type || 'db',
+        asset_id: st.target_asset_id, label: st.target_label || '',
+        host: '', port: 0, container: '' })
+    }
+    if (!targets.length && Array.isArray(d.targets)) targets.push(...d.targets)
     const cron = d.cron || (typeof d.schedule === 'string'
       && parseCron(d.schedule) ? d.schedule : '')
-    task = { name: d.name || '', kind: 'cron', enabled: false,
+    const baseSpec = (d.spec && typeof d.spec === 'object') ? d.spec : {}
+    task = { name: d.name || '', kind: d.kind || 'cron', enabled: false,
       payload: { action: 'pipeline', spec: {
-        ...emptySpec(), targets, steps,
-        triggers: Array.isArray(d.triggers) ? d.triggers : [],
-        schedule: { ...emptySpec().schedule, ...(cron ? { cron } : {}) },
+        ...emptySpec(), ...baseSpec, targets, steps, edges,
+        triggers: Array.isArray(d.triggers) ? d.triggers
+          : (Array.isArray(baseSpec.triggers) ? baseSpec.triggers : []),
+        schedule: { ...emptySpec().schedule, ...(baseSpec.schedule || {}),
+          ...(cron ? { cron } : {}) },
       } } }
   } else if (d.payload?.spec) {
     task = d
@@ -529,6 +612,7 @@ export function draftToSchedule(draft = {}) {
       payload: { action: 'pipeline', spec: {
         ...emptySpec(),
         targets: d.targets || [], steps: d.steps || [],
+        ...(Array.isArray(d.edges) ? { edges: normalizeEdges(d.edges) } : {}),
         triggers: d.triggers || [],
         schedule: { ...emptySpec().schedule, ...(d.schedule || {}) },
       } } }
@@ -536,11 +620,14 @@ export function draftToSchedule(draft = {}) {
   const s = normalizeSchedule(task)
   s.id = ''
   s.enabled = false
-  for (const step of s.payload.spec.steps || []) {
-    if (step.config) {
-      delete step.config.preauthorized
-      delete step.config.pre_authorized
-    }
+  // R02 权威入口：标记外部草稿并再次递归剥除。执行器见到标记会
+  // 在运行时再剥一次（防绕过前端直接落库的隐藏预授权）；用户在
+  // 编辑器审查确认启用时才清除标记（confirmExternalDraft）。
+  stripAuthorizationFields(s.payload)
+  s.payload.spec.external_draft = true
+  if (Array.isArray(s.payload.spec.edges)) {
+    const v = validateDagIr(s.payload.spec.steps, s.payload.spec.edges)
+    if (!v.ok) throw new Error(v.errors.join('；'))
   }
   if (!s.payload.spec.steps.length) s.payload.spec.steps = [emptyStep()]
   if (!s.payload.spec.targets.length)
@@ -1113,7 +1200,8 @@ function mockImport(json) {
   const data = JSON.parse(json)
   const list = Array.isArray(data) ? data : (data.tasks || [])
   let imported = 0
-  for (const item of list) { mockUpsert({ ...item, id: '' }); imported++ }
+  // 与后端 schedule_import 同口径：停用草稿、递归剥预授权（R02）
+  for (const item of list) { mockUpsert(draftToSchedule(item)); imported++ }
   return { imported }
 }
 function mockRollback(id, version) {

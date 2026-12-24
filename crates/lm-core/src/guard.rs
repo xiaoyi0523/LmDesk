@@ -182,19 +182,68 @@ pub struct GuardState {
     pub updated_at: i64,
 }
 impl AssetStore {
-    fn guard_raw(&self, key: &str) -> Result<Option<GuardState>> {
-        match self.secret_setting_get(&format!("guard:{key}"))? {
-            Some(raw) => Ok(Some(serde_json::from_str(&raw)?)),
+    /// R04：guard_state 独立表（version 独立列）+ 旧 settings
+    /// `guard:<key>` 加密 KV 一次性迁移。迁移与后续 CAS 写在
+    /// 同一 BEGIN IMMEDIATE 内，两进程同时首开也不会丢版本。
+    fn ensure_guard_table(&self) -> Result<()> {
+        crate::audit::ensure_safety_tables(&self.conn)?;
+        let legacy: Vec<(String, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT key,value FROM settings WHERE key LIKE 'guard:%'")?;
+            let rows = stmt.query_map([], |r| Ok((
+                r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows
+        };
+        for (full_key, raw) in legacy {
+            let key = full_key.trim_start_matches("guard:");
+            let encoded = raw.strip_prefix("enc:").ok_or_else(|| {
+                CoreError::Invalid(format!(
+                    "敏感设置 {full_key} 格式不正确（缺少 enc: 前缀）")) })?;
+            let plain = decrypt_with(&self.cipher, encoded)?;
+            let old: GuardState = serde_json::from_str(&plain)?;
+            let value_enc = encrypt_with(&self.cipher,
+                &serde_json::to_string(&old.value)?)?;
+            // 已有新表行（另一进程已迁移并更新）时不覆盖
+            self.conn.execute(
+                "INSERT OR IGNORE INTO guard_state(key,version,updated_at,value_enc)                  VALUES(?1,?2,?3,?4)",
+                params![key, old.version as i64, old.updated_at, value_enc])?;
+            self.conn.execute(
+                "DELETE FROM settings WHERE key=?1", params![full_key])?;
+        }
+        Ok(())
+    }
+    fn guard_read_row(&self, key: &str) -> Result<Option<GuardState>> {
+        let row: Option<(i64, i64, String)> = self.conn.query_row(
+            "SELECT version,updated_at,value_enc FROM guard_state WHERE key=?1",
+            params![key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        match row {
             None => Ok(None),
+            Some((version, updated_at, enc)) => {
+                let plain = decrypt_with(&self.cipher, &enc).map_err(|_| {
+                    CoreError::Invalid(format!(
+                        "安全状态「{key}」解密失败（密文被篡改或主密码不符）")) })?;
+                Ok(Some(GuardState { key: key.into(),
+                    value: serde_json::from_str(&plain)?,
+                    version: version.max(0) as u64, updated_at }))
+            }
         }
     }
     pub fn guard_state_get(&self, key: &str) -> Result<Option<GuardState>> {
         if !GUARD_STATE_KEYS.contains(&key) {
             return Err(CoreError::Invalid(format!("未知的安全状态键：{key}")));
         }
-        self.guard_raw(key)
+        // 迁移写与读同事务，避免读到迁移一半的旧 KV
+        self.immediate_tx(|_| {
+            self.ensure_guard_table()?;
+            self.guard_read_row(key)
+        })
     }
-    /// expected_version=None 强制写；Some(v) 乐观锁，冲突报错供前端合并/覆盖选择。
+    /// expected_version=None 强制写；Some(v) 真 CAS：检查与更新在
+    /// 同一 BEGIN IMMEDIATE 事务内，更新带 `WHERE version=?` 条件，
+    /// 两连接/两进程同 expected_version 只有一个成功，另一个得
+    /// CoreError::Conflict（按类型重试，不靠文本判断）。
     pub fn guard_state_set(&self, key: &str, value: serde_json::Value,
         expected_version: Option<u64>) -> Result<GuardState> {
         if !GUARD_STATE_KEYS.contains(&key) {
@@ -205,18 +254,69 @@ impl AssetStore {
             let rules: Vec<CustomRedactRule> = serde_json::from_value(value.clone())?;
             for r in &rules { r.validate("sample password=abc").map_err(|e| CoreError::Invalid(e))?; }
         }
-        let cur = self.guard_raw(key)?;
+        self.immediate_tx(|_| {
+            self.ensure_guard_table()?;
+            self.guard_write_locked(key, value, expected_version)
+        })
+    }
+    /// 已在 BEGIN IMMEDIATE 内调用：条件 UPDATE 做真 CAS。
+    fn guard_write_locked(&self, key: &str, value: serde_json::Value,
+        expected_version: Option<u64>) -> Result<GuardState> {
+        let cur = self.guard_read_row(key)?;
         let cur_v = cur.as_ref().map(|c| c.version).unwrap_or(0);
         if let Some(exp) = expected_version {
             if exp != cur_v {
-                return Err(CoreError::Invalid(format!(
+                return Err(CoreError::Conflict(format!(
                     "状态「{key}」已被其他窗口修改（当前版本 {cur_v}，你基于 {exp}），请刷新后合并或覆盖")));
             }
         }
-        let state = GuardState { key: key.into(), value, version: cur_v + 1,
-            updated_at: now_secs() };
-        self.secret_setting_set(&format!("guard:{key}"), &serde_json::to_string(&state)?)?;
+        let state = GuardState { key: key.into(), value,
+            version: cur_v + 1, updated_at: now_secs() };
+        let value_enc = encrypt_with(&self.cipher,
+            &serde_json::to_string(&state.value)?)?;
+        let changed = if cur.is_some() {
+            self.conn.execute(
+                "UPDATE guard_state SET version=?3,updated_at=?4,value_enc=?5                  WHERE key=?1 AND version=?2",
+                params![key, cur_v as i64, state.version as i64,
+                    state.updated_at, value_enc])?
+        } else {
+            // 不存在时 INSERT 即唯一约束 CAS：并发插入只有一个成功
+            match self.conn.execute(
+                "INSERT INTO guard_state(key,version,updated_at,value_enc)                  VALUES(?1,?2,?3,?4)",
+                params![key, state.version as i64, state.updated_at,
+                    value_enc]) {
+                Ok(n) => n,
+                Err(rusqlite::Error::SqliteFailure(e, _))
+                    if e.code == rusqlite::ErrorCode::ConstraintViolation =>
+                    return Err(CoreError::Conflict(format!(
+                        "状态「{key}」已被其他窗口修改，请刷新后合并或覆盖"))),
+                Err(e) => return Err(e.into()),
+            }
+        };
+        if changed != 1 {
+            return Err(CoreError::Conflict(format!(
+                "状态「{key}」已被其他窗口修改，请刷新后合并或覆盖")));
+        }
         Ok(state)
+    }
+    /// 原子读-改-写：整个更新在同一 BEGIN IMMEDIATE 内完成，
+    /// occurrence claim/事件状态等不再靠调用方 CAS 重试循环。
+    pub fn guard_state_update<T>(&self, key: &str,
+        f: impl FnOnce(&mut serde_json::Value) -> T)
+        -> Result<(T, GuardState)> {
+        if !GUARD_STATE_KEYS.contains(&key) {
+            return Err(CoreError::Invalid(format!("未知的安全状态键：{key}")));
+        }
+        self.immediate_tx(|_| {
+            self.ensure_guard_table()?;
+            let cur = self.guard_read_row(key)?;
+            let cur_v = cur.as_ref().map(|c| c.version).unwrap_or(0);
+            let mut root = cur.map(|c| c.value)
+                .unwrap_or_else(|| serde_json::json!({}));
+            let out = f(&mut root);
+            let state = self.guard_write_locked(key, root, Some(cur_v))?;
+            Ok((out, state))
+        })
     }
     pub fn custom_redact_rules(&self) -> Vec<CustomRedactRule> {
         self.guard_state_get("redact_custom_rules").ok().flatten()

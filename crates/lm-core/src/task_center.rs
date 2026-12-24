@@ -433,33 +433,96 @@ fn task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRecord> {
 }
 
 impl AssetStore {
-    pub fn task_upsert(&self, mut task: TaskRecord) -> Result<TaskRecord> {
-        ensure_safety_tables(&self.conn)?;
+    pub fn task_upsert(&self, task: TaskRecord) -> Result<TaskRecord> {
+        Ok(self.task_upsert_inner(task, None, false)?
+            .expect("unguarded upsert always writes"))
+    }
+    /// R10 状态 CAS 写：BEGIN IMMEDIATE 内读现有状态/owner 再写，
+    /// 跨进程原子。已落库 Cancelled/Unknown/终态不被内存旧状态
+    /// 覆盖；owner 与活跃租约持有者不符（旧 worker）拒绝写。
+    /// 返回 None=被 CAS 挡下（调用方不得假装已保存/继续派发）。
+    pub fn task_upsert_guarded(&self, task: TaskRecord,
+        owner: Option<&str>) -> Result<Option<TaskRecord>> {
+        self.task_upsert_inner(task, owner, true)
+    }
+    fn task_upsert_inner(&self, mut task: TaskRecord,
+        owner: Option<&str>, guarded: bool)
+        -> Result<Option<TaskRecord>> {
+        self.migrate_legacy_secrets()?;
         if task.id.trim().is_empty() { task.id = uuid::Uuid::new_v4().to_string(); }
         task.error = redact_text(&task.error);
         task.detail = redact_text(&task.detail);
         task.log = redact_text(&task.log);
-        // S08：payload 落库前剥离密钥（含 {key,value,secret:true} 变量），
-        // 审批断点/恢复状态里不留明文秘密
-        task.payload = crate::schedule_logic::strip_secrets(&task.payload).0;
         // S19：UTF-8 边界安全截断，多字节日志不 panic
         task.log = crate::schedule_logic::truncate_utf8_tail(&task.log, 256 * 1024);
-        self.conn.execute(
-            "INSERT OR REPLACE INTO task_records(id,kind,title,source,project,asset_id,target,\
-             status,progress,started_at,finished_at,error,detail,supports_pause,supports_cancel,\
-             supports_retry,is_write,resume_offset,payload,log,attempt,parent_id,schedule_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
-            params![task.id, task.kind, task.title, task.source, task.project, task.asset_id,
-                task.target, task.status.as_str(), task.progress, task.started_at,
-                task.finished_at, task.error, task.detail, i64::from(task.supports_pause),
-                i64::from(task.supports_cancel), i64::from(task.supports_retry),
-                i64::from(task.is_write), task.resume_offset,
-                serde_json::to_string(&task.payload)?, task.log,
-                i64::from(task.attempt.max(1)), task.parent_id, task.schedule_id])?;
-        Ok(task)
+        let owner = owner.unwrap_or("").to_string();
+        self.immediate_tx(|_| {
+            if guarded {
+                let existing: Option<(String, String)> = self.conn.query_row(
+                    "SELECT status,owner_token FROM task_records WHERE id=?1",
+                    params![task.id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                if let Some((status, existing_owner)) = existing {
+                    let old = TaskStatus::parse(&status);
+                    let terminal_override = matches!(old,
+                        TaskStatus::Cancelled | TaskStatus::Unknown)
+                        && !matches!(task.status,
+                            TaskStatus::Cancelled | TaskStatus::Unknown);
+                    let finished_override = old.is_finished()
+                        && matches!(task.status, TaskStatus::Queued
+                            | TaskStatus::Running | TaskStatus::Paused);
+                    if terminal_override || finished_override {
+                        return Ok(None);
+                    }
+                    if !owner.is_empty() && !existing_owner.is_empty()
+                        && existing_owner != owner
+                        && !matches!(task.status,
+                            TaskStatus::Cancelled | TaskStatus::Unknown) {
+                        let lease_active: i64 = self.conn.query_row(
+                            "SELECT COUNT(*) FROM schedule_active_runs                              WHERE run_id=?1 AND owner_token=?2                                AND lease_until>=?3",
+                            params![task.id, existing_owner, now_secs()],
+                            |r| r.get(0)).unwrap_or(0);
+                        if lease_active > 0 { return Ok(None); }
+                    }
+                }
+            }
+            // R03：payload 密钥抽到 task_secrets 加密存，落库只留
+            // SecretRef（含 resume.vars 普通名变量）；与记录写入同事务。
+            task.payload = self.extract_secrets("task", &task.id,
+                &task.payload)?;
+            self.conn.execute(
+                "INSERT INTO task_records(id,kind,title,source,project,asset_id,target,\
+                 status,progress,started_at,finished_at,error,detail,supports_pause,supports_cancel,\
+                 supports_retry,is_write,resume_offset,payload,log,attempt,parent_id,schedule_id,owner_token) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24) \
+                 ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,\
+                 source=excluded.source,project=excluded.project,asset_id=excluded.asset_id,\
+                 target=excluded.target,status=excluded.status,progress=excluded.progress,\
+                 started_at=excluded.started_at,finished_at=excluded.finished_at,\
+                 error=excluded.error,detail=excluded.detail,\
+                 supports_pause=excluded.supports_pause,\
+                 supports_cancel=excluded.supports_cancel,\
+                 supports_retry=excluded.supports_retry,is_write=excluded.is_write,\
+                 resume_offset=excluded.resume_offset,payload=excluded.payload,\
+                 log=excluded.log,attempt=excluded.attempt,\
+                 parent_id=excluded.parent_id,schedule_id=excluded.schedule_id,\
+                 owner_token=CASE WHEN excluded.owner_token<>'' \
+                   THEN excluded.owner_token ELSE task_records.owner_token END",
+                params![task.id, task.kind, task.title, task.source, task.project, task.asset_id,
+                    task.target, task.status.as_str(), task.progress, task.started_at,
+                    task.finished_at, task.error, task.detail, i64::from(task.supports_pause),
+                    i64::from(task.supports_cancel), i64::from(task.supports_retry),
+                    i64::from(task.is_write), task.resume_offset,
+                    serde_json::to_string(&task.payload)?, task.log,
+                    i64::from(task.attempt.max(1)), task.parent_id, task.schedule_id,
+                    owner])?;
+            Ok(Some(task.clone()))
+        })
     }
+    /// 列表返回引用形态（密钥不进历史/日志/AI 上下文）。
     pub fn task_list(&self, project: Option<&str>, status: Option<&str>, limit: usize)
         -> Result<Vec<TaskRecord>> {
-        ensure_safety_tables(&self.conn)?;
+        self.migrate_legacy_secrets()?;
         let limit = if limit == 0 { 200 } else { limit.min(1000) };
         let mut sql = format!("SELECT {TASK_COLS} FROM task_records WHERE 1=1");
         let mut vals: Vec<rusqlite::types::Value> = Vec::new();
@@ -476,10 +539,42 @@ impl AssetStore {
             task_row)?.collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+    /// R11 运行中心分页下推：source/schedule_id/status 在 SQL 里
+    /// 过滤 + LIMIT/OFFSET + 总数，低频任务不被高频同状态记录挤掉
+    /// （旧 all_schedule_runs 每状态取最近 1000 再内存过滤有此病）。
+    /// 返回 (本页, 符合条件总数)。
+    pub fn schedule_runs_page(&self, schedule_id: Option<&str>,
+        status: Option<&str>, limit: usize, offset: usize)
+        -> Result<(Vec<TaskRecord>, i64)> {
+        self.migrate_legacy_secrets()?;
+        let limit = if limit == 0 { 50 } else { limit.min(500) };
+        let mut where_sql = String::from("source='schedule'");
+        let mut vals: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(id) = schedule_id.map(str::trim).filter(|v| !v.is_empty()) {
+            where_sql.push_str(" AND schedule_id=?");
+            vals.push(id.to_string().into());
+        }
+        if let Some(st) = status.map(str::trim).filter(|v| !v.is_empty()) {
+            where_sql.push_str(" AND status=?");
+            vals.push(st.to_string().into());
+        }
+        let total: i64 = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM task_records WHERE {where_sql}"),
+            rusqlite::params_from_iter(vals.iter()), |r| r.get(0))?;
+        let mut page_vals = vals.clone();
+        page_vals.push((limit as i64).into());
+        page_vals.push((offset as i64).into());
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {TASK_COLS} FROM task_records WHERE {where_sql} \
+             ORDER BY started_at DESC, rowid DESC LIMIT ? OFFSET ?"))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(page_vals.iter()),
+            task_row)?.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok((rows, total))
+    }
     /// 按 id 直查（旧实现取最近 1000 条再找，记录多了会误报不存在，
     /// 取消/审批复查都依赖它，必须无上限）。
     pub fn task_get(&self, id: &str) -> Result<Option<TaskRecord>> {
-        ensure_safety_tables(&self.conn)?;
+        self.migrate_legacy_secrets()?;
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {TASK_COLS} FROM task_records WHERE id=?1"))?;
         let mut rows = stmt.query_map(params![id], task_row)?;
@@ -488,11 +583,31 @@ impl AssetStore {
             None => Ok(None),
         }
     }
+    /// 审批恢复/重试执行取回：payload SecretRef 还原原值。
+    pub fn task_get_resolved(&self, id: &str) -> Result<Option<TaskRecord>> {
+        match self.task_get(id)? {
+            None => Ok(None),
+            Some(mut task) => {
+                task.payload = self.resolve_secret_refs(&task.payload)?;
+                Ok(Some(task))
+            }
+        }
+    }
     pub fn task_clear_finished(&self) -> Result<usize> {
-        ensure_safety_tables(&self.conn)?;
-        Ok(self.conn.execute(
-            "DELETE FROM task_records WHERE status IN ('completed','partial','failed','cancelled')",
-            [])?)
+        self.immediate_tx(|_| {
+            // 已结束任务的密钥一并删；仍被未结束任务引用的保留
+            self.conn.execute(
+                "DELETE FROM task_secrets WHERE owner_kind='task' \
+                 AND owner_id IN (SELECT id FROM task_records \
+                   WHERE status IN ('completed','partial','failed','cancelled')) \
+                 AND NOT EXISTS (SELECT 1 FROM task_records \
+                   WHERE status NOT IN ('completed','partial','failed','cancelled') \
+                     AND payload LIKE '%' || task_secrets.ref_id || '%')",
+                [])?;
+            Ok(self.conn.execute(
+                "DELETE FROM task_records WHERE status IN ('completed','partial','failed','cancelled')",
+                [])?)
+        })
     }
     /// 重启核对全部未完成任务并落盘，返回核对后的记录（界面启动时提示）。
     pub fn task_reconcile_on_startup(&self) -> Result<Vec<TaskRecord>> {
@@ -500,13 +615,19 @@ impl AssetStore {
         let mut changed = Vec::new();
         for task in self.task_list(None, None, 1000)? {
             if matches!(task.status, TaskStatus::Running | TaskStatus::Queued) {
-                changed.push(self.task_upsert(reconcile_task(task, now))?);
+                if let Some(saved) = self.task_upsert_guarded(
+                    reconcile_task(task, now), None)? {
+                    changed.push(saved);
+                }
             }
         }
         Ok(changed)
     }
+    /// 保存定时任务：payload 标密变量/敏感字段抽到 task_secrets
+    /// 加密存，schedules.payload 只留 SecretRef；返回引用形态。
+    /// 空值+secret:true 回存保留已有密钥（前端不回显原值）。
     pub fn schedule_upsert(&self, mut schedule: Schedule) -> Result<Schedule> {
-        ensure_safety_tables(&self.conn)?;
+        self.migrate_legacy_secrets()?;
         schedule.validate().map_err(CoreError::Invalid)?;
         if schedule.id.trim().is_empty() { schedule.id = uuid::Uuid::new_v4().to_string(); }
         if schedule.anchor_at == 0 { schedule.anchor_at = now_secs(); }
@@ -523,33 +644,62 @@ impl AssetStore {
             }
         }
         schedule.next_run_at = schedule.next_run(now_secs()).unwrap_or(0);
-        let payload = serde_json::to_string(&schedule)?;
-        self.conn.execute(
-            "INSERT OR REPLACE INTO schedules(id,name,kind,payload,enabled,updated_at) \
-             VALUES(?1,?2,?3,?4,?5,?6)",
-            params![schedule.id, schedule.name, schedule.kind, payload,
-                i64::from(schedule.enabled), now_secs()])?;
-        Ok(schedule)
+        self.immediate_tx(|_| {
+            schedule.payload = self.extract_secrets(
+                "schedule", &schedule.id, &schedule.payload)?;
+            let payload = serde_json::to_string(&schedule)?;
+            self.conn.execute(
+                "INSERT OR REPLACE INTO schedules(id,name,kind,payload,enabled,updated_at) \
+                 VALUES(?1,?2,?3,?4,?5,?6)",
+                params![schedule.id, schedule.name, schedule.kind, payload,
+                    i64::from(schedule.enabled), now_secs()])?;
+            Ok(schedule.clone())
+        })
     }
+    /// 列表返回引用形态（展示/历史/AI 上下文不见密钥原值）。
     pub fn schedule_list(&self) -> Result<Vec<Schedule>> {
-        ensure_safety_tables(&self.conn)?;
+        self.migrate_legacy_secrets()?;
         let mut stmt = self.conn.prepare("SELECT payload FROM schedules ORDER BY updated_at DESC")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         rows.iter().map(|p| serde_json::from_str(p).map_err(CoreError::from)).collect()
     }
+    pub fn schedule_get_masked(&self, id: &str) -> Result<Option<Schedule>> {
+        Ok(self.schedule_list()?.into_iter().find(|x| x.id == id))
+    }
+    /// 执行入口取回：SecretRef 还原原值；引用缺失明确报错。
+    pub fn schedule_get_resolved(&self, id: &str) -> Result<Option<Schedule>> {
+        match self.schedule_get_masked(id)? {
+            None => Ok(None),
+            Some(mut sch) => {
+                sch.payload = self.resolve_secret_refs(&sch.payload)?;
+                Ok(Some(sch))
+            }
+        }
+    }
+    pub fn schedule_list_resolved(&self) -> Result<Vec<Schedule>> {
+        self.schedule_list()?.into_iter().map(|mut sch| {
+            sch.payload = self.resolve_secret_refs(&sch.payload)?;
+            Ok(sch)
+        }).collect()
+    }
     pub fn schedule_delete(&self, id: &str) -> Result<bool> {
         ensure_safety_tables(&self.conn)?;
+        // 密钥与 occurrence 记录保留：回收站恢复/同 id 重建后
+        // 仍能取回密钥且已跑 slot 不重跑；彻底清理由回收站过期负责。
         Ok(self.conn.execute("DELETE FROM schedules WHERE id=?1", params![id])? > 0)
     }
     /// BEGIN IMMEDIATE 包裹版本/回收站的读-改-写（S19 事务化）：
     /// 多窗口并发保存/恢复串行化，任一步失败整体回滚不丢副本。
     fn schedule_kv_tx<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
-        ensure_safety_tables(&self.conn)?;
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        match f(self) {
-            Ok(v) => { self.conn.execute_batch("COMMIT")?; Ok(v) }
-            Err(e) => { let _ = self.conn.execute_batch("ROLLBACK"); Err(e) } }
+        self.immediate_tx(|_| f(self))
+    }
+    /// 版本/回收站快照只存引用形态（old 可能是已解析形态）。
+    fn masked_schedule(&self, schedule: &Schedule) -> Schedule {
+        let mut masked = schedule.clone();
+        masked.payload = self.mask_secrets_preview(
+            "schedule", &schedule.id, &schedule.payload);
+        masked
     }
     fn schedule_kv_obj(&self, key: &str) -> Result<serde_json::Value> {
         Ok(self.guard_state_get(key)?.map(|s| s.value)
@@ -561,7 +711,10 @@ impl AssetStore {
     pub fn schedule_record_version(&self, old: &Schedule, incoming: &Schedule,
         note: &str) -> Result<Option<u64>> {
         if old.id.trim().is_empty() { return Ok(None); }
-        if serde_json::to_string(old).ok() == serde_json::to_string(incoming).ok() {
+        let masked_old = self.masked_schedule(old);
+        let masked_incoming = self.masked_schedule(incoming);
+        if serde_json::to_string(&masked_old).ok()
+            == serde_json::to_string(&masked_incoming).ok() {
             return Ok(None); }
         self.schedule_kv_tx(|st| {
             let mut kv = st.schedule_kv_obj("schedule_versions")?;
@@ -572,12 +725,13 @@ impl AssetStore {
                 .ok_or_else(|| CoreError::Invalid("版本记录损坏".into()))?;
             let version = crate::schedule_logic::push_version_entry(arr,
                 serde_json::json!({ "at": now_secs(), "note": note,
-                    "schedule": serde_json::to_value(old)? }), 20);
+                    "schedule": serde_json::to_value(&masked_old)? }), 20);
             st.guard_state_set("schedule_versions", kv, None)?;
             Ok(Some(version)) })
     }
     /// 删除前入回收站（S19 事务化），保留最近 50 条，每条带 UUID id。
     pub fn schedule_record_trash(&self, schedule: &Schedule) -> Result<()> {
+        let masked = self.masked_schedule(schedule);
         self.schedule_kv_tx(|st| {
             let mut kv = st.schedule_kv_obj("schedule_trash")?;
             let obj = kv.as_object_mut().expect("kv obj");
@@ -588,7 +742,7 @@ impl AssetStore {
             arr.push(serde_json::json!({
                 "id": uuid::Uuid::new_v4().to_string(),
                 "deleted_at": now_secs(),
-                "schedule": serde_json::to_value(schedule)? }));
+                "schedule": serde_json::to_value(&masked)? }));
             if arr.len() > 50 { arr.drain(..arr.len() - 50); }
             st.guard_state_set("schedule_trash", kv, None)?;
             Ok(()) })
