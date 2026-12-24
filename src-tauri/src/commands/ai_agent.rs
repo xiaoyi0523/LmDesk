@@ -686,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_has_33() {
-        assert_eq!(ai_tools_list().unwrap().len(), 33);
+    fn tools_list_has_36() {
+        assert_eq!(ai_tools_list().unwrap().len(), 36);
     }
 }

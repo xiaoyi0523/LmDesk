@@ -3874,6 +3874,7 @@ dependencies = [
  "async-trait",
  "lm-db",
  "lm-driver-mysql-compat",
+ "serde_json",
  "sqlx",
  "tokio",
 ]
@@ -4007,6 +4008,7 @@ dependencies = [
  "async-trait",
  "lm-db",
  "lm-driver-mysql-compat",
+ "serde_json",
  "sqlx",
  "tokio",
 ]

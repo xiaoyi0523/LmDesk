@@ -5,7 +5,7 @@
       <div class="tp-panel">
         <div class="tp-tabs">
           <button v-for="t in tabs" :key="t.key" class="tp-tab" :class="{ on: tab === t.key }" @click="tab = t.key">
-            {{ t.label }}<span v-if="count(t.key)" class="tp-count">{{ count(t.key) }}</span>
+            {{ $t(t.label || '') }}<span v-if="count(t.key)" class="tp-count">{{ count(t.key) }}</span>
           </button>
           <span style="flex:1"></span>
           <label class="tp-rate">{{ $t('全局限速 KB/s') }}
@@ -46,7 +46,7 @@
               </button>
               <template v-if="t.status === 'failed'">
                 <button v-for="a in transferFailureActions(t)" :key="a.key"
-                  class="tp-act" :title="$t(a.label)" @click="failAction(t, a)">
+                  class="tp-act" :title="$t(a.label || '')" @click="failAction(t, a)">
                   <v-icon size="14">{{ a.icon }}</v-icon>
                 </button>
               </template>

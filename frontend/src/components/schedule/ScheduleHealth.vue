@@ -17,7 +17,7 @@
             <v-icon size="16">mdi-alert-circle-outline</v-icon>{{ $t('失败聚类') }}</div>
           <div v-if="!health.clusters?.length" class="sc-empty" style="padding:10px">{{ $t('暂无失败') }}</div>
           <div v-for="(c,i) in health.clusters" :key="c.kind" class="shl-cluster sc-rise" :style="{'--i':i}">
-            <span class="shl-cluster-l">{{ c.label }}</span>
+            <span class="shl-cluster-l">{{ $t(c.label || '') }}</span>
             <span class="sc-bar" style="flex:1"><i :style="{width:clusterPct(c)+'%',background:'var(--danger)'}"></i></span>
             <b class="mono">{{ c.count }}</b>
           </div>

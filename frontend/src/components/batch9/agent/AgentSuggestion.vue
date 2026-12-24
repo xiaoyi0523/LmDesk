@@ -5,7 +5,7 @@
       <b>{{ $t(SUGGESTION_LABEL[suggestion.kind] || '建议') }}</b>
       <span class="as-tag">{{ $t('只预填，未执行') }}</span>
     </div>
-    <div v-if="suggestion.reason" class="as-reason">{{ suggestion.reason }}</div>
+    <div v-if="suggestion.reason" class="as-reason">{{ $t(suggestion.reason || '') }}</div>
     <div class="as-detail">{{ detail }}</div>
     <button class="lm-btn primary" :disabled="done" @click="go">
       {{ done ? $t('已打开，请核对后确认') : $t(ACTION_LABEL[suggestion.kind] || '打开') }}

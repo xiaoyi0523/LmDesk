@@ -5,6 +5,7 @@
 // 同口径：连续次数 + 持续时长同时满足才 firing、回滞带内不算恢复、
 // 静默窗口过后才 reminder、恢复发 recovered。告警统一落告警中心
 // （去重、静默、确认、恢复通知），喂首页 feed 与 feed 触发器。
+import { t as $t } from '../locales/index.js'
 import { reactive } from 'vue'
 import { traceFromIncident, attachTraceToDraft, tracePromptSuffix }
   from './trace-chain.js'
@@ -406,7 +407,7 @@ export function alertDiagnoseCommand(incident) {
   }
 }
 const sourceOf = (incident) => ({
-  module: 'alert', label: `告警：${incident?.rule_name || incident?.metric || ''}`,
+  module: 'alert', label: $t("告警：{0}", [incident?.rule_name || incident?.metric || '']),
   // 全链路可追溯：诊断/AI/草稿落点都能点回原始告警与连接
   trace: traceFromIncident(incident) })
 /** 本机源跳本地终端、SSH 源跳对应连接；Docker 源无终端落点返回 null
@@ -440,7 +441,7 @@ export function alertAutomationDraftIntent(incident) {
   return { kind: 'open-automation-draft', mode: 'prefill',
     source: sourceOf(incident), target: {},
     payload: { draft: attachTraceToDraft({
-      name: `${incident?.source_name || '本机'} ${METRIC_LABEL[metric] || metric}巡检`,
+      name: $t("{0} {1}巡检", [incident?.source_name || '本机', METRIC_LABEL[metric] || metric]),
       enabled: false, authorized: false,
       targets: [{ type: incident?.source_kind === 'ssh' ? 'ssh' : 'local',
         asset_id: incident?.ssh_asset_id || '', label: incident?.source_name || '本机',
@@ -453,13 +454,13 @@ export function alertAutomationDraftIntent(incident) {
 export function alertAskAiIntent(incident) {
   const s = incident?.snapshot || {}
   const lines = [
-    `帮我分析这条监控告警，并给出排查与处置建议（只建议，不直接执行）：`,
-    `来源：${incident?.source_name || incident?.source_id || '本机'}${s.hostname ? `（${s.hostname}）` : ''}`,
-    `指标：${METRIC_LABEL[incident?.metric] || incident?.metric} 当前 ${incident?.value}，阈值 ${incident?.threshold}，已触发 ${incident?.count || 1} 次`,
-    `快照：CPU ${s.cpu ?? '—'}%，内存 ${s.memory ?? '—'}%，磁盘 ${s.disk ?? '—'}%${s.mount ? `（${s.mount}）` : ''}，负载 ${(s.load || []).join('/') || '—'}`,
+    $t("帮我分析这条监控告警，并给出排查与处置建议（只建议，不直接执行）："),
+    $t("来源：{0}{1}", [incident?.source_name || incident?.source_id || '本机', s.hostname ? `（${s.hostname}）` : '']),
+    $t("指标：{0} 当前 {1}，阈值 {2}，已触发 {3} 次", [METRIC_LABEL[incident?.metric] || incident?.metric, incident?.value, incident?.threshold, incident?.count || 1]),
+    $t("快照：CPU {0}%，内存 {1}%，磁盘 {2}%{3}，负载 {4}", [s.cpu ?? '—', s.memory ?? '—', s.disk ?? '—', s.mount ? `（${s.mount}）` : '', (s.load || []).join('/') || '—']),
   ]
   if (s.top_process)
-    lines.push(`最耗资源进程：${s.top_process.name}（PID ${s.top_process.pid}，CPU ${s.top_process.cpu}%，内存 ${s.top_process.mem_pct}%）`)
+    lines.push($t("最耗资源进程：{0}（PID {1}，CPU {2}%，内存 {3}%）", [s.top_process.name, s.top_process.pid, s.top_process.cpu, s.top_process.mem_pct]))
   return { kind: 'ask-ai', mode: 'prefill', source: sourceOf(incident),
     target: incident?.ssh_asset_id ? { assetId: incident.ssh_asset_id } : {},
     payload: { text: lines.join('\n')
@@ -472,10 +473,10 @@ export function alertFeedItems(incidents = activeIncidents()) {
       id: `alert:${i.id}`, kind: 'alert',
       level: i.metric === 'disk' && i.value >= 95 ? 'critical' : 'warning',
       icon: 'mdi-bell-alert-outline',
-      title: `${i.source_name || '本机'} ${METRIC_LABEL[i.metric] || i.metric}告警：${Math.round(i.value)}%`,
-      body: `${i.rule_name || '阈值告警'}（阈值 ${i.threshold}%，已触发 ${i.count} 次）`,
+      title: $t("{0} {1}告警：{2}%", [i.source_name || '本机', METRIC_LABEL[i.metric] || i.metric, Math.round(i.value)]),
+      body: $t("{0}（阈值 {1}%，已触发 {2} 次）", [i.rule_name || '阈值告警', i.threshold, i.count]),
       evidence: i.snapshot?.top_process
-        ? `最耗资源：${i.snapshot.top_process.name}（PID ${i.snapshot.top_process.pid}）` : '',
+        ? $t("最耗资源：{0}（PID {1}）", [i.snapshot.top_process.name, i.snapshot.top_process.pid]) : '',
       score: 90, created_at_ms: (i.last_at || 0) * 1000,
       asset_id: i.ssh_asset_id || '', asset_name: i.source_name || '',
       metric_label: METRIC_LABEL[i.metric] || i.metric,

@@ -354,6 +354,16 @@ impl FtpClient {
         let mut file = tokio::fs::OpenOptions::new().create(true).write(true).open(&part).await?;
         file.seek(std::io::SeekFrom::Start(offset)).await?;
         if offset == 0 { file.set_len(0).await?; }
+        // 预取消在开数据连接前返回（suppaftp 数据连接开后未 finalize
+        // 会一直占着，后续命令全报 Data connection is already open）；
+        // 本地 .part 已建好，保留/删除按取消语义走
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            drop(file);
+            if cancel.is_some_and(|c| c.should_delete_part()) {
+                let _ = tokio::fs::remove_file(&part).await;
+            }
+            return Err(TransferError::Cancelled);
+        }
         let idle = Some(std::time::Duration::from_secs(self.params.read_timeout_secs));
         let copied: Result<u64> = if let Some(raw) = &mut self.raw {
             raw.download_to(remote, &mut file, total, offset, cancel, emit_initial, cb).await
@@ -373,7 +383,13 @@ impl FtpClient {
                     finalize.map(|_| n)
                 }
                 Err(e) => {
-                    drop(data);
+                    // 收尾数据连接复位 suppaftp 状态并读掉 226/426，
+                    // 否则客户端后续所有数据命令都报 already open
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        self.suppa().finalize_retr_stream(data),
+                    )
+                    .await;
                     Err(map_copy_err(e))
                 }
             }

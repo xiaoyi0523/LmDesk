@@ -5,12 +5,12 @@
         <span class="hi-title"><v-icon size="15">mdi-chart-timeline-variant</v-icon>{{ $t('历史回溯') }}</span>
         <div class="mon-seg">
           <button v-for="r in ranges" :key="r.hours" :class="{on:hours===r.hours}"
-                  @click="hours=r.hours">{{ r.label }}</button>
+                  @click="hours=r.hours">{{ $t(r.label || '') }}</button>
         </div>
         <div class="hi-metrics">
           <button v-for="m in metricDefs" :key="m.key" class="hi-tag" :class="{off:!shown[m.key]}"
                   @click="shown[m.key]=!shown[m.key]">
-            <i :style="{background:m.color}"></i>{{ m.label }} <b>{{ m.current }}</b></button>
+            <i :style="{background:m.color}"></i>{{ $t(m.label || '') }} <b>{{ m.current }}</b></button>
         </div>
         <span style="flex:1"></span>
         <span v-if="loading" class="mon-sub">{{ $t('加载历史…') }}</span>
@@ -35,7 +35,7 @@
       <div class="hi-axis mon-sub"><span>{{ labels[0] || '' }}</span><span>{{ $t('拖动下方缩略图刷选时间段，点击曲线任意时刻查看当时最忙进程') }}</span><span>{{ labels[labels.length-1] || '' }}</span></div>
       <div class="hi-stats">
         <div v-for="m in statRows" :key="m.key" class="hi-stat">
-          <span class="hi-stat-lb"><i :style="{background:m.color}"></i>{{ m.label }}</span>
+          <span class="hi-stat-lb"><i :style="{background:m.color}"></i>{{ $t(m.label || '') }}</span>
           <span>{{ $t('平均') }} <b>{{ m.avg }}</b></span>
           <span>{{ $t('峰值') }} <b :class="'mon-heat'+heat(m.maxRaw)">{{ m.max }}</b></span>
           <span>P95 <b>{{ m.p95 }}</b></span>
@@ -46,7 +46,7 @@
       <MetricChart :series="rateSeries" :height="110" :labels="viewLabels" axis
                    :format="v=>fmtRate(v)" @pick="pick" />
       <div class="hi-legend">
-        <span v-for="sr in rateSeries" :key="sr.label"><i :style="{background:sr.color}"></i>{{ sr.label }}</span>
+        <span v-for="sr in rateSeries" :key="sr.label"><i :style="{background:sr.color}"></i>{{ $t(sr.label || '') }}</span>
       </div>
     </div>
     <div class="hi-cols">
@@ -82,7 +82,7 @@
           <button v-for="(e,i) in events" :key="i" class="hi-event" @click="jumpTo(e.ts)">
             <span class="mon-chip" :class="e.level==='critical'?'bad':'warn'">
               {{ e.level==='critical' ? $t('严重') : $t('偏高') }}</span>
-            <span class="hi-event-msg">{{ $t(e.message) || $t('持续高占用') }}</span>
+            <span class="hi-event-msg">{{ $t(e.message || '') || $t('持续高占用') }}</span>
             <span class="mon-sub">{{ fmtTime(e.ts) }}</span>
           </button>
           <div v-if="!events.length" class="mon-empty">{{ $t('该时间范围内没有持续高占用事件') }}</div>

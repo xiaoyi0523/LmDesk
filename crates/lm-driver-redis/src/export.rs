@@ -11,7 +11,8 @@ pub enum ExportedValue {
     ZSet(Vec<(String, f64)>),
     /// `(条目 id, [(字段, 值)])`，按 id 升序（XRANGE 顺序）。
     Stream(Vec<(String, Vec<(String, String)>)>),
-    /// 未知/模块类型：DUMP 序列化字节（base64），导入时 RESTORE 还原。
+    /// DUMP 序列化字节（base64），导入时 RESTORE 还原；未知/模块类型
+    /// 以及含非 UTF-8 字节的已知类型都走这个形状（type_name 记原类型）。
     Dump { type_name: String, dump_b64: String },
 }
 
@@ -168,7 +169,17 @@ pub fn parse_exported_keys(input: &str) -> Result<Vec<ExportedKey>> {
         let raw = obj
             .get("value")
             .ok_or_else(|| DbError::Query(format!("{ctx} 缺少 value")))?;
-        let value = match kind.as_str() {
+        // $dump_b64 形状优先于 type：二进制已知类型与模块类型同形，
+        // type 只记原类型名，导入一律 RESTORE。
+        let value = if let Some(b64) = raw.get("$dump_b64").and_then(Value::as_str) {
+            base64_decode(b64).map_err(|e| {
+                DbError::Query(format!("{ctx} $dump_b64 不合法: {e}"))
+            })?;
+            ExportedValue::Dump {
+                type_name: kind.clone(),
+                dump_b64: b64.to_string(),
+            }
+        } else { match kind.as_str() {
             "string" => ExportedValue::String(json_str(raw, &ctx)?),
             "hash" => ExportedValue::Hash(json_pairs(raw, &ctx)?),
             "list" => ExportedValue::List(json_str_array(raw, &ctx)?),
@@ -249,7 +260,7 @@ pub fn parse_exported_keys(input: &str) -> Result<Vec<ExportedKey>> {
                     }
                 }
             }
-        };
+        } };
         out.push(ExportedKey { key, ttl, value });
     }
     Ok(out)

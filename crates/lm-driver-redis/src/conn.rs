@@ -20,7 +20,13 @@ pub fn redis_mode(p: &ConnectionParams) -> Result<RedisMode> {
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_string)
-        .or_else(|| p.extra_str("mode").map(str::to_string));
+        .or_else(|| {
+            p.extra_str("mode")
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        })
+        .map(|v| v.to_ascii_lowercase());
     match raw.as_deref() {
         None | Some("单机") | Some("single") | Some("standalone") => Ok(RedisMode::Single),
         Some("哨兵") | Some("sentinel") => Ok(RedisMode::Sentinel),
@@ -44,7 +50,10 @@ pub(crate) fn cfg_str(p: &ConnectionParams, key: &str) -> Option<String> {
 /// extra.cluster_nodes（["host:port"] 或 [{host,port}]）与
 /// config.clusterNodes 表补其余节点，去重保序。
 pub fn seed_nodes(p: &ConnectionParams) -> Result<Vec<(String, u16)>> {
-    let mut nodes: Vec<(String, u16)> = vec![(p.require_host()?.to_string(), p.port_or(DEFAULT_PORT))];
+    let mut nodes: Vec<(String, u16)> = Vec::new();
+    if let Ok(host) = p.require_host() {
+        nodes.push((host.to_string(), p.port_or(DEFAULT_PORT)));
+    }
     let mut push = |host: &str, port: u16| {
         let node = (host.trim().to_string(), port);
         if !node.0.is_empty() && port != 0 && !nodes.contains(&node) {
@@ -82,9 +91,15 @@ pub fn seed_nodes(p: &ConnectionParams) -> Result<Vec<(String, u16)>> {
     }
     if let Some(rows) = p.config().get("clusterNodes").and_then(Value::as_array) {
         for row in rows {
-            if let Some(host) = row.get("host").and_then(Value::as_str) {
+            // kv 表行既可能是 {host, port}，也可能是通用 {name, value}
+            let host = row
+                .get("host")
+                .or_else(|| row.get("name"))
+                .and_then(Value::as_str);
+            if let Some(host) = host {
                 let port = row
                     .get("port")
+                    .or_else(|| row.get("value"))
                     .and_then(|v| {
                         v.as_u64()
                             .or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))
@@ -94,6 +109,9 @@ pub fn seed_nodes(p: &ConnectionParams) -> Result<Vec<(String, u16)>> {
                 push(host, port);
             }
         }
+    }
+    if nodes.is_empty() {
+        return Err(DbError::Connection("未填写主机地址".into()));
     }
     Ok(nodes)
 }
@@ -106,8 +124,9 @@ pub fn db_index(p: &ConnectionParams) -> u8 {
         .get("db")
         .or_else(|| p.extra.get("db_index"))
         .and_then(Value::as_u64)
+        .filter(|db| *db <= u64::from(u8::MAX))
     {
-        return db.min(u64::from(u8::MAX)) as u8;
+        return db as u8;
     }
     if let Some((_, value)) = p
         .params_table()
@@ -179,7 +198,9 @@ pub(crate) fn node_url(
         url.push_str(&format!("/{db}"));
     }
     if ssl.enabled && ssl.verify == lm_db::SslVerify::RequiredNoVerify {
-        url.push_str("/#insecure");
+        // redis crate 的不校验标记是 URL fragment；带 db 时 /<db>#insecure，
+        // 无 db 时需 /#insecure（否则 fragment 前无路径）。
+        url.push_str(if db.is_some() { "#insecure" } else { "/#insecure" });
     }
     url
 }
@@ -210,10 +231,10 @@ pub fn build_url(p: &ConnectionParams, include_password: bool) -> Result<String>
 /// SSL 证书材料（CA/客户端证书路径读文件）；无证书返回 None。
 pub(crate) fn tls_certificates(p: &ConnectionParams) -> Result<Option<redis::TlsCertificates>> {
     let ssl = p.ssl_config(false);
-    ssl.check_cert_files("Redis")?;
     if !ssl.enabled {
         return Ok(None);
     }
+    // 不支持的口令先于文件存在性报错：文件还没填对时也先说清口令这条路不通
     if ssl.key_password.is_some() {
         return Err(DbError::Unsupported(
             "Redis 驱动（rustls）不支持加密的 Client Key 口令，请先解密私钥文件后使用".into(),
@@ -227,6 +248,7 @@ pub(crate) fn tls_certificates(p: &ConnectionParams) -> Result<Option<redis::Tls
     if ssl.ca.is_none() && ssl.cert.is_none() {
         return Ok(None);
     }
+    ssl.check_cert_files("Redis")?;
     let read = |path: &str, what: &str| {
         std::fs::read(path)
             .map_err(|e| DbError::Connection(format!("Redis 读取 {what} 失败 {path}: {e}")))
@@ -504,6 +526,58 @@ async fn connect_inner(p: &ConnectionParams, use_cache: bool) -> Result<RedisCon
     }
 }
 
+
+/// 批量取 TYPE+TTL：单机/哨兵走 pipeline 一次往返；集群 pipeline
+/// 跨槽会被 redis crate 直接拒绝（CrossSlot），逐个发。单键失败
+/// 记 ("none", -2)，调用方按已消失跳过/展示。
+pub(crate) async fn type_ttl_batch(
+    conn: &mut RedisConn,
+    keys: &[String],
+) -> Result<Vec<(String, i64)>> {
+    if matches!(conn, RedisConn::Cluster(_)) {
+        let mut out = Vec::with_capacity(keys.len());
+        for key in keys {
+            let kind: String = redis::cmd("TYPE")
+                .arg(key)
+                .query_async(&mut *conn)
+                .await
+                .unwrap_or_else(|_| "none".into());
+            let ttl: i64 = if kind == "none" {
+                -2
+            } else {
+                redis::cmd("TTL")
+                    .arg(key)
+                    .query_async(&mut *conn)
+                    .await
+                    .unwrap_or(-2)
+            };
+            out.push((kind, ttl));
+        }
+        return Ok(out);
+    }
+    let mut pipe = redis::pipe();
+    for key in keys {
+        pipe.cmd("TYPE").arg(key);
+        pipe.cmd("TTL").arg(key);
+    }
+    let replies: Vec<RedisValue> = pipe.query_async(conn).await.map_err(query_err)?;
+    Ok(keys
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            let kind = match replies.get(i * 2) {
+                Some(RedisValue::BulkString(b)) => String::from_utf8_lossy(b).into_owned(),
+                Some(RedisValue::SimpleString(s)) => s.clone(),
+                _ => "none".to_string(),
+            };
+            let ttl = match replies.get(i * 2 + 1) {
+                Some(RedisValue::Int(n)) => *n,
+                _ => -2,
+            };
+            (kind, ttl)
+        })
+        .collect())
+}
 
 /// 节点地址改写表：extra.transport_node_map = {"真实host:port": "转发host:port"}。
 pub(crate) fn node_map(p: &ConnectionParams) -> std::collections::HashMap<String, (String, u16)> {

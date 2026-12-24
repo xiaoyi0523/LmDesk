@@ -4,7 +4,7 @@
        A09：pie 真实现扇形+图例+百分比；无效/空数值标示不伪造 0；
        未知类型明示不支持，不静默变柱状图。 -->
   <div class="chart-card">
-    <div v-if="block.title" class="chart-title">{{ block.title }}</div>
+    <div v-if="block.title" class="chart-title">{{ $t(block.title || '') }}</div>
     <div v-if="block.subtitle" class="chart-subtitle">{{ block.subtitle }}</div>
     <div class="chart-plot">
       <div v-if="unsupported" class="chart-empty">{{ $t('不支持的图表类型：{0}', [block.chartType]) }}</div>
@@ -16,7 +16,7 @@
             </circle>
             <path v-for="s in pieSlices" v-else :key="s.i" :d="s.d" :fill="color(s.i, .75)"
                   stroke="var(--surface)" stroke-width="1.5">
-              <title>{{ s.label }}: {{ fmtNum(s.value) }} ({{ s.pct }}%)</title>
+              <title>{{ $t(s.label || '') }}: {{ fmtNum(s.value) }} ({{ s.pct }}%)</title>
             </path>
           </svg>
           <ul class="pie-legend">
@@ -53,7 +53,7 @@
           <template v-else>
             <rect v-for="(bar, i) in bars" :key="i" :x="bar.x" :y="bar.y" :width="bar.w" :height="bar.h"
                   rx="3" :fill="color(bar.si, .28)" :stroke="color(bar.si)" stroke-width="1">
-              <title>{{ bar.label }}: {{ fmtNum(bar.value) }}</title>
+              <title>{{ $t(bar.label || '') }}: {{ fmtNum(bar.value) }}</title>
             </rect>
           </template>
           <text v-for="(label, i) in block.labels" :key="'x' + i" :x="xCenter(i)" :y="H - PAD_B + 16"

@@ -1,6 +1,7 @@
 // MysqlView 模拟数据定义（原 MysqlView.vue 内联拆出）。
 // 工厂在 setup 时调用，$t 求值时机不变；rows/cats 由组件 ref() 包裹。
 import { t as $t } from '../../locales/index.js'
+import { tableColumns } from '../../mock/data.js'
 
 function tbl(name, comment, rows, data, index, autoInc, updated, created, extra = {}) {
   return {
@@ -127,4 +128,22 @@ export function buildMysqlMock() {
     ],
   }
   return { columns, rowsData, tablesByDb, cats, metrics, procs, accounts, MOCK_USERS }
+}
+
+// 模拟列类型/注释（原 MysqlView.vue 内联拆出，工厂在 setup 时调用）
+export function createMockColMeta() {
+  return {
+    users: Object.fromEntries([
+      ['id', ['bigint', $t('主键')]], ['name', ['varchar(64)', $t('昵称')]], ['email', ['varchar(128)', $t('邮箱')]],
+      ['age', ['int', $t('年龄')]], ['level', ['varchar(16)', $t('会员等级')]], ['city', ['varchar(32)', $t('城市')]],
+      ['created_at', ['datetime', $t('创建时间')]],
+    ]),
+    orders: Object.fromEntries((tableColumns || []).map(c => [c.name, [c.type, c.comment || '']])),
+  }
+}
+
+export function applyMockColMeta(meta, names, table, dataColTypes, dataColComments) {
+  const map = meta[table] || meta.orders || {}
+  dataColTypes.value = names.map(n => map[n]?.[0] || '')
+  dataColComments.value = names.map(n => map[n]?.[1] || '')
 }

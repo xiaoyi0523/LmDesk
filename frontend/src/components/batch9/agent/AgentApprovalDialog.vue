@@ -14,7 +14,7 @@
         <span v-if="approval.tool" class="tool-name mono">{{ approval.tool }}</span>
         <span v-if="approval.summary" class="tool-summary">{{ approval.summary }}</span>
       </div>
-      <pre v-if="approval.detail" class="approval-detail mono">{{ approval.detail }}</pre>
+      <pre v-if="approval.detail" class="approval-detail mono">{{ $t(approval.detail || '') }}</pre>
       <pre v-if="diffText" class="approval-detail mono">{{ diffText }}</pre>
       <div v-if="privateTarget" class="approval-reason">
         <v-icon size="14">mdi-lan-disconnect</v-icon>
@@ -25,7 +25,7 @@
         <span>{{ $t('此操作不可撤销（超出文件账本上限或删除类操作）') }}</span>
       </div>
       <div v-if="approval.reason" class="approval-reason">
-        <v-icon size="14">mdi-alert-outline</v-icon><span>{{ approval.reason }}</span>
+        <v-icon size="14">mdi-alert-outline</v-icon><span>{{ $t(approval.reason || '') }}</span>
       </div>
       <div v-if="error" class="approval-error">{{ error }}</div>
       <div class="approval-note">{{ $t('「总是允许」规则：') }}{{ ruleText }}</div>

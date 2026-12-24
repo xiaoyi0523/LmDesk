@@ -207,12 +207,13 @@ fn safety_guard_snapshot_audit_task_commands() {
     use tauri::Manager as _;
     let (app, dir) = unlocked_app("safety-cov");
     let state = app.state::<AppState>();
-    // guard KV 版本
-    assert!(guard_state_get(state.clone(), "k1".into()).unwrap().is_none());
-    let v1 = guard_state_set(state.clone(), "k1".into(), serde_json::json!({"a": 1}), None).unwrap();
-    let v2 = guard_state_set(state.clone(), "k1".into(), serde_json::json!({"a": 2}), Some(v1.version)).unwrap();
+    // guard KV 版本（键须在白名单内，未知键拒绝）
+    assert!(guard_state_get(state.clone(), "k1".into()).is_err());
+    assert!(guard_state_get(state.clone(), "ai_raw_exempt_assets".into()).unwrap().is_none());
+    let v1 = guard_state_set(state.clone(), "ai_raw_exempt_assets".into(), serde_json::json!({"a": 1}), None).unwrap();
+    let v2 = guard_state_set(state.clone(), "ai_raw_exempt_assets".into(), serde_json::json!({"a": 2}), Some(v1.version)).unwrap();
     assert!(v2.version > v1.version);
-    assert!(guard_state_set(state.clone(), "k1".into(), serde_json::json!({}), Some(v1.version)).is_err());
+    assert!(guard_state_set(state.clone(), "ai_raw_exempt_assets".into(), serde_json::json!({}), Some(v1.version)).is_err());
     // 脱敏预览：默认规则 + 自定义规则 + 坏规则
     let preview = redact_preview(state.clone(), "password=hunter2 ip 10.0.0.1".into(), None).unwrap();
     assert!(!preview["redacted"].as_str().unwrap().contains("hunter2"));
@@ -362,7 +363,7 @@ fn assets_recent_tags_groups_history_page_export() {
     let state = app.state::<AppState>();
     let mut asset = Asset::new("标签资产", AssetKind::Sqlite);
     asset.group = Some("分组一".into());
-    asset.extra = serde_json::json!({"tags": ["prod", "db"]});
+    asset.tags = vec![lm_core::Tag::new("prod"), lm_core::Tag::new("db")];
     let asset = asset_create(state.clone(), asset).unwrap();
     // recent
     assert!(recent_record(state.clone(), asset.id.clone()).unwrap());
@@ -554,7 +555,7 @@ async fn roadmap_pure_commands_and_alert_action() {
     let store: lm_monitor::space::SpaceStore = serde_json::from_value(serde_json::json!({})).unwrap();
     assert!(roadmap_space_apply(store.clone(), "bogus".into(), serde_json::json!({}), vec![]).is_err());
     let r = roadmap_space_apply(store, "add_project".into(),
-        serde_json::json!({"name": "项目一"}), vec![]).unwrap();
+        serde_json::json!({"id": "p1", "name": "项目一"}), vec![]).unwrap();
     assert!(r.is_object());
     // check evaluate 空
     let v = roadmap_check_evaluate(vec![], vec![], None, "manual".into());
@@ -663,7 +664,9 @@ async fn docker_and_remote_unreachable_more() {
     // host key 只读命令
     let _ = host_key_list();
     let _ = host_key_export();
-    assert!(host_key_import("not a host key".into()).is_err());
+    let imported = host_key_import("not a host key".into()).unwrap();
+    assert_eq!(imported["imported"], 0);
+    assert_eq!(imported["skipped"], 1);
     // telnet/serial 会话不存在
     assert!(telnet_write(state.clone(), "nope".into(), "x".into(), None, None).await.is_err());
     assert!(telnet_resize(state.clone(), "nope".into(), 80, 24).await.is_err());
@@ -718,7 +721,9 @@ async fn sqlite_designer_sync_workbench_errors() {
     // xlsx 预览坏文件 / 备份列表空目录
     assert!(wb_xlsx_preview(dir.join("missing.xlsx").to_string_lossy().into_owned()).is_err());
     assert!(wb_backup_list(dir.to_string_lossy().into_owned()).is_empty());
-    assert!(wb_backup_plan_save(serde_json::from_value(serde_json::json!({})).unwrap()).is_err());
+    assert!(wb_backup_plan_save(serde_json::from_value(serde_json::json!({
+        "id": "", "asset_id": "a", "scope": {}, "dir": ""
+    })).unwrap()).is_err());
     // 全局搜索：sqlite 资产可搜表名
     let results = crate::global_search::global_search(state.clone(), "t".into(), Some(10)).await;
     let _ = results;

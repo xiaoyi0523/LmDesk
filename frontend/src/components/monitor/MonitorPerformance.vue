@@ -5,7 +5,7 @@
               @click="go(d.key)">
         <v-icon size="17" :color="d.color">{{ d.icon }}</v-icon>
         <span class="pf-dev-main">
-          <span class="pf-dev-name">{{ d.label }}</span>
+          <span class="pf-dev-name">{{ $t(d.label || '') }}</span>
           <span class="pf-dev-sub">{{ d.sub }}</span>
         </span>
         <span class="pf-dev-spark"><MetricChart :series="[{data:d.series,color:d.color}]"
@@ -15,13 +15,13 @@
     </aside>
     <div ref="wall" class="pf-wall">
       <section class="mon-card pf-wide pf-bigcard">
-        <div class="mon-card-h"><span class="mon-mkdot" :style="{background:big.color}"></span>{{ big.label }}
+        <div class="mon-card-h"><span class="mon-mkdot" :style="{background:big.color}"></span>{{ $t(big.label || '') }}
           <span class="mon-sub">{{ big.sub }}</span><span class="sp"></span>
           <span class="pf-bigval">{{ big.value }}</span></div>
         <MetricChart :series="big.series" :height="220" :max="big.max" axis
                      :scale-label="big.scale" :format="big.format" :labels="bigLabels" :stale="stale" />
         <div class="pf-legend" style="margin-top:6px">
-          <span v-for="sr in big.series" :key="sr.label"><i :style="{background:sr.color}"></i>{{ sr.label }}</span>
+          <span v-for="sr in big.series" :key="sr.label"><i :style="{background:sr.color}"></i>{{ $t(sr.label || '') }}</span>
         </div>
         <div class="pf-params">
           <div v-for="r in big.params" :key="r[0]" class="pf-param">
@@ -165,7 +165,7 @@
           <tbody>
             <tr v-for="h in holders" :key="h.pid+'-'+h.fd">
               <td>{{ h.process }}</td><td class="num mon-mono">{{ h.pid }}</td>
-              <td>{{ h.user || '—' }}</td><td>{{ $t(h.mode) || '—' }}</td>
+              <td>{{ h.user || '—' }}</td><td>{{ $t(h.mode || '') || '—' }}</td>
             </tr>
             <tr v-if="!holders.length"><td colspan="4" class="mon-empty">{{ $t('没有进程占用该文件') }}</td></tr>
           </tbody>

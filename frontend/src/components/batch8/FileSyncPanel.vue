@@ -47,7 +47,7 @@
       <div class="row-main">
         <span :class="'tag ' + item.action">{{ actionLabel(item.action) }}</span>
         <span class="mono">{{ item.rel_path }}</span>
-        <span class="muted small">{{ item.reason }}</span>
+        <span class="muted small">{{ $t(item.reason || '') }}</span>
       </div>
       <div v-if="item.action === 'conflict'" class="tools">
         <label class="chk"><input type="radio" v-model="item.choice" value="skip">{{ $t('跳过（保留双方）') }}</label>

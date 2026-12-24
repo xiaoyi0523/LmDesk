@@ -3,7 +3,7 @@
   <Transition name="lm-pop" @after-leave="emit('close')"><div v-if="shown" class="lm-mask" @click.self="close">
     <div class="cfg-dialog" :style="{width:cfg.width+'px'}" role="dialog" :aria-label="cfg.title">
       <div class="cfg-head">
-        <span class="cfg-title">{{ cfg.title }}</span>
+        <span class="cfg-title">{{ $t(cfg.title || '') }}</span>
         <span v-if="kind==='docker'" class="help-chip" :title="$t('Docker 连接说明')" @click="helpNote=!helpNote">{{ $t('帮助') }}</span>
         <span class="sp"></span>
         <button class="cfg-close" :title="$t('关闭')" @click="close"><v-icon size="15">mdi-close</v-icon></button>
@@ -34,19 +34,19 @@
                   <label v-if="cfg.readonly" class="cfg-check"><input v-model="form.readonly" type="checkbox">{{ $t('只读模式') }}</label>
                 </div>
                 <select v-model="form.env" class="cfg-input">
-                  <option v-for="o in envOptions" :key="o.v" :value="o.v">{{ o.label }}</option>
+                  <option v-for="o in envOptions" :key="o.v" :value="o.v">{{ $t(o.label || '') }}</option>
                 </select>
               </div>
               <!-- SSH 验证方式 chips -->
               <div v-else-if="f.type==='authchips'" class="cfg-field auth-chips">
                 <button v-for="a in AUTH_MODES" :key="a.v" class="auth-chip" :class="{on:form.authMode===a.v}"
                         :disabled="a.disabled" :title="a.disabled?$t('跳板机私钥需先配置跳板机，暂不可用'):a.label"
-                        @click="form.authMode=a.v">{{ a.label }}</button>
+                        @click="form.authMode=a.v">{{ $t(a.label || '') }}</button>
               </div>
               <!-- 参数/环境变量/隧道 表格 -->
               <div v-else-if="f.type==='kvtable'" class="cfg-field span2">
                 <table class="kv-table">
-                  <thead><tr><th v-for="c in f.columns" :key="c.key">{{ c.label }}</th><th class="kv-op"></th></tr></thead>
+                  <thead><tr><th v-for="c in f.columns" :key="c.key">{{ $t(c.label || '') }}</th><th class="kv-op"></th></tr></thead>
                   <tbody>
                     <tr v-for="(row,i) in form[f.key]" :key="i">
                       <td v-for="c in f.columns" :key="c.key">
@@ -66,16 +66,16 @@
               <!-- 复选框组（SSH 高级） -->
               <div v-else-if="f.type==='checkgroup'" class="cfg-field span2 check-group">
                 <label v-for="c in f.items" :key="c.key" class="cfg-check" :class="{dim:c.dim}">
-                  <input v-model="form[c.key]" type="checkbox">{{ c.label }}</label>
+                  <input v-model="form[c.key]" type="checkbox">{{ $t(c.label || '') }}</label>
               </div>
               <div v-else-if="f.type==='note'" class="cfg-field span2 cfg-note">{{ f.text }}</div>
               <div v-else-if="f.type==='button'" class="cfg-field cfg-btn-row" :class="{span2:f.span===2}">
-                <button class="lm-btn" @click="onFieldButton(f)">{{ f.label }}</button>
-                <span v-if="f.hint" class="cfg-hint inline">{{ f.hint }}</span>
+                <button class="lm-btn" @click="onFieldButton(f)">{{ $t(f.label || '') }}</button>
+                <span v-if="f.hint" class="cfg-hint inline">{{ $t(f.hint || '') }}</span>
               </div>
               <!-- 普通字段 -->
               <div v-else class="cfg-field" :class="{span2:f.span===2}">
-                <div class="cfg-label" :class="{err:fieldError(f)}">{{ f.label }}</div>
+                <div class="cfg-label" :class="{err:fieldError(f)}">{{ $t(f.label || '') }}</div>
                 <div v-if="f.type==='password'" class="pw-wrap">
                   <input v-model="form[f.key]" :type="showPw[f.key]?'text':'password'" class="cfg-input" :placeholder="f.ph||''" autocomplete="off">
                   <button class="pw-eye" :title="showPw[f.key]?$t('隐藏'):$t('显示')" @click="showPw[f.key]=!showPw[f.key]">
@@ -90,7 +90,7 @@
                 <input v-else v-model="form[f.key]" :type="f.type==='number'?'number':'text'" class="cfg-input"
                        :placeholder="f.ph||''" :disabled="f.disabled">
                 <div v-if="fieldError(f)" class="cfg-err">{{ fieldError(f) }}</div>
-                <div v-else-if="f.hint" class="cfg-hint">{{ f.hint }}</div>
+                <div v-else-if="f.hint" class="cfg-hint">{{ $t(f.hint || '') }}</div>
               </div>
             </template>
           </div>

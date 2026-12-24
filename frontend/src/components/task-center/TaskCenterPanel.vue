@@ -21,7 +21,7 @@
         <tbody>
           <tr v-for="task in rows" :key="task.id">
             <td>{{ task.title || task.kind }}<div class="rh-sub rh-mono">{{ task.id }}</div></td>
-            <td>{{ task.source }}<template v-if="task.project"> / {{ task.project }}</template></td>
+            <td>{{ $t(task.source || '') }}<template v-if="task.project"> / {{ task.project }}</template></td>
             <td>{{ task.target }}</td>
             <td>
               <span class="rh-tag" :class="{ warn: task.status === 'unknown', bad: task.status === 'failed' }">

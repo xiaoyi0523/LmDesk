@@ -12,7 +12,7 @@
   <div v-else class="lm-table-wrap">
     <table class="lm-table">
       <thead><tr><th v-if="selectable" style="width:34px"><input type="checkbox" @change="toggleAll"></th>
-        <th v-for="c in columns" :key="c.key" :style="{width:c.width}">{{ c.title }}</th></tr></thead>
+        <th v-for="c in columns" :key="c.key" :style="{width:c.width}">{{ $t(c.title || '') }}</th></tr></thead>
       <tbody>
         <tr v-for="(r,i) in rows" :key="i" :class="{sel:selected.has(i)}" @click="rowClick(r,i)" @dblclick="$emit('row-dblclick',r)" @contextmenu.prevent="$emit('row-contextmenu',r,i,$event)">
           <td v-if="selectable"><input type="checkbox" :checked="selected.has(i)" @click.stop="toggle(i)"></td>

@@ -58,3 +58,15 @@ export function insetGeometry(rect, inset, maxRadius = 7) {
     r: Math.max(0, Math.min(maxRadius, w / 2, h / 2)),
   }
 }
+
+// 现代线性卡片分级：块越大信息越全，小块只留名字和大小，
+// 再小只留名字，最小块不画文字（悬停浮层看详情）。
+// 阈值按卡片内边距 + 字号排版高度算，改排版时同步这里。
+export function cardTier(w, h) {
+  if (w >= 168 && h >= 124) return 'L'   // 图标 + 占比胶囊 + 副标题 + 大号大小 + 进度线
+  if (w >= 104 && h >= 76) return 'M'    // 名称 + 副标题 + 大小 + 进度线
+  if (w >= 60 && h >= 46) return 'S'     // 名称 + 大小
+  if (w >= 42 && h >= 40) return 'XS'    // 灰底小卡：名称 + 大小
+  if (w >= 34 && h >= 16) return 'tiny'  // 只留名称
+  return 'none'
+}

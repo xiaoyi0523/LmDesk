@@ -1,5 +1,5 @@
 // CanvasGrid 纯工具：比较/取值、主题变量读取、MDI 字形、文本省略、
-// 颜色解析、单元格规格、复选框绘制（由 CanvasGrid.vue 内联拆出）。
+// 颜色解析、单元格规格、复选框绘制、长文本换行（由 CanvasGrid.vue 内联拆出）。
 import { maskCell } from '../safety/safety.js'
 import { loadPrivacy } from '../safety/safety-runtime.js'
 import { formatDisplayValue } from './table-ui.js'
@@ -123,3 +123,20 @@ export function drawCheckbox(ctx, cx, cy, state, theme) { // state: 0 空 1 选�
   ctx.stroke()
 }
 
+/* 长文本换行：按字符折行（中英文混排），最多 3 行，末行省略 */
+export function wrapLines(ctx, text, maxW, maxLines = 3) {
+  const lines = []; let cur = ''
+  for (const ch of String(text)) {
+    if (ch === '\n') { lines.push(cur); cur = ''; if (lines.length >= maxLines) break; continue }
+    if (cur && ctx.measureText(cur + ch).width > maxW) {
+      lines.push(cur); cur = ch
+      if (lines.length >= maxLines) { cur = ''; break }
+    } else cur += ch
+  }
+  if (cur && lines.length < maxLines) lines.push(cur)
+  if (lines.length === maxLines && ctx.measureText(lines[maxLines - 1]).width > maxW)
+    lines[maxLines - 1] = ellipsize(ctx, lines[maxLines - 1], maxW)
+  else if (lines.length === maxLines && String(text).length > lines.join('').length)
+    lines[maxLines - 1] = ellipsize(ctx, lines[maxLines - 1] + '…', maxW)
+  return lines.length ? lines : ['']
+}

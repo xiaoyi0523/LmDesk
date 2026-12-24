@@ -1,12 +1,12 @@
 <template>
   <div class="docker-adv">
     <div class="seg">
-      <button v-for="t in tabs" :key="t.key" :class="{ on: tab === t.key }" @click="tab = t.key">{{ t.label }}</button>
+      <button v-for="t in tabs" :key="t.key" :class="{ on: tab === t.key }" @click="tab = t.key">{{ $t(t.label || '') }}</button>
     </div>
     <div v-if="!real" class="muted note">{{ $t('Docker 高级管理需要真实 Docker 连接，预览模式不展示模拟数据') }}</div>
     <div v-if="err" class="err">{{ err }}</div>
     <div v-if="taskProgress" class="tools">
-      <span class="muted">{{ taskProgress.phase }} {{ taskProgress.status }}
+      <span class="muted">{{ $t(taskProgress.phase || '') }} {{ taskProgress.status }}
         {{ taskProgress.percent >= 0 ? Math.round(taskProgress.percent) + '%' : '' }}
         {{ taskProgress.total ? taskProgress.current + '/' + taskProgress.total : '' }}</span>
       <button class="lm-btn" @click="cancelCurrentTask">{{ $t('取消任务') }}</button>
@@ -134,7 +134,7 @@
         <div class="sec">{{ kindLabel(kind) }}</div>
         <div v-for="n in nodes" :key="n.id" class="row-card" :class="{ on: selectedNode === n.id }"
           @click="selectNode(n)">
-          <b>{{ n.label }}</b><span class="muted small">{{ n.detail }}</span>
+          <b>{{ $t(n.label || '') }}</b><span class="muted small">{{ $t(n.detail || '') }}</span>
         </div>
       </template>
       <div v-if="impact.length" class="sec">{{ $t('依赖与影响范围') }}</div>
@@ -246,7 +246,7 @@ async function applyLimits() {
 const dockerfile = ref('FROM busybox:latest\nCMD ["sh"]\n'), buildTag = ref(''), buildResult = ref('')
 async function buildImage() {
   const r = await longTask('build', { dockerfile: dockerfile.value, tag: buildTag.value }).catch(() => null)
-  buildResult.value = r ? `${r.log}\n镜像 ID: ${r.image_id}` : ''
+  buildResult.value = r ? $t("{0}\n镜像 ID: {1}", [r.log, r.image_id]) : ''
 }
 async function imageDigest() {
   const r = await call('image_digest', { image: buildTag.value }).catch(() => null)

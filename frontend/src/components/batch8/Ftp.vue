@@ -105,6 +105,7 @@ import { getAppSetting, onSettingsChange } from '../../api/app-settings.js'
 import { formatFromSaveName, uniqueName, baseName, copyText, pickLocalFile, pickLocalDir, pickDownloadDir,
   loadFavPaths, loadFavPathsRemote, saveFavPaths, mockTransferRun } from '../../api/fileops.js'
 import { t as $t } from '../../locales/index.js'
+import { fmtSize, joinPath, parentPath, fmtMtime } from './ftp-path.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:Boolean })
 const isSftp = computed(()=>props.asset?.type==='SFTP'||props.asset?.type==='SSH')
 const host = computed(()=>isSftp.value?props.asset.host:'192.168.1.30')
@@ -152,32 +153,6 @@ const isFtpKind = computed(()=>props.asset?.raw?.kind==='ftp')
 // 真远程目录：ftp kind 走 ftp_list，ssh kind 走 ssh_sftp_list
 const remotePath = ref('/'), remoteFiles = ref([]), remoteReady = ref(false)
 const remoteLoading = ref(false), remoteErr = ref(''), remoteKey = ref(0), pathStack = ref([])
-function fmtSize(n){
-  if(n==null || isNaN(n)) return '—'
-  const u=['B','KB','MB','GB','TB']; let i=0, v=Number(n)
-  while(v>=1024 && i<u.length-1){ v/=1024; i++ }
-  return (i? v.toFixed(1) : v) + ' ' + u[i]
-}
-const sepOf = (path) => path && path.includes('\\') && !path.includes('/') ? '\\' : '/'
-function joinPath(base, name){
-  if(!base) return name
-  const sep = sepOf(base)
-  return base.replace(/[\\/]+$/, '') + sep + name
-}
-function parentPath(path){
-  if(!path) return ''
-  const p = path.replace(/[\\/]+$/, '')
-  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
-  if(i < 0) return ''
-  if(i === 0) return '/'
-  const parent = p.slice(0, i)
-  return /^[A-Za-z]:$/.test(parent) ? parent + '\\' : parent
-}
-function fmtMtime(v){
-  if(v == null || v === '') return '—'
-  const d = typeof v === 'number' ? new Date(v < 1e12 ? v * 1000 : v) : new Date(v)
-  return isNaN(d) ? String(v) : d.toLocaleString('zh-CN', { hour12: false }).slice(0, 16)
-}
 // 真本地目录：local_list_dir（空路径=家目录）
 const localPath = ref(''), localFiles = ref([]), localReady = ref(false)
 const localLoading = ref(false), localErr = ref(''), localKey = ref(0)
@@ -801,43 +776,4 @@ onMounted(async ()=>{
 onUnmounted(()=>{ offSettings?.(); clearInterval(timer); if(unlistenProgress) unlistenProgress(); removeEventListener('click', closeFavs) })
 function closeFavs(){ showFavs.value=false }
 </script>
-<style scoped>
-.ftp{position:relative;display:flex;flex-direction:column;height:100%;min-height:0;background:var(--surface)}
-.ftp-head{display:flex;align-items:center;gap:10px;height:35px;padding:0 10px;border-bottom:1px solid var(--border-soft)}
-.title{display:flex;align-items:center;gap:6px;font-weight:650;font-size:13px}
-.dot{width:7px;height:7px;border-radius:50%;background:var(--success);margin-right:4px}
-.sp{flex:1}
-.ftp-panes{flex:1;min-height:0;display:flex}
-.ftp-panes.stacked{flex-direction:column}
-.ftp-panes.stacked .pane{min-height:0}
-.ftp-panes.stacked .mid{width:auto;height:36px;flex-direction:row;border-right:none;border-top:1px solid var(--border-soft);border-bottom:1px solid var(--border-soft)}
-.ftp-panes.stacked .mid-btn :deep(.v-icon){transform:rotate(90deg)}
-.pane{flex:1;min-width:0}
-.pane:first-child{border-right:1px solid var(--border-soft)}
-.mid{width:40px;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:var(--surface-2);border-right:1px solid var(--border-soft)}
-.mid-btn{width:28px;height:28px;border-radius:4px;border:1px solid var(--border-soft);background:var(--surface);color:var(--primary)}
-.queue{flex:none;max-height:190px;overflow:auto;border-top:1px solid var(--border-soft);background:var(--surface-2);padding:8px 12px}
-.queue-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
-.q-row{display:flex;align-items:center;gap:10px;min-height:35px;padding:4px;border-bottom:1px solid var(--border-soft)}
-.q-main{flex:1;min-width:0}.q-name{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:4px}
-.bar{height:5px;border-radius:3px;background:var(--border-soft);overflow:hidden}.bar i{display:block;height:100%;transition:width .2s var(--ease)}
-.q-state{font-size:11px;color:var(--muted);white-space:nowrap;min-width:110px;text-align:right}
-.q-state.done{color:var(--success)}.q-state.error{color:var(--danger)}
-.q-empty{padding:14px;text-align:center}
-.remote-state{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:20px;text-align:center;color:var(--muted);font-size:12px}
-.remote-state .err,.ftp-notice.err{color:var(--danger)}
-.prop-pop{left:50%;right:auto;transform:translateX(-50%);top:64px;width:420px;z-index:60}
-.prop-row{display:flex;gap:12px;padding:5px 8px;font-size:12px}.prop-row .muted{flex:none;width:64px}
-.edit-mask{position:fixed;inset:0;background:rgba(0,0,0,.32);display:flex;align-items:center;justify-content:center;z-index:220}
-.edit-box{width:min(760px,92vw);background:var(--surface);border-radius:6px;box-shadow:var(--shadow);padding:14px 16px;display:flex;flex-direction:column;gap:10px}
-.edit-text{min-height:320px;line-height:1.5;font-size:12.5px}
-.edit-foot{display:flex;justify-content:flex-end;gap:8px}
-.ftp-panes.hide-local .pane{flex:1}
-.fav-pop{position:absolute;right:10px;top:38px;z-index:40;width:300px;background:var(--menu-bg);border:.5px solid var(--border-soft);border-radius:6px;box-shadow:var(--shadow-menu);padding:6px;font-size:12px}
-.fav-title{font-size:11px;color:var(--muted);padding:4px 8px}
-.fav-row{display:flex;align-items:center}
-.fav-item{flex:1;min-width:0;display:flex;align-items:center;gap:5px;height:28px;padding:0 8px;border-radius:4px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fav-item:hover{background:var(--hover)}
-.fav-empty{padding:6px 8px}
-.ftp-notice{flex:none;padding:6px 12px;font-size:12px;color:var(--primary);background:var(--surface-2);border-top:1px solid var(--border-soft)}
-</style>
+<style scoped src="./ftp.css"></style>

@@ -7,7 +7,8 @@ import { readFileSync } from 'node:fs'
 
 const conf = JSON.parse(readFileSync(
   new URL('../../src-tauri/tauri.conf.json', import.meta.url), 'utf8'))
-const appVue = readFileSync(new URL('./App.vue', import.meta.url), 'utf8')
+// App.vue 的 scoped 样式已拆到同目录 app.css（单文件行数规范），从那里读顶栏尺寸
+const appVue = readFileSync(new URL('./app.css', import.meta.url), 'utf8')
 
 test('红绿灯中心与顶栏中心线重合', () => {
   const win = conf.app.windows[0]

@@ -559,31 +559,20 @@ import { alertCenter, loadAlertCenter, saveAlertRules, normalizeAlertRule,
   METRIC_LABEL } from '../../api/alert-engine.js'
 import { scheduleRuns, validateDagIr } from '../../api/schedule.js'
 import { t as $t } from '../../locales/index.js'
+import { TABS, fmt, effectLabel, targetLabel, alertStateLabel, pct, dur, trendText,
+  riskLabel, riskClass, failureKindLabel, backupStatusLabel, checkStateLabel,
+  targetStatusLabel, modeLabel, storeLockLabel } from './automation-labels.js'
+import { defaultDag, useDagSvgLayout } from './automation-dag.js'
 
 const props = defineProps({ tasks: { type: Array, default: () => [] },
   assets: { type: Array, default: () => [] } })
 const emit = defineEmits(['toast', 'open-task', 'retry-task', 'adopt-suggestion', 'save-dag'])
-const TABS = [
-  { v: 'run', label: '运行中心', icon: 'mdi-play-circle-outline' },
-  { v: 'registry', label: '动作注册表', icon: 'mdi-format-list-bulleted' },
-  { v: 'dag', label: 'DAG 编排', icon: 'mdi-graph-outline' },
-  { v: 'backup', label: '备份恢复', icon: 'mdi-backup-restore' },
-  { v: 'alert', label: '监控告警', icon: 'mdi-bell-alert-outline' },
-  { v: 'ai', label: '任务起草', icon: 'mdi-robot-outline' },
-  { v: 'team', label: '团队复用', icon: 'mdi-account-group-outline' },
-  { v: 'worker', label: '后台 Worker', icon: 'mdi-cog-outline' },
-]
 const tab = ref('run')
 const source = ref('local')
 const actions = ref([])
 const center = ref({})
 const learning = ref({ tasks: [], calibration: {}, quiet: {}, source: 'local' })
 const worker = ref({ plans: [], current: '', sleepNote: '' })
-const fmt = (sec) => sec ? new Date(sec * 1000).toLocaleString() : '—'
-const effectLabel = (e) => ({ read: '只读', write: '写入', mixed: '视参数', control: '流程控制' }[e] || e)
-const targetLabel = (t) => ({ local: '本机', ssh: 'SSH 主机', docker: 'Docker 容器',
-  database: '数据库连接', redis: 'Redis 连接', any: '不绑定目标' }[t] || t)
-const alertStateLabel = (s) => ({ ok: '正常', firing: '告警中', recovered: '已恢复' }[s] || s)
 
 const failedRuns = ref({})
 async function loadFailedRuns() {
@@ -617,18 +606,6 @@ watch(() => props.tasks, () => {
 onMounted(refresh)
 defineExpose({ refresh })
 
-// 动态学习展示辅助
-const pct = (v) => v == null || Number.isNaN(Number(v)) ? '—'
-  : `${Math.round(Number(v) * 100)}%`
-const dur = (v) => v == null || Number.isNaN(Number(v)) ? '—'
-  : Number(v) >= 60 ? `${(Number(v) / 60).toFixed(1)} min` : `${Math.round(Number(v))} s`
-const trendText = (v) => `${Number(v) > 0 ? '+' : ''}${Number(v).toFixed(1)} s/${$t('天')}`
-const riskLabel = (l) => ({ low: '低风险', medium: '中风险', high: '高风险',
-  unknown: '风险未知' }[l] || l || '风险未知')
-const riskClass = (l) => ({ low: 'ok', medium: 'warn', high: 'danger' }[l] || '')
-const failureKindLabel = (k) => ({ failed: '执行失败', partial: '部分失败',
-  timeout: '超时', unknown: '结果未知', cancelled: '已取消',
-  connection: '连接失败', permission: '权限不足' }[k] || k)
 async function adoptSuggestion(lt, s) {
   // 采纳只复制 patch 并通知 ScheduleView 带入编辑器确认，不擅自改任务
   try {
@@ -653,14 +630,7 @@ async function previewAction(a) {
 }
 
 // DAG 编排
-const dag = reactive({ nodes: [
-  { id: 'n1', action: 'backup_db', target_type: 'database', timeout_secs: 600,
-    approval: false, parallel_group: '', rollback: '', subtask_id: '',
-    target_asset_id: '', join_policy: 'all' },
-  { id: 'n2', action: 'notify', target_type: 'any', timeout_secs: 60,
-    approval: false, parallel_group: '', rollback: '', subtask_id: '',
-    target_asset_id: '', join_policy: 'all' },
-], edges: [{ from: 'n1', to: 'n2', condition: 'success' }] })
+const dag = reactive(defaultDag())
 const dagResult = ref(null), dagJson = ref(''), jsonDirty = ref(false), jsonError = ref('')
 const dagName = ref('')
 // R01 保存前校验必须通过：DAG IR（环/悬空边/不可表达条件/重复 id）
@@ -724,41 +694,10 @@ function applyJson() {
     dagJson.value = JSON.stringify(dag, null, 2)
   } catch (e) { jsonError.value = String(e?.message || e) }
 }
-const svgLayout = computed(() => {
-  const { layers } = validateDagLocal(dag)
-  const pos = new Map()
-  layers.forEach((layer, li) => layer.forEach((id, ni) =>
-    pos.set(id, { id, x: 16 + li * 176, y: 16 + ni * 64,
-      label: actions.value.find(a => a.id ===
-        dag.nodes.find(n => n.id === id)?.action)?.label || '' })))
-  dag.nodes.forEach((n, i) => { if (!pos.has(n.id))
-    pos.set(n.id, { id: n.id, x: 16, y: 16 + i * 64, label: n.action }) })
-  return pos
-})
-const svgNodes = computed(() => [...svgLayout.value.values()])
-const svgLines = computed(() => dag.edges.flatMap(e => {
-  const a = svgLayout.value.get(e.from), b = svgLayout.value.get(e.to)
-  return a && b ? [{ x1: a.x + 130, y1: a.y + 20, x2: b.x, y2: b.y + 20 }] : []
-}))
-const svgSize = computed(() => ({
-  w: Math.max(320, ...svgNodes.value.map(p => p.x + 146)),
-  h: Math.max(120, ...svgNodes.value.map(p => p.y + 56)) }))
-
+const { svgNodes, svgLines, svgSize } = useDagSvgLayout({ dag, actions })
 // 备份 / 告警 / AI / 团队
 const backup = reactive({ backup_id: '', dir: '~/lmdesk-backups',
   keep_count: 7, keep_days: 30, drill_target: '', prod_target: '' })
-const backupStatusLabel = (st) => ({ verified: '已校验通过', failed: '校验失败',
-  unknown: '未知（缺失或无法校验）' }[st] || st || '未知')
-const checkStateLabel = (st) => ({ ok: '通过', failed: '不通过', warn: '警告',
-  unknown: '未知' }[st] || st || '未知')
-const targetStatusLabel = (st) => ({ success: '成功', failed: '失败',
-  cancelled: '已取消', running: '运行中', queued: '排队中', paused: '已暂停',
-  awaiting_approval: '等待审批', partial: '部分成功', unknown: '结果未知',
-  unsampled: '未采样' }[st] || st || '未知')
-const modeLabel = (m) => ({ tray_keepalive: '托盘保活',
-  standalone_worker: '独立 Worker' }[m] || m)
-const storeLockLabel = (v) => ({ locked: '已锁定（调度等待解锁）',
-  unlocked: '已解锁', unknown: '锁定状态未知' }[v] || '锁定状态未知')
 const backupResult = ref(null)
 async function verifyBackup() {
   backupResult.value = (await automationBackupVerify({ ...backup })).data
@@ -848,53 +787,4 @@ async function copyTeam() {
   emit('toast', $t('导出 JSON 已复制'))
 }
 </script>
-<style scoped>
-.ac{display:flex;flex-direction:column;height:100%;min-height:0;font-size:12.5px}
-.ac-head{display:flex;align-items:center;gap:8px;padding:10px 12px 6px;flex:none}
-.ac-title{font-size:14px;font-weight:650;display:inline-flex;align-items:center;gap:6px}
-.sp{flex:1}
-.ac-tabs{display:flex;gap:2px;padding:0 12px;border-bottom:1px solid var(--border-soft);flex:none;flex-wrap:wrap}
-.ac-tabs button{display:inline-flex;align-items:center;gap:5px;padding:7px 10px;font-size:13px;
-  color:var(--muted);border-bottom:2px solid transparent}
-.ac-tabs button:hover{color:var(--text)}
-.ac-tabs button.on{color:var(--text);font-weight:600;border-bottom-color:var(--text)}
-.ac-body{flex:1;min-height:0;overflow:auto;padding:12px}
-.ac-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:12px}
-.ac-stat{padding:12px;display:flex;flex-direction:column;gap:2px}
-.ac-stat b{font-size:20px}
-.ac-stat span{color:var(--muted)}
-.ac-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px}
-.ac-panel{padding:12px 14px}
-.ac-row{display:flex;align-items:center;gap:8px;padding:4px 0;flex-wrap:wrap}
-.ac-name{font-weight:600;cursor:pointer}
-.ac-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px}
-.ac-reg{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:10px}
-.ac-action{padding:10px 12px}
-.ac-action.disabled{opacity:.65}
-.ac-action-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.ac-action-head code,.ac-row code{color:var(--muted);font-size:11.5px}
-.ac-action-meta{display:flex;flex-direction:column;gap:2px;color:var(--muted);margin-top:6px}
-.ac-unsupported{color:var(--warning);display:flex;gap:5px;align-items:center;margin-top:6px}
-.ac-node{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;margin-bottom:8px}
-.ac-edge{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
-.ac-field{display:inline-flex;align-items:center;gap:6px;color:var(--muted)}
-.ac-form{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px}
-.ac-json{width:100%;font-family:"JetBrainsMono",ui-monospace,Menlo,Consolas,monospace;font-size:12px}
-.ac-svg{width:100%;min-height:120px}
-.ac-svg-t{fill:var(--text);font-size:12px;font-weight:650}
-.ac-svg-s{fill:var(--muted);font-size:11px}
-.ac-err{color:var(--danger)}
-.ac-warn{color:var(--warning)}
-.ac-dag-msg{margin:8px 0;display:flex;flex-direction:column;gap:3px}
-.ac-learn{padding:8px 0;border-top:1px solid var(--border-soft)}
-.ac-learn:first-of-type{border-top:none}
-.ac-quiet{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;
-  border-radius:8px;background:var(--surface-2);margin-bottom:8px}
-.ac-basis{padding:2px 0 2px 2px;color:var(--muted)}
-.ac-suggest{display:flex;align-items:center;gap:8px;padding:5px 0 5px 2px;flex-wrap:wrap}
-.ac-suggest.quiet{opacity:.55}
-.ac-ok{color:var(--success)}
-.muted{color:var(--muted)}
-.lm-btn.ghost{padding:4px 8px}
-.lm-btn:disabled{opacity:.45;cursor:not-allowed}
-</style>
+<style scoped src="./automation-center.css"></style>

@@ -8,7 +8,7 @@
         <div class="sd-ver-head">
           <span class="sc-tag">v{{ v.version }}</span>
           <span class="mono muted">{{ fmtTime(v.at) }}</span>
-          <span>{{ v.note }}</span>
+          <span>{{ $t(v.note || '') }}</span>
           <span class="sp"></span>
           <button class="lm-btn" @click="diffVersion = diffVersion===v.version ? null : v.version">
             <v-icon size="14">mdi-compare-horizontal</v-icon>{{ $t('与当前对比') }}</button>
@@ -18,7 +18,7 @@
         <div v-if="diffVersion===v.version" class="sd-diff">
           <div v-if="!versionDiff(v).length" class="sc-hint">{{ $t('与当前版本无差异') }}</div>
           <div v-for="row in versionDiff(v)" :key="row.label" class="sd-diff-row">
-            <span class="sd-diff-l">{{ $t(row.label) }}</span>
+            <span class="sd-diff-l">{{ $t(row.label || '') }}</span>
             <span class="sc-diff-from">{{ row.from || '—' }}</span>
             <v-icon size="13">mdi-arrow-right</v-icon>
             <span class="sc-diff-to">{{ row.to || '—' }}</span>
@@ -79,7 +79,7 @@
       <p class="sc-hint" style="margin-bottom:12px">{{ $t('保存前确认以下变更') }}</p>
       <div v-if="!diffRows.length" class="sc-empty">{{ $t('没有变更') }}</div>
       <div v-for="(row,i) in diffRows" :key="row.label" class="sd-diff-row sc-rise" :style="{'--i':i}">
-        <span class="sd-diff-l">{{ $t(row.label) }}</span>
+        <span class="sd-diff-l">{{ $t(row.label || '') }}</span>
         <span class="sc-diff-from">{{ row.from || '—' }}</span>
         <v-icon size="13">mdi-arrow-right</v-icon>
         <span class="sc-diff-to">{{ row.to || '—' }}</span>

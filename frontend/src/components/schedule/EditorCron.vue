@@ -3,13 +3,13 @@
     <div class="sc-section"><v-icon size="16">mdi-clock-outline</v-icon>{{ $t('调度方式') }}</div>
     <div class="ec-kinds">
       <button v-for="k in KIND_OPTIONS" :key="k.v" class="sc-chip" :class="{on:draft.kind===k.v}"
-              @click="draft.kind = k.v">{{ $t(k.label) }}</button>
+              @click="draft.kind = k.v">{{ $t(k.label || '') }}</button>
     </div>
 
     <template v-if="draft.kind==='cron'">
       <div class="ec-presets">
         <button v-for="p in presets" :key="p.expr" class="sc-chip"
-                :class="{on:spec.schedule.cron===p.expr}" @click="setCron(p.expr)">{{ $t(p.label) }}</button>
+                :class="{on:spec.schedule.cron===p.expr}" @click="setCron(p.expr)">{{ $t(p.label || '') }}</button>
       </div>
       <div class="sc-grid3">
         <LmField :label="$t('分钟')"><select v-model="parts[0]" class="lm-input mono" @change="joinParts">
@@ -85,7 +85,7 @@
       <LmField :label="$t('时区')">
         <select v-model="spec.schedule.timezone" class="lm-input" @change="applyTimezone">
           <option value="">{{ $t('本机时区') }}</option>
-          <option v-for="tz in TIMEZONES" :key="tz.name" :value="tz.name">{{ tz.name }} (UTC{{ tz.label }})</option>
+          <option v-for="tz in TIMEZONES" :key="tz.name" :value="tz.name">{{ tz.name }} (UTC{{ $t(tz.label || '') }})</option>
         </select></LmField>
       <LmField :label="$t('安静时段')">
         <label class="ec-check"><input v-model="spec.schedule.quiet_exempt" type="checkbox">

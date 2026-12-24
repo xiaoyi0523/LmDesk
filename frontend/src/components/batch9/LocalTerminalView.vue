@@ -48,7 +48,7 @@
       <template v-for="(m, i) in menuItems" :key="i">
         <div v-if="m.sep" class="sep"></div>
         <div v-else class="mi" :class="{ danger: m.danger }" @click="menuAct(m)">
-          <v-icon size="15">{{ m.icon }}</v-icon><span>{{ m.label }}</span>
+          <v-icon size="15">{{ m.icon }}</v-icon><span>{{ $t(m.label || '') }}</span>
           <span v-if="m.key" class="sub">{{ m.key }}</span>
         </div>
       </template>

@@ -2,7 +2,7 @@
   <div class="po">
     <div class="po-statbar">
       <span v-for="c in statCards" :key="c.label" class="po-stat">
-        <span class="mon-mkdot" :style="{background:c.color}"></span>{{ c.label }} <b>{{ c.value }}</b>
+        <span class="mon-mkdot" :style="{background:c.color}"></span>{{ $t(c.label || '') }} <b>{{ c.value }}</b>
       </span>
     </div>
     <div class="mon-card po-card">
@@ -12,7 +12,7 @@
           <input ref="searchEl" v-model="keyword" :placeholder="$t('按端口 / 进程 / 地址搜索…')"><kbd>Ctrl+F</kbd></div>
         <div class="mon-seg">
           <button v-for="f in filters" :key="f.key" :class="{on:filter===f.key}" @click="filter=f.key">
-            {{ f.label }}<span class="po-cnt">{{ f.count }}</span></button>
+            {{ $t(f.label || '') }}<span class="po-cnt">{{ f.count }}</span></button>
         </div>
         <span style="flex:1"></span>
         <span class="mon-sub">{{ $t('显示 {0} / {1} 条', [rows.length, all.length]) }}</span>

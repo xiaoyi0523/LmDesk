@@ -2,9 +2,9 @@
   <span v-if="links.length" class="trace-links">
     <span class="tl-label">{{ $t('来源') }}</span>
     <button v-for="l in links" :key="l.key" class="tl-link"
-            :title="l.detail" @click="go(l)">
+            :title="$t(l.detail || '')" @click="go(l)">
       <v-icon size="12">{{ ICONS[l.key] || 'mdi-link-variant' }}</v-icon>
-      {{ $t(l.label) }}<span v-if="l.detail" class="tl-detail">{{ l.detail }}</span>
+      {{ $t(l.label || '') }}<span v-if="l.detail" class="tl-detail">{{ $t(l.detail || '') }}</span>
     </button>
     <span v-if="revision" class="tl-rev">{{ revision }}</span>
   </span>

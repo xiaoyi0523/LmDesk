@@ -15,7 +15,7 @@ pub(crate) struct BigKeyItem {
     pub ttl: i64,
 }
 
-fn length_cmd(kind: &str) -> Option<&'static str> {
+pub(crate) fn length_cmd(kind: &str) -> Option<&'static str> {
     match kind {
         "string" => Some("STRLEN"),
         "hash" => Some("HLEN"),
@@ -27,7 +27,7 @@ fn length_cmd(kind: &str) -> Option<&'static str> {
     }
 }
 
-fn value_as_string(v: &RedisValue) -> Option<String> {
+pub(crate) fn value_as_string(v: &RedisValue) -> Option<String> {
     match v {
         RedisValue::BulkString(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
         RedisValue::SimpleString(s) => Some(s.clone()),
@@ -35,7 +35,7 @@ fn value_as_string(v: &RedisValue) -> Option<String> {
     }
 }
 
-fn value_as_i64(v: &RedisValue) -> Option<i64> {
+pub(crate) fn value_as_i64(v: &RedisValue) -> Option<i64> {
     match v {
         RedisValue::Int(n) => Some(*n),
         RedisValue::BulkString(bytes) => String::from_utf8_lossy(bytes).trim().parse().ok(),
@@ -115,23 +115,43 @@ impl RedisDriver {
                 items.push(BigKeyItem { key: key.clone(), kind, memory, length, ttl });
             }
         } else {
+            let batch_meta = type_ttl_batch(&mut conn, &batch).await?;
+            // MEMORY 单独 pipeline：命令被禁用/个别键报错时 redis crate
+            // 会让整条 pipeline 失败，此时逐个重试、取不到的记 null，
+            // 不让一个键拖垮整批（与文件头口径一致）
             let mut pipe = redis::pipe();
             for key in &batch {
-                pipe.cmd("TYPE").arg(key);
-                pipe.cmd("TTL").arg(key);
                 pipe.cmd("MEMORY").arg("USAGE").arg(key);
             }
-            let values: Vec<RedisValue> = pipe.query_async(&mut conn).await.map_err(query_err)?;
-            for (i, key) in batch.iter().enumerate() {
-                let kind = values
-                    .get(i * 3)
-                    .and_then(value_as_string)
-                    .unwrap_or_else(|| "none".into());
+            let memories: Vec<Option<i64>> =
+                match pipe.query_async::<Vec<RedisValue>>(&mut conn).await {
+                    Ok(values) => batch
+                        .iter()
+                        .enumerate()
+                        .map(|(i, _)| values.get(i).and_then(value_as_i64))
+                        .collect(),
+                    Err(_) => {
+                        let mut out = Vec::with_capacity(batch.len());
+                        for key in &batch {
+                            out.push(
+                                redis::cmd("MEMORY")
+                                    .arg("USAGE")
+                                    .arg(key)
+                                    .query_async::<Option<i64>>(&mut conn)
+                                    .await
+                                    .ok()
+                                    .flatten(),
+                            );
+                        }
+                        out
+                    }
+                };
+            for ((key, (kind, ttl)), memory) in
+                batch.iter().zip(batch_meta).zip(memories)
+            {
                 if kind == "none" {
                     continue; // 扫描间隙被删/过期，不展示僵尸键
                 }
-                let ttl = values.get(i * 3 + 1).and_then(value_as_i64).unwrap_or(-2);
-                let memory = values.get(i * 3 + 2).and_then(value_as_i64);
                 items.push(BigKeyItem { key: key.clone(), kind, memory, length: None, ttl });
             }
             // 长度命令依赖类型，第二轮 pipeline 只对已知类型发

@@ -1,7 +1,7 @@
 <template>
   <div class="ts" :style="{'--ts-cols': cards.length || 4}">
     <div v-for="c in cards" :key="c.key" class="ts-cell" :class="{'mon-stale':stale}">
-      <div class="ts-h"><span class="mon-mkdot" :style="{background:c.color}"></span>{{ c.label }}</div>
+      <div class="ts-h"><span class="mon-mkdot" :style="{background:c.color}"></span>{{ $t(c.label || '') }}</div>
       <div class="ts-big">{{ c.value }}<small v-if="c.unit">{{ c.unit }}</small></div>
       <div class="ts-sub">{{ c.sub }}</div>
       <MetricChart class="ts-chart" :series="c.series" :height="44" :max="c.max"

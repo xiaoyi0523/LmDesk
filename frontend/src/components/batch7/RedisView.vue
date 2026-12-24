@@ -315,6 +315,7 @@ import { useRedisDialogs } from './redis-dialogs.js'
 import { useRedisConsole } from './redis-console.js'
 import { useRedisGrid } from './redis-grid.js'
 import { takePendingDbNav, clearPendingDbNav } from '../../api/tools.js'
+import { typeChip, q, fmtBytes, ttlText, expireAt } from './redis-format.js'
 import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 
 const props = defineProps({ asset: Object, preview: Boolean })
@@ -322,7 +323,6 @@ const real = computed(() => isReal(props.asset))
 const eff = computed(() => props.asset?.type === 'Redis'
   ? { name: $t(props.asset.name), host: props.asset.host || rawOf(props.asset).host || '-', port: props.asset.port || rawOf(props.asset).port || 6379 }
   : { name: $t('缓存 Redis'), host: '192.168.1.12', port: 6379 })
-const typeChip = { string:['#E3EEFC','#3671E8'], hash:['#F0E6FA','#8E44AD'], list:['#FBE7E7','#D64545'], set:['#E2F4E9','#2E9E5B'], zset:['#FBF0DC','#C47B12'], stream:['#E3EEFC','#3671E8'], dir:['#FBF0DC','#C47B12'], none:['#EEE','#999'] }
 
 const connected = ref(true)
 const errMsg = ref(''); const loading = ref(false)
@@ -341,9 +341,6 @@ function rawAsset() {
 }
 function fail(e) { errMsg.value = $t('错误：') + friendlyError(e); notice.value = '' }
 function sim(label) { notice.value = label + $t('（模拟）') }
-// dbExecute 走 Redis 驱动 execute：逐行解析命令（支持引号），故参数需引号转义
-/** B14: 保留换行/回车为转义，避免改写未修改字段 */
-const q = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r/g, '\\r').replace(/\n/g, '\\n') + '"'
 const lastQueryTruncated = ref(false)
 async function execLines(lines, opts = {}) {
   lastQueryTruncated.value = false
@@ -351,7 +348,6 @@ async function execLines(lines, opts = {}) {
   if (Array.isArray(res) && res.some(r => r?.truncated)) lastQueryTruncated.value = true
   return (res || []).map(r => (r.rows || []).map(row => row[0]))
 }
-const fmtBytes = (n) => n == null || isNaN(n) ? '-' : n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB'
 const dbs = ref(Array.from({ length: 16 }, (_, i) => ({ index: i, keys: real.value ? 0 : [12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][i] })))
 const memPct = ref(real.value ? 0 : 25)
 const keys = ref(real.value ? [] : redisKeys.map(k => ({ ...k })).concat([
@@ -431,16 +427,6 @@ const valueText = computed(() => current.value?.type === 'string' ? stringValue.
   : current.value?.type === 'stream' ? JSON.stringify(streamEntries.value, null, 2)
   : JSON.stringify(hashRows.value.length ? hashRows.value : members.value.length ? members.value : zsetRows.value))
 
-function ttlText(ttl) {
-  if (ttl == null) return $t('未知')
-  if (ttl === -2) return $t('不存在')
-  if (ttl === -1) return $t('永久')
-  if (ttl === 0) return $t('已过期')
-  if (ttl < 60) return ttl + $t(' 秒')
-  if (ttl < 3600) return Math.floor(ttl / 60) + $t(' 分 ') + (ttl % 60) + $t(' 秒')
-  if (ttl < 86400) return Math.floor(ttl / 3600) + $t(' 时 ') + Math.floor((ttl % 3600) / 60) + $t(' 分')
-  return Math.floor(ttl / 86400) + $t(' 天 ') + Math.floor((ttl % 86400) / 3600) + $t(' 时')
-}
 function scanPattern() {
   const kw = keyword.value.trim()
   if (!kw) return '*'
@@ -578,12 +564,6 @@ const pageRows = computed(() => displayRows.value.slice((page.value - 1) * pageS
 const statusText = computed(() => keyword.value
   ? $t('已选择 ') + checked.value.size + $t(' 个项，已匹配到 ') + totalRows.value + $t(' 条，第 ') + page.value + $t(' 页')
   : $t('已选择 ') + checked.value.size + $t(' 个项，共 ') + totalRows.value + $t(' 条，共 ') + page.value + '/' + totalPage.value + $t(' 页') + (loading.value ? $t(' · 加载中…') : ''))
-function expireAt(k) {
-  if (k.ttl == null || k.ttl < 0) return '-'
-  const d = new Date(Date.now() + k.ttl * 1000)
-  const p2 = (n) => String(n).padStart(2, '0')
-  return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes())
-}
 function valuePreview(k) {
   if (k.type !== 'string') return '-'
   const v = current.value?.key === k.key && stringValue.value ? stringValue.value : values[k.key]
@@ -809,106 +789,4 @@ onUnmounted(() => clearInterval(timer))
 const { keySelIdx, keyGridCols, kvH, hashCols, onHashEdit, memberCols, memberRows, onMemberEdit, streamCols, zsetCols, onZsetEdit, inspectCols, inspectRows } = useRedisGrid({ pageRows, checked, collapsedDirs, typeChip, expireAt, valuePreview, hashRows, current, members, zsetRows, inspect, fmtBytes })
 
 </script>
-<style scoped>
-.redis-view{height:100%;display:flex;flex-direction:column;min-height:0;font-size:12px;background:var(--surface);color:var(--text);position:relative}
-.err-bar{flex:none;padding:7px 12px;color:var(--danger);font-size:12px;white-space:pre-wrap;word-break:break-all;border-bottom:1px solid var(--border-soft)}
-.toolbar{flex:none;display:flex;align-items:center;gap:4px;height:40px;padding:0 10px;border-bottom:1px solid var(--border-soft)}
-.tb-btn{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 8px;font-size:12px;border-radius:4px;color:var(--text-2)}
-.tb-btn:hover{background:var(--hover)}
-.tb-btn.teal{color:#2E9E8B}.tb-btn.blue{color:var(--primary)}.tb-btn.orange{color:#E8A13C}
-.tb-btn:disabled{opacity:.5;cursor:not-allowed}
-.tb-status{flex:1;text-align:center;color:var(--text-2);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.spacer{flex:1}.notice{color:var(--success)}
-.search-wrap{position:relative;display:flex;align-items:center}
-.search-wrap.grow{flex:1}
-.search-ico{position:absolute;left:7px;color:var(--muted)}
-.search{width:180px;height:26px;padding-left:8px;font-size:12px}
-.db-pop-search .search{width:100%;padding-left:26px}
-.search-mode{position:absolute;right:4px;display:inline-flex;padding:3px;border-radius:4px;color:var(--muted)}
-.search-mode:hover{background:var(--hover);color:var(--text)}
-.vline{width:1px;height:18px;background:rgba(160,160,160,.5);margin:0 8px;flex:none}
-.page-size{width:56px;height:26px;text-align:center;border:1px solid var(--input-border);border-radius:4px;background:var(--input-bg);outline:none;font-size:12px}
-.page-size:focus{border:2px solid var(--input-focus)}
-.lm-icon-btn.sm{width:24px;height:24px}
-.grid-wrap{flex:1;min-height:0;overflow:auto}
-.grid-wrap.cg-host{display:flex;flex-direction:column;overflow:hidden}
-.grid-wrap.cg-host>*:first-child{flex:1;min-height:0}
-.keys-table{width:100%;border-collapse:collapse;font-size:12px}
-.keys-table th{text-align:left;height:30px;padding:2px 8px;background:var(--th-bg);color:var(--text-2);font-weight:500;position:sticky;top:0;z-index:1}
-.keys-table td{height:30px;padding:0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:420px}
-.keys-table tbody tr{cursor:pointer;transition:background-color .15s var(--ease)}
-.keys-table tbody tr:nth-child(even):not(.sel){background:var(--tr-striped)}
-.keys-table tbody tr.sel{background:var(--selected-list);color:var(--selected-font)}
-.keys-table tbody tr.sel .muted{color:var(--selected-font)}
-.name-cell{display:flex;align-items:center;gap:5px}
-.name-cell.child{padding-left:26px}
-.type-chip{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:4px;font-size:11px;font-family:var(--mono)}
-.val-cell{color:var(--text-2)}
-.empty{text-align:center;color:var(--muted);padding:28px!important}
-.load-more{margin:10px}
-.detail-top{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px 4px}
-.key-name{flex:1;height:30px;background:var(--input-bg)}
-.ttl-box{flex:none;height:30px;padding:0 14px;border:1px solid var(--input-border);border-radius:4px;font-size:12px;background:var(--surface)}
-.ttl-box:hover{background:var(--hover)}
-.detail-actions{display:inline-flex;border:1px solid var(--input-border);border-radius:4px;overflow:hidden}
-.detail-actions .lm-icon-btn{width:36px;height:30px;border-radius:0}
-.detail-actions .lm-icon-btn+.lm-icon-btn{border-left:1px solid var(--border-soft)}
-.detail-meta{flex:none;display:flex;align-items:center;gap:14px;padding:4px 12px;font-size:12px}
-.auto-refresh{color:var(--muted);display:flex;gap:4px;align-items:center}
-.detail-body{flex:1;min-height:0;overflow:auto;padding:10px 12px;display:flex;flex-direction:column;gap:9px;align-items:flex-start}
-.detail-body>*{width:100%}
-.fmt-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:nowrap}.fmt-row>*{white-space:nowrap;flex:none}.fmt-row .blob-fmt{flex:1;min-width:120px}
-.blob-fmt{height:26px;font-size:12px;padding:0 6px}
-.fmt-tabs{display:inline-flex;height:24px;border:1px solid var(--input-border);border-radius:4px;background:var(--input-bg);overflow:hidden}
-.fmt-tabs.center{align-self:center}
-.fmt-tabs button{padding:0 12px;color:var(--muted);font-size:12px}
-.fmt-tabs button.on{background:var(--active);color:var(--text);font-weight:600}
-.fmt-tabs button:disabled{opacity:.55}
-.value-editor{flex:1;min-height:220px;line-height:1.5;font-size:var(--editor-font-size);font-family:var(--mono);background:var(--editor)}
-.add-editor{min-height:300px;width:100%}
-.add-key-row{margin-bottom:10px}
-.add-key-label{display:flex;flex-direction:column;gap:6px;font-size:12px}
-.add-key-input{position:relative;display:flex}
-.add-key-input input{flex:1;height:32px;background:var(--input-bg);padding-right:110px}
-.add-type{position:absolute;right:8px;top:50%;transform:translateY(-50%);border:none;background:transparent;font-size:12px;color:var(--text-2);outline:none}
-.kv-grid{width:100%;flex:none;border:1px solid var(--border-soft)}
-.detail-foot{flex:none;display:flex;align-items:center;gap:8px;padding:9px 12px;border-top:1px solid var(--border-soft)}
-.small{font-size:11px}
-.console{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--terminal)}
-.console-head{display:flex;align-items:center;gap:4px;height:32px;padding:0 10px;border-bottom:1px solid var(--border-soft);font-weight:600}
-.console-head span{flex:1;display:flex;gap:6px;align-items:center}
-.console-body{flex:1;overflow:auto;padding:8px 12px;font-family:var(--mono);font-size:12px;line-height:18px;white-space:pre-wrap}
-.console-body .cmd{font-weight:600}.console-body .err{color:var(--danger)}.console-body .sys{color:var(--muted)}
-.console-input{display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-top:1px solid var(--border-soft)}
-.console-input input{flex:1;border:none;outline:none;background:transparent;font-size:12px}
-.prompt{color:var(--primary);font-size:12px}
-.gear-pop{position:absolute;right:10px;top:44px;width:360px;z-index:60;box-shadow:var(--shadow-menu);border-radius:6px;overflow:hidden}
-.gear-head{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 6px;font-size:14px;font-weight:600}
-.gear-body{margin:6px 10px;padding:12px;background:var(--surface-2);border-radius:6px;display:flex;flex-direction:column;gap:8px}
-.gear-label{font-size:12px}
-.gear-radios{display:flex;gap:22px}
-.gear-radios label{display:flex;gap:6px;align-items:center}
-.gear-foot{display:flex;justify-content:flex-end;gap:6px;padding:8px 12px 12px}
-.db-pop{position:fixed;width:250px;z-index:70;box-shadow:var(--shadow-menu);border-radius:6px;padding:10px 12px}
-.db-pop-title{font-size:12px;margin-bottom:8px}
-.db-pop-search{display:flex;align-items:center;gap:10px;margin-bottom:8px}
-.db-all{display:flex;gap:5px;align-items:center;white-space:nowrap}
-.db-pop-list{max-height:220px;overflow:auto;display:flex;flex-direction:column}
-.db-pop-row{display:flex;align-items:center;gap:7px;height:28px;cursor:pointer}
-.db-pop-row .muted{margin-left:auto;font-size:11px}
-.lm-menu{position:fixed;z-index:80}
-.menu-sep{height:1px;background:var(--border-soft);margin:4px 8px}
-.mi{display:flex;align-items:center;gap:7px}
-.mi.disabled{opacity:.55;cursor:default}
-.mi-hotkey{margin-left:auto;font-size:11px;opacity:.65;padding-left:18px}
-.ttl-presets{display:flex;gap:6px;flex-wrap:wrap}
-.err{color:var(--danger);font-size:12px;margin-bottom:8px}
-.confirm-text{margin:4px 0 12px;line-height:1.6}
-.stream-tools{display:inline-flex;gap:6px;align-items:center}
-.stream-count{width:76px;height:27px}
-.stream-field{line-height:1.7;word-break:break-all}
-.stream-add{display:flex;gap:7px;margin-top:9px}.stream-add .lm-input{flex:1}
-.inspect-table td{padding:5px 8px}.debug-line{word-break:break-all;margin:6px 0}
-.preview-box{border:1px solid var(--border-soft);border-radius:4px;padding:9px 11px;overflow:auto;max-height:300px;background:var(--surface-2)}
-.sm-btn{height:26px;padding:0 10px;font-size:12px}
-</style>
+<style scoped src="./redis-view.css"></style>

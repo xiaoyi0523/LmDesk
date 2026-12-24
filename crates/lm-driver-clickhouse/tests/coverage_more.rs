@@ -229,7 +229,7 @@ async fn list_limited_session_cancel() {
         dbs.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
         ["app", "empty_db"]
     );
-    assert!(dbs.iter().all(|n| n.kind == "database" && n.lazy));
+    assert!(dbs.iter().all(|n| n.kind == "database" && n.has_children && n.children.is_empty()));
 
     let tables = d.list_tables(&p, Some("app"), None).await.unwrap();
     assert_eq!(tables.len(), 3);

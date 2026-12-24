@@ -2,7 +2,7 @@
   <div class="wbt">
     <div class="seg wbt-nav">
       <button v-for="item in NAV" :key="item.key" :class="{ on: tool === item.key }" @click="tool = item.key">
-        {{ $t(item.label) }}
+        {{ $t(item.label || '') }}
       </button>
     </div>
 
@@ -266,7 +266,7 @@ function applySheet() {
   const rows = currentSheetRows.value
   const header = rows[xlsx.headerRow - 1] || []
   xlsx.mappings = header.map((name, i) => ({
-    source_column: String(name || `列${i + 1}`),
+    source_column: String(name || $t("列{0}", [i + 1])),
     source_index: i,
     target_column: String(name || ''),
     target_type: 'text',
@@ -291,7 +291,7 @@ async function exportDictionary() {
   await guard(async () => {
     const ext = dict.format === 'markdown' ? 'md' : dict.format
     const { save } = await import('@tauri-apps/plugin-dialog')
-    const path = await save({ defaultPath: `数据字典.${ext}`, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })
+    const path = await save({ defaultPath: $t("数据字典.{0}", [ext]), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })
     if (!path) return
     await wbDictionaryExport(props.asset, dict.schema || null, dict.format, path)
     toast($t('数据字典已导出到 {0}', [path]))

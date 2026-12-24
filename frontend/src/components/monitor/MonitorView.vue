@@ -24,7 +24,7 @@
     </div>
     <div class="mv-tabs">
       <button v-for="t in tabs" :key="t.key" class="mv-tab" :class="{on:tab===t.key}" @click="setTab(t.key)">
-        <v-icon size="14">{{ t.icon }}</v-icon>{{ t.label }}</button>
+        <v-icon size="14">{{ t.icon }}</v-icon>{{ $t(t.label || '') }}</button>
       <span style="flex:1"></span>
       <span v-if="sample" class="mon-sub mv-sys">
         {{ sample.source.hostname }} · {{ sample.source.os }} · {{ $t('运行') }} {{ fmtUptime(sample.source.uptimeSecs) }}

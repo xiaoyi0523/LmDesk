@@ -10,6 +10,7 @@
 // - 只生成草稿与语句，执行必须经用户勾选确认 + 写守卫审批，
 //   写入前由弹窗重新扫描确认原注释仍为空（冲突跳过）。
 
+import { t as $t } from '../../locales/index.js'
 export const AI_COMMENT_KINDS = ['mysql', 'postgres', 'sql_server', 'clickhouse', 'duckdb', 'doris', 'starrocks']
 export const aiCommentSupported = (kind) => AI_COMMENT_KINDS.includes(String(kind || '').toLowerCase())
 export const AI_COMMENT_MAX_COMMENT = 200
@@ -29,7 +30,7 @@ const hasControl = (v) => [...String(v ?? '')].some(ch => {
 // duckdb 的 database 是 catalog、schema 是模式，语句三段限定。
 export function normalizeCommentTarget(input = {}) {
   const kind = String(input.kind || '').toLowerCase()
-  if (!aiCommentSupported(kind)) return { ok: false, error: `不支持的方言：${input.kind || '（空）'}` }
+  if (!aiCommentSupported(kind)) return { ok: false, error: $t("不支持的方言：{0}", [input.kind || '（空）']) }
   let database = clean(input.database)
   let schema = clean(input.schema)
   if (['mysql', 'doris', 'starrocks', 'clickhouse'].includes(kind)) {
@@ -37,9 +38,9 @@ export function normalizeCommentTarget(input = {}) {
     schema = database
   }
   const assetId = clean(String(input.assetId ?? ''))
-  for (const [label, v] of [['database', database], ['schema', schema], ['资产身份', assetId]]) {
-    if (!v) return { ok: false, error: `目标未锁定：缺少 ${label}，拒绝生成注释语句` }
-    if (v.length > 255 || hasControl(v)) return { ok: false, error: `目标未锁定：${label} 不合法` }
+  for (const [label, v] of [['database', database], ['schema', schema], [$t('资产身份'), assetId]]) {
+    if (!v) return { ok: false, error: $t("目标未锁定：缺少 {0}，拒绝生成注释语句", [label]) }
+    if (v.length > 255 || hasControl(v)) return { ok: false, error: $t("目标未锁定：{0} 不合法", [label]) }
   }
   return {
     ok: true,
@@ -115,17 +116,17 @@ export function buildAiCommentPrompt(scan, {
       ? t.columns.filter(c => c.missing || c.primary_key).map(c =>
         `${c.name} ${c.data_type}${c.primary_key ? ' PK' : ''}${c.missing ? '' : ` -- ${c.comment}`}`).join(', ')
       : ''
-    lines.push(`表 ${t.name}${t.comment ? `（已有注释：${t.comment}）` : '（无注释）'}${cols ? `：${cols}` : ''}`)
+    lines.push($t("表 {0}{1}{2}", [t.name, t.comment ? $t("（已有注释：{0}）", [t.comment]) : '（无注释）', cols ? `：${cols}` : '']))
   }
   const scope = schema && schema !== database ? `${database}.${schema}` : database
   return [
-    `你是数据库注释助手。数据库类型：${dialect || '未知'}，目标库/模式：${scope || '未知'}。`,
-    batchTotal > 1 ? `这是第 ${batchIndex + 1}/${batchTotal} 批，只处理本批列出的表。` : '',
+    $t("你是数据库注释助手。数据库类型：{0}，目标库/模式：{1}。", [dialect || '未知', scope || '未知']),
+    batchTotal > 1 ? $t("这是第 {0}/{1} 批，只处理本批列出的表。", [batchIndex + 1, batchTotal]) : '',
     '下面是缺少注释的表结构（只含表名、无注释字段名与类型、主键和已有表注释，没有数据）。',
     includeColumns
       ? '请为每张无注释的表生成简短中文表注释，并为每个无注释的字段生成简短中文注释；已有注释的不要重复生成。'
       : '请只为每张无注释的表生成简短中文表注释；已有注释的不要重复生成。',
-    `注释要求：一句话说清用途，不超过 30 字且不超过 ${AI_COMMENT_MAX_COMMENT} 字，不要编造结构里看不出的业务细节，不确定的按字段名直译。`,
+    $t("注释要求：一句话说清用途，不超过 30 字且不超过 {0} 字，不要编造结构里看不出的业务细节，不确定的按字段名直译。", [AI_COMMENT_MAX_COMMENT]),
     '只输出 JSON，不要解释、不要代码块标记，格式：',
     includeColumns
       ? '{"tables":[{"name":"表名","comment":"表注释","columns":[{"name":"字段名","comment":"字段注释"}]}]}'
@@ -207,7 +208,7 @@ export function parseAiCommentResponse(text, scan, { includeColumns = true } = {
   const drafts = []
   const seen = new Set()
   const push = (d) => {
-    if (seen.has(d.key)) { errors.push(`重复项已去重：${d.key}`); return }
+    if (seen.has(d.key)) { errors.push($t("重复项已去重：{0}", [d.key])); return }
     seen.add(d.key); drafts.push(d)
   }
   for (const item of data.tables) {
@@ -215,27 +216,27 @@ export function parseAiCommentResponse(text, scan, { includeColumns = true } = {
       errors.push('表条目不合规（须为对象且 name 为字符串）'); continue
     }
     if (Object.keys(item).some(k => !['name', 'comment', 'columns'].includes(k))) {
-      errors.push(`表条目含未知字段：${item.name}`); continue
+      errors.push($t("表条目含未知字段：{0}", [item.name])); continue
     }
     const t = byName.get(item.name)
-    if (!t) { errors.push(`编造或不在扫描清单的表：${item.name}`); continue }
+    if (!t) { errors.push($t("编造或不在扫描清单的表：{0}", [item.name])); continue }
     if (item.comment !== undefined) {
-      if (!validComment(item.comment)) errors.push(`表注释不合规：${item.name}`)
-      else if (!t.tableMissing) errors.push(`表已有注释，不覆盖：${item.name}`)
+      if (!validComment(item.comment)) errors.push($t("表注释不合规：{0}", [item.name]))
+      else if (!t.tableMissing) errors.push($t("表已有注释，不覆盖：{0}", [item.name]))
       else push({ key: `t:${t.name}`, table: t.name, column: null, comment: item.comment.trim(), checked: true, originalComment: '' })
     }
     if (!includeColumns || item.columns === undefined) continue
-    if (!Array.isArray(item.columns)) { errors.push(`字段清单不是数组：${item.name}`); continue }
-    if (item.columns.length > 2000) { errors.push(`字段数量超限：${item.name}`); continue }
+    if (!Array.isArray(item.columns)) { errors.push($t("字段清单不是数组：{0}", [item.name])); continue }
+    if (item.columns.length > 2000) { errors.push($t("字段数量超限：{0}", [item.name])); continue }
     const colByName = new Map(t.columns.filter(c => c.missing).map(c => [c.name, c]))
     for (const c of item.columns) {
       if (!isPlainObject(c) || typeof c.name !== 'string' || !c.name.trim() || c.name.length > 255
         || Object.keys(c).some(k => !['name', 'comment'].includes(k))) {
-        errors.push(`字段条目不合规：${item.name}`); continue
+        errors.push($t("字段条目不合规：{0}", [item.name])); continue
       }
       const col = colByName.get(c.name)
-      if (!col) { errors.push(`编造或已有注释的字段：${item.name}.${c.name}`); continue }
-      if (!validComment(c.comment)) { errors.push(`字段注释不合规：${item.name}.${c.name}`); continue }
+      if (!col) { errors.push($t("编造或已有注释的字段：{0}.{1}", [item.name, c.name])); continue }
+      if (!validComment(c.comment)) { errors.push($t("字段注释不合规：{0}.{1}", [item.name, c.name])); continue }
       push({ key: `c:${t.name}.${col.name}`, table: t.name, column: col.name, comment: c.comment.trim(), checked: true, originalComment: '' })
     }
   }
@@ -270,8 +271,8 @@ const guessComment = (name, isTable) => {
     const w = WORDS[p.toLowerCase()] || ''
     if (w && !zh.endsWith(w)) zh += w
   }
-  if (zh) return isTable && !zh.endsWith('表') ? `${zh}表` : zh
-  return isTable ? `${name}表` : String(name || '')
+  if (zh) return isTable && !zh.endsWith('表') ? $t("{0}表", [zh]) : zh
+  return isTable ? $t("{0}表", [name]) : String(name || '')
 }
 
 // 无模型时的本地模拟草稿（浏览器预览/未配置时演示，界面须标注模拟）
@@ -441,7 +442,7 @@ export function assessMysqlColumnWrite(col, definition) {
   if (col?.charset || col?.collation) hints.push('字符集/排序规则')
   return {
     writable: false, baseDefinition: '',
-    reason: `未取得 SHOW CREATE TABLE 完整列定义${hints.length ? `（含 ${hints.join('、')}，无法完整重述）` : ''}，拒绝写字段注释，只允许表注释`,
+    reason: $t("未取得 SHOW CREATE TABLE 完整列定义{0}，拒绝写字段注释，只允许表注释", [hints.length ? $t("（含 {0}，无法完整重述）", [hints.join('、')]) : '']),
   }
 }
 

@@ -8,8 +8,8 @@
         <span v-if="scan && scannedAt" class="mon-chip" :class="{ warn: stale }">
           {{ $t('扫描于 {0}', [fmtClock(scannedAt)]) }}{{ stale ? ' · ' + $t('数据可能已过期') : '' }}</span></span>
       <input v-model="path" class="lm-input dk-path" :placeholder="source.kind === 'ssh' ? '/' : $t('目录路径，如 /home 或 C:\\')"
-             @keydown.enter="startScan">
-      <button v-if="!scanning" class="lm-btn primary" @click="startScan">
+             @keydown.enter="startScan()">
+      <button v-if="!scanning" class="lm-btn primary" @click="startScan()">
         <v-icon size="14">mdi-magnify</v-icon>{{ scan ? $t('重新扫描') : $t('开始扫描') }}</button>
       <button v-else class="lm-btn" @click="cancelScan">
         <v-icon size="14">mdi-stop-circle-outline</v-icon>{{ $t('取消') }}</button>
@@ -77,23 +77,23 @@
           <v-icon size="16">{{ detail.isDir ? 'mdi-folder-outline' : 'mdi-file-outline' }}</v-icon>
           <span class="dk-detail-name">{{ detail.name }}</span>
           <span class="dk-level" :class="detail.level">{{ levelText(detail.level) }}</span>
-          <span class="mon-chip">{{ detail.title }}</span>
+          <span class="mon-chip">{{ $t(detail.title || '') }}</span>
           <span style="flex:1"></span>
           <b>{{ fmtBytes(detail.allocated) }}</b>
           <button v-if="detail.isDir" class="lm-btn" @click="goto(detail.path)">{{ $t('进入目录') }}</button>
           <button v-if="detail.level !== 'forbidden'" class="lm-btn"
             @click="toggleCollector(detail)">{{ inCollector(detail) ? $t('移出收集器') : $t('加入收集器') }}</button>
           <button v-for="a in diskActions" :key="a.key" class="lm-btn"
-            :disabled="a.disabled" :title="a.disabled ? $t(a.reason) : $t(a.label)"
+            :disabled="a.disabled" :title="a.disabled ? $t(a.reason || '') : $t(a.label || '')"
             @click="!a.disabled && dispatchSceneIntent(a.intent)">
-            <v-icon size="14">{{ a.icon }}</v-icon>{{ $t(a.label) }}</button>
+            <v-icon size="14">{{ a.icon }}</v-icon>{{ $t(a.label || '') }}</button>
         </div>
         <div class="dk-detail-path">{{ detail.path }}</div>
         <div class="dk-detail-grid">
-          <div><div class="mon-sub">{{ $t('这是什么') }}</div><div>{{ detail.what }}</div></div>
-          <div><div class="mon-sub">{{ $t('谁产生的') }}</div><div>{{ detail.source }}</div></div>
-          <div><div class="mon-sub">{{ $t('清了的影响') }}</div><div>{{ detail.impact }}</div></div>
-          <div><div class="mon-sub">{{ $t('建议清理方式') }}</div><div>{{ detail.advice }}</div></div>
+          <div><div class="mon-sub">{{ $t('这是什么') }}</div><div>{{ $t(detail.what || '') }}</div></div>
+          <div><div class="mon-sub">{{ $t('谁产生的') }}</div><div>{{ $t(detail.source || '') }}</div></div>
+          <div><div class="mon-sub">{{ $t('清了的影响') }}</div><div>{{ $t(detail.impact || '') }}</div></div>
+          <div><div class="mon-sub">{{ $t('建议清理方式') }}</div><div>{{ $t(detail.advice || '') }}</div></div>
         </div>
       </div>
       <div class="mon-card dk-compare">
@@ -151,7 +151,7 @@
             <div class="dk-group-h"><span class="dk-level" :class="g.level">{{ levelText(g.level) }}</span>
               <span class="mon-sub">{{ g.items.length }} · {{ fmtBytes(g.bytes) }}</span></div>
             <div v-for="c in g.items" :key="c.path" class="mon-kv">
-              <span class="k dk-path-cell">{{ c.path }}<span class="mon-sub"> · {{ c.title }}</span></span>
+              <span class="k dk-path-cell">{{ c.path }}<span class="mon-sub"> · {{ $t(c.title || '') }}</span></span>
               <span class="v">{{ fmtBytes(c.allocated) }}</span></div>
           </template>
         </div>
@@ -423,8 +423,8 @@ function mockView(p) {
     return {
       path: base + '/' + name, name, isDir: true,
       allocated: gb * 1e9, apparent: gb * 1.05e9, mtime: 1766000000,
-      category: cat, title: name, source: '模拟数据', level: KB[cat],
-      what: '浏览器模拟子目录', impact: '模拟', advice: '模拟',
+      category: cat, title: name, source: '未知', level: KB[cat],
+      what: '未识别文件', impact: '影响未知', advice: '先打开看看，确认后再决定',
       cleanable: KB[cat] === 'safe', forbidden: false, hardlinks: 1,
       fileCount: Math.round(gb * 4200),
     }

@@ -62,7 +62,7 @@
           </div>
           <div v-if="restorePlan">
             <div v-for="t in restorePlan.tabs" :key="t.tab.id" class="rh-kv">
-              <span class="k">{{ t.tab.title }}（{{ t.tab.kind }}）</span>
+              <span class="k">{{ $t(t.tab.title || '') }}（{{ t.tab.kind }}）</span>
               <span class="v">
                 <span v-if="t.reconnect_available" class="rh-tag ok">{{ $t('可重连') }}</span>
                 <span v-else class="rh-tag warn">{{ $t('连接已不存在，仅恢复草稿') }}</span>
@@ -118,7 +118,7 @@
             <thead><tr><th>{{ $t('结果') }}</th><th>{{ $t('类型') }}</th><th>{{ $t('项目') }}</th><th>{{ $t('环境') }}</th><th>{{ $t('收藏') }}</th></tr></thead>
             <tbody>
               <tr v-for="h in hits" :key="h.item.id">
-                <td>{{ h.item.title }}</td>
+                <td>{{ $t(h.item.title || '') }}</td>
                 <td>{{ kindLabel(h.item.kind) }}</td>
                 <td>{{ h.item.project_name }}</td>
                 <td><span class="rh-tag">{{ h.item.env || '-' }}</span></td>

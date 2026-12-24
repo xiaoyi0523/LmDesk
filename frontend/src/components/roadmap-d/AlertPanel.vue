@@ -69,7 +69,7 @@
             <th>{{ $t('次数') }}</th><th>{{ $t('最近') }}</th><th>{{ $t('操作') }}</th></tr></thead>
           <tbody>
             <tr v-for="inc in incidents" :key="inc.id">
-              <td>{{ inc.title }}<div class="rh-sub">{{ inc.detail }}</div></td>
+              <td>{{ $t(inc.title || '') }}<div class="rh-sub">{{ $t(inc.detail || '') }}</div></td>
               <td><span class="rh-tag" :class="inc.severity === 'critical' ? 'bad' : inc.severity === 'warn' ? 'warn' : ''">{{ inc.severity === 'unknown' ? $t('未知') : inc.severity }}</span></td>
               <td>{{ stateLabel(inc) }}</td>
               <td>{{ inc.count }}</td>

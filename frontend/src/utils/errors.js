@@ -67,6 +67,9 @@ const BACKEND_ZH_EN = [
 ]
 export function translateBackendError(raw) {
   if (currentLocale() !== 'en-US' || !/[一-鿿]/.test(raw)) return raw
+  // 前端/后端整句已收录语言包时优先整句译文，避免短语拼接残留中文
+  const exact = $t(raw)
+  if (exact !== raw) return exact
   let out = raw
   for (const [zh, en] of BACKEND_ZH_EN) out = out.split(zh).join(en)
   return out.replace(/：/g, ': ').replace(/（/g, ' (').replace(/）/g, ')')

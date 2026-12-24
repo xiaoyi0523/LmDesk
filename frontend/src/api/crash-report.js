@@ -3,6 +3,7 @@
 // 浏览器预览只存 localStorage 环形缓冲模拟，绝不联网上报。
 // 同一错误 5 秒内去重；单次会话上限可配置（localStorage
 // lmdesk-crash-max，默认 200），后端按大小轮转，不再 20 条截断丢关键错误。
+import { t as $t } from '../locales/index.js'
 import { invoke, inTauriEnv } from './invoke.js'
 
 export function crashMaxPerSession(storage) {
@@ -87,7 +88,7 @@ export function installCrashReporting(target = typeof window !== 'undefined' ? w
   target.addEventListener('error', (e) => {
     // 资源加载错误（img/script）target 不是 window，单独标注不刷屏
     if (e.target && e.target !== target) {
-      reportCrash('resource', `资源加载失败：${e.target.src || e.target.href || e.target.tagName || ''}`)
+      reportCrash('resource', $t("资源加载失败：{0}", [e.target.src || e.target.href || e.target.tagName || '']))
       return
     }
     reportCrash('error', e.error || e.message || '未知错误')

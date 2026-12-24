@@ -448,6 +448,116 @@ pub async fn set_json_value(&self, p: &ConnectionParams, key: &str, json_text: &
     Ok(())
 }
 
+/// 取单键导出值：已知类型按字节读、全为 UTF-8 时用可读形状，
+/// 含二进制字节（或未知/模块类型）时改走 DUMP 序列化导出，
+/// 导入 RESTORE 还原，避免一个二进制值让整批导出失败。
+/// 键在 TYPE 后已消失/空集合返回 None（调用方跳过）。
+async fn export_value_conn(
+    conn: &mut RedisConn,
+    key: &str,
+    kind: &str,
+) -> Result<Option<ExportedValue>> {
+    async fn dump_value(
+        conn: &mut RedisConn,
+        key: &str,
+        kind: &str,
+    ) -> Result<Option<ExportedValue>> {
+        let dump: Option<Vec<u8>> = redis::cmd("DUMP")
+            .arg(key)
+            .query_async(conn)
+            .await
+            .map_err(query_err)?;
+        Ok(dump.map(|bytes| ExportedValue::Dump {
+            type_name: kind.to_string(),
+            dump_b64: base64_encode(&bytes),
+        }))
+    }
+    fn text(bytes: Vec<u8>) -> Option<String> {
+        String::from_utf8(bytes).ok()
+    }
+    fn texts(items: Vec<Vec<u8>>) -> Option<Vec<String>> {
+        items.into_iter().map(text).collect()
+    }
+    match kind {
+        "string" => match conn.get::<_, Option<Vec<u8>>>(key).await.map_err(query_err)? {
+            Some(bytes) => match text(bytes) {
+                Some(v) => Ok(Some(ExportedValue::String(v))),
+                None => dump_value(conn, key, kind).await,
+            },
+            None => Ok(None),
+        },
+        "hash" => {
+            let map: HashMap<Vec<u8>, Vec<u8>> =
+                conn.hgetall(key).await.map_err(query_err)?;
+            if map.is_empty() {
+                return Ok(None);
+            }
+            let pairs: Option<Vec<(String, String)>> = map
+                .into_iter()
+                .map(|(k, v)| Some((text(k)?, text(v)?)))
+                .collect();
+            match pairs {
+                Some(mut pairs) => {
+                    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                    Ok(Some(ExportedValue::Hash(pairs)))
+                }
+                None => dump_value(conn, key, kind).await,
+            }
+        }
+        "list" => {
+            let items: Vec<Vec<u8>> = conn.lrange(key, 0, -1).await.map_err(query_err)?;
+            if items.is_empty() {
+                return Ok(None);
+            }
+            match texts(items) {
+                Some(items) => Ok(Some(ExportedValue::List(items))),
+                None => dump_value(conn, key, kind).await,
+            }
+        }
+        "set" => {
+            let members: Vec<Vec<u8>> = conn.smembers(key).await.map_err(query_err)?;
+            if members.is_empty() {
+                return Ok(None);
+            }
+            match texts(members) {
+                Some(mut members) => {
+                    members.sort();
+                    Ok(Some(ExportedValue::Set(members)))
+                }
+                None => dump_value(conn, key, kind).await,
+            }
+        }
+        "zset" => {
+            let pairs: Vec<(Vec<u8>, f64)> = conn
+                .zrange_withscores(key, 0, -1)
+                .await
+                .map_err(query_err)?;
+            if pairs.is_empty() {
+                return Ok(None);
+            }
+            let pairs: Option<Vec<(String, f64)>> = pairs
+                .into_iter()
+                .map(|(m, score)| Some((text(m)?, score)))
+                .collect();
+            match pairs {
+                Some(pairs) => Ok(Some(ExportedValue::ZSet(pairs))),
+                None => dump_value(conn, key, kind).await,
+            }
+        }
+        "stream" => match Self::stream_range_conn(conn, key, 0).await {
+            Ok(entries) if entries.is_empty() => Ok(None),
+            Ok(entries) => Ok(Some(ExportedValue::Stream(entries))),
+            // stream 字段含非 UTF-8 字节时 parse 报错，改 DUMP 还原；
+            // DUMP 也取不到则把原错误抛回，不静默丢键。
+            Err(e) => match dump_value(conn, key, kind).await? {
+                Some(value) => Ok(Some(value)),
+                None => Err(e),
+            },
+        },
+        other => dump_value(conn, key, other).await,
+    }
+}
+
 /// 导出匹配 `pattern`（空按 `*`）的全部键为 JSON `[{key,type,ttl,value}]`。
 /// SCAN 分页扫键（去重、按 key 排序保证导出稳定），逐键取 type/ttl/值；
 /// 覆盖 string/hash/list/set/zset/stream，未知/模块类型用 DUMP 序列化导出（导入 RESTORE 还原）。扫描中途过期消失的键跳过；
@@ -479,56 +589,8 @@ let ttl: i64 = redis::cmd("TTL")
 .query_async(&mut conn)
 .await
 .map_err(query_err)?;
-let value = match kind.as_str() {
-"string" => match conn.get::<_, Option<String>>(&key).await.map_err(query_err)? {
-Some(v) => ExportedValue::String(v),
-None => continue,
-},
-"hash" => {
-let map: HashMap<String, String> =
-conn.hgetall(&key).await.map_err(query_err)?;
-let mut pairs: Vec<_> = map.into_iter().collect();
-pairs.sort_by(|a, b| a.0.cmp(&b.0));
-if pairs.is_empty() { continue; }
-ExportedValue::Hash(pairs)
-}
-"list" => {
-let items: Vec<String> =
-conn.lrange(&key, 0, -1).await.map_err(query_err)?;
-if items.is_empty() { continue; }
-ExportedValue::List(items)
-}
-"set" => {
-let mut members: Vec<String> =
-conn.smembers(&key).await.map_err(query_err)?;
-members.sort();
-if members.is_empty() { continue; }
-ExportedValue::Set(members)
-}
-"zset" => {
-let pairs: Vec<(String, f64)> = conn
-.zrange_withscores(&key, 0, -1)
-.await
-.map_err(query_err)?;
-if pairs.is_empty() { continue; }
-ExportedValue::ZSet(pairs)
-}
-"stream" => {
-let entries = Self::stream_range_conn(&mut conn, &key, 0).await?;
-if entries.is_empty() { continue; }
-ExportedValue::Stream(entries)
-}
-other => {
-let dump: Option<Vec<u8>> = redis::cmd("DUMP").arg(&key)
-.query_async(&mut conn).await.map_err(query_err)?;
-match dump {
-Some(bytes) => ExportedValue::Dump {
-type_name: other.to_string(),
-dump_b64: base64_encode(&bytes),
-},
-None => continue,
-}
-}
+let Some(value) = Self::export_value_conn(&mut conn, &key, &kind).await? else {
+continue;
 };
 exported.push(ExportedKey { key, ttl, value });
 }
@@ -789,71 +851,14 @@ impl RedisDriver {
             if cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
                 return Err(DbError::Query("导出已取消".into()));
             }
-            // pipeline 批量 TYPE+TTL
-            let mut pipe = redis::pipe();
-            for key in chunk {
-                pipe.cmd("TYPE").arg(key);
-                pipe.cmd("TTL").arg(key);
-            }
-            let replies: Vec<RedisValue> = pipe.query_async(&mut conn).await.map_err(query_err)?;
-            for (i, key) in chunk.iter().enumerate() {
-                let kind = match replies.get(i * 2) {
-                    Some(RedisValue::BulkString(b)) => String::from_utf8_lossy(b).into_owned(),
-                    Some(RedisValue::SimpleString(s)) => s.clone(),
-                    _ => continue,
-                };
+            // 批量 TYPE+TTL（集群逐个发，pipeline 跨槽会 CrossSlot）
+            let batch = type_ttl_batch(&mut conn, chunk).await?;
+            for (key, (kind, ttl)) in chunk.iter().zip(batch) {
                 if kind == "none" {
                     continue;
                 }
-                let ttl = match replies.get(i * 2 + 1) {
-                    Some(RedisValue::Int(n)) => *n,
-                    _ => -1,
-                };
-                let value = match kind.as_str() {
-                    "string" => match conn.get::<_, Option<String>>(key).await.map_err(query_err)? {
-                        Some(v) => ExportedValue::String(v),
-                        None => continue,
-                    },
-                    "hash" => {
-                        let map: HashMap<String, String> = conn.hgetall(key).await.map_err(query_err)?;
-                        let mut pairs: Vec<_> = map.into_iter().collect();
-                        pairs.sort_by(|a, b| a.0.cmp(&b.0));
-                        if pairs.is_empty() { continue; }
-                        ExportedValue::Hash(pairs)
-                    }
-                    "list" => {
-                        let items: Vec<String> = conn.lrange(key, 0, -1).await.map_err(query_err)?;
-                        if items.is_empty() { continue; }
-                        ExportedValue::List(items)
-                    }
-                    "set" => {
-                        let mut members: Vec<String> = conn.smembers(key).await.map_err(query_err)?;
-                        members.sort();
-                        if members.is_empty() { continue; }
-                        ExportedValue::Set(members)
-                    }
-                    "zset" => {
-                        let pairs: Vec<(String, f64)> =
-                            conn.zrange_withscores(key, 0, -1).await.map_err(query_err)?;
-                        if pairs.is_empty() { continue; }
-                        ExportedValue::ZSet(pairs)
-                    }
-                    "stream" => {
-                        let entries = Self::stream_range_conn(&mut conn, key, 0).await?;
-                        if entries.is_empty() { continue; }
-                        ExportedValue::Stream(entries)
-                    }
-                    other => {
-                        let dump: Option<Vec<u8>> = redis::cmd("DUMP").arg(key)
-                            .query_async(&mut conn).await.map_err(query_err)?;
-                        match dump {
-                            Some(bytes) => ExportedValue::Dump {
-                                type_name: other.to_string(),
-                                dump_b64: base64_encode(&bytes),
-                            },
-                            None => continue,
-                        }
-                    }
+                let Some(value) = Self::export_value_conn(&mut conn, key, &kind).await? else {
+                    continue;
                 };
                 exported.push(ExportedKey { key: key.clone(), ttl, value });
             }

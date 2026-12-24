@@ -21,7 +21,7 @@
       <button class="lm-icon-btn" :title="$t('新建文件')" @click="openDlg('newfile')"><v-icon size="16">mdi-file-plus-outline</v-icon></button>
     </div>
     <div class="fb-quick">
-      <button v-for="q in quickDirs" :key="q.path" class="quick" :class="{on:path===q.path}" @click="navigate(q.path)"><v-icon size="14">{{ q.icon }}</v-icon>{{ q.label }}</button>
+      <button v-for="q in quickDirs" :key="q.path" class="quick" :class="{on:path===q.path}" @click="navigate(q.path)"><v-icon size="14">{{ q.icon }}</v-icon>{{ $t(q.label || '') }}</button>
     </div>
     <div class="fb-body" :class="{ 'dnd-target': dndOver }"
          @contextmenu.prevent="openMenu($event,null)"
@@ -50,7 +50,7 @@
     <Teleport to="body">
       <div v-if="fileDnd.active && fileDnd.side===(local?'local':'remote')" class="fb-dnd-ghost"
            :style="{ left: fileDnd.x + 12 + 'px', top: fileDnd.y + 12 + 'px' }">
-        <v-icon size="16">{{ local?'mdi-laptop':'mdi-server-network' }}</v-icon>{{ fileDnd.label }}
+        <v-icon size="16">{{ local?'mdi-laptop':'mdi-server-network' }}</v-icon>{{ $t(fileDnd.label || '') }}
       </div>
     </Teleport>
     <div class="fb-foot">
@@ -91,9 +91,9 @@
         <div class="sep"></div>
         <div v-for="a in sceneItems(menu.row)" :key="a.key" class="mi"
           :class="{disabled:a.disabled}"
-          :title="a.disabled && a.reason ? $t(a.reason) : undefined"
+          :title="a.disabled && a.reason ? $t(a.reason || '') : undefined"
           @click="!a.disabled && act('scene:' + a.key, menu.row)">
-          <v-icon size="15">{{ a.icon }}</v-icon>{{ $t(a.label) }}</div>
+          <v-icon size="15">{{ a.icon }}</v-icon>{{ $t(a.label || '') }}</div>
         <div class="mi danger" @click="openDlg('delete',menu.row);menu=null"><v-icon size="15">mdi-delete-outline</v-icon>{{ $t('删除') }}<span class="mi-hotkey">Backspace</span></div>
       </template>
       <template v-else>

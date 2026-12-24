@@ -42,7 +42,7 @@
         <button class="lm-btn" :disabled="!active.tx.in_transaction" @click="txAction({ action: 'rollback' })">{{ $t('回滚') }}</button>
         <button class="lm-btn ghost" :disabled="!active.tx.in_transaction || !txSemantics.savepoint"
           :title="txSemantics.savepoint ? '' : $t('当前数据源为批处理语义，不支持保存点')" @click="savepoint">{{ $t('保存点') }}</button>
-        <span class="lm-tag" :title="txSemantics.note">{{ txSemantics.label }}</span>
+        <span class="lm-tag" :title="$t(txSemantics.note || '')">{{ $t(txSemantics.label || '') }}</span>
         <span v-if="active.tx.in_transaction" class="wb-tx-warn">
           {{ txSemantics.inTxLabel }} · {{ $t('{0} 条未提交', [active.tx.pending_statements]) }}
           <template v-if="active.tx.savepoints.length"> · {{ active.tx.savepoints.join(', ') }}</template>
@@ -151,7 +151,7 @@ const props = defineProps({
 defineEmits(['close'])
 
 // 整段不经 $t 插值；{{ }} 会触发 vue-i18n Message compilation error
-const sqlEditorPlaceholder = '输入 SQL，多条语句以分号分隔；模板参数用 {{名称:类型}}'
+const sqlEditorPlaceholder = $t('输入 SQL 占位提示')
 
 const tabs = ref([createQueryTab(props.asset, props.database)])
 const activeId = ref(tabs.value[0].id)
@@ -345,7 +345,7 @@ async function exportOutcome(format) {
   const tab = active.value
   try {
     const { save } = await import('@tauri-apps/plugin-dialog')
-    const path = await save({ defaultPath: `结果.${format}`, filters: [{ name: format.toUpperCase(), extensions: [format] }] })
+    const path = await save({ defaultPath: $t("结果.{0}", [format]), filters: [{ name: format.toUpperCase(), extensions: [format] }] })
     if (!path) return
     const result = currentOutcome.value?.result
     if (loadPrivacy().export && result) {

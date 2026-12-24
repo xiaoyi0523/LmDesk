@@ -1,5 +1,6 @@
 // 自动化元数据：执行类型全集与动态表单字段、触发器、状态口径、
 // crontab 互转、变更 diff。文案为中文源串，渲染时走 $t（en 包在 part-11）。
+import { t as $t } from '../../locales/index.js'
 import { normalizeSchedule, scheduleSummary } from '../../api/schedule.js'
 
 const f = (k, label, type = 'text', extra = {}) => ({ k, label, type, ...extra })
@@ -221,7 +222,7 @@ export function taskToCronLine(task) {
   else if (s.kind === 'weekly') expr = `${s.minute} ${s.hour} * * ${s.weekday}`
   else if (s.kind === 'interval' && s.interval_minutes < 60) expr = `*/${s.interval_minutes} * * * *`
   else if (s.kind === 'interval' && s.interval_minutes % 60 === 0) expr = `0 */${s.interval_minutes / 60} * * *`
-  if (!expr) return `# ${s.name}（${scheduleSummary(s)}，无法用 crontab 表达）`
+  if (!expr) return $t("# {0}（{1}，无法用 crontab 表达）", [s.name, scheduleSummary(s)])
   return `${expr} ${cmd} # ${s.name}${s.enabled ? '' : '（已停用）'}`
 }
 export const tasksToCrontab = (tasks) =>

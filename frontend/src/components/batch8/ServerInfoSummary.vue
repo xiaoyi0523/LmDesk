@@ -7,7 +7,7 @@
     <div class="s-os muted">{{ osLine }}</div>
     <div v-if="err" class="s-err">{{ err }}</div>
     <div v-for="r in rows" :key="r.label" class="s-row">
-      <span class="s-label"><v-icon size="15">{{ r.icon }}</v-icon>{{ r.label }}</span>
+      <span class="s-label"><v-icon size="15">{{ r.icon }}</v-icon>{{ $t(r.label || '') }}</span>
       <span class="bar"><i :style="{width:r.value+'%',background:r.value>85?'var(--danger)':r.value>65?'#D9930D':'var(--primary)'}"></i></span>
       <span class="s-val mono">{{ r.text }}</span>
     </div>

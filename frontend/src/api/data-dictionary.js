@@ -4,6 +4,7 @@
 // 结构形状：{database, tables:[{name, comment, columns:[
 //   {name, data_type, nullable, primary_key, comment, default?}]}]}
 
+import { t as $t } from '../locales/index.js'
 const hasComment = (c) => typeof c === 'string' && c.trim().length > 0
 const rate = (missing, total) =>
   total > 0 ? Math.round((missing / total) * 1000) / 10 : 0
@@ -55,14 +56,14 @@ export function dataDictionaryMarkdown(schema = {}, meta = {}) {
   const cov = commentCoverage(schema)
   const tables = Array.isArray(schema?.tables) ? schema.tables : []
   const lines = []
-  lines.push(`# 数据字典${cov.database ? ` · ${mdCell(cov.database)}` : ''}`)
+  lines.push($t("# 数据字典{0}", [cov.database ? ` · ${mdCell(cov.database)}` : '']))
   lines.push('')
-  if (meta.assetName) lines.push(`- 连接：${mdCell(meta.assetName)}`)
+  if (meta.assetName) lines.push($t("- 连接：{0}", [mdCell(meta.assetName)]))
   if (meta.generatedAt)
-    lines.push(`- 生成时间：${new Date(meta.generatedAt).toLocaleString()}`)
-  lines.push(`- 表：${cov.tables} 张（缺表注释 ${cov.missingTables}，缺失率 ${cov.tableMissingRate}%）`)
-  lines.push(`- 字段：${cov.columns} 个（缺字段注释 ${cov.missingColumns}，缺失率 ${cov.columnMissingRate}%）`)
-  lines.push(`- 总体注释缺失率：${cov.overallMissingRate}%`)
+    lines.push($t("- 生成时间：{0}", [new Date(meta.generatedAt).toLocaleString()]))
+  lines.push($t("- 表：{0} 张（缺表注释 {1}，缺失率 {2}%）", [cov.tables, cov.missingTables, cov.tableMissingRate]))
+  lines.push($t("- 字段：{0} 个（缺字段注释 {1}，缺失率 {2}%）", [cov.columns, cov.missingColumns, cov.columnMissingRate]))
+  lines.push($t("- 总体注释缺失率：{0}%", [cov.overallMissingRate]))
   lines.push('')
   if (!tables.length) {
     lines.push('> 该库下暂无表（或结构拉取为空），无字典可导出。')
@@ -96,5 +97,5 @@ export function dictionaryFileName(schema = {}, now = new Date()) {
     .replace(/[^\w.-]+/g, '_').slice(0, 60) || 'database'
   const d = now instanceof Date ? now : new Date(now)
   const pad = (n) => String(n).padStart(2, '0')
-  return `数据字典-${db}-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.md`
+  return $t("数据字典-{0}-{1}{2}{3}.md", [db, d.getFullYear(), pad(d.getMonth() + 1), pad(d.getDate())])
 }

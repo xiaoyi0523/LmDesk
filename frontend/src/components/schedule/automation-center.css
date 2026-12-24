@@ -1,0 +1,49 @@
+/* AutomationCenter.vue scoped 样式（由 AutomationCenter.vue 内联 <style> 拆出，语义不变） */
+.ac{display:flex;flex-direction:column;height:100%;min-height:0;font-size:12.5px}
+.ac-head{display:flex;align-items:center;gap:8px;padding:10px 12px 6px;flex:none}
+.ac-title{font-size:14px;font-weight:650;display:inline-flex;align-items:center;gap:6px}
+.sp{flex:1}
+.ac-tabs{display:flex;gap:2px;padding:0 12px;border-bottom:1px solid var(--border-soft);flex:none;flex-wrap:wrap}
+.ac-tabs button{display:inline-flex;align-items:center;gap:5px;padding:7px 10px;font-size:13px;
+  color:var(--muted);border-bottom:2px solid transparent}
+.ac-tabs button:hover{color:var(--text)}
+.ac-tabs button.on{color:var(--text);font-weight:600;border-bottom-color:var(--text)}
+.ac-body{flex:1;min-height:0;overflow:auto;padding:12px}
+.ac-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:12px}
+.ac-stat{padding:12px;display:flex;flex-direction:column;gap:2px}
+.ac-stat b{font-size:20px}
+.ac-stat span{color:var(--muted)}
+.ac-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px}
+.ac-panel{padding:12px 14px}
+.ac-row{display:flex;align-items:center;gap:8px;padding:4px 0;flex-wrap:wrap}
+.ac-name{font-weight:600;cursor:pointer}
+.ac-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.ac-reg{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:10px}
+.ac-action{padding:10px 12px}
+.ac-action.disabled{opacity:.65}
+.ac-action-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ac-action-head code,.ac-row code{color:var(--muted);font-size:11.5px}
+.ac-action-meta{display:flex;flex-direction:column;gap:2px;color:var(--muted);margin-top:6px}
+.ac-unsupported{color:var(--warning);display:flex;gap:5px;align-items:center;margin-top:6px}
+.ac-node{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;margin-bottom:8px}
+.ac-edge{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+.ac-field{display:inline-flex;align-items:center;gap:6px;color:var(--muted)}
+.ac-form{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.ac-json{width:100%;font-family:"JetBrainsMono",ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.ac-svg{width:100%;min-height:120px}
+.ac-svg-t{fill:var(--text);font-size:12px;font-weight:650}
+.ac-svg-s{fill:var(--muted);font-size:11px}
+.ac-err{color:var(--danger)}
+.ac-warn{color:var(--warning)}
+.ac-dag-msg{margin:8px 0;display:flex;flex-direction:column;gap:3px}
+.ac-learn{padding:8px 0;border-top:1px solid var(--border-soft)}
+.ac-learn:first-of-type{border-top:none}
+.ac-quiet{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;
+  border-radius:8px;background:var(--surface-2);margin-bottom:8px}
+.ac-basis{padding:2px 0 2px 2px;color:var(--muted)}
+.ac-suggest{display:flex;align-items:center;gap:8px;padding:5px 0 5px 2px;flex-wrap:wrap}
+.ac-suggest.quiet{opacity:.55}
+.ac-ok{color:var(--success)}
+.muted{color:var(--muted)}
+.lm-btn.ghost{padding:4px 8px}
+.lm-btn:disabled{opacity:.45;cursor:not-allowed}

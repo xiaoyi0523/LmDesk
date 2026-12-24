@@ -1,3 +1,4 @@
+import { t as $t } from '../locales/index.js'
 /** FTP / 文件双栏拖放共享状态（Canvas 列表自定义拖，不走 HTML5 DnD） */
 import { reactive } from 'vue'
 
@@ -48,7 +49,7 @@ export function beginFileDnd({ side, path, rows, x, y }) {
   fileDnd.side = side
   fileDnd.path = path || ''
   fileDnd.rows = list
-  fileDnd.label = list.length === 1 ? list[0].name : `${list.length} 项`
+  fileDnd.label = list.length === 1 ? list[0].name : $t("{0} 项", [list.length])
   fileDnd.x = x
   fileDnd.y = y
   fileDnd.overSide = ''
