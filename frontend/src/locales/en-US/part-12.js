@@ -88,4 +88,8 @@ export default {
  "禁止系统通知": "Prohibit system notifications",
  "一键禁止全部系统通知，只进应用内提示；Mac/Windows 原生通知点击回到对应页面": "Prohibit all system notifications in one tap; in-app only. Native Mac/Windows notifications open the related page on click",
  "禁止系统通知的时长，到期自动恢复": "How long to prohibit; auto-restores when it expires",
+ "返回上一级": "Up one level",
+ "索引下钻，未重新扫描": "Index drill-down, no rescan",
+ "暂无历史扫描；真实扫描会按数据源与根目录保留最近两次，同目录再扫一次即可对比增长": "No scan history yet; real scans keep the last two per source and root folder, scan the same folder again to compare growth",
+ "只有一次真实扫描，暂不可比；同目录再扫一次即可看增长（历史按数据源与根目录保存）": "Only one real scan so far; scan the same folder again to see growth (history is kept per source and root folder)",
 }

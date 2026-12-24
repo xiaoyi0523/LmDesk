@@ -23,8 +23,15 @@ function blankState(source) {
     resultMsg: '',
     scannedAt: 0, // 上次扫描完成时刻，界面据此提示数据新旧
     startedAt: 0,
-    // 最近两次真实扫描摘要（持久化，重启后仍可对比增长）
-    history: loadScanHistory(source?.id || 'local'),
+    // 目录索引导航：scan 是根目录扫描结果，view 是当前目录的
+    // 一级子项视图（下钻/返回只查索引，不重扫、不动历史对比）
+    scanRoot: '',
+    currentPath: '',
+    indexId: '',
+    view: null, // null = 显示根目录（scan 本身）
+    viewCache: {}, // path -> view，返回上级直接复用
+    // 当前根目录最近两次真实扫描摘要（按数据源+根目录持久化）
+    history: [],
   }
 }
 
@@ -62,12 +69,19 @@ export function runDiskScan(source, executor, { persist = false } = {}) {
       const scan = await executor(onProgress)
       state.scan = scan
       state.path = scan.root
+      state.scanRoot = scan.root
+      state.currentPath = scan.root
+      state.indexId = scan.indexId || ''
+      state.view = null
+      state.viewCache = {}
       state.scannedAt = Date.now()
       // 只持久化真实扫描（persist 由调用方按 Tauri 环境给），
       // 浏览器 mock 结果绝不冒充真实历史
       if (persist) {
         const summary = scanSummary(scan, state.scannedAt)
         if (summary) state.history = saveScanHistory(id, summary)
+      } else {
+        state.history = loadScanHistory(id, scan.root)
       }
       state.activeIndex = -1
       state.detail = scan.children?.[0] || null
@@ -92,8 +106,10 @@ export function scanComparison(state) {
   const history = state.history || []
   const cur = scanSummary(state.scan, state.scannedAt || Date.now())
   if (!cur) return null
-  const prev = history[0] && history[0].at === state.scannedAt
-    ? history[1] : history[0]
+  // 历史已按根目录分开存，这里再按根过滤一层防旧数据串扰
+  const sameRoot = history.filter((h) => h.root === cur.root)
+  const prev = sameRoot[0] && sameRoot[0].at === state.scannedAt
+    ? sameRoot[1] : sameRoot[0]
   return compareScans(prev, cur)
 }
 
@@ -120,4 +136,75 @@ export function bindDiskScanProgress() {
           state.progress = { scanned: e.payload.scanned || 0, bytes: e.payload.bytes || 0 }
     }))
     .catch(() => { progressBound = false })
+}
+
+/** 路径是否在扫描根目录内（含根目录本身），兼容 / 与 \ 分隔。 */
+export function isPathWithin(root, path) {
+  if (!root || !path) return false
+  const norm = (p) => String(p).replace(/[/\\]+$/, '') || '/'
+  const r = norm(root)
+  const p = norm(path)
+  if (r === '/') return p.startsWith('/')
+  return p === r || p.startsWith(r + '/') || p.startsWith(r + '\\')
+}
+
+/** 当前目录的上一级（不越过扫描根目录）；已在根目录返回 null。 */
+export function parentWithinRoot(root, path) {
+  if (!root || !path || !isPathWithin(root, path)) return null
+  const norm = (p) => String(p).replace(/[/\\]+$/, '') || '/'
+  if (norm(path) === norm(root)) return null
+  const trimmed = norm(path)
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  if (cut < 0) return null
+  const parent = cut === 0 ? '/' : trimmed.slice(0, cut)
+  return isPathWithin(root, parent) ? parent : norm(root)
+}
+
+/** 面包屑：从扫描根目录到当前目录逐级（不越到根目录之上）。 */
+export function crumbsFor(root, current) {
+  if (!root) return []
+  const sep = root.includes('\\') ? '\\' : '/'
+  const norm = (p) => String(p).replace(/[/\\]+$/, '') || sep
+  const r = norm(root)
+  const cur = current && isPathWithin(root, current) ? norm(current) : r
+  const rootName = r === sep ? sep
+    : r.split(sep).filter(Boolean).pop() || r
+  const out = [{ name: rootName, path: r }]
+  if (cur === r) return out
+  const rel = r === sep ? cur.slice(1) : cur.slice(r.length + 1)
+  let acc = r
+  for (const part of rel.split(sep).filter(Boolean)) {
+    acc = acc === sep ? sep + part : acc + sep + part
+    out.push({ name: part, path: acc })
+  }
+  return out
+}
+
+/** 把索引查到的一级子项视图落到状态（下钻/返回共用，缓存复用）。 */
+export function applyDiskView(state, view) {
+  if (!state || !view?.path) return null
+  state.viewCache = { ...state.viewCache, [view.path]: view }
+  state.currentPath = view.path
+  state.path = view.path
+  state.view = view.path === state.scanRoot ? null : view
+  state.activeIndex = -1
+  state.detail = view.children?.[0] || null
+  state.error = ''
+  return view
+}
+
+/** 当前应展示的目录数据：根目录用 scan，下钻后用索引 view。 */
+export function currentDiskView(state) {
+  if (!state?.scan) return null
+  if (!state.view) {
+    return {
+      path: state.scanRoot || state.scan.root,
+      totalAllocated: state.scan.totalAllocated,
+      totalApparent: state.scan.totalApparent,
+      fileCount: state.scan.scanned,
+      children: state.scan.children || [],
+      categories: state.scan.categories || [],
+    }
+  }
+  return state.view
 }

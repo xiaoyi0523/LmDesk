@@ -460,17 +460,25 @@ async fn monitor_and_disk_and_transfer_local_commands() {
     let _ = overview;
     // disk 本地扫描/删除/取消
     std::fs::write(dir.join("big.bin"), vec![0u8; 1024]).unwrap();
-    let scan = disk_scan_local(app.handle().clone(), dir.to_string_lossy().into_owned()).await.unwrap();
+    let scan = disk_scan_local(app.handle().clone(), dir.to_string_lossy().into_owned(),
+        Some("local".into())).await.unwrap();
     assert!(scan.total_apparent >= 1024);
+    // 目录索引已注册：下钻查一级子项，失效 id 明确报错
+    assert!(!scan.index_id.is_empty() && scan.index_complete);
+    let view = disk_index_children("local".into(), scan.index_id.clone(),
+        dir.to_string_lossy().into_owned()).unwrap();
+    assert!(view.children.iter().any(|c| c.name == "big.bin"));
+    assert!(disk_index_children("local".into(), "stale".into(),
+        dir.to_string_lossy().into_owned()).is_err());
     disk_scan_cancel();
-    assert!(disk_scan_local(app.handle().clone(), dir.join("missing").to_string_lossy().into_owned()).await.is_err());
+    assert!(disk_scan_local(app.handle().clone(), dir.join("missing").to_string_lossy().into_owned(), None).await.is_err());
     let victim = dir.join("victim.txt");
     std::fs::write(&victim, "x").unwrap();
     let results = disk_delete_local(vec![victim.to_string_lossy().into_owned(),
         dir.join("missing.txt").to_string_lossy().into_owned()]).await;
     assert_eq!(results.len(), 2);
     assert!(disk_delete_ssh(state.clone(), ssh.clone(), vec!["/tmp/x".into()]).await.is_err());
-    assert!(disk_scan_ssh(state.clone(), ssh, "/tmp".into()).await.is_err());
+    assert!(disk_scan_ssh(state.clone(), ssh, "/tmp".into(), None).await.is_err());
     // 本地文件命令补齐
     let f = dir.join("a.txt");
     local_write_file(f.to_string_lossy().into_owned(), "hello".into()).unwrap();

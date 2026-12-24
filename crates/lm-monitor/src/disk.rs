@@ -2,11 +2,9 @@
 //! macOS/Linux 并行遍历 allocated 口径）+ 分类/禁删判定 + 本地回收站删除。
 //! SSH 服务器采集在命令层拼只读脚本，解析函数在此复用同一聚合口径。
 //!
-//! 聚合是流式的：不驻留全部文件。最大文件用固定容量 Top200 最小堆、
-//! 根目录直属文件用 Top5000 堆、分类与目录合计只做增量累加，且目录
-//! 合计只保留根目录总量与根目录直属子目录（children 展示所需），
-//! 不再为每个祖先目录建表。扫整盘数百万文件时内存与文件数无关
-//! （硬链接去重集合只收 nlink>1 的 inode、遍历队列只装待扫目录）。
+//! 聚合保留 Top200 最大文件堆与分类增量合计，同时建立紧凑目录
+//! 索引（disk_index：每级目录大小/文件数/父子关系），下钻与返回
+//! 只查索引一级子项，不再扫磁盘。索引节点有上限，超限明示不完整。
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -35,6 +33,8 @@ pub struct DiskEntry {
     pub cleanable: bool,
     pub forbidden: bool,
     pub hardlinks: u64,
+    /// 目录为其下文件总数，文件为 1。
+    pub file_count: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -67,6 +67,13 @@ pub struct DiskScan {
     pub notes: Vec<String>,
     pub reconcile: Option<DiskReconcile>,
     pub cancelled: bool,
+    /// 命令层注册索引后回填，前端下钻凭此查索引；失效需重扫。
+    pub index_id: String,
+    pub index_nodes: u64,
+    pub index_complete: bool,
+    /// 索引本体只在后端流转，不序列化给前端。
+    #[serde(skip)]
+    pub index: Option<Arc<crate::disk_index::DiskIndex>>,
 }
 
 pub fn category_of(path: &str) -> (&'static str, bool, bool) {
@@ -83,6 +90,7 @@ pub fn entry(path: &Path, is_dir: bool, allocated: u64, apparent: u64, mtime: i6
         category: k.category.into(), title: k.title.into(), source: k.source.into(),
         level: k.level.into(), what: k.what.into(), impact: k.impact.into(), advice: k.advice.into(),
         cleanable: k.level == "safe", forbidden: k.level == "forbidden", hardlinks,
+        file_count: if is_dir { 0 } else { 1 },
     }
 }
 
@@ -144,7 +152,8 @@ pub(crate) struct Acc {
     total_alloc: u64,
     total_app: u64,
     /// 根目录直属子目录合计（allocated, apparent），只此一层。
-    child: HashMap<PathBuf, (u64, u64)>,
+    child: HashMap<PathBuf, (u64, u64, u64)>,
+    index: Option<crate::disk_index::DiskIndexBuilder>,
     largest: TopN,
     root_files: TopN,
     /// 本地遍历 finish 时可 read_dir+stat 直属文件，不必保留；远程/MFT 要留。
@@ -160,14 +169,24 @@ pub(crate) struct Acc {
 impl Acc {
     pub(crate) fn new(keep_root_files: bool) -> Self {
         Self {
-            total_alloc: 0, total_app: 0, child: HashMap::new(),
+            total_alloc: 0, total_app: 0, child: HashMap::new(), index: None,
             largest: TopN::new(LARGEST_CAP), root_files: TopN::new(ROOT_FILES_CAP),
             keep_root_files, cats: HashMap::new(),
             unread: Vec::new(), unread_count: 0, scanned: 0, seen_inodes: HashSet::new(),
         }
     }
 
-    /// 喂一个文件。只做增量累加；只有进了 Top 堆才构造 DiskEntry。
+    pub(crate) fn with_index(root: &Path, keep_root_files: bool) -> Self {
+        let mut acc = Self::new(keep_root_files);
+        acc.index = Some(crate::disk_index::DiskIndexBuilder::new(root));
+        acc
+    }
+
+    pub(crate) fn add_dir(&mut self, path: &Path, mtime: i64) {
+        if let Some(ix) = &mut self.index { ix.add_dir(path, mtime); }
+    }
+
+    /// 喂一个文件。增量累加 + 进目录索引；只有进了 Top 堆才构造 DiskEntry。
     pub(crate) fn add_file(&mut self, root: &Path, path: &Path, allocated: u64, apparent: u64, mtime: i64, hardlinks: u64) {
         self.scanned += 1;
         let mut direct = false;
@@ -180,13 +199,18 @@ impl Acc {
                     let slot = self.child.entry(root.join(first)).or_default();
                     slot.0 += allocated;
                     slot.1 += apparent;
+                    slot.2 += 1;
                 } else {
                     direct = true;
                 }
             }
         }
         let path_str = path.to_string_lossy();
-        *self.cats.entry(category_of(&path_str).0).or_default() += allocated;
+        let cat = category_of(&path_str).0;
+        *self.cats.entry(cat).or_default() += allocated;
+        if let Some(ix) = &mut self.index {
+            ix.add_file(path, allocated, apparent, mtime, hardlinks, cat);
+        }
         let want_largest = self.largest.qualifies(allocated, apparent, &path_str);
         let want_root = direct && self.keep_root_files && self.root_files.qualifies(allocated, apparent, &path_str);
         if want_largest || want_root {
@@ -205,6 +229,7 @@ impl Acc {
 }
 
 pub(crate) fn finish(root: &Path, engine: &str, mut acc: Acc, started: std::time::Instant, cancelled: bool, mut notes: Vec<String>) -> DiskScan {
+    let index = acc.index.take().map(|b| Arc::new(b.finish()));
     let root_lookup: HashMap<&str, &DiskEntry> = acc.root_files.iter().map(|f| (f.path.as_str(), f)).collect();
     let mut children: Vec<DiskEntry> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(root) {
@@ -213,20 +238,23 @@ pub(crate) fn finish(root: &Path, engine: &str, mut acc: Acc, started: std::time
             let ft = e.file_type().ok();
             let is_dir = ft.map(|t| t.is_dir()).unwrap_or(false);
             let is_link = ft.map(|t| t.is_symlink()).unwrap_or(false);
-            let (alloc, app) = if is_dir {
-                acc.child.get(&p).copied().unwrap_or((0, 0))
+            let (alloc, app, count) = if is_dir {
+                acc.child.get(&p).copied().unwrap_or((0, 0, 0))
             } else if is_link {
-                (0, 0) // 符号链接不跟随，目标大小不算在本目录
+                (0, 0, 0) // 符号链接不跟随，目标大小不算在本目录
             } else if let Some(f) = root_lookup.get(p.to_string_lossy().as_ref()) {
-                (f.allocated, f.apparent)
+                (f.allocated, f.apparent, 1)
             } else {
                 // 本地遍历未保留直属文件（或已被 Top5000 挤出）：现场 stat
-                e.metadata().map(|md| (file_alloc(&md).0, md.len())).unwrap_or((0, 0))
+                e.metadata().map(|md| (file_alloc(&md).0, md.len(), 1)).unwrap_or((0, 0, 0))
             };
             let mtime = e.metadata().and_then(|m| m.modified()).ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64).unwrap_or(0);
-            children.push(entry(&p, is_dir, alloc, app, mtime, 1));
+            let mut e = entry(&p, is_dir, alloc, app, mtime, 1);
+            e.file_count = index.as_ref()
+                .and_then(|ix| ix.file_count_of(&e.path)).unwrap_or(count);
+            children.push(e);
         }
     }
     children.sort_by_key(|c| Reverse(c.allocated));
@@ -235,6 +263,13 @@ pub(crate) fn finish(root: &Path, engine: &str, mut acc: Acc, started: std::time
     if acc.unread_count > 0 {
         notes.push(format!("{} 个目录无权限未读，未计入合计（提权/完全磁盘访问后重扫）", acc.unread_count));
     }
+    if let Some(ix) = &index {
+        if !ix.complete {
+            notes.push("目录索引节点超上限，下钻可能缺项；缩小扫描根目录重扫可恢复完整".into());
+        }
+    }
+    let (index_nodes, index_complete) = index.as_ref()
+        .map(|ix| (ix.node_count() as u64, ix.complete)).unwrap_or((0, false));
     DiskScan {
         root: root.to_string_lossy().to_string(), engine: engine.into(),
         total_allocated: acc.total_alloc, total_apparent: acc.total_app, scanned: acc.scanned,
@@ -242,6 +277,7 @@ pub(crate) fn finish(root: &Path, engine: &str, mut acc: Acc, started: std::time
         children, largest, categories,
         unread: acc.unread.into_iter().take(50).collect(),
         unread_count: acc.unread_count, notes, reconcile: None, cancelled,
+        index_id: String::new(), index_nodes, index_complete, index,
     }
 }
 
@@ -262,7 +298,7 @@ pub fn scan_local(root: &str, cancel: &AtomicBool, progress: &(dyn Fn(u64, u64) 
     notes.push("APFS 克隆/快照/purgeable 会让预计释放与实际不同；无完全磁盘访问时部分目录未读".into());
     #[cfg(windows)]
     notes.push("MFT 直读不可用（需管理员且整卷 NTFS），已回退并行遍历".into());
-    let acc = Arc::new(Mutex::new(Acc::new(false)));
+    let acc = Arc::new(Mutex::new(Acc::with_index(&root_path, false)));
     let queue = Arc::new(Mutex::new(vec![root_path.clone()]));
     let active = Arc::new(AtomicU64::new(1));
     let scanned = Arc::new(AtomicU64::new(0));
@@ -298,6 +334,10 @@ pub fn scan_local(root: &str, cancel: &AtomicBool, progress: &(dyn Fn(u64, u64) 
                     if ft.is_symlink() { continue; }
                     if ft.is_dir() {
                         if dev_of(&p) != root_dev && root_dev.is_some() { continue; }
+                        let mtime = e.metadata().and_then(|m| m.modified()).ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() as i64).unwrap_or(0);
+                        acc.lock().unwrap().add_dir(&p, mtime);
                         queue.lock().unwrap().push(p);
                         active.fetch_add(1, Ordering::Relaxed);
                     } else if ft.is_file() {
@@ -322,7 +362,7 @@ pub fn scan_local(root: &str, cancel: &AtomicBool, progress: &(dyn Fn(u64, u64) 
             });
         }
     });
-    let acc = Arc::try_unwrap(acc).map(|m| m.into_inner().unwrap()).unwrap_or_else(|_| Acc::new(false));
+    let acc = Arc::try_unwrap(acc).map(|m| m.into_inner().unwrap()).unwrap_or_else(|_| Acc::with_index(&root_path, false));
     Ok(finish(&root_path, if cfg!(windows) { "并行遍历（MFT 回退）" } else { "并行遍历" },
         acc, started, cancel.load(Ordering::Relaxed), notes))
 }
@@ -350,7 +390,7 @@ fn file_alloc(md: &std::fs::Metadata) -> (u64, u64, Option<(u64, u64)>) {
 /// 行格式：类型(f/d)\tallocated\tapparent\tmtime\tpath
 pub fn aggregate_remote(root: &str, lines: &str, started: std::time::Instant) -> DiskScan {
     let root_path = PathBuf::from(root);
-    let mut acc = Acc::new(true);
+    let mut acc = Acc::with_index(&root_path, true);
     let mut child_dirs: HashSet<String> = HashSet::new();
     for line in lines.lines() {
         let mut it = line.splitn(5, '\t');
@@ -360,6 +400,8 @@ pub fn aggregate_remote(root: &str, lines: &str, started: std::time::Instant) ->
         if kind == "d" {
             let rel = path.trim_start_matches(root).trim_start_matches('/');
             if !rel.is_empty() && !rel.contains('/') { child_dirs.insert(path.into()); }
+            acc.add_dir(Path::new(path),
+                mtime.parse::<f64>().map(|v| v as i64).unwrap_or(0));
             continue;
         }
         acc.add_file(&root_path, Path::new(path),
@@ -373,20 +415,40 @@ pub fn aggregate_remote(root: &str, lines: &str, started: std::time::Instant) ->
 }
 
 fn finish_remote_children(root: &Path, mut acc: Acc, started: std::time::Instant, child_dirs: HashSet<String>) -> DiskScan {
-    let mut children: Vec<DiskEntry> = child_dirs.iter().map(|p| {
-        let pb = PathBuf::from(p);
-        let (alloc, app) = acc.child.get(&pb).copied().unwrap_or((0, 0));
-        entry(&pb, true, alloc, app, 0, 1)
-    }).collect();
-    let root_files_full = acc.root_files.len() >= ROOT_FILES_CAP;
-    children.extend(std::mem::replace(&mut acc.root_files, TopN::new(0)).into_sorted_desc());
-    children.sort_by_key(|c| Reverse(c.allocated));
+    let index = acc.index.take().map(|b| Arc::new(b.finish()));
+    // children 直接取索引根目录一级子项（含空目录与全部直属文件，
+    // 不再受 Top5000 截断）；无索引时回退旧拼法。
+    let children: Vec<DiskEntry> = match index.as_ref()
+        .and_then(|ix| ix.view(&root.to_string_lossy()).ok()) {
+        Some(view) => view.children,
+        None => {
+            let mut v: Vec<DiskEntry> = child_dirs.iter().map(|p| {
+                let pb = PathBuf::from(p);
+                let (alloc, app, count) = acc.child.get(&pb).copied().unwrap_or((0, 0, 0));
+                let mut e = entry(&pb, true, alloc, app, 0, 1);
+                e.file_count = count;
+                e
+            }).collect();
+            v.extend(std::mem::replace(&mut acc.root_files, TopN::new(0)).into_sorted_desc());
+            v.sort_by_key(|c| Reverse(c.allocated));
+            v
+        }
+    };
+    let root_files_full = index.as_ref().map(|ix| !ix.complete).unwrap_or(false)
+        && acc.root_files.len() >= ROOT_FILES_CAP;
     let largest = std::mem::replace(&mut acc.largest, TopN::new(0)).into_sorted_desc();
     let categories = acc.finish_categories();
     let mut notes = vec!["服务器只读采集（find -xdev），不跨文件系统".to_string()];
     if root_files_full {
-        notes.push(format!("根目录直属文件过多，children 仅保留最大的 {ROOT_FILES_CAP} 个（合计与分类不受影响）"));
+        notes.push(format!("根目录直属文件过多且索引不完整，children 可能缺项（合计与分类不受影响）"));
     }
+    if let Some(ix) = &index {
+        if !ix.complete {
+            notes.push("目录索引节点超上限，下钻可能缺项；缩小扫描根目录重扫可恢复完整".into());
+        }
+    }
+    let (index_nodes, index_complete) = index.as_ref()
+        .map(|ix| (ix.node_count() as u64, ix.complete)).unwrap_or((0, false));
     if acc.unread_count > 0 { notes.push(format!("{} 个目录无权限未读", acc.unread_count)); }
     DiskScan {
         root: root.to_string_lossy().to_string(), engine: String::new(),
@@ -395,6 +457,7 @@ fn finish_remote_children(root: &Path, mut acc: Acc, started: std::time::Instant
         children, largest, categories,
         unread: acc.unread.into_iter().take(50).collect(),
         unread_count: acc.unread_count, notes, reconcile: None, cancelled: false,
+        index_id: String::new(), index_nodes, index_complete, index,
     }
 }
 

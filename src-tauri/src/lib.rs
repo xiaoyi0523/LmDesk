@@ -359,7 +359,7 @@ pub fn run() {
             monitor_connections, monitor_overview, monitor_tray_metrics, monitor_tray_set_enabled,
             monitor_sampler_start, monitor_sampler_stop, monitor_sampler_status,
             monitor_history_config, monitor_history_query, monitor_history_at, monitor_history_events, monitor_recent_points, monitor_history_stats, monitor_history_prune,
-            disk_scan_local, disk_scan_cancel, disk_scan_ssh, disk_delete_local, disk_delete_ssh,
+            disk_scan_local, disk_scan_cancel, disk_scan_ssh, disk_index_children, disk_delete_local, disk_delete_ssh,
             feed_generate, feed_feedback, monitor_gpu, monitor_smart, monitor_smart_refresh, monitor_file_holders, monitor_history_prune_preview,
             roadmap_diag_collect, roadmap_diag_kill, roadmap_alert_evaluate, roadmap_alert_action, roadmap_alert_preview, roadmap_disk_forecast,
             roadmap_space_apply, roadmap_check_evaluate, roadmap_ai_sql_insight, roadmap_ai_health, roadmap_ai_plan, roadmap_ai_doc,

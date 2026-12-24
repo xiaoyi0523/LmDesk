@@ -41,7 +41,7 @@ fn topn_heap_bounded_and_aggregates_exact() {
     assert_eq!(largest[199].allocated, 9_800);
     let expect_total: u64 = (0..10_000u64).sum();
     assert_eq!(acc.total_alloc, expect_total);
-    assert_eq!(acc.child.get(Path::new("/scan/sub")).copied(), Some((expect_total, expect_total)));
+    assert_eq!(acc.child.get(Path::new("/scan/sub")).copied(), Some((expect_total, expect_total, 10_000)));
     assert_eq!(acc.child.len(), 1, "只保留直属子目录一层");
     let cats = acc.finish_categories();
     assert_eq!(cats.iter().map(|c| c.1).sum::<u64>(), expect_total);
@@ -359,4 +359,56 @@ fn r12_hardlink_and_sparse_preserved() {
     assert_eq!(&sparse[sparse.len() - 4..], b"tail");
     assert!(sparse[100..1000].iter().all(|&b| b == 0));
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn index_drill_and_back_without_rescan() {
+    let dir = tmpdir("index");
+    std::fs::create_dir_all(dir.join("a/b/c")).unwrap();
+    std::fs::create_dir_all(dir.join("empty")).unwrap();
+    std::fs::write(dir.join("a/b/c/deep.bin"), vec![1u8; 50_000]).unwrap();
+    std::fs::write(dir.join("a/top.log"), vec![1u8; 2_000]).unwrap();
+    std::fs::write(dir.join("root.txt"), b"hi").unwrap();
+    let cancel = AtomicBool::new(false);
+    let scan = scan_local(dir.to_str().unwrap(), &cancel, &|_, _| {}).unwrap();
+    assert!(scan.index_complete && scan.index_nodes >= 7);
+    let ix = scan.index.as_ref().expect("扫描必须带目录索引");
+    // 根一级：a/empty/root.txt，a 的大小与文件数是整棵子树合计
+    let root_view = ix.view(dir.to_str().unwrap()).unwrap();
+    assert_eq!(root_view.parent_path, None);
+    assert_eq!(root_view.file_count, 3);
+    let a = root_view.children.iter().find(|c| c.name == "a").unwrap();
+    assert_eq!(a.file_count, 2);
+    assert!(a.allocated >= 50_000);
+    assert!(root_view.children.iter().any(|c| c.name == "empty" && c.file_count == 0));
+    // 下钻两级只查索引：a -> b -> c，parent 链可返回上级
+    let a_view = ix.view(&a.path).unwrap();
+    assert_eq!(a_view.parent_path.as_deref(), Some(dir.to_str().unwrap()));
+    assert_eq!(a_view.children.len(), 2);
+    let b = a_view.children.iter().find(|c| c.name == "b").unwrap();
+    let b_view = ix.view(&b.path).unwrap();
+    assert_eq!(b_view.parent_path.as_deref(), Some(a.path.as_str()));
+    let c = &b_view.children[0];
+    let c_view = ix.view(&c.path).unwrap();
+    assert_eq!(c_view.children[0].name, "deep.bin");
+    assert_eq!(c_view.file_count, 1);
+    assert!(!c_view.categories.is_empty());
+    // 索引外路径/文件路径明确报错，不假装有数据
+    assert!(ix.view("/definitely/not/here").is_err());
+    assert!(ix.view(&c_view.children[0].path).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn remote_index_covers_all_levels_and_empty_dirs() {
+    let lines = "f\t4096\t100\t1700000000\t/var/log/app/a.log\nf\t8192\t200\t1700000000\t/var/log/b.log\nd\t0\t0\t1700000000\t/var/log\nd\t0\t0\t1700000000\t/var/log/app\nd\t0\t0\t1700000000\t/var/empty\n";
+    let scan = aggregate_remote("/var", lines, std::time::Instant::now());
+    let ix = scan.index.as_ref().expect("远程扫描必须带目录索引");
+    let log = ix.view("/var/log").unwrap();
+    assert_eq!(log.file_count, 2);
+    assert_eq!(log.total_allocated, 12288);
+    assert_eq!(log.parent_path.as_deref(), Some("/var"));
+    let app = ix.view("/var/log/app").unwrap();
+    assert_eq!(app.children[0].name, "a.log");
+    assert!(scan.children.iter().any(|c| c.name == "empty"));
 }

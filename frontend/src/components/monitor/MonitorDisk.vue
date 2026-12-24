@@ -29,11 +29,11 @@
     <template v-if="scan">
       <div class="dk-stats">
         <div class="mon-card dk-stat"><div class="mon-sub">{{ $t('实际占用') }}</div>
-          <div class="mon-big">{{ fmtBytes(scan.totalAllocated) }}</div>
-          <div class="mon-sub">{{ $t('逻辑大小') }} {{ fmtBytes(scan.totalApparent) }}</div></div>
+          <div class="mon-big">{{ fmtBytes(viewData.totalAllocated) }}</div>
+          <div class="mon-sub">{{ $t('逻辑大小') }} {{ fmtBytes(viewData.totalApparent) }}</div></div>
         <div class="mon-card dk-stat"><div class="mon-sub">{{ $t('已扫文件') }}</div>
-          <div class="mon-big">{{ scan.scanned.toLocaleString() }}</div>
-          <div class="mon-sub">{{ scan.elapsedMs }} ms</div></div>
+          <div class="mon-big">{{ viewData.fileCount.toLocaleString() }}</div>
+          <div class="mon-sub">{{ atRoot ? scan.elapsedMs + ' ms' : $t('索引下钻，未重新扫描') }}</div></div>
         <div class="mon-card dk-stat"><div class="mon-sub">{{ $t('未读目录') }}</div>
           <div class="mon-big" :class="{ 'mon-heat1': scan.unreadCount }">{{ scan.unreadCount }}</div>
           <div class="mon-sub">{{ scan.unreadCount ? $t('无权限，未计入合计') : $t('全部可读') }}</div></div>
@@ -48,10 +48,12 @@
       </div>
 
       <div class="dk-crumbs">
+        <button class="lm-btn dk-up" :disabled="atRoot || scanning" @click="goParent">
+          <v-icon size="14">mdi-arrow-up</v-icon>{{ $t('返回上一级') }}</button>
         <button v-for="(c, i) in crumbs" :key="c.path" class="dk-crumb" @click="goto(c.path)">
           {{ c.name }}<v-icon v-if="i < crumbs.length - 1" size="12">mdi-chevron-right</v-icon></button>
         <span style="flex:1"></span>
-        <span v-for="[cat, bytes] in scan.categories.slice(0, 5)" :key="cat" class="mon-chip">
+        <span v-for="[cat, bytes] in viewData.categories.slice(0, 5)" :key="cat" class="mon-chip">
           <i class="dk-dot" :style="{ background: catColor(cat) }"></i>{{ cat }} {{ fmtBytes(bytes) }}</span>
       </div>
 
@@ -64,7 +66,7 @@
         <div class="mon-card dk-tree">
           <div class="mon-card-h"><v-icon size="14">mdi-chart-tree</v-icon>{{ $t('矩形树图') }}
             <span class="sp"></span><span class="mon-sub">{{ $t('单击看详情，双击下钻') }}</span></div>
-          <DiskTreemap :items="scan.children" :total="scan.totalAllocated"
+          <DiskTreemap :items="viewData.children" :total="viewData.totalAllocated"
             :selected-path="detail?.path || ''" :nav-depth="crumbs.length"
             @select="onTreeSelect" @drill="onTreeDrill" />
           <div class="mon-sub dk-hover">{{ $t('悬停查看，面积=实际占用') }}</div>
@@ -100,8 +102,8 @@
           <span v-if="comparison" class="mon-sub">{{ fmtClock(comparison.prevAt) }} → {{ fmtClock(comparison.curAt) }}</span></div>
         <div v-if="!comparison" class="mon-sub">
           {{ history.length
-            ? $t('上次扫描根目录不同或只有一次真实扫描，暂不可比；同目录再扫一次即可看增长')
-            : $t('暂无历史扫描；真实扫描会自动保留最近两次，下次同目录扫描即可对比增长') }}</div>
+            ? $t('只有一次真实扫描，暂不可比；同目录再扫一次即可看增长（历史按数据源与根目录保存）')
+            : $t('暂无历史扫描；真实扫描会按数据源与根目录保留最近两次，同目录再扫一次即可对比增长') }}</div>
         <template v-else>
           <div class="dk-cmp-total">
             <span>{{ $t('总量') }} {{ fmtBytes(comparison.prevTotal) }} → {{ fmtBytes(comparison.curTotal) }}</span>
@@ -172,7 +174,8 @@ import DiskTreemap from './DiskTreemap.vue'
 import { invoke, inTauriEnv } from '../../api/invoke.js'
 import { fmtBytes, fmtClock } from '../../api/monitor.js'
 import { diskScanState, runDiskScan, bindDiskScanProgress, isScanStale,
-  scanComparison } from '../../api/disk-scan-store.js'
+  scanComparison, isPathWithin, parentWithinRoot, crumbsFor,
+  applyDiskView, currentDiskView } from '../../api/disk-scan-store.js'
 import { t as $t } from '../../locales/index.js'
 import { diskDirActions } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
@@ -205,7 +208,8 @@ const comparison = computed(() => scanComparison(st.value))
 // 清理候选只进收集器清单，删除仍走收集器人工确认，绝不自动删
 function addCandidate(c) {
   if (inCollector(c)) return
-  const full = (scan.value?.children || []).find(x => x.path === c.path)
+  const full = (viewData.value?.children || []).find(x => x.path === c.path)
+    || (scan.value?.children || []).find(x => x.path === c.path)
   collector.value = [...collector.value, full || c]
 }
 const confirmOpen = ref(false)
@@ -243,24 +247,17 @@ const inodePct = computed(() => {
   const r = scan.value?.reconcile
   return r?.inodeTotal ? Math.round(r.inodeUsed / r.inodeTotal * 100) : 0
 })
-const crumbs = computed(() => {
-  const root = scan.value?.root || path.value
-  if (!root) return []
-  const sep = root.includes('\\') ? '\\' : '/'
-  const parts = root.split(sep).filter(Boolean)
-  const out = [{ name: sep === '/' ? '/' : parts[0] + sep, path: sep === '/' ? '/' : parts[0] + sep }]
-  let cur = out[0].path
-  for (const p of parts.slice(sep === '/' ? 0 : 1)) {
-    cur = cur.endsWith(sep) ? cur + p : cur + sep + p
-    out.push({ name: p, path: cur })
-  }
-  return out
-})
-const rows = computed(() => (scan.value?.children || []).map(c => ({
+const scanRoot = computed(() => st.value.scanRoot || scan.value?.root || '')
+const currentPath = computed(() => st.value.currentPath || scanRoot.value)
+const atRoot = computed(() => !currentPath.value || currentPath.value === scanRoot.value)
+const viewData = computed(() => currentDiskView(st.value)
+  || { totalAllocated: 0, totalApparent: 0, fileCount: 0, children: [], categories: [] })
+const crumbs = computed(() => crumbsFor(scanRoot.value, currentPath.value))
+const rows = computed(() => (viewData.value.children || []).map(c => ({
   ...c,
   nameCell: (c.isDir ? '📁 ' : '') + c.name,
   allocText: fmtBytes(c.allocated),
-  pct: scan.value.totalAllocated ? (c.allocated / scan.value.totalAllocated * 100).toFixed(1) + '%' : '—',
+  pct: viewData.value.totalAllocated ? (c.allocated / viewData.value.totalAllocated * 100).toFixed(1) + '%' : '—',
   mtimeText: c.mtime ? new Date(c.mtime * 1000).toLocaleDateString() : '—',
   levelText: levelText(c.level),
 })))
@@ -285,21 +282,61 @@ function onSelection(indexes) {
 }
 function onRowClick(row, index) { activeIndex.value = index; detail.value = row }
 function onRowDbl(row) { if (row?.isDir) goto(row.path) }
-function goto(p) { path.value = p; startScan() }
+// 下钻/面包屑/返回上级：目标在扫描根目录内只查目录索引一级子项，
+// 不重扫磁盘、不动历史对比；根目录外才作为新根目录真扫描。
+async function goto(p) {
+  if (scan.value && isPathWithin(scanRoot.value, p)) return navigate(p)
+  path.value = p
+  return startScan(p)
+}
+function goParent() {
+  const parent = parentWithinRoot(scanRoot.value, currentPath.value)
+  if (parent) return navigate(parent)
+}
+async function navigate(p, retried = false) {
+  if (p === currentPath.value) return
+  const cached = st.value.viewCache?.[p]
+  if (cached) { applyDiskView(st.value, cached); return }
+  if (!inTauriEnv() || mock.value) { applyDiskView(st.value, mockView(p)); return }
+  try {
+    const view = await invoke('disk_index_children', {
+      sourceId: props.source.id || 'local',
+      indexId: st.value.indexId, path: p,
+    })
+    applyDiskView(st.value, view)
+  } catch (e) {
+    const msg = String(e?.message || e)
+    // 索引失效（被新扫描替换/后端重启）：重扫根目录后重试一次下钻
+    if (!retried && msg.includes('失效') && scanRoot.value) {
+      await startScan(scanRoot.value, p)
+      return
+    }
+    error.value = msg
+  }
+}
 
-function startScan() {
-  // 已有扫描在跑时 runDiskScan 返回在途 Promise，不重复启动
-  return runDiskScan(props.source, async () => {
+async function startScan(targetRoot, stayPath) {
+  // 手动刷新：输入框没改就重扫原根目录并停留在当前目录；
+  // 输入了新路径则以新路径为根目录扫描。已在跑时复用在途扫描。
+  const rootToScan = targetRoot
+    || (scan.value && path.value === currentPath.value ? scanRoot.value : path.value)
+  const stay = stayPath || (rootToScan === scanRoot.value ? currentPath.value : '')
+  const result = await runDiskScan(props.source, async () => {
     if (!inTauriEnv()) {
       mock.value = true
       await new Promise(r => setTimeout(r, 500))
-      return mockScan(path.value || '/home/user')
+      return mockScan(rootToScan || '/home/user')
     }
     mock.value = false
     return props.source.kind === 'ssh'
-      ? await invoke('disk_scan_ssh', { asset: props.source.asset, path: path.value || '/' })
-      : await invoke('disk_scan_local', { path: path.value || defaultPath() })
+      ? await invoke('disk_scan_ssh', { asset: props.source.asset,
+          path: rootToScan || '/', sourceId: props.source.id || 'ssh' })
+      : await invoke('disk_scan_local', { path: rootToScan || defaultPath(),
+          sourceId: props.source.id || 'local' })
   }, { persist: inTauriEnv() })
+  if (result && stay && stay !== result.root && isPathWithin(result.root, stay))
+    await navigate(stay, true)
+  return result
 }
 function defaultPath() {
   return navigator.platform?.startsWith('Win') ? 'C:\\' : '/'
@@ -322,7 +359,7 @@ async function doDelete() {
       + (failed.length ? ' · ' + failed.map(f => f.path + ': ' + f.error).join('；') : '')
     collector.value = collector.value.filter(c => failed.some(f => f.path === c.path))
     confirmOpen.value = false
-    if (ok) startScan()
+    if (ok) startScan(scanRoot.value, currentPath.value) // 文件已变化，重扫根目录刷新索引
   } catch (e) { error.value = String(e?.message || e) }
   deleting.value = false
 }
@@ -349,6 +386,7 @@ function mockScan(root) {
       allocated: gb * 1e9, apparent: gb * 1.05e9, mtime: 1766000000,
       category: cat, title, source, level, what, impact, advice,
       cleanable: level === 'safe', forbidden: level === 'forbidden', hardlinks: 1,
+      fileCount: isDir ? Math.round(gb * 4200) : 1,
     }
   }
   const children = [mk('node_modules', 18.4, '构建产物'), mk('Library', 15.2, '其他'),
@@ -356,7 +394,8 @@ function mockScan(root) {
     mk('logs', 2.8, '日志'), mk('Documents', 1.9, '其他'), mk('backup.sql', 1.2, '备份', false)]
   const total = children.reduce((s, c) => s + c.allocated, 0)
   return {
-    root, engine: '并行遍历', totalAllocated: total, totalApparent: total * 1.04,
+    root, engine: '并行遍历', indexId: 'mock', indexNodes: 128439, indexComplete: true,
+    totalAllocated: total, totalApparent: total * 1.04,
     scanned: 128431, elapsedMs: 1830, children, largest: children,
     categories: [['构建产物', 23.7e9], ['其他', 17.1e9], ['缓存', 9.6e9], ['大文件/媒体', 7.1e9], ['日志', 2.8e9]],
     unread: [], unreadCount: 3, notes: ['3 个目录无权限未读，未计入合计（提权/完全磁盘访问后重扫）'],
@@ -364,6 +403,42 @@ function mockScan(root) {
       ? { dfTotal: 100e9, dfUsed: 78e9, dfAvail: 22e9, inodeTotal: 6553600, inodeUsed: 2100000, deletedOpenBytes: 3.2e9, deletedOpen: ['mysqld(1234) /var/log/mysql.log (deleted)'], checkedDeletedOpen: true }
       : null,
     cancelled: false,
+  }
+}
+
+// 浏览器模拟的索引下钻：按路径生成确定性的子项，不假装真扫描
+function mockView(p) {
+  const KB = {
+    '构建产物': 'safe', '缓存': 'safe', '日志': 'safe',
+    '大文件/媒体': 'caution', '其他': 'unknown',
+  }
+  let seed = 0
+  for (const ch of p) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0
+  const rand = () => { seed = (seed * 1103515245 + 12345) >>> 0; return seed / 4294967296 }
+  const names = [['src', '其他'], ['node_modules', '构建产物'], ['.cache', '缓存'],
+    ['logs', '日志'], ['data', '其他'], ['dist', '构建产物']]
+  const base = p.replace(/\/$/, '')
+  const children = names.map(([name, cat], i) => {
+    const gb = (6 - i) * (0.4 + rand())
+    return {
+      path: base + '/' + name, name, isDir: true,
+      allocated: gb * 1e9, apparent: gb * 1.05e9, mtime: 1766000000,
+      category: cat, title: name, source: '模拟数据', level: KB[cat],
+      what: '浏览器模拟子目录', impact: '模拟', advice: '模拟',
+      cleanable: KB[cat] === 'safe', forbidden: false, hardlinks: 1,
+      fileCount: Math.round(gb * 4200),
+    }
+  }).sort((a, b) => b.allocated - a.allocated)
+  const total = children.reduce((sum, c) => sum + c.allocated, 0)
+  const cats = {}
+  for (const c of children) cats[c.category] = (cats[c.category] || 0) + c.allocated
+  return {
+    root: scanRoot.value, path: p,
+    parentPath: parentWithinRoot(scanRoot.value, p),
+    totalAllocated: total, totalApparent: total * 1.04,
+    fileCount: children.reduce((sum, c) => sum + c.fileCount, 0),
+    children,
+    categories: Object.entries(cats).sort((a, b) => b[1] - a[1]),
   }
 }
 
@@ -397,6 +472,8 @@ onUnmounted(stopNowTimer)
 .dk-crumb{display:inline-flex;align-items:center;gap:2px;font-size:12px;padding:3px 7px;
   border-radius:6px;color:var(--muted)}
 .dk-crumb:hover{background:var(--surface);color:var(--text)}
+.dk-up{height:26px;padding:0 10px;font-size:12px}
+.dk-up:disabled{opacity:.45;cursor:default}
 .dk-dot{width:8px;height:8px;border-radius:2px;display:inline-block}
 /* 主区必须有明确高度上限：只有 min-height 时左表虚拟列表的占位高度
    会撑开 Grid，右图 Canvas 跟着变高，虚拟滚动也失效。 */

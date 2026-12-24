@@ -60,3 +60,33 @@ test('清理候选只列 safe 大项/增长项，forbidden/unknown 不入选', (
     ['big-cache', 'tiny'])
   assert.equal(cands.find((c) => c.name === 'tiny').reason, 'growth')
 })
+
+test('历史按数据源+根目录分开：扫别的目录不挤掉根目录对比', () => {
+  const store = memStore()
+  const atRoot = (root, at) => scanSummary(
+    { root, engine: 'x', totalAllocated: at, totalApparent: at, scanned: 1, children: [] }, at)
+  saveScanHistory('local', atRoot('/home', 1), store)
+  saveScanHistory('local', atRoot('/home', 2), store)
+  // 进入/扫描两个子目录，根目录 /home 的两次记录必须还在
+  saveScanHistory('local', atRoot('/home/a', 3), store)
+  saveScanHistory('local', atRoot('/home/b', 4), store)
+  assert.deepEqual(loadScanHistory('local', '/home', store).map((s) => s.at), [2, 1])
+  assert.deepEqual(loadScanHistory('local', '/home/a', store).map((s) => s.at), [3])
+  // 同根第三次只淘汰自己根目录的最旧一条
+  saveScanHistory('local', atRoot('/home', 5), store)
+  assert.deepEqual(loadScanHistory('local', '/home', store).map((s) => s.at), [5, 2])
+  assert.deepEqual(loadScanHistory('local', '/home/b', store).map((s) => s.at), [4])
+  // 另一数据源互不影响
+  assert.deepEqual(loadScanHistory('ssh:x', '/home', store), [])
+})
+
+test('旧格式历史（只按源数组）迁移时按根目录分组保留', () => {
+  const store = memStore()
+  const legacy = [
+    { root: '/var', at: 2, totalAllocated: 2, children: [] },
+    { root: '/home', at: 1, totalAllocated: 1, children: [] },
+  ]
+  store.setItem('lmdesk-disk-scan-history', JSON.stringify({ local: legacy }))
+  assert.deepEqual(loadScanHistory('local', '/home', store).map((s) => s.at), [1])
+  assert.deepEqual(loadScanHistory('local', '/var', store).map((s) => s.at), [2])
+})

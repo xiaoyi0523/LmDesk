@@ -1,7 +1,10 @@
 //! 磁盘分析命令：本地扫描（进度事件+取消）、SSH 流式采集+df 对账、
-//! 收集器删除（本地回收站 / SSH 永久删，禁删清单后端复核）。
+//! 目录索引下钻查询（一次扫描逐级浏览）、收集器删除（本地回收站 /
+//! SSH 永久删，禁删清单后端复核）。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tauri::Emitter;
 
@@ -9,18 +12,60 @@ use crate::*;
 
 static DISK_CANCEL: AtomicBool = AtomicBool::new(false);
 
+/// 目录索引注册表：按数据源只留最近一次扫描的索引（新扫描替换旧的，
+/// 旧 index_id 随即失效，前端收到失效错误后重新扫描）。下钻/返回
+/// 只查这里，不再扫磁盘；手动刷新或删除后重扫才会换新索引。
+static DISK_INDEXES: Mutex<Option<HashMap<String, (String, Arc<lm_monitor::disk_index::DiskIndex>)>>> =
+    Mutex::new(None);
+static DISK_INDEX_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn register_index(source_id: &str, scan: &mut lm_monitor::disk::DiskScan) {
+    if let Some(index) = scan.index.take() {
+        let id = format!("{}#{}", scan.root,
+            DISK_INDEX_SEQ.fetch_add(1, Ordering::Relaxed) + 1);
+        scan.index_id = id.clone();
+        let mut guard = DISK_INDEXES.lock().unwrap();
+        guard.get_or_insert_with(HashMap::new)
+            .insert(source_id.to_string(), (id, index));
+    }
+}
+
+/// 下钻/返回上级：只查索引中该目录的一级子项，瞬间切换。
+#[tauri::command]
+pub(crate) fn disk_index_children(
+    source_id: String,
+    index_id: String,
+    path: String,
+) -> Result<lm_monitor::disk_index::DiskDirView, String> {
+    let index = {
+        let guard = DISK_INDEXES.lock().unwrap();
+        let map = guard.as_ref()
+            .ok_or_else(|| "目录索引已失效，请重新扫描".to_string())?;
+        let (id, index) = map.get(&source_id)
+            .ok_or_else(|| "目录索引已失效，请重新扫描".to_string())?;
+        if *id != index_id {
+            return Err("目录索引已失效，请重新扫描".into());
+        }
+        index.clone()
+    };
+    index.view(&path)
+}
+
 #[tauri::command]
 pub(crate) async fn disk_scan_local<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     path: String,
+    source_id: Option<String>,
 ) -> Result<lm_monitor::disk::DiskScan, String> {
     DISK_CANCEL.store(false, Ordering::Relaxed);
-    tokio::task::spawn_blocking(move || {
+    let mut scan = tokio::task::spawn_blocking(move || {
         let progress = |scanned: u64, bytes: u64| {
             let _ = app.emit("disk-scan-progress", serde_json::json!({ "scanned": scanned, "bytes": bytes }));
         };
         lm_monitor::disk::scan_local(&path, &DISK_CANCEL, &progress)
-    }).await.map_err(|e| e.to_string())?
+    }).await.map_err(|e| e.to_string())??;
+    register_index(source_id.as_deref().unwrap_or("local"), &mut scan);
+    Ok(scan)
 }
 
 #[tauri::command]
@@ -37,15 +82,17 @@ pub(crate) async fn disk_scan_ssh(
     state: State<'_, AppState>,
     asset: Asset,
     path: String,
+    source_id: Option<String>,
 ) -> Result<lm_monitor::disk::DiskScan, String> {
     let started = std::time::Instant::now();
     let conn = ssh_conn_state(state.inner(), &asset).await?;
     let root = if path.trim().is_empty() { "/".to_string() } else { path };
     let q = shell_quote(&root);
-    // 只读采集：文件 allocated(512B块)/apparent/mtime + 一级目录 + 未读目录
+    // 只读采集：文件 allocated(512B块)/apparent/mtime + 全部目录
+    // （建目录索引供下钻，含空目录）+ 未读目录
     let cmd = format!(
         "find {q} -xdev \\( -path /proc -o -path /sys -o -path /dev \\) -prune -o -type f -printf 'f\\t%b\\t%s\\t%T@\\t%p\\n' 2>/tmp/.lm-disk-err; \
-         find {q} -xdev -mindepth 1 -maxdepth 1 -type d -printf 'd\\t0\\t0\\t0\\t%p\\n' 2>/dev/null; \
+         find {q} -xdev \\( -path /proc -o -path /sys -o -path /dev \\) -prune -o -type d -printf 'd\\t0\\t0\\t%T@\\t%p\\n' 2>/dev/null; \
          sed -n \"s/^find: '\\(.*\\)': Permission denied/u\\t0\\t0\\t0\\t\\1/p\" /tmp/.lm-disk-err 2>/dev/null; rm -f /tmp/.lm-disk-err"
     );
     let out = conn.exec_command(&cmd).await.map_err(friendly)?;
@@ -97,6 +144,7 @@ pub(crate) async fn disk_scan_ssh(
         }
         scan.reconcile = Some(rec);
     }
+    register_index(source_id.as_deref().unwrap_or("ssh"), &mut scan);
     Ok(scan)
 }
 

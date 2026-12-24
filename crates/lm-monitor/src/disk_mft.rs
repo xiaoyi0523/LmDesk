@@ -147,11 +147,11 @@ pub fn try_scan(root: &Path, cancel: &AtomicBool, started: std::time::Instant) -
         for part in parts { p.push(part); }
         Some(p)
     };
-    // 流式聚合与本地遍历共用 Acc：不驻留全部文件（Top200 堆+增量合计），
+    // 聚合与本地遍历共用 Acc（Top200 堆+增量合计+目录索引），
     // records 表只为重建父子路径保留。keep_root_files 让 children 直属
     // 文件用 MFT 的真实 allocated，而不是 finish 里的 stat 近似。
     let root_buf = PathBuf::from(format!(r"{drive}:\"));
-    let mut acc = Acc::new(true);
+    let mut acc = Acc::with_index(&root_buf, true);
     for (id, r) in &records {
         if r.is_dir { continue; }
         let Some(p) = path_of(*id, &records) else { continue };

@@ -18,6 +18,7 @@ pub mod alert;
 pub mod check;
 pub mod diag;
 pub mod disk;
+pub mod disk_index;
 #[cfg(feature = "history")]
 pub mod feed;
 #[cfg(feature = "history")]
