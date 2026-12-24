@@ -94,7 +94,7 @@ const test = fs.readFileSync(path.join(wfDir, 'test.yml'), 'utf8')
 for (const os of ['windows-latest', 'macos-15']) {
   if (!test.includes(os)) fail(`test.yml 缺少 ${os} 平台检查 job`)
 }
-if (!/cargo check[^\n]*(--workspace|lmdesk-app)/.test(test)) {
+if (!/(cargo check|ci-cargo\.sh check)[^\n]*(--workspace|lmdesk-app)/.test(test)) {
   fail('test.yml 缺少全应用 cargo check -p lmdesk-app（cfg 平台代码打包前须编译检查）')
 }
 

@@ -10,7 +10,7 @@ if [ "$code" -ne 0 ]; then
     | head -120 \
     | while IFS= read -r line; do
         esc=${line//%/%25}; esc=${esc//$'\r'/%0D}
-        echo "::error::$esc"
+        echo "::error file=tools/ci-cargo.sh,line=1::$esc"
       done
 fi
 exit "$code"
