@@ -5,7 +5,7 @@ import { inTauriEnv, onEvent } from './api/tauri.js'
 import { initHealth } from './api/health.js'
 import { appSettings, loadAppSettings, setAppSetting, settingBool } from './api/app-settings.js'
 import { t as $t } from './locales/index.js'
-import { parseAppHash, hashHome, hashList, setAppHash } from './app-route.js'
+import { parseAppHash, hashHome, hashList, hashSetting, setAppHash } from './app-route.js'
 import { syncSources, selectSource, monitorState, startResidentAlertSampling, stopResidentAlertSampling } from './api/monitor-store.js'
 import { alertMonitorIntent, METRIC_LABEL } from './api/alert-engine.js'
 import { setPendingDbNav } from './api/tools.js'
@@ -14,6 +14,8 @@ import { taskReconcile } from './api/safety-tasks.js'
 import { markClaimed, markReleasedByName } from './api/cli-claim.js'
 import { invoke } from './api/tauri.js'
 import { dispatchSceneIntent } from './app-intent.js'
+import { notifySystem } from './api/system-notify.js'
+import { transferPanelOpen } from './api/transfers.js'
 
 export function useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, confirmBox, allFlatAssets, closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice, closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset, loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups, feedOpen, openSchedule, closeSchedule }){
 const route = ref('home')
@@ -127,7 +129,7 @@ onMounted(async ()=>{
   // 前端无监听、默认通知渠道发进虚空。统一桥接成 lmdesk:* window
   // 事件，由 write-guard/HomeFeed 监听处理。
   if(inTauriEnv()){
-    for(const name of ['schedule-feed','schedule-toast','task-failed','schedule-remind'])
+    for(const name of ['schedule-feed','schedule-toast','task-failed','schedule-remind','backup-finished','system-notify-click'])
       onEvent(name,(p)=>dispatchEvent(
         new CustomEvent('lmdesk:'+name,{ detail:p }))).catch(()=>{})
   }
@@ -135,6 +137,10 @@ onMounted(async ()=>{
   startResidentAlertSampling(()=>allFlatAssets?.value
     || groups.value.flatMap(g=>g.assets))
   addEventListener('lmdesk:alert',onAlertEvent)
+  addEventListener('lmdesk:backup-finished',onBackupFinished)
+  addEventListener('lmdesk:transfer-finished',onTransferFinished)
+  addEventListener('lmdesk:connection-status',onConnectionStatus)
+  addEventListener('lmdesk:system-notify-click',onSystemNotifyClick)
   addEventListener('lmdesk:task-failed',onTaskFailed)
   addEventListener('lmdesk:schedule-toast',onScheduleToast)
   addEventListener('lmdesk:confirm',onConfirmEvent)
@@ -151,7 +157,7 @@ onMounted(async ()=>{
 })
 let offCloseAsk = null
 let offCliOpen = null
-onUnmounted(()=>{ stopResidentAlertSampling(); removeEventListener('lmdesk:alert',onAlertEvent); removeEventListener('lmdesk:task-failed',onTaskFailed); removeEventListener('lmdesk:schedule-toast',onScheduleToast); removeEventListener('lmdesk:confirm',onConfirmEvent); removeEventListener('wheel',onWheelZoom); removeEventListener('lmdesk:tab-activity',onTabActivity); removeEventListener('hashchange',syncRoute); removeEventListener('click',closeMenus); removeEventListener('lmdesk:open-dialog',onOpenDialogEvent); removeEventListener('lmdesk:toast',onToastEvent); removeEventListener('lmdesk:db-state',onDbState); offCloseAsk?.(); offCliOpen?.(); uninstallHotkeys(); stopScheduleTicker() })
+onUnmounted(()=>{ stopResidentAlertSampling(); removeEventListener('lmdesk:alert',onAlertEvent); removeEventListener('lmdesk:backup-finished',onBackupFinished); removeEventListener('lmdesk:transfer-finished',onTransferFinished); removeEventListener('lmdesk:connection-status',onConnectionStatus); removeEventListener('lmdesk:system-notify-click',onSystemNotifyClick); removeEventListener('lmdesk:task-failed',onTaskFailed); removeEventListener('lmdesk:schedule-toast',onScheduleToast); removeEventListener('lmdesk:confirm',onConfirmEvent); removeEventListener('wheel',onWheelZoom); removeEventListener('lmdesk:tab-activity',onTabActivity); removeEventListener('hashchange',syncRoute); removeEventListener('click',closeMenus); removeEventListener('lmdesk:open-dialog',onOpenDialogEvent); removeEventListener('lmdesk:toast',onToastEvent); removeEventListener('lmdesk:db-state',onDbState); offCloseAsk?.(); offCliOpen?.(); uninstallHotkeys(); stopScheduleTicker() })
 // 告警通知点击直达监控（带高亮），恢复通知只告知
 function onAlertEvent(e){
   const { event, incident } = e.detail || {}
@@ -160,12 +166,22 @@ function onAlertEvent(e){
   if(event.kind==='recovered'){
     showToast($t('告警已恢复：{0} {1} 回到 {2}%',
       [incident.source_name || $t('本机'), label, Math.round(event.value)]))
+    notifySystem({ category:'alert', level:'info',
+      title:$t('告警已恢复'), dedupeKey:'alert-recovered:'+incident.id,
+      body:$t('{0} {1} 回到 {2}%', [incident.source_name || $t('本机'), label, Math.round(event.value)]),
+      target:{ kind:'monitor', sourceId:incident.source_id || 'local' } })
     return
   }
   showToast($t('监控告警：{0} {1} {2}%（阈值 {3}%）',
     [incident.source_name || $t('本机'), label,
      Math.round(event.value), event.threshold]),
     { label:$t('看监控'), fn:()=>dispatchSceneIntent(alertMonitorIntent(incident)) })
+  notifySystem({ category:'alert', level:'urgent',
+    title:$t('监控告警'), dedupeKey:'alert:'+incident.id,
+    body:$t('{0} {1} {2}%（阈值 {3}%）', [incident.source_name || $t('本机'),
+      label, Math.round(event.value), event.threshold]),
+    target:{ kind:'monitor', sourceId:incident.source_id || 'local',
+      tab: incident.metric==='disk' ? 'disk' : 'processes' } })
   dispatchEvent(new CustomEvent('lmdesk:schedule-feed',{ detail:{ alert:true } }))
 }
 // 任务失败通知点击直达那次运行日志（open-run），不只打开应用
@@ -178,6 +194,10 @@ function onTaskFailed(e){
       kind:'open-run', mode:'execute',
       source:{ module:'notification', label:$t('失败通知') },
       target:{ taskId, runId }, payload:{} }) })
+  notifySystem({ category:'automation', level:'warning',
+    title:$t('自动化执行失败'), body:String(p.title || p.error || ''),
+    dedupeKey:'task-failed:'+runId,
+    target:{ kind:'open-run', taskId, runId } })
 }
 function onScheduleToast(e){
   const p = e.detail || {}
@@ -188,6 +208,61 @@ function onScheduleToast(e){
     fn:()=>dispatchSceneIntent({ kind:'open-run', mode:'execute',
       source:{ module:'notification', label:$t('自动化通知') },
       target:{ taskId, runId }, payload:{} }) } : undefined)
+  if(p.level==='warning' || p.level==='urgent' || p.level==='critical')
+    notifySystem({ category:'automation',
+      level: p.level==='info' ? 'info' : 'warning',
+      title:String(p.title || $t('自动化通知')), body:String(p.text || ''),
+      dedupeKey:'schedule-toast:'+(runId || text),
+      target:{ kind:'open-run', taskId, runId } })
+}
+function onBackupFinished(e){
+  const p = e.detail || {}
+  if(p.ok){
+    showToast($t('自动备份完成'))
+    notifySystem({ category:'backup', level:'info', title:$t('自动备份完成'),
+      body:String(p.path || ''), target:{ kind:'setting' } })
+  } else {
+    showToast($t('自动备份失败：{0}', [p.error || '']))
+    notifySystem({ category:'backup', level:'warning', title:$t('自动备份失败'),
+      body:String(p.error || ''), target:{ kind:'setting' } })
+  }
+}
+function onTransferFinished(e){
+  const p = e.detail || {}
+  const done = p.status==='done'
+  notifySystem({ category:'transfer', level: done ? 'info' : 'warning',
+    title: done ? $t('传输完成') : $t('传输失败'),
+    body: done ? String(p.name || '') : [p.name, p.error].filter(Boolean).join('：'),
+    dedupeKey:'transfer:'+p.id, target:{ kind:'transfers' } })
+}
+function onConnectionStatus(e){
+  const p = e.detail || {}
+  if(p.status==='offline')
+    notifySystem({ category:'connection', level:'warning',
+      title:$t('连接断开'), body:[p.name, p.error].filter(Boolean).join('：'),
+      dedupeKey:'conn-off:'+p.asset_id, target:{ kind:'home' } })
+  else
+    notifySystem({ category:'connection', level:'info',
+      title:$t('连接已恢复'), body:String(p.name || ''),
+      dedupeKey:'conn-on:'+p.asset_id, target:{ kind:'home' } })
+}
+// 系统通知点击定位：后端 on_action 已 show 主窗口，这里按 target 跳页
+function onSystemNotifyClick(e){
+  const t = e.detail?.target
+  if(!t || typeof t !== 'object') return
+  if(t.kind==='open-run')
+    dispatchSceneIntent({ kind:'open-run', mode:'execute',
+      source:{ module:'system-notification', label:$t('系统通知') },
+      target:{ taskId:t.taskId || '', runId:t.runId || '' }, payload:{} })
+  else if(t.kind==='open-schedule') openSchedule?.(t.taskId || undefined)
+  else if(t.kind==='monitor')
+    dispatchSceneIntent({ kind:'open-monitor', mode:'execute',
+      source:{ module:'system-notification', label:$t('系统通知') },
+      target:{ monitorSourceId:t.sourceId || 'local',
+        monitorTab:t.tab || 'overview' }, payload:{} })
+  else if(t.kind==='setting') setAppHash(hashSetting('general'))
+  else if(t.kind==='transfers') transferPanelOpen.open = true
+  else if(t.kind==='home') setAppHash(hashHome())
 }
 // 统一确认通道（confirm-execute）：各模块发 lmdesk:confirm，壳层弹窗
 function onConfirmEvent(e){
@@ -238,7 +313,12 @@ async function autoCheckOnce(){
   try{
     const channel = appSettings['general/基本/更新通道'] || 'stable'
     const info = await invoke('check_update', { channel })
-    if(info?.available) showToast($t('发现新版本 v{0}（{1} 通道），可在设置「关于与更新」中安装', [info.latest_version, channel]))
+    if(info?.available){
+      showToast($t('发现新版本 v{0}（{1} 通道），可在设置「关于与更新」中安装', [info.latest_version, channel]))
+      notifySystem({ category:'update', level:'info', title:$t('发现新版本'),
+        body:$t('v{0}（{1} 通道），可在设置「关于与更新」中安装', [info.latest_version, channel]),
+        dedupeKey:'update:'+info.latest_version, target:{ kind:'setting' } })
+    }
   }catch{}
 }
 function startAutoUpdateCheck(){

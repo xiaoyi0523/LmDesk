@@ -689,12 +689,21 @@ pub(crate) fn backup_schedule_tick_at(
 }
 
 /// 自动备份调度线程：启动检查（错过时点补做）+ 每分钟检查到点执行。
-pub(crate) fn spawn_backup_scheduler(state: AppState) {
+pub(crate) fn spawn_backup_scheduler<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>, state: AppState) {
     std::thread::spawn(move || loop {
         match backup_schedule_tick(&state) {
-            Ok(Some(path)) => eprintln!("[LmDesk] 自动备份完成：{path}"),
+            Ok(Some(path)) => {
+                eprintln!("[LmDesk] 自动备份完成：{path}");
+                let _ = app.emit("backup-finished",
+                    serde_json::json!({ "ok": true, "path": path }));
+            }
             Ok(None) => {}
-            Err(e) => eprintln!("[LmDesk] 自动备份未执行：{e}"),
+            Err(e) => {
+                eprintln!("[LmDesk] 自动备份未执行：{e}");
+                let _ = app.emit("backup-finished",
+                    serde_json::json!({ "ok": false, "error": e }));
+            }
         }
         std::thread::sleep(std::time::Duration::from_secs(60));
     });

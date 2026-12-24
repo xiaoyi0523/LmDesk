@@ -45,6 +45,7 @@ pub(crate) mod commands {
     pub(crate) mod schedule_url;
     pub(crate) mod automation;
     pub(crate) mod remote_ext;
+    pub(crate) mod notify;
 }
 pub(crate) use commands::state::*;
 pub(crate) use commands::app::*;
@@ -72,6 +73,7 @@ pub(crate) use commands::schedule_retry::*;
 pub(crate) use commands::schedule_url::*;
 pub(crate) use commands::automation::*;
 pub(crate) use commands::remote_ext::*;
+pub(crate) use commands::notify::*;
 
 /// 托盘是否建成功。无托盘宿主的环境（如无 session bus 的 Linux）建托盘会失败，
 /// 此时应用照常运行，关闭行为 tray 回退为每次询问，避免窗口隐藏后找不回来。
@@ -165,12 +167,15 @@ pub fn run() {
         // process 插件只开放 restart（更新装完重启，见 capabilities）。
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(app_state)
         .setup(move |app| {
             // 托盘图标：菜单「打开主窗口 / 退出」，左键点击打开主窗口。
             // 注：Linux 默认托盘后端不派发左键点击事件（右键菜单可用，
             // 菜单里同样有「打开主窗口」）；Windows/macOS 左键直接打开。
             // 建托盘失败（无托盘宿主等）只警告不退出，关闭行为自动回退询问。
+            // 系统通知点击回应用定位（须在首条通知发出前注册）
+            register_notify_click(app.handle());
             match build_tray(app) {
                 Ok(()) => TRAY_AVAILABLE.store(true, std::sync::atomic::Ordering::SeqCst),
                 Err(e) => eprintln!("[LmDesk] 托盘图标创建失败，关闭窗口将改为每次询问：{e}"),
@@ -183,7 +188,7 @@ pub fn run() {
             // CLI 请求轮询（lmdesk list/open/claim/status）与自动备份调度：
             // 同样随进程常驻，窗口隐藏到托盘不影响。
             spawn_cli_request_poller(app.handle().clone(), patrol_state.clone());
-            spawn_backup_scheduler(patrol_state.clone());
+            spawn_backup_scheduler(app.handle().clone(), patrol_state.clone());
             start_schedule_executor(app.handle().clone(), patrol_state.clone());
             // R09 Worker 状态心跳：记录 worker ID/模式/启动/心跳/库锁定，
             // 供运行中心如实展示；不写主密码，冷启动/安装验证恒 false
@@ -395,6 +400,7 @@ pub fn run() {
             telnet_open, telnet_write, telnet_resize, telnet_close,
             serial_open, serial_write, serial_set_signals, serial_signals, serial_close,
             docker_task_cancel, docker_long_task, docker_logs_stream, docker_cleanup_helpers,
+            system_notify_send, system_notify_permission,
             redis_scan_mode, redis_ping, redis_key_meta, redis_collection_page, redis_get_bytes, redis_set_bytes, redis_export_progress, redis_big_keys_chunk
         ])
         .build(tauri::generate_context!())

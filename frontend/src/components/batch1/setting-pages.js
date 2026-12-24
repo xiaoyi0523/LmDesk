@@ -97,6 +97,16 @@ export function createSettingPages() {
          S('静默启动到托盘',false,$t('开机自启时隐藏到托盘')),
          S('字体连字',true), S('滚轮缩放',false)],
       ]},
+      { title:'系统通知', icon:'mdi-bell-outline', cols:[
+        [S('禁止系统通知',false,$t('一键禁止全部系统通知，只进应用内提示；Mac/Windows 原生通知点击回到对应页面')),
+         SEL('禁止时长','manual',[{value:'manual',label:'直到手动打开'},{value:'1h',label:'1 小时'},{value:'today',label:'今天'}],$t('禁止系统通知的时长，到期自动恢复')),
+         S('告警',true,$t('监控告警与恢复')), S('自动化',true,$t('自动化成功/失败（任务里另可细调）')),
+         S('备份',true,$t('自动备份成功/失败'))],
+        [S('传输',true,$t('文件传输完成/失败')), S('更新',true,$t('发现新版本')),
+         S('连接',true,$t('连接断开/恢复')), S('提示音',false,$t('系统通知带提示音')),
+         S('仅窗口不在前台时',true,$t('窗口在前台时只用应用内提示，要紧通知除外')),
+         BTN('系统通知权限','申请权限并发送测试',$t('桌面端权限由系统设置管理，被关时请到系统设置里打开 LmDesk 通知'),{cmd:'systemNotifyTest'})],
+      ]},
       { title:'连接健康检查', cols:[
         [{name:'定时巡检间隔',tip:$t('后端巡检，隐藏到托盘也继续'),type:'health-interval',value:''}],
         [BTN('一键检测全部','立即检测',$t('检测全部连接并刷新连接列表状态点'),{cmd:'healthCheckAll'})],

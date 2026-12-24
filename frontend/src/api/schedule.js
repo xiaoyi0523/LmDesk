@@ -62,7 +62,9 @@ export function emptySpec() {
       maintenance: { enabled: false, from: '02:00', to: '04:00', extra: [] },
       notify: { on_success: false, on_failure: true, consecutive: 1,
         channels: ['feed'], webhook_url: '',
-        email: { host: '', to: '', port: 25, from: '' } } },
+        email: { host: '', to: '', port: 25, from: '' },
+        system: { enabled: false, title_template: '', body_template: '',
+          only_failure: true, sound: false, target: 'run' } } },
     variables: [], dependencies: [], danger_level: 'normal',
   }
 }
@@ -359,6 +361,12 @@ export function normalizeSchedule(raw = {}) {
   spec.policies.notify.email = emailToEditor(specIn.policies?.notify?.email)
   spec.policies.notify.channels = Array.isArray(spec.policies.notify.channels)
     ? spec.policies.notify.channels : ['feed']
+  spec.policies.notify.system = { ...emptySpec().policies.notify.system,
+    ...(specIn.policies?.notify?.system || {}) }
+  // 开关与渠道双向对齐：system.enabled 以 channels 含 system 为准回填
+  if (specIn.policies?.notify?.system?.enabled === undefined)
+    spec.policies.notify.system.enabled =
+      spec.policies.notify.channels.includes('system')
   spec.policies.concurrency = numOf(spec.policies.concurrency, 4) || 4
   const missed = normalizeMissed(s.missed ?? specIn.policies?.miss)
   const concurrency = normalizeConcurrency(s.concurrency, specIn.policies?.overlap)

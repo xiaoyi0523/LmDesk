@@ -779,6 +779,15 @@ pub(crate) fn schedule_global_vars_set(state: State<'_, AppState>, variables: Va
     audit_event(state.inner(), "schedule", "schedule_global_vars_set", lm_core::AuditResult::Completed, "",
         &format!("全局变量更新 {out_len} 个（密钥分离加密存、不回显）")); schedule_global_vars_get(state) }
 // ---------- 通知渠道 ----------
+/// 系统通知标题/正文模板：{{task.name}} {{status}} {{error}}
+/// {{duration}} {{run.id}}，未知变量原样保留不编造。
+pub(crate) fn render_notify_template(tpl: &str, vars: &[(&str, String)]) -> String {
+    let mut out = tpl.to_string();
+    for (k, v) in vars {
+        out = out.replace(&format!("{{{{{k}}}}}"), v);
+    }
+    out
+}
 fn trunc_pub(text: &str) -> String { lm_core::guard::redact_str(text).chars().take(500).collect() }
 pub(crate) async fn send_channels<R: tauri::Runtime>(ctx: &Ctx<R>, channels: &[String], cfg: &Value,
     title: &str, text: &str, level: &str) -> Result<(), String> {
@@ -796,7 +805,52 @@ pub(crate) async fn send_channels<R: tauri::Runtime>(ctx: &Ctx<R>, channels: &[S
                         "text": lm_core::guard::redact_str(text), "level": level, "schedule_id": ctx.schedule.id,
                         "at": now_secs() })).await.map(|_| ()) } else { post_webhook(&url, b(cfg, "allow_private"), &json!({
                         "title": title, "text": lm_core::guard::redact_str(text), "level": level, "at": now_secs() })).await } }
-            "system" => system_notify(title, text).await,
+            "system" => {
+                // 系统通知参数：policies.notify.system（开关/仅失败/声音/
+                // 点击跳转）或 notify 动作 config 的 system_* 扁平字段；
+                // 标题/正文模板已在 notify_result 渲染进 system_title/body。
+                let sys = cfg.get("system").cloned().unwrap_or_else(|| json!({}));
+                let enabled = sys.get("enabled").and_then(|v| v.as_bool())
+                    .unwrap_or_else(|| cfg.get("system_enabled")
+                        .and_then(|v| v.as_bool()).unwrap_or(true));
+                let only_failure = sys.get("only_failure").and_then(|v| v.as_bool())
+                    .unwrap_or_else(|| b(cfg, "system_only_failure"));
+                let failed = cfg.get("_failed").and_then(|v| v.as_bool())
+                    .unwrap_or(level != "info");
+                // 全局「禁止系统通知」开关（设置页/顶栏）：后端直发也须
+                // 尊重，禁止期间只进应用内；截止时刻过期自动恢复。
+                let prohibited = {
+                    let on = read_global_setting(&ctx.state,
+                        "setting:general/系统通知/禁止系统通知")
+                        .map(|v| v.trim() == "true").unwrap_or(false);
+                    let until = read_global_setting(&ctx.state,
+                        "setting:general/系统通知/禁止截止")
+                        .and_then(|v| v.trim().parse::<i64>().ok())
+                        .unwrap_or(0);
+                    on && (until == 0 || now_secs() * 1000 < until)
+                };
+                if prohibited || !enabled || (only_failure && !failed) { Ok(()) } else {
+                    let sound = sys.get("sound").and_then(|v| v.as_bool())
+                        .unwrap_or_else(|| b(cfg, "system_sound"));
+                    let jump = sys.get("target").and_then(|v| v.as_str())
+                        .unwrap_or_else(|| cfg.get("system_target")
+                            .and_then(|v| v.as_str()).unwrap_or("run"));
+                    let target = match jump {
+                        "schedule" => json!({ "kind": "open-schedule",
+                            "taskId": ctx.schedule.id }),
+                        "home" => json!({ "kind": "home" }),
+                        "none" => Value::Null,
+                        _ => json!({ "kind": "open-run",
+                            "taskId": ctx.schedule.id, "runId": ctx.run_id }),
+                    };
+                    let t = s(cfg, "system_title");
+                    let bd = s(cfg, "system_body");
+                    crate::commands::notify::send_system_notification(&ctx.app,
+                        &crate::commands::notify::SystemNotify {
+                            title: if t.is_empty() { title } else { &t },
+                            body: if bd.is_empty() { text } else { &bd },
+                            sound, target })
+                } }
             "email" => {
                 let email = cfg.get("email").cloned().unwrap_or_else(|| json!({})); smtp_send(&email, title, text).await }
             other => Err(format!("未知通知渠道：{other}")), };
@@ -877,7 +931,29 @@ pub(crate) async fn notify_result<R: tauri::Runtime>(app: &tauri::AppHandle<R>, 
         else { format!("运行完成，耗时 {} 秒", (task.finished_at - task.started_at).max(0)) };
     let level = if failed {
         if b(spec, "important") { "urgent" } else { "warning" } } else { "info" };
-    if let Err(e) = send_channels(&ctx, &channels, &notify, &title, &text, level).await {
+    let mut notify_cfg = notify.clone();
+    if let Some(obj) = notify_cfg.as_object_mut() {
+        obj.insert("_failed".into(), json!(failed));
+        let sys = notify.get("system").cloned().unwrap_or_else(|| json!({}));
+        let vars: Vec<(&str, String)> = vec![
+            ("task.name", schedule.name.clone()),
+            ("status", task.status.label().to_string()),
+            ("error", trunc_pub(&task.error)),
+            ("duration", format!("{}", (task.finished_at - task.started_at).max(0))),
+            ("run.id", task.id.clone()),
+        ];
+        if let Some(tpl) = sys.get("title_template").and_then(|v| v.as_str())
+            .filter(|t| !t.trim().is_empty()) {
+            obj.insert("system_title".into(),
+                json!(render_notify_template(tpl, &vars)));
+        }
+        if let Some(tpl) = sys.get("body_template").and_then(|v| v.as_str())
+            .filter(|t| !t.trim().is_empty()) {
+            obj.insert("system_body".into(),
+                json!(render_notify_template(tpl, &vars)));
+        }
+    }
+    if let Err(e) = send_channels(&ctx, &channels, &notify_cfg, &title, &text, level).await {
         audit_event(state, "schedule", "schedule_notify_failed", lm_core::AuditResult::Failed, &task.id, &e); } }
 // ---------- 触发器运行时 ----------
 /// 触发状态每次读最新落盘值，不再用进程内缓存整份覆盖（S13）：
@@ -1989,6 +2065,14 @@ mod tests {
         assert!(fire);
     }
     #[test]
+    fn notify_template_renders_known_vars_only() {
+        let vars = vec![("task.name", "备份".to_string()),
+            ("status", "失败".to_string()), ("error", "超时".to_string())];
+        assert_eq!(render_notify_template(
+            "「{{task.name}}」{{status}}：{{error}} {{unknown}}", &vars),
+            "「备份」失败：超时 {{unknown}}");
+    }
+    #[test]
     fn s13_heartbeat_first_registration_then_timeout() {
         // last_ping=0 首次登记起始点，不立即触发
         let (hb, fire) = heartbeat_step(&json!({}), 1000, 3600);
@@ -2103,32 +2187,3 @@ mod tests {
     }
 }
 
-/// 系统通知：macOS osascript / Windows PowerShell Toast / Linux notify-send。
-/// 命令缺失或失败如实报错，不假装送达。
-async fn system_notify(title: &str, text: &str) -> Result<(), String> {
-    let title = trunc_pub(title);
-    let text = trunc_pub(text);
-    let mut cmd = if cfg!(target_os = "macos") {
-        let esc = |x: &str| x.replace('\\', "\\\\").replace('"', "\\\"");
-        let mut c = tokio::process::Command::new("osascript");
-        c.arg("-e").arg(format!("display notification \"{}\" with title \"LmDesk · {}\"", esc(&text), esc(&title)));
-        c
-    } else if cfg!(windows) {
-        let esc = |x: &str| x.replace('\'', "''");
-        let script = format!(
-            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;              $t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);              $n = $t.GetElementsByTagName('text'); $n.Item(0).AppendChild($t.CreateTextNode('LmDesk · {}')) | Out-Null;              $n.Item(1).AppendChild($t.CreateTextNode('{}')) | Out-Null;              [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('LmDesk').Show([Windows.UI.Notifications.ToastNotification]::new($t))",
-            esc(&title), esc(&text));
-        let mut c = tokio::process::Command::new("powershell");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-        c
-    } else {
-        let mut c = tokio::process::Command::new("notify-send");
-        c.arg(format!("LmDesk · {title}")).arg(&text);
-        c
-    };
-    let out = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output())
-        .await.map_err(|_| "系统通知超时".to_string())?
-        .map_err(|e| format!("系统通知命令不可用：{e}"))?;
-    if out.status.success() { Ok(()) }
-    else { Err(format!("系统通知失败：{}", String::from_utf8_lossy(&out.stderr).trim())) }
-}

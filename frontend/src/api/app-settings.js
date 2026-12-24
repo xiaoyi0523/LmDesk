@@ -107,6 +107,18 @@ export const SETTING_DEFAULTS = {
   'general/基本/安静开始': '23:00',
   'general/基本/安静结束': '07:00',
   'general/基本/作息学习': true,
+  'general/系统通知/启用系统通知': true,
+  'general/系统通知/禁止系统通知': false,
+  'general/系统通知/禁止时长': 'manual',
+  'general/系统通知/禁止截止': 0,
+  'general/系统通知/告警': true,
+  'general/系统通知/自动化': true,
+  'general/系统通知/备份': true,
+  'general/系统通知/传输': true,
+  'general/系统通知/更新': true,
+  'general/系统通知/连接': true,
+  'general/系统通知/提示音': false,
+  'general/系统通知/仅窗口不在前台时': true,
 }
 export const appSettings = reactive({ ...SETTING_DEFAULTS })
 const listeners = new Set()

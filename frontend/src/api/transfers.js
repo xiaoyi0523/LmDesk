@@ -229,6 +229,14 @@ async function executeTask(task, run, { asset = null, targetPath = '', skipGuard
   } finally {
     task.finishedAt = Date.now()
     task.speed = 0
+    // 传输真结束（完成/失败）广播，壳层按重要性发系统通知
+    if (['done', 'failed'].includes(task.status)
+        && typeof dispatchEvent === 'function') {
+      dispatchEvent(new CustomEvent('lmdesk:transfer-finished', {
+        detail: { id: task.id, status: task.status,
+          name: task.name || task.title || task.fileName || '',
+          error: task.error || '' } }))
+    }
     runningSet.delete(task)
     if (current === task) current = null
     await persistTask(task, task.status)

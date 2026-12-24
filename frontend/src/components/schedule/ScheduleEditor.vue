@@ -130,6 +130,33 @@
           <LmField v-if="spec.policies.notify.channels.includes('email')" :label="$t('SMTP 服务器')">
             <input v-model="spec.policies.notify.email.host" class="lm-input mono" placeholder="smtp.example.com"></LmField>
         </div>
+        <div class="sc-section" style="margin-top:14px"><v-icon size="16">mdi-bell-outline</v-icon>{{ $t('系统通知') }}</div>
+        <div class="se-inline">
+          <label class="se-check"><input type="checkbox"
+            :checked="spec.policies.notify.system.enabled"
+            @change="toggleSystemNotify($event.target.checked)">{{ $t('启用系统通知') }}</label>
+          <label class="se-check"><input v-model="spec.policies.notify.system.only_failure" type="checkbox"
+            :disabled="!spec.policies.notify.system.enabled">{{ $t('仅失败时通知') }}</label>
+          <label class="se-check"><input v-model="spec.policies.notify.system.sound" type="checkbox"
+            :disabled="!spec.policies.notify.system.enabled">{{ $t('提示音') }}</label>
+        </div>
+        <div class="sc-grid2" style="margin-top:12px">
+          <LmField :label="$t('标题模板')" :hint="$t('留空用默认标题，可用变量见下方')">
+            <input v-model="spec.policies.notify.system.title_template" class="lm-input"
+              :disabled="!spec.policies.notify.system.enabled"
+              :placeholder="$t('留空用默认标题')"></LmField>
+          <LmField :label="$t('点击跳转')">
+            <select v-model="spec.policies.notify.system.target" class="lm-input"
+              :disabled="!spec.policies.notify.system.enabled">
+              <option value="run">{{ $t('本次运行日志') }}</option>
+              <option value="schedule">{{ $t('任务编辑') }}</option>
+              <option value="home">{{ $t('智能动态首页') }}</option>
+              <option value="none">{{ $t('不跳转') }}</option></select></LmField>
+          <LmField :label="$t('正文模板')" :hint="$t('变量：task.name / status / error / duration / run.id（双花括号）')">
+            <input v-model="spec.policies.notify.system.body_template" class="lm-input"
+              :disabled="!spec.policies.notify.system.enabled"
+              :placeholder="$t('留空用默认正文')"></LmField>
+        </div>
       </div>
 
       <div v-else-if="section==='vars'" class="sc-rise">
@@ -220,6 +247,11 @@ function toggleChannel(v, on) {
   const at = list.indexOf(v)
   if (on && at < 0) list.push(v)
   if (!on && at >= 0) list.splice(at, 1)
+  if (v === 'system') spec.value.policies.notify.system.enabled = on
+}
+function toggleSystemNotify(on) {
+  spec.value.policies.notify.system.enabled = on
+  toggleChannel('system', on)
 }
 function validate() {
   error.value = ''

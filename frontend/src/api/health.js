@@ -37,7 +37,22 @@ function setChecking(id, delta) {
   else delete healthState.checking[k]
 }
 function applyRecords(list) {
-  for (const r of list || []) if (r && r.asset_id != null) healthState.records[String(r.asset_id)] = r
+  for (const r of list || []) {
+    if (!r || r.asset_id == null) continue
+    const prev = healthState.records[String(r.asset_id)]
+    healthState.records[String(r.asset_id)] = r
+    // 连接状态真翻转（非模拟、非首次加载）广播，壳层发系统通知
+    if (prev && !r.simulated && prev.status !== r.status
+        && (r.status === 'offline' || r.status === 'online')
+        && typeof dispatchEvent === 'function') {
+      const asset = (assetsProvider() || [])
+        .find(a => String(a.id) === String(r.asset_id))
+      dispatchEvent(new CustomEvent('lmdesk:connection-status', {
+        detail: { asset_id: String(r.asset_id),
+          name: asset?.name || String(r.asset_id),
+          status: r.status, error: r.error || '' } }))
+    }
+  }
 }
 
 /* ---------------- 浏览器模拟（确定性：同一连接状态稳定） ---------------- */

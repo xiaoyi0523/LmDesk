@@ -94,7 +94,11 @@ export const ACTION_TYPES = [
       sel('level', '等级', [{ v: 'info', l: '普通' }, { v: 'warning', l: '警告' }, { v: 'critical', l: '要紧' }]),
       f('channels', '渠道（逗号分隔 feed/toast/webhook/email/system）'),
       f('webhook_url', 'Webhook 地址'), f('email_host', 'SMTP 服务器'),
-      f('email_to', '通知邮箱')] },
+      f('email_to', '通知邮箱'),
+      f('system_sound', '系统通知提示音', 'check'),
+      sel('system_target', '系统通知点击跳转', [
+        { v: 'run', l: '本次运行日志' }, { v: 'schedule', l: '任务编辑' },
+        { v: 'home', l: '智能动态首页' }, { v: 'none', l: '不跳转' }])] },
   { v: 'report', label: '日报/周报', icon: 'mdi-file-chart-outline', group: '通知',
     fields: [f('title', '报告标题'), f('path', '落盘路径（可选）')] },
   { v: 'approval', label: '等待审批', icon: 'mdi-clipboard-check-outline', group: '组合',

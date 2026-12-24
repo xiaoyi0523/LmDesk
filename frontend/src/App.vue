@@ -26,6 +26,8 @@
                 @click.stop="toggleTheme($event)" @contextmenu.prevent.stop="openThemeMenu($event)">
           <v-icon size="14">mdi-theme-light-dark</v-icon>
         </button>
+        <button class="ext-btn" :title="settingBool('general/系统通知/禁止系统通知')?$t('系统通知已禁止，点击恢复'):$t('禁止系统通知')"
+                @click.stop="toggleNotifyProhibit"><v-icon size="14">{{ settingBool('general/系统通知/禁止系统通知')?'mdi-bell-off-outline':'mdi-bell-outline' }}</v-icon></button>
         <button class="ext-btn" :title="$t('立即锁屏')" @click.stop="lockNow"><v-icon size="14">mdi-lock-outline</v-icon></button>
         <button class="ext-btn" :title="$t('检查更新')" @click="checkUpdate"><v-icon size="14">mdi-arrow-up-circle-outline</v-icon></button>
         <button class="ext-btn" :title="$t('菜单')" @click.stop="openTopMenu($event)"><v-icon size="14">mdi-dots-vertical</v-icon></button>
@@ -445,6 +447,7 @@ import { useAppActions } from './app-actions.js'
 import { useAppLifecycle } from './app-lifecycle.js'
 import { withBuiltinLocalTerminal } from './builtin-assets.js'
 import { settingBool, getAppSetting } from './api/app-settings.js'
+import { setNotifyProhibited, notifyProhibited } from './api/system-notify.js'
 import { hashHome, hashSchedule, setAppHash } from './app-route.js'
 import { claimOf, releaseClaim } from './api/cli-claim.js'
 import { friendlyError } from './utils/errors.js'
@@ -460,6 +463,12 @@ const searchInput = ref(null)
 watch(searching,v=>{ if(v) nextTick(()=>searchInput.value?.focus()) })
 // 关闭搜索必须清关键词，否则搜索框没了列表还被筛选，看起来像按钮死了
 function toggleSearch(){ searching.value=!searching.value; if(!searching.value) keyword.value='' }
+// 顶栏一键禁止/恢复系统通知（时长按设置页「禁止时长」）
+function toggleNotifyProhibit(){
+  const on = !notifyProhibited()
+  setNotifyProhibited(on)
+  showToast(on ? $t('已禁止系统通知，只进应用内提示') : $t('系统通知已恢复'))
+}
 // 快捷命令面板里点连接列表工具：先切回连接列表再执行，不做死按钮
 function assetTool(fn){ if(panelMode.value==='quick') panelMode.value='assets'; fn() }
 const showEmptyGroups = ref(false); const navMode = ref(false)

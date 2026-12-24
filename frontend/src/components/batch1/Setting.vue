@@ -137,6 +137,7 @@ import { healthState, HEALTH_INTERVAL_KEY, parseInterval, setHealthIntervalMinut
 import { setAppSetting, loadAppSettings } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
 import { traySetEnabled } from '../../api/monitor.js'
+import { notifySystem, systemNotifyPermission, setNotifyProhibited } from '../../api/system-notify.js'
 import { createSettingPages } from './setting-pages.js'
 import { CLOSE_BEHAVIOR_OPTIONS, loadCloseBehavior, saveCloseBehavior } from '../../api/close-behavior.js'
 import { GROUPS, getBindings, loadBindings, setBinding, resetBindings,
@@ -324,6 +325,12 @@ function markDirty(row){
   if(row?.name==='开机自启' || row?.name==='静默启动到托盘') applyAutostart()
   if(row?.name==='托盘显示指标') applyTrayMetrics()
   if(row?.name==='语言' && realEnv) invoke('tray_set_language',{lang:row.value}).catch(()=>{})
+  // 禁止系统通知：开关/时长变更即重算截止时刻（到期自动恢复）
+  if(row?._key==='general/系统通知/禁止系统通知')
+    setNotifyProhibited(!!row.value, findRow('general','禁止时长')?.value)
+  if(row?._key==='general/系统通知/禁止时长'
+      && findRow('general','禁止系统通知')?.value)
+    setNotifyProhibited(true, row.value)
   if(row?._key?.startsWith('storage/储存仓库/')) applyBackupSettings()
 }
 function retentionRow(){ return findRow('database','历史保留天数') }
@@ -759,6 +766,17 @@ const SettingSections = defineComponent({
             const dir = findRow('storage','备份目录')?.value || ''
             try{ const path = await invoke('backup_now',{dir}); note.value=$t('备份完成：')+path; loadStorageStats() }
             catch(e){ note.value=$t('备份失败：')+e }
+            return
+          }
+          if(row.cmd==='systemNotifyTest'){
+            const perm = await systemNotifyPermission(true)
+            if(perm==='denied'){ note.value=$t('系统通知权限被拒绝，请到系统设置里打开 LmDesk 的通知权限'); return }
+            const r = await notifySystem({ category:'automation', level:'urgent',
+              title:$t('LmDesk 系统通知测试'),
+              body:$t('看到这条说明系统通知已通，点击可回到 LmDesk'),
+              target:{ kind:'setting' } })
+            note.value = r.sent ? $t('测试通知已发送，没看到请检查系统设置里的 LmDesk 通知开关')
+              : $t('测试通知未发送：')+r.reason
             return
           }
           if(row.cmd==='testSearch'){
