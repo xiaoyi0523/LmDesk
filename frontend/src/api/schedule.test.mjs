@@ -9,6 +9,7 @@ import {
   secOf, msToSec, secToMs, fmtTimeSec, fmtTime, computeNext,
   parseCron, nextCronRuns, scheduleArgs, normalizeRun, runNowToast,
   configToWire, configFromWire, MISSED_POLICIES, CONCURRENCY_POLICIES,
+  triggerFromWire, triggerToWire, draftToSchedule,
 } from './schedule.js'
 
 test('S01 新建 DTO 与 Rust Schedule 兼容：枚举字符串 + 时间非 null 数字', () => {
@@ -263,4 +264,56 @@ test('S20 历史状态映射与立即执行 toast 区分 queued', () => {
   assert.match(runNowToast({ status: 'cancelled' }, '任务'), /已取消/)
   assert.match(runNowToast({ status: 'awaiting_approval' }, '任务'), /等待审批/)
   assert.doesNotMatch(runNowToast({ status: 'queued' }, '任务'), /已执行/)
+})
+
+test('阶段0 触发器旧形状迁移 canonical（保存不再被后端拒）', () => {
+  const conn = triggerFromWire({ type: 'connection',
+    config: { event: 'offline', threshold_ms: '500' } })
+  assert.equal(conn.type, 'conn')
+  assert.equal(conn.config.on, 'offline')
+  assert.equal(conn.config.event, undefined)
+  assert.equal(conn.config.threshold_ms, 500)
+  const metric = triggerFromWire({ type: 'metric',
+    config: { metric: 'mem', duration_sec: 60, threshold: '90' } })
+  assert.equal(metric.config.metric, 'memory')
+  assert.equal(metric.config.duration_secs, 60)
+  assert.equal(metric.config.duration_sec, undefined)
+  const hb = triggerFromWire({ type: 'heartbeat',
+    config: { interval_min: 10, grace_min: 5 } })
+  assert.equal(hb.config.interval_sec, 600)
+  assert.equal(hb.config.interval_min, undefined)
+  const file = triggerFromWire({ type: 'file',
+    config: { path: '/tmp/x', threshold_mb: 2 } })
+  assert.equal(file.config.size_threshold_bytes, 2 * 1024 * 1024)
+  // conn 缺 asset_id 时从 targets 首个填充（后端运行时按此匹配）
+  const wired = triggerToWire({ type: 'connection', config: { event: 'online' } },
+    [{ type: 'ssh', asset_id: 'a1' }])
+  assert.equal(wired.type, 'conn')
+  assert.equal(wired.config.asset_id, 'a1')
+})
+
+test('阶段0 draftToSchedule 三种入参恒停用未授权', () => {
+  const ai = draftToSchedule({ name: '备份', cron: '0 3 * * *',
+    target_asset_id: 'db1',
+    nodes: [{ id: 'n1', action: 'backup_db', name: '备份',
+      config: { preauthorized: true }, parallel_group: 'g1', rollback: 'undo' }],
+    edges: [] })
+  assert.equal(ai.id, '')
+  assert.equal(ai.enabled, false)
+  assert.equal(ai.payload.spec.steps[0].action, 'backup_db')
+  assert.equal(ai.payload.spec.steps[0].config.preauthorized, undefined)
+  assert.equal(ai.payload.spec.steps[0].parallel_group, 'g1')
+  assert.equal(ai.payload.spec.targets[0].asset_id, 'db1')
+  const dag = draftToSchedule({ name: '编排',
+    nodes: [{ id: 'n1', action: 'patrol' }, { id: 'n2', action: 'notify' }],
+    edges: [{ from: 'n1', to: 'n2', condition: 'success' }] })
+  assert.equal(dag.enabled, false)
+  assert.equal(dag.payload.spec.steps.length, 2)
+  assert.equal(dag.payload.spec.steps[1].condition, 'success')
+  const spec = draftToSchedule({ name: '骨架', enabled: true,
+    targets: [], steps: [], triggers: [{ type: 'connection',
+      config: { event: 'offline' } }] })
+  assert.equal(spec.enabled, false)
+  assert.equal(spec.payload.spec.triggers[0].type, 'conn')
+  assert.ok(spec.payload.spec.steps.length >= 1)
 })

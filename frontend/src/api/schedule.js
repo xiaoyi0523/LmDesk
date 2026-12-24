@@ -365,7 +365,8 @@ export function normalizeSchedule(raw = {}) {
     retry_count: numOf(st.retry_count),
     extract: { var: '', path: '', ...(st.extract || {}) },
   }))
-  spec.triggers = Array.isArray(spec.triggers) ? spec.triggers : []
+  spec.triggers = (Array.isArray(spec.triggers) ? spec.triggers : [])
+    .map(triggerFromWire)
   spec.variables = variablesToEditor(specIn.variables)
   spec.dependencies = Array.isArray(spec.dependencies) ? spec.dependencies : []
   return {
@@ -410,6 +411,8 @@ export function toWireSchedule(raw = {}) {
       .filter(v => v && String(v.key || '').trim())
       .map(v => [String(v.key).trim(),
         { value: v.value ?? '', secret: !!v.secret }]))
+    spec.triggers = (spec.triggers || [])
+      .map(tr => triggerToWire(tr, spec.targets))
     spec.steps = (spec.steps || []).map(st => ({
       ...st,
       config: configToWire(st.action, st.config || {}),
@@ -442,6 +445,110 @@ export function toWireSchedule(raw = {}) {
     last_status: s.last_status || '',
   }
 }
+// ----- 触发器形状收口（阶段 0 告警字段对齐，以后端为准）-----
+// 后端 canonical：type=conn（非 connection）、metric=memory（非 mem）、
+// duration_secs（非 duration_sec）、conn 配置 on/asset_id、
+// heartbeat interval_sec、file size_threshold_bytes。
+// normalize 把存量旧形状迁到 canonical 编辑器形状，toWire 只发
+// 后端形状，保存校验不再因字段不一致被拒/永不触发。
+export function triggerFromWire(raw = {}) {
+  const cfg = { ...(raw.config || {}) }
+  let type = raw.type || 'time'
+  if (type === 'connection') type = 'conn'
+  if (cfg.metric === 'mem') cfg.metric = 'memory'
+  if (cfg.duration_sec !== undefined && cfg.duration_secs === undefined)
+    cfg.duration_secs = cfg.duration_sec
+  delete cfg.duration_sec
+  if (type === 'conn' && cfg.event !== undefined && cfg.on === undefined)
+    cfg.on = cfg.event
+  if (type === 'conn') delete cfg.event
+  if (type === 'heartbeat') {
+    if (cfg.interval_min !== undefined && cfg.interval_sec === undefined)
+      cfg.interval_sec = numOf(cfg.interval_min) * 60
+    delete cfg.interval_min; delete cfg.grace_min
+  }
+  if (type === 'file') {
+    if (cfg.threshold_mb !== undefined && cfg.size_threshold_bytes === undefined)
+      cfg.size_threshold_bytes = Math.round(numOf(cfg.threshold_mb) * 1024 * 1024)
+    delete cfg.threshold_mb
+  }
+  for (const k of ['threshold', 'duration_secs', 'threshold_ms',
+    'debounce_sec', 'interval_sec', 'size_threshold_bytes'])
+    if (cfg[k] !== undefined && cfg[k] !== '') cfg[k] = numOf(cfg[k])
+  return { type, config: cfg }
+}
+export function triggerToWire(raw = {}, targets = []) {
+  const tr = triggerFromWire(raw)
+  const cfg = { ...tr.config }
+  if (tr.type === 'conn' && !cfg.asset_id) {
+    const hit = (targets || []).find(t => t?.asset_id)
+    if (hit) cfg.asset_id = String(hit.asset_id)
+  }
+  return { type: tr.type, config: cfg }
+}
+
+/** 外部/AI/DAG 草稿 -> 编辑器任务形状。支持三种入参：
+ *  1. 完整任务 {name, payload:{spec}}；2. spec 骨架 {name, targets, steps, triggers}；
+ *  3. AI/DAG 草稿 {name, schedule/cron, nodes, edges, target_asset_id}。
+ *  结果恒停用未授权（enabled=false、剥 preauthorized），id 清空为新任务。 */
+export function draftToSchedule(draft = {}) {
+  const d = clone(draft) || {}
+  let task
+  if (Array.isArray(d.nodes)) {
+    const condByTo = {}
+    for (const e of d.edges || []) if (e?.to && e.condition) condByTo[e.to] = e.condition
+    const steps = d.nodes.map((n, i) => ({
+      ...emptyStep(n.action || 'patrol'),
+      id: n.id || `s${i + 1}`, name: n.name || '',
+      action: n.action || 'patrol',
+      config: { ...(n.config || {}) },
+      condition: condByTo[n.id] || n.condition || 'success',
+      parallel_group: n.parallel_group || '',
+      rollback: typeof n.rollback === 'string' ? n.rollback : '',
+      approval: !!n.approval,
+      timeout_secs: numOf(n.timeout_secs) > 0 ? numOf(n.timeout_secs) : 600,
+    }))
+    const targets = []
+    const assetId = d.target_asset_id || d.targetAssetId
+      || d.nodes.find(n => n.target_asset_id)?.target_asset_id
+    if (assetId) targets.push({ type: d.target_type || 'db',
+      asset_id: String(assetId), label: d.target_label || '', host: '',
+      port: 0, container: '' })
+    const cron = d.cron || (typeof d.schedule === 'string'
+      && parseCron(d.schedule) ? d.schedule : '')
+    task = { name: d.name || '', kind: 'cron', enabled: false,
+      payload: { action: 'pipeline', spec: {
+        ...emptySpec(), targets, steps,
+        triggers: Array.isArray(d.triggers) ? d.triggers : [],
+        schedule: { ...emptySpec().schedule, ...(cron ? { cron } : {}) },
+      } } }
+  } else if (d.payload?.spec) {
+    task = d
+  } else {
+    task = { name: d.name || '', kind: d.kind || 'cron', enabled: false,
+      payload: { action: 'pipeline', spec: {
+        ...emptySpec(),
+        targets: d.targets || [], steps: d.steps || [],
+        triggers: d.triggers || [],
+        schedule: { ...emptySpec().schedule, ...(d.schedule || {}) },
+      } } }
+  }
+  const s = normalizeSchedule(task)
+  s.id = ''
+  s.enabled = false
+  for (const step of s.payload.spec.steps || []) {
+    if (step.config) {
+      delete step.config.preauthorized
+      delete step.config.pre_authorized
+    }
+  }
+  if (!s.payload.spec.steps.length) s.payload.spec.steps = [emptyStep()]
+  if (!s.payload.spec.targets.length)
+    s.payload.spec.targets = [{ type: 'local', asset_id: '',
+      label: $t('本机'), host: '', port: 0, container: '' }]
+  return s
+}
+
 export function newSchedule(partial = {}) {
   const s = normalizeSchedule(partial)
   if (!s.payload.spec.steps.length) s.payload.spec.steps = [emptyStep()]
@@ -663,6 +770,7 @@ export const scheduleArgs = {
   approve: (runId, approved) => ({ runId, approved }),
   health: () => ({}),
   replay: (runId) => ({ runId }),
+  retryFailed: (runId) => ({ runId }),
   globalVarsGet: () => ({}),
   globalVarsSet: (variables) => ({ variables }),
 }
@@ -750,6 +858,10 @@ export const scheduleHealth = () =>
   call('schedule_health', scheduleArgs.health(), () => mockHealth())
 export const scheduleReplay = (runId) =>
   call('schedule_replay', scheduleArgs.replay(runId), () => mockReplay(runId))
+// 只重试失败目标（后端按运行记录裁剪步骤/目标；识别不了报错不整跑）
+export const scheduleRetryFailed = (runId) =>
+  call('schedule_retry_failed', scheduleArgs.retryFailed(runId),
+    () => mockRetryFailed(runId))
 export const scheduleGlobalVarsGet = () =>
   call('schedule_global_vars_get', scheduleArgs.globalVarsGet(),
     () => clone(mock.globalVars))
@@ -775,7 +887,7 @@ function seedMock() {
     seedTask('mock-1', '订单库每日备份', 'daily', '数据库',
       [['backup_db', '备份订单库', { schema: 'orders', keep: 7 }],
        ['notify', '推送结果', { title: '备份完成', text: '订单库备份完成', level: 'info' }]],
-      { hour: 3, minute: 0, last_run_at: nowSec - 5 * 3600, last_status: 'completed' },
+      { hour: 3, minute: 0, last_run_at: nowSec - 5 * 3600, last_status: 'failed' },
       { important: true, targets: [{ type: 'db', asset_id: '', label: '订单库 MySQL', host: '127.0.0.1', port: 3306, container: '' }] }),
     seedTask('mock-2', '接口探活', 'interval', '网络',
       [['url', '探活健康接口', { method: 'GET', url: 'https://example.com/health', expect_status: 200 }]],
@@ -812,20 +924,25 @@ function seedMock() {
     const n = task.id === 'mock-2' ? 24 : 12
     for (let i = 0; i < n; i++) {
       const started = now - (i + 1) * (task.id === 'mock-2' ? 5 * 60000 : 7 * H) - (i * 137 % 50) * 60000
-      const failed = (i * 7 + task.id.charCodeAt(5)) % 6 === 0
+      // mock-1 最近一次必失败：首页备份失败卡按它拉运行记录出四按钮
+      const failed = (task.id === 'mock-1' && i === 0)
+        || (i * 7 + task.id.charCodeAt(5)) % 6 === 0
+      const diskFull = task.id === 'mock-1' && i === 0
+      const failErr = diskFull ? $t('磁盘空间不足') : 'connect timeout after 10s'
       const dur = 800 + ((i * 1237 + task.id.charCodeAt(5) * 311) % 9000)
       runs.push({
         id: `run-${++rid}`, task_id: task.id, task_name: task.name,
         trigger: i % 5 === 4 ? 'manual' : 'schedule',
         status: failed ? 'failed' : (i % 9 === 8 ? 'partial' : 'completed'),
         started_at: started, finished_at: started + dur, duration_ms: dur,
-        summary: failed ? $t('模拟：目标连接超时') : $t('模拟：执行完成'),
-        error: failed ? 'connect timeout after 10s' : '',
+        summary: failed ? (diskFull ? $t('模拟：磁盘空间不足')
+          : $t('模拟：目标连接超时')) : $t('模拟：执行完成'),
+        error: failed ? failErr : '',
         steps: task.payload.spec.steps.map(st => ({
           id: st.id, name: st.name || st.action, action: st.action,
           status: failed ? 'failed' : 'completed', duration_ms: Math.round(dur / 2),
           target_label: task.payload.spec.targets[0]?.label || '',
-          output: failed ? '' : $t('模拟输出：ok'), error: failed ? 'connect timeout' : '',
+          output: failed ? '' : $t('模拟输出：ok'), error: failed ? failErr : '',
         })),
       })
     }
@@ -1022,6 +1139,17 @@ function mockApprove(runId, approved) {
   const task = mock.tasks.find(t => t.id === run.task_id)
   if (task) task.last_status = run.status
   return clone(run)
+}
+function mockRetryFailed(runId) {
+  const run = mock.runs.find(r => r.id === runId)
+  const task = run && mock.tasks.find(t => t.id === run.task_id)
+  if (!run || !task) throw new Error($t('运行记录不存在'))
+  const steps = run.run_detail?.steps || []
+  const hasFailed = steps.some(st => (st.targets || [])
+    .some(t => ['failed', 'timeout'].includes(t.status)))
+  if (!hasFailed)
+    throw new Error($t('这次运行没有可识别的失败目标，已拒绝整任务重跑'))
+  return mockMakeRun(task, 'retry')
 }
 function mockReplay(runId) {
   const run = mock.runs.find(r => r.id === runId)

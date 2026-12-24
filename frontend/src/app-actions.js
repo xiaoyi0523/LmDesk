@@ -8,6 +8,10 @@ import { setPendingDbNav } from './api/tools.js'
 import { setAppSetting } from './api/app-settings.js'
 import { t as $t } from './locales/index.js'
 import { isBuiltinAsset } from './builtin-assets.js'
+import { dispatchSceneIntent } from './app-intent.js'
+import { crossModuleMenuItems } from './scene-actions2.js'
+import { monitorSourceIdForAsset, connBackupDraftIntent,
+  connectionInfoText } from './scene-actions.js'
 import { hashList, hashConn, setAppHash } from './app-route.js'
 
 export function useAppActions({ groups, emptyGroups, showEmptyGroups, showToast, openAsset, keyword, loadRealAssets, mockGroups, kindType, menu, closeMenus, searching, showAssets, panelMode, openCreateMenu, openAiPanel, applyThemeSetting, activeTab, tabs, tunnelOpen, queryHistoryOpen, syncAsset, scanOpen, allFlatAssets, confirmBox, deleteAsset, clipboard, copyAsset, pasteClipboard, checkOneAsset, checkAllAssets, toggleFavorite, openTagEditor, openQuickCmdForm, copyQuickCmd, quickCmds, openAssetForm, typeKind, healthFilter, envFilters, envFilter, allTags, activeTag, onlyFavorite, toggleDensity, cycleSort, unlockOpen, dialogComp, searchComp, historyComp, rail, railClick, closeTab, bindingsVersion, dbNav, newWindow, winControl, checkUpdate, feedbackOpen, cleanInvalidData, togglePin }){
@@ -175,13 +179,40 @@ function menuClick(m){
     case 'cut': if(asset){ clipboard.value={asset,mode:'cut'}; showToast($t('已剪切「{0}」，在目标目录右键粘贴', [asset.name])) } break
     case 'paste': if(clipboard.value) pasteClipboard(group); break
     case 'clone': if(asset) copyAsset(asset).catch(e=>showToast($t('克隆失败：')+friendlyError(e))) ; break
+    case 'openMonitor': {
+      const sid = asset && monitorSourceIdForAsset(asset)
+      if(sid) dispatchSceneIntent({ kind:'open-monitor', mode:'execute',
+        source:{ module:'conn-menu', label:$t('连接右键') },
+        target:{ assetId:asset.id, monitorSourceId:sid, monitorTab:'overview' },
+        payload:{} })
+      else showToast($t('该连接类型没有监控数据源'))
+      break }
+    case 'connBackupTask':
+      if(asset) dispatchSceneIntent(connBackupDraftIntent(asset)); break
+    case 'copyConnInfo':
+      if(asset) navigator.clipboard?.writeText(connectionInfoText(asset))
+        .then(()=>showToast($t('已复制连接信息（密码未复制）')))
+        .catch(()=>showToast($t('复制失败')))
+      break
+    case 'viewTunnel':
+      if(asset) dispatchSceneIntent({ kind:'open-tunnel', mode:'execute',
+        source:{ module:'conn-menu', label:$t('连接右键') },
+        target:{ assetId:asset.id }, payload:{} })
+      break
     case 'copyHost': if(asset?.host) navigator.clipboard?.writeText(asset.host+(asset.port?':'+asset.port:'')).then(()=>showToast($t('已复制 Host'))).catch(()=>showToast(asset.host)) ; break
     case 'dbAccounts': case 'dbCreate': case 'dbImport': case 'dbExport':
       if(asset){ openAsset(asset); const act={dbAccounts:'accounts',dbCreate:'createDb',dbImport:'importDb',dbExport:'exportDb'}[m.action]
         setTimeout(()=>dispatchEvent(new CustomEvent('lmdesk:db-nav',{detail:{assetId:asset.id,action:act}})),350) } break
     case 'newQuickCmd': openQuickCmdForm(); break
     default:
-      if(m.action?.startsWith('newType:')) openTypeEditor(m.action.slice(8),group)
+      if (m.action?.startsWith('scene:') && asset) {
+        const found = crossModuleMenuItems('connection', { asset })
+          .find(a => a.key === m.action.slice(6))
+        if (found && !found.disabled && found.intent)
+          dispatchSceneIntent(found.intent)
+        else if (found?.reason) showToast($t(found.reason))
+      }
+      else if(m.action?.startsWith('newType:')) openTypeEditor(m.action.slice(8),group)
       else if(m.action?.startsWith('tab:')) activeTab.value=tabs.value[Number(m.action.slice(4))]||null
       break
     case 'copyQuickCmd': if(quickCmd) copyQuickCmd(quickCmd); break
@@ -251,6 +282,9 @@ function openTypeEditor(typeLabel,group){
 function onDialogClose(){ dialogComp.value=null; if(inTauriEnv()) loadRealAssets(keyword.value||null) }
 function onSearchSelect(item){
   searchComp.value=null
+  if(item?.kind==='recent' && !item.asset){
+    showToast($t('该最近记录的连接已不存在')); return
+  }
   if(item?.asset) openAsset(item.asset)
   else if(item?.name){
     const a = groups.value.flatMap(g=>g.assets).find(x=>x.name===item.name)

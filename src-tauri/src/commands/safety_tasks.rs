@@ -23,7 +23,7 @@ pub(crate) fn audit_event(state: &AppState, entrypoint: &str, action: &str,
             asset_id: String::new(), asset_name: String::new(), env: String::new(),
             target: target.into(), entrypoint: entrypoint.into(),
             action: action.into(), result, task_id: String::new(),
-            detail: detail.into(),
+            detail: detail.into(), source: String::new(),
         }).map_err(friendly).map(|_| ())
     });
 }

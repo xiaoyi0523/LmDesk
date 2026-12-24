@@ -631,15 +631,17 @@ export function askAi({ text, scene = 'general', assetName = ''} = {}) {
 try { localStorage.setItem('lmdesk-ai-ask', JSON.stringify({ text, scene, assetName, at: Date.now()}))} catch {}
 dispatchEvent(new CustomEvent('lmdesk:open-dialog', { detail: 'LLMWindow'}))
 }
-export function askAiAboutError({ assetName = '', dialect = '', sql = '', error = ''} = {}) {
+export function askAiAboutError({ assetName = '', dialect = '', sql = '', error = '', queryKind = 'sql'} = {}) {
+const what = queryKind === 'mongo' ? 'MongoDB 查询（mongosh 语法）'
+  : queryKind === 'es' ? 'Elasticsearch DSL（JSON）' : 'SQL'
 askAi({
 scene: 'general', assetName,
-text: $t('我在{0}{1}执行下面这条 SQL 时报错了，请帮我分析原因并给出修正后的 SQL（只给 SQL，不要替我执行）：\n\n```sql\n{2}\n```\n\n报错信息：{3}', [assetName? `「${assetName}」`: '', dialect? `（${dialect}）`: '', sql, error]),
+text: $t('我在{0}{1}执行下面这条 {4} 时报错了，请帮我分析原因并给出修正后的 {4}（只给查询，不要替我执行）：\n\n```\n{2}\n```\n\n报错信息：{3}', [assetName? `「${assetName}」`: '', dialect? `（${dialect}）`: '', sql, error, what]),
 })
 }
 // AI 生成 SQL 填入目标编辑器（只填入，run=false，绝不自动执行）
-export function fillSqlToEditor(asset, sql) {
-const fill = { assetId: asset?.raw?.id?? asset?.id?? null, assetName: asset?.name || '', sql, run: false}
+export function fillSqlToEditor(asset, sql, queryKind = 'sql') {
+const fill = { assetId: asset?.raw?.id?? asset?.id?? null, assetName: asset?.name || '', sql, queryKind, run: false}
 setPendingFill(fill)
 dispatchEvent(new CustomEvent('lmdesk:fill-sql', { detail: fill}))
 }

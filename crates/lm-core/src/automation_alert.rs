@@ -293,6 +293,81 @@ impl AlertEngine {
     }
 }
 
+
+/// 自动化指标触发器单步评估（场景链阶段 1 统一引擎）：触发器不再
+/// 自带第二套状态机，状态以 JSON 往返进同一个 AlertEngine 求值。
+/// entry 形状与 schedule_state 存量兼容 {active,since,fired,value}，
+/// 另带 breach_count/last_notified_at 供引擎状态还原。
+/// 返回 (新 entry, 是否触发, 是否恢复)。
+pub fn metric_trigger_step(
+    entry: &serde_json::Value,
+    metric: &str,
+    value: f64,
+    threshold: f64,
+    hysteresis: f64,
+    op: &str,
+    duration_secs: i64,
+    now: i64,
+) -> (serde_json::Value, bool, bool) {
+    let rule = AlertRule {
+        id: "metric-trigger".into(),
+        asset_id: "local".into(),
+        metric: metric.into(),
+        op: match op {
+            "<" | "lt" => CompareOp::Lt,
+            "<=" | "le" => CompareOp::Le,
+            ">=" | "ge" => CompareOp::Ge,
+            _ => CompareOp::Gt,
+        },
+        threshold,
+        hysteresis: hysteresis.abs(),
+        consecutive: 1,
+        duration_secs,
+        silence_secs: 0,
+        linked_schedule_id: None,
+    };
+    let fired = entry["fired"].as_bool().unwrap_or(false);
+    let since = entry["since"].as_i64().unwrap_or(0);
+    let key = AlertEngine::key(&rule.id, "local", metric);
+    let state_json = serde_json::json!({
+        "states": { key: {
+            "breach_count": entry["breach_count"].as_u64().unwrap_or(if since > 0 || fired { 1 } else { 0 }),
+            "breach_since": since,
+            "firing": fired,
+            "last_notified_at": entry["last_notified_at"].as_i64().unwrap_or(0),
+            "last_value": entry["value"].as_f64().unwrap_or(0.0),
+        }},
+        "recent_samples": {},
+    });
+    let mut engine: AlertEngine =
+        serde_json::from_value(state_json).unwrap_or_default();
+    let sample = MetricSample {
+        asset_id: "local".into(),
+        metric: metric.into(),
+        value,
+        at: now,
+    };
+    let event = engine.ingest(&rule, &sample);
+    let key = AlertEngine::key(&rule.id, "local", metric);
+    let st = engine.states.get(&key).cloned().unwrap_or_default();
+    let fire = matches!(event.as_ref().map(|e| e.kind), Some(AlertEventKind::Firing));
+    let recovered =
+        matches!(event.as_ref().map(|e| e.kind), Some(AlertEventKind::Recovered));
+    let active = st.firing || st.breach_count > 0;
+    (
+        serde_json::json!({
+            "active": active,
+            "since": st.breach_since,
+            "fired": st.firing,
+            "value": value,
+            "breach_count": st.breach_count,
+            "last_notified_at": st.last_notified_at,
+        }),
+        fire,
+        recovered,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,5 +451,26 @@ mod tests {
         assert_eq!(ev.triggered_run_id.as_deref(), Some("run-9"));
         assert_eq!(ev.samples.len(), 2);
         assert_eq!(ev.breach_count, 2);
+    }
+
+    #[test]
+    fn metric_trigger_step_shares_engine_semantics() {
+        // 与 schedule 指标触发器同口径：持续满时长才触发、只触发一次、
+        // 回滞带外恢复后可再触发（统一引擎，非第二套状态机）
+        let (e, fire, _) = metric_trigger_step(
+            &serde_json::json!({}), "cpu", 95.0, 90.0, 5.0, ">", 60, 1000);
+        assert!(!fire);
+        let (e, fire, _) = metric_trigger_step(&e, "cpu", 96.0, 90.0, 5.0, ">", 60, 1030);
+        assert!(!fire);
+        let (e, fire, _) = metric_trigger_step(&e, "cpu", 96.0, 90.0, 5.0, ">", 60, 1060);
+        assert!(fire);
+        let (e, fire, _) = metric_trigger_step(&e, "cpu", 97.0, 90.0, 5.0, ">", 60, 1120);
+        assert!(!fire);
+        let (e, fire, recovered) =
+            metric_trigger_step(&e, "cpu", 80.0, 90.0, 5.0, ">", 60, 1180);
+        assert!(!fire && recovered);
+        assert_eq!(e["fired"], serde_json::json!(false));
+        let (_e, fire, _) = metric_trigger_step(&e, "cpu", 95.0, 90.0, 5.0, ">", 0, 1240);
+        assert!(fire);
     }
 }

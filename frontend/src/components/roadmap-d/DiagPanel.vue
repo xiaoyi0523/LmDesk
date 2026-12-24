@@ -40,13 +40,17 @@
         </div>
         <div class="lm-grid-wrap rh-scroll">
           <table class="lm-grid">
-            <thead><tr><th v-for="c in res.columns" :key="c">{{ c }}</th><th v-if="isSessionTable(res)">{{ $t('操作') }}</th></tr></thead>
+            <thead><tr><th v-for="c in res.columns" :key="c">{{ c }}</th><th v-if="isSessionTable(res) || isSlowTable(res)">{{ $t('下一步') }}</th></tr></thead>
             <tbody>
               <tr v-for="(row, i) in displayRows(res)" :key="i">
                 <td v-for="(cell, j) in row" :key="j" :class="{ 'rh-mono': j === 0 }">{{ cellText(cell) }}</td>
                 <td v-if="isSessionTable(res)" class="rh-row">
                   <button class="lm-btn" @click="kill(row, 'query')">{{ $t('终止查询') }}</button>
                   <button class="lm-btn danger" @click="kill(row, 'connection')">{{ $t('断开连接') }}</button>
+                </td>
+                <td v-else-if="isSlowTable(res)" class="rh-row">
+                  <button v-for="a in slowActions(res, row)" :key="a.key" class="lm-btn"
+                          @click="dispatchSceneIntent(a.intent)">{{ $t(a.label) }}</button>
                 </td>
               </tr>
               <tr v-if="!res.rows.length"><td :colspan="res.columns.length + 1" class="rh-sub">{{ $t('无数据（空结果不等于故障，见上方口径说明）') }}</td></tr>
@@ -107,6 +111,8 @@
 // 逐条状态 ok/权限不足/不支持/错误各自标注。
 import { ref, computed } from 'vue'
 import { diagCollect, diagKill, rankSlow, alignMetrics, healthReport, inTauri } from '../../api/roadmap-d.js'
+import { slowQueryActions } from '../../scene-actions.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
 import { t as $t } from '../../locales/index.js'
 import './roadmap-d.css'
 
@@ -166,6 +172,17 @@ function cellText(cell) {
   if (cell == null) return '—'
   const text = typeof cell === 'object' ? JSON.stringify(cell) : String(cell)
   return text.length > 160 ? text.slice(0, 160) + '…' : text
+}
+function isSlowTable(res) {
+  return section.value === 'slow' && res.columns.includes('digest')
+}
+function slowActions(res, row) {
+  const obj = Object.fromEntries(res.columns.map((c, i) => [c, row[i]]))
+  const sql = obj.digest_text || obj.query || obj.sql_text || obj.digest || ''
+  const evidence = res.columns
+    .filter(c => ['exec_count', 'avg_ms', 'total_ms', 'rows_examined'].includes(c))
+    .map(c => `${c}=${obj[c]}`).join('，')
+  return slowQueryActions({ asset: props.asset, sql: String(sql), evidence })
 }
 function isSessionTable(res) {
   return section.value === 'sessions' && res.columns.includes('session_id') && res.columns.includes('user_name')

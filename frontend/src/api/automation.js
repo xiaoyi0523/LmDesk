@@ -4,6 +4,8 @@
 // （31 个现行动作为 + remind/script/backup/check 4 个旧版兼容动作 = 35），
 // automation.test.mjs 会逐项核对中文名/分类/参数名，不在此另编动作。
 import { invoke, inTauriEnv } from './invoke.js'
+import { normalizeAlertRule as normalizeSharedRule, canonicalMetric,
+  evaluateRuleSamples } from './alert-engine.js'
 
 export const AUTOMATION_COMMANDS = {
   registry: 'automation_registry',
@@ -301,37 +303,46 @@ export const automationBackupVerify = (input) =>
   callAutomation(AUTOMATION_COMMANDS.backupVerify, { input },
     () => backupVerifyLocal(input))
 
-// ---------- 监控告警评估（阈值/持续/恢复/静默/证据链） ----------
-export function alertEvalLocal(rule = {}, samples = []) {
-  const threshold = Number(rule.threshold ?? 90)
-  const durationSec = Number(rule.duration_sec ?? 0)
-  const silenceSec = Number(rule.silence_sec ?? 0)
-  const sorted = [...samples].filter(s => s && s.at != null)
-    .sort((a, b) => a.at - b.at)
-  let since = null, state = 'ok', firedAt = null, recoveredAt = null
-  const evidence = []
-  for (const s of sorted) {
-    const over = Number(s.value) >= threshold
-    if (over && since == null) since = s.at
-    if (!over) {
-      if (state === 'firing') { state = 'recovered'; recoveredAt = s.at }
-      since = null
-    } else if (state !== 'firing' && s.at - since >= durationSec) {
-      state = 'firing'; firedAt = s.at
-    }
-    evidence.push({ at: s.at, value: s.value, over, state })
-  }
-  const silenced = firedAt != null && silenceSec > 0 &&
-    sorted.length && sorted[sorted.length - 1].at - firedAt < silenceSec &&
-    rule.acknowledged === true
-  return { state, since, firedAt, recoveredAt, silenced,
-    shouldNotify: state === 'firing' && !silenced, evidence,
-    rule: { metric: rule.metric || 'cpu', threshold, duration_sec: durationSec,
-      silence_sec: silenceSec, recovery: rule.recovery || '低于阈值即恢复通知' } }
+// ---------- 监控告警评估（统一引擎，阶段 1） ----------
+// 与监控页/AlertPanel/自动化指标触发器共用 alert-engine 的一份
+// 阈值与评估（字段以后端为准 conn/memory/duration_secs）；这里只做
+// 旧形状迁移与后端命令调用，不再自带第二套状态机。
+export function normalizeAlertRule(rule = {}) {
+  return normalizeSharedRule(rule)
 }
-export const automationAlertEval = (rule, samples) =>
-  callAutomation(AUTOMATION_COMMANDS.alertEval, { rule, samples },
-    () => alertEvalLocal(rule, samples))
+export function normalizeAlertSamples(samples = [], rule = {}) {
+  const metric = normalizeSharedRule(rule).metric
+  return (samples || []).filter(s => s && s.at != null).map(s => ({
+    asset_id: s.asset_id || s.assetId || rule.asset_id || '*',
+    metric: canonicalMetric(s.metric || metric),
+    value: Number(s.value), at: Number(s.at),
+  }))
+}
+export function alertEvalLocal(rule = {}, samples = []) {
+  const r = evaluateRuleSamples(rule, samples)
+  return { ...r, rule: { ...r.rule,
+    recovery: rule.recovery || '低于阈值即恢复通知' } }
+}
+/** 后端 {events,firing} -> 前端展示形状，与本地镜像同口径。 */
+export function normalizeAlertEvalResult(data, rule, samples) {
+  if (!data || data.state) return data
+  const local = alertEvalLocal(rule, samples)
+  const events = Array.isArray(data.events) ? data.events : []
+  const last = events[events.length - 1]
+  return { ...local, events,
+    state: data.firing ? 'firing'
+      : last?.kind === 'recovered' ? 'recovered' : local.state,
+    shouldNotify: !!data.firing && !local.silenced }
+}
+export async function automationAlertEval(rule, samples) {
+  const canonical = normalizeAlertRule(rule)
+  const wireSamples = normalizeAlertSamples(samples, canonical)
+  const { name, enabled, ...wireRule } = canonical
+  const r = await callAutomation(AUTOMATION_COMMANDS.alertEval,
+    { rule: wireRule, samples: wireSamples },
+    () => alertEvalLocal(canonical, wireSamples))
+  return { ...r, data: normalizeAlertEvalResult(r.data, canonical, wireSamples) }
+}
 
 // ---------- AI 草稿（只生成草稿+预览，绝不自动授权/直接执行） ----------
 const DRAFT_RULES = [
@@ -348,7 +359,7 @@ const DRAFT_RULES = [
   [/端口|探活|port/i, 'port_probe', '端口探活'],
   [/报告|日报|周报|report/i, 'report', '日报/周报'],
 ]
-export function agentDraftLocal(text = '') {
+export function agentDraftLocal(text = '', assets = []) {
   const input = String(text || '').trim()
   const nodes = []
   for (const [re, action, label] of DRAFT_RULES) {
@@ -364,8 +375,13 @@ export function agentDraftLocal(text = '') {
   const schedule = /每晚|每天|每日|daily/i.test(input) ? '每天（时刻待确认）'
     : /每周|weekly/i.test(input) ? '每周（星期与时刻待确认）'
     : /每小时|hourly/i.test(input) ? '每小时' : '触发方式待确认'
+  const hit = knownTargetsFromAssets(assets)
+    .find(t => t.name && input.includes(t.name))
+  if (hit) for (const n of nodes) n.target_asset_id = hit.asset_id
   return { draft: { name: input.slice(0, 40) || 'AI 草稿', schedule, nodes, edges,
-      enabled: false },
+      enabled: false, target_asset_id: hit?.asset_id || null,
+      target_label: hit ? `${hit.name}(${hit.kind})` : '',
+      missing: hit ? [] : ['目标连接（未匹配到具体连接，保存前请确认）'] },
     preview: previewLocal({ nodes, edges }),
     authorized: false, autoExecute: false,
     note: 'AI 只生成结构化草稿与影响预览：不自动授权、不直接执行，启用前须人工确认目标与危险动作' }
@@ -380,8 +396,59 @@ export function failureAdviceLocal(errorText = '') {
   if (!advice.length) advice.push('保留运行日志与证据链，按失败目标定位后再重试，不要整任务重跑')
   return { advice, autoFix: false, note: 'AI 只给修复建议，不擅自改服务器' }
 }
-export const automationAgentDraft = (text) =>
-  callAutomation(AUTOMATION_COMMANDS.agentDraft, { text }, () => agentDraftLocal(text))
+/** 连接清单 -> 后端 KnownTarget（kind: ssh/docker/db/redis/ftp/local）。 */
+export function knownTargetsFromAssets(assets = []) {
+  const kindOf = (a) => {
+    const raw = String(a?.raw?.kind || a?.kind || '').toLowerCase()
+    if (['ssh', 'docker', 'redis', 'ftp'].includes(raw)) return raw
+    if (raw) return 'db'
+    const type = String(a?.type || '')
+    if (type === 'SSH' || type === 'SFTP') return 'ssh'
+    if (type === 'Docker') return 'docker'
+    if (type === 'Redis') return 'redis'
+    if (type === 'FTP') return 'ftp'
+    if (type.includes('本地')) return 'local'
+    return 'db'
+  }
+  return (assets || []).filter(a => a?.id != null && a?.name)
+    .map(a => ({ asset_id: String(a.raw?.id ?? a.id),
+      name: a.name, kind: kindOf(a) }))
+}
+/** 后端草稿形状 -> 前端期望 {draft:{name,schedule,nodes,edges}}。
+ *  兼容旧扁平形状（original_text/action/cron/target_asset_id）。 */
+export function normalizeAgentDraft(data, text = '') {
+  if (data?.draft?.nodes) {
+    return { ...data, draft: { ...data.draft, enabled: false,
+      nodes: data.draft.nodes || [], edges: data.draft.edges || [] },
+      authorized: false, autoExecute: false }
+  }
+  const flat = data || {}
+  const action = flat.action || 'patrol'
+  const nodes = flat.action ? [{ id: 'n1', action,
+    name: actionById(action)?.label || action,
+    target_type: actionById(action)?.targets?.[0] || 'any',
+    target_asset_id: flat.target_asset_id || null,
+    config: flat.config || {}, timeout_secs: 600,
+    approval: !!actionById(action)?.danger }] : []
+  return {
+    draft: { name: String(text || flat.original_text || 'AI 草稿').slice(0, 40),
+      schedule: flat.schedule_desc || flat.cron || '触发方式待确认',
+      cron: flat.cron || null, nodes, edges: [], enabled: false,
+      target_asset_id: flat.target_asset_id || null,
+      target_label: flat.target_label || '',
+      missing: flat.missing || [], ambiguities: flat.ambiguities || [] },
+    preview: flat.preview || previewLocal({ nodes, edges: [] }),
+    missing: flat.missing || [], ambiguities: flat.ambiguities || [],
+    authorized: false, autoExecute: false,
+    note: flat.note || 'AI 只生成草稿：不自行授权、不直接执行，确认后才保存为自动化任务',
+  }
+}
+export async function automationAgentDraft(text, assets = []) {
+  const knownTargets = knownTargetsFromAssets(assets)
+  const r = await callAutomation(AUTOMATION_COMMANDS.agentDraft,
+    { text, knownTargets }, () => agentDraftLocal(text, assets))
+  return { ...r, data: normalizeAgentDraft(r.data, text) }
+}
 
 // ---------- 团队复用导出（SecretRef 占位、连接重映射、审计/归档） ----------
 const SECRET_KEY = /(secret|password|passwd|token|api[_-]?key|private)/i

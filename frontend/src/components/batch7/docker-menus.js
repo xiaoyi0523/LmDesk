@@ -1,8 +1,10 @@
 // DockerView 右键菜单定义与动作分发（原 DockerView.vue 内联拆出，逻辑逐字保留）。
 // 菜单在 setup 时构建，$t 求值时机不变。
 import { t as $t } from '../../locales/index.js'
+import { dockerContainerActions } from '../../scene-actions2.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
 
-export function useDockerMenus({ ctxMenu, selected, selectedImage, tab, mode, imageList, refreshAll, openContainerDetail, openCommit, openLog, openConsole, renameDlg, act, batchOrOne, askRemove, composeOpen, openCreateContainer, openTag, openPush, repullImage, pullOpen, openExport, openImport, removeImage, addVolume, openVolumeBrowse, pruneVolOpen, removeVolume, addNetwork, inspectNetwork, removeNetwork, rowClick }) {
+export function useDockerMenus({ asset, logs, ctxMenu, selected, selectedImage, tab, mode, imageList, refreshAll, openContainerDetail, openCommit, openLog, openConsole, renameDlg, act, batchOrOne, askRemove, composeOpen, openCreateContainer, openTag, openPush, repullImage, pullOpen, openExport, openImport, removeImage, addVolume, openVolumeBrowse, pruneVolOpen, removeVolume, addNetwork, inspectNetwork, removeNetwork, rowClick }) {
   const CONTAINER_MENU = [
     { label: $t('操作'), disabled: true }, { sep: true },
     { label: $t('刷新'), icon: 'mdi-refresh', hotkey: 'F5', action: 'refresh' },
@@ -48,11 +50,27 @@ export function useDockerMenus({ ctxMenu, selected, selectedImage, tab, mode, im
   ]
   function openMenu(e, kind, row) {
     if (row) rowClick(e, kind, row)
-    const items = kind === 'containers' ? CONTAINER_MENU : kind === 'images' ? IMAGE_MENU : kind === 'volumes' ? VOLUME_MENU : NETWORK_MENU
+    let items = kind === 'containers' ? CONTAINER_MENU : kind === 'images' ? IMAGE_MENU : kind === 'volumes' ? VOLUME_MENU : NETWORK_MENU
+    if (kind === 'containers' && row) {
+      // 阶段 2 Docker 互跳：打开监控高亮/问 AI 分析日志/建重启清理草稿
+      const acts = dockerContainerActions({ asset, container: row,
+        logs: selected.value?.id === row.id ? (logs?.value || []).join('\n') : '' })
+      items = [...items, { sep: true }, ...acts.map(a => ({
+        label: $t(a.label), icon: a.icon || 'mdi-link-variant',
+        action: 'scene:' + a.key }))]
+    }
     ctxMenu.value = { x: Math.min(e.clientX, innerWidth - 280), y: Math.min(e.clientY, innerHeight - 560), kind, row, items }
   }
   function ctxAction(action) {
     const row = ctxMenu.value?.row; ctxMenu.value = null
+    if (action.startsWith('scene:')) {
+      const found = dockerContainerActions({ asset,
+        container: row || selected.value,
+        logs: (logs?.value || []).join('\n') })
+        .find(a => a.key === action.slice(6))
+      if (found?.intent) dispatchSceneIntent(found.intent)
+      return
+    }
     const c = selected.value, im = selectedImage.value
     switch (action) {
       case 'refresh': refreshAll(); break

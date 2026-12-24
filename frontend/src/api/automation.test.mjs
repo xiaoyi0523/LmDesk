@@ -9,6 +9,8 @@ import {
   alertEvalLocal, agentDraftLocal, failureAdviceLocal, teamExportLocal,
   stripSecrets, automationRegistry, AUTOMATION_COMMANDS,
   learningLocal, normalizeLearning, automationLearning,
+  normalizeAlertRule, normalizeAlertSamples, normalizeAlertEvalResult,
+  knownTargetsFromAssets, normalizeAgentDraft,
 } from './automation.js'
 import { ACTION_TYPES } from '../components/schedule/schedule-meta.js'
 
@@ -231,4 +233,56 @@ test('动态学习后端形状归一：缺字段补空、patch 结构保留', ()
   assert.equal(d.tasks[1].prediction.risk_level, 'unknown')
   assert.equal(d.quiet.active, true)
   assert.equal(normalizeLearning({ nope: true }), null)
+})
+
+test('阶段0 告警字段 canonical：mem/duration_sec 迁移，后端形状归一', () => {
+  const rule = normalizeAlertRule({ metric: 'mem', threshold: '90',
+    duration_sec: 60, silence_sec: 30 })
+  assert.equal(rule.metric, 'memory')
+  assert.equal(rule.duration_secs, 60)
+  assert.equal(rule.silence_secs, 30)
+  assert.equal(rule.id, 'manual-eval')
+  assert.equal(rule.asset_id, '*')
+  assert.equal(rule.op, 'ge')
+  const samples = normalizeAlertSamples([{ at: 1, value: '95' }], rule)
+  assert.deepEqual(samples, [{ asset_id: '*', metric: 'memory', value: 95, at: 1 }])
+  const local = alertEvalLocal({ metric: 'mem', threshold: 90, duration_sec: 0 },
+    [{ at: 1, value: 95 }, { at: 2, value: 96 }])
+  assert.equal(local.state, 'firing')
+  assert.equal(local.rule.metric, 'memory')
+  assert.equal(local.rule.duration_secs, 0)
+  const merged = normalizeAlertEvalResult(
+    { events: [{ kind: 'fired' }], firing: true }, rule, samples)
+  assert.equal(merged.state, 'firing')
+  assert.equal(merged.shouldNotify, true)
+})
+
+test('阶段0 AI 草稿 known_targets 真传与形状对齐', () => {
+  const targets = knownTargetsFromAssets([
+    { id: 7, name: '生产库', type: 'MySQL', raw: { id: 'a7', kind: 'mysql' } },
+    { id: 8, name: '跳板机', type: 'SSH' },
+    { id: 9, name: '缓存', type: 'Redis' },
+  ])
+  assert.deepEqual(targets, [
+    { asset_id: 'a7', name: '生产库', kind: 'db' },
+    { asset_id: '8', name: '跳板机', kind: 'ssh' },
+    { asset_id: '9', name: '缓存', kind: 'redis' },
+  ])
+  // 后端新形状直通（强制停用未授权）
+  const fresh = normalizeAgentDraft({ draft: { name: 'x', schedule: '每天',
+    nodes: [{ id: 'n1', action: 'backup_db' }], edges: [], enabled: true },
+    authorized: true }, 'x')
+  assert.equal(fresh.draft.enabled, false)
+  assert.equal(fresh.authorized, false)
+  // 旧扁平形状归一为前端期望
+  const flat = normalizeAgentDraft({ action: 'backup_db', cron: '0 3 * * *',
+    target_asset_id: 'a7', target_label: '生产库(db)',
+    missing: ['保留天数'], ambiguities: [] }, '每晚备份生产库')
+  assert.equal(flat.draft.nodes[0].action, 'backup_db')
+  assert.equal(flat.draft.nodes[0].target_asset_id, 'a7')
+  assert.deepEqual(flat.missing, ['保留天数'])
+  // 本地回退按连接名匹配目标
+  const local = agentDraftLocal('每晚备份生产库',
+    [{ id: 'a7', name: '生产库', type: 'MySQL' }])
+  assert.equal(local.draft.target_asset_id, 'a7')
 })

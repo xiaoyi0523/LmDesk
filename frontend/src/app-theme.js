@@ -138,7 +138,21 @@ async function loadAppearanceSettings(){
   }
 }
 const toast = ref(''); let toastTimer=null
-function showToast(msg){ toast.value=msg; clearTimeout(toastTimer); toastTimer=setTimeout(()=>toast.value='',2600) }
+// 可点 toast（场景链）：通知带下一步动作，点击直达落点
+// （告警看监控、任务失败看日志），不再只打开应用。
+const toastAction = ref(null)
+function showToast(msg, action){
+  toast.value=msg
+  toastAction.value = action?.label && action?.fn ? action : null
+  clearTimeout(toastTimer)
+  toastTimer=setTimeout(()=>{ toast.value=''; toastAction.value=null },
+    toastAction.value ? 8000 : 2600)
+}
+function runToastAction(){
+  const a = toastAction.value
+  toast.value=''; toastAction.value=null; clearTimeout(toastTimer)
+  a?.fn?.()
+}
 const confirmBox = ref(null)
 // 关闭窗口询问对话框（仅真模式后端 emit 触发，浏览器模拟不会弹出）
 const closeAskOpen = ref(false)
@@ -153,5 +167,5 @@ async function confirmCloseAsk(){
   else if(choice === 'destroy') await appDestroyWindow().catch(()=>{})
   else await appHideToTray().catch(()=>{})
 }
-return { dark, themeMode, isMac, applyThemeSetting, toggleTheme, loadAppearanceSettings, toast, showToast, confirmBox, closeAskOpen, closeAskChoice, closeAskTrayOk, closeAskRemember, confirmCloseAsk }
+return { dark, themeMode, isMac, applyThemeSetting, toggleTheme, loadAppearanceSettings, toast, toastAction, showToast, runToastAction, confirmBox, closeAskOpen, closeAskChoice, closeAskTrayOk, closeAskRemember, confirmCloseAsk }
 }

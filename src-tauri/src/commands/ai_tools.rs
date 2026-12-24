@@ -291,6 +291,81 @@ impl AiToolExecutor {
         )
     }
 
+    /// 场景链建议工具：校验目标连接存在，返回 suggestion 卡；
+    /// 草稿强制停用未授权，命令剥换行只预填。绝不执行任何动作。
+    fn suggestion_tool(&self, name: &str, args: &serde_json::Value)
+        -> Result<ToolOutcome, String> {
+        let asset_id = ai_arg_str(args, "asset_id").trim().to_string();
+        let asset = if asset_id.is_empty() { None } else {
+            Some(self.find_asset(args)?)
+        };
+        let reason = ai_arg_str(args, "reason").trim().to_string();
+        let suggestion = match name {
+            "open_designer" => {
+                let table = ai_arg_str(args, "table").trim();
+                if table.is_empty() { return Err("缺少参数 table".into()); }
+                serde_json::json!({ "kind": "designer",
+                    "asset_id": asset_id,
+                    "asset_name": asset.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                    "schema": ai_arg_str(args, "schema"),
+                    "table": table,
+                    "indexes": args.get("indexes").cloned()
+                        .unwrap_or_else(|| serde_json::json!([])),
+                    "reason": reason })
+            }
+            "create_automation_draft" => {
+                let steps = args.get("steps").and_then(|v| v.as_array())
+                    .cloned().unwrap_or_default();
+                if steps.is_empty() { return Err("草稿缺少 steps".into()); }
+                let targets = match &asset {
+                    Some(a) => serde_json::json!([{ "type": "database",
+                        "asset_id": a.id, "label": a.name,
+                        "host": a.host, "port": a.port }]),
+                    None => serde_json::json!([{ "type": "local",
+                        "asset_id": "", "label": "本机" }]),
+                };
+                serde_json::json!({ "kind": "automation",
+                    "asset_id": asset_id,
+                    "asset_name": asset.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                    "reason": reason,
+                    "draft": {
+                        "name": ai_arg_str(args, "name"),
+                        "enabled": false, "authorized": false,
+                        "targets": targets,
+                        "steps": steps.iter().enumerate().map(|(i, st)| {
+                            serde_json::json!({
+                                "id": format!("s{}", i + 1),
+                                "name": st.get("name").and_then(|v| v.as_str())
+                                    .unwrap_or("步骤"),
+                                "action": st.get("action").and_then(|v| v.as_str())
+                                    .unwrap_or(""),
+                                "config": st.get("config").cloned()
+                                    .unwrap_or_else(|| serde_json::json!({})),
+                                "timeout_secs": 600,
+                                "approval": st.get("approval")
+                                    .and_then(|v| v.as_bool()).unwrap_or(false),
+                            })
+                        }).collect::<Vec<_>>(),
+                        "schedule": { "cron": ai_arg_str(args, "cron") },
+                    } })
+            }
+            _ => {
+                let command = ai_arg_str(args, "command")
+                    .replace(['\r', '\n'], " ");
+                if command.trim().is_empty() {
+                    return Err("缺少参数 command".into());
+                }
+                serde_json::json!({ "kind": "terminal",
+                    "asset_id": asset_id,
+                    "asset_name": asset.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                    "command": command.trim(), "reason": reason })
+            }
+        };
+        Ok(ToolOutcome::ok(
+            "已生成建议卡（只预填，未执行）：用户点卡后才会打开对应页面核对，             自动化草稿为停用未授权状态。不要声称已打开/已创建/已执行。")
+            .with_card(serde_json::json!({ "suggestion": suggestion })))
+    }
+
     async fn list_db_objects(&self, args: &serde_json::Value) -> Result<ToolOutcome, String> {
         let asset = self.find_asset(args)?;
         let driver = driver_for(asset.kind)?;
@@ -648,6 +723,9 @@ impl AiToolExecutor {
             "ssh_tunnel_start" => self.tunnel_start(args).await,
             "ssh_tunnel_stop" => self.tunnel_stop(args),
             "ssh_tunnel_status" => self.tunnel_status(),
+            // 场景链建议工具：只回结构化建议卡，不执行（用户点卡才预填）
+            "open_designer" | "create_automation_draft"
+            | "open_terminal_prefill" => self.suggestion_tool(name, args),
             // Shell：带 asset_id 走远端，否则本机；bashOutput/killShell 按 shell_id 前缀分发
             "bash" if has_asset => self.remote_bash(args).await,
             "bashOutput" if ai_arg_str(args, "shell_id").starts_with("remote-") => {

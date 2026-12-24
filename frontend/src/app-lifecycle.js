@@ -6,14 +6,16 @@ import { initHealth } from './api/health.js'
 import { appSettings, loadAppSettings, setAppSetting, settingBool } from './api/app-settings.js'
 import { t as $t } from './locales/index.js'
 import { parseAppHash, hashHome, hashList, setAppHash } from './app-route.js'
-import { syncSources, selectSource, monitorState } from './api/monitor-store.js'
+import { syncSources, selectSource, monitorState, startResidentAlertSampling, stopResidentAlertSampling } from './api/monitor-store.js'
+import { alertMonitorIntent, METRIC_LABEL } from './api/alert-engine.js'
 import { setPendingDbNav } from './api/tools.js'
 import { startScheduleTicker, stopScheduleTicker } from './api/write-guard.js'
 import { taskReconcile } from './api/safety-tasks.js'
 import { markClaimed, markReleasedByName } from './api/cli-claim.js'
 import { invoke } from './api/tauri.js'
+import { dispatchSceneIntent } from './app-intent.js'
 
-export function useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice, closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset, loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups, feedOpen }){
+export function useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, confirmBox, allFlatAssets, closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice, closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset, loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups, feedOpen, openSchedule, closeSchedule }){
 const route = ref('home')
 const routeCompName = computed(()=>({setting:'Setting',editor:'Editor'})[route.value])
 const aiPanelComp = computed(()=> asyncComponent('LLMWindow'))
@@ -43,10 +45,15 @@ function restoreMonitorRoute(p){
 /** 按地址栏 hash 切到对应页；conn 打开时 skipHash 避免回写循环 */
 function syncRoute(){
   const p = parseAppHash()
-  if(p.kind==='setting'){ route.value='setting'; return }
-  if(p.kind==='editor'){ route.value='editor'; return }
-  if(p.kind==='monitor'){ restoreMonitorRoute(p); return }
+  if(p.kind==='setting'){ route.value='setting'; closeSchedule?.(); return }
+  if(p.kind==='editor'){ route.value='editor'; closeSchedule?.(); return }
+  if(p.kind==='monitor'){ closeSchedule?.(); restoreMonitorRoute(p); return }
   route.value='home'
+  // schedule hash 同步（死链修复）：前进/后退/深链 #/schedule/<taskId>
+  // 真打开自动化并定位任务；离开 schedule 时关掉自动化页，
+  // 不再与首页互相盖住。
+  if(p.kind==='schedule'){ if(feedOpen) feedOpen.value=false; openSchedule?.(p.taskId); return }
+  closeSchedule?.()
   if(p.kind==='feed'){ activeTab.value=null; if(feedOpen) feedOpen.value=true; return }
   if(p.kind==='agent'){ openAiPanel(); return }
   if(p.kind==='conn' && p.id){
@@ -100,9 +107,37 @@ onMounted(async ()=>{
   if(inTauriEnv()) onEvent('cli-open',onCliOpen).then(off=>{ offCliOpen = off }).catch(()=>{})
   if(inTauriEnv()) onEvent('cli-release',(p)=>{ markReleasedByName(p?.name); showToast($t('CLI 已释放连接「{0}」', [p?.name||''])) }).catch(()=>{})
   if(inTauriEnv()) onEvent('cli-send',(p)=>{
-    // 转发给对应终端组件（按 assetId 过滤写入输入）
-    dispatchEvent(new CustomEvent('lmdesk:cli-send', { detail: p }))
+    // 外部注入改走场景意图通道：默认 prefill 只填不执行，
+    // 不绕过危险确认；目标终端未挂载时 pending 暂存并打开标签。
+    const asset = groups.value.flatMap(g=>g.assets)
+      .find(a=>String(a.id)===String(p?.id) || (p?.name && a.name===p.name))
+    if(!asset){
+      showToast($t('CLI 请求发送命令，但连接「{0}」不存在', [p?.name||p?.id||'']))
+      return
+    }
+    if(activeTab.value?.assetId!==asset.id) openAsset(asset)
+    dispatchSceneIntent({ kind:'open-terminal',
+      mode: p?.mode==='confirm-execute' ? 'confirm-execute' : 'prefill',
+      source:{ module:'cli', label:'CLI' },
+      target:{ assetId: asset.id },
+      payload:{ command: String(p?.text||'') } })
   }).catch(()=>{})
+  // 后端事件桥（死链修复）：Tauri 事件名与 window 事件名不一致，
+  // 此前 schedule-feed/schedule-toast/task-failed/schedule-remind
+  // 前端无监听、默认通知渠道发进虚空。统一桥接成 lmdesk:* window
+  // 事件，由 write-guard/HomeFeed 监听处理。
+  if(inTauriEnv()){
+    for(const name of ['schedule-feed','schedule-toast','task-failed','schedule-remind'])
+      onEvent(name,(p)=>dispatchEvent(
+        new CustomEvent('lmdesk:'+name,{ detail:p }))).catch(()=>{})
+  }
+  // 场景链阶段 1：常驻低频采样（与自动化指标触发器同生命周期）
+  startResidentAlertSampling(()=>allFlatAssets?.value
+    || groups.value.flatMap(g=>g.assets))
+  addEventListener('lmdesk:alert',onAlertEvent)
+  addEventListener('lmdesk:task-failed',onTaskFailed)
+  addEventListener('lmdesk:schedule-toast',onScheduleToast)
+  addEventListener('lmdesk:confirm',onConfirmEvent)
   startAutoUpdateCheck()
   notifyNewCrashLogs()
   installHotkeys()
@@ -116,7 +151,51 @@ onMounted(async ()=>{
 })
 let offCloseAsk = null
 let offCliOpen = null
-onUnmounted(()=>{ removeEventListener('wheel',onWheelZoom); removeEventListener('lmdesk:tab-activity',onTabActivity); removeEventListener('hashchange',syncRoute); removeEventListener('click',closeMenus); removeEventListener('lmdesk:open-dialog',onOpenDialogEvent); removeEventListener('lmdesk:toast',onToastEvent); removeEventListener('lmdesk:db-state',onDbState); offCloseAsk?.(); offCliOpen?.(); uninstallHotkeys(); stopScheduleTicker() })
+onUnmounted(()=>{ stopResidentAlertSampling(); removeEventListener('lmdesk:alert',onAlertEvent); removeEventListener('lmdesk:task-failed',onTaskFailed); removeEventListener('lmdesk:schedule-toast',onScheduleToast); removeEventListener('lmdesk:confirm',onConfirmEvent); removeEventListener('wheel',onWheelZoom); removeEventListener('lmdesk:tab-activity',onTabActivity); removeEventListener('hashchange',syncRoute); removeEventListener('click',closeMenus); removeEventListener('lmdesk:open-dialog',onOpenDialogEvent); removeEventListener('lmdesk:toast',onToastEvent); removeEventListener('lmdesk:db-state',onDbState); offCloseAsk?.(); offCliOpen?.(); uninstallHotkeys(); stopScheduleTicker() })
+// 告警通知点击直达监控（带高亮），恢复通知只告知
+function onAlertEvent(e){
+  const { event, incident } = e.detail || {}
+  if(!event || !incident) return
+  const label = $t(METRIC_LABEL[event.metric] || event.metric)
+  if(event.kind==='recovered'){
+    showToast($t('告警已恢复：{0} {1} 回到 {2}%',
+      [incident.source_name || $t('本机'), label, Math.round(event.value)]))
+    return
+  }
+  showToast($t('监控告警：{0} {1} {2}%（阈值 {3}%）',
+    [incident.source_name || $t('本机'), label,
+     Math.round(event.value), event.threshold]),
+    { label:$t('看监控'), fn:()=>dispatchSceneIntent(alertMonitorIntent(incident)) })
+  dispatchEvent(new CustomEvent('lmdesk:schedule-feed',{ detail:{ alert:true } }))
+}
+// 任务失败通知点击直达那次运行日志（open-run），不只打开应用
+function onTaskFailed(e){
+  const p = e.detail || {}
+  const runId = p.id || p.run_id || ''
+  const taskId = p.schedule_id || p.task_id || ''
+  showToast($t('任务失败：{0}', [p.title || p.error || '']),
+    { label:$t('看日志'), fn:()=>dispatchSceneIntent({
+      kind:'open-run', mode:'execute',
+      source:{ module:'notification', label:$t('失败通知') },
+      target:{ taskId, runId }, payload:{} }) })
+}
+function onScheduleToast(e){
+  const p = e.detail || {}
+  const text = [p.title, p.text].filter(Boolean).join('：')
+  if(!text) return
+  const runId = p.run_id || '', taskId = p.schedule_id || ''
+  showToast(text, (runId || taskId) ? { label:$t('看日志'),
+    fn:()=>dispatchSceneIntent({ kind:'open-run', mode:'execute',
+      source:{ module:'notification', label:$t('自动化通知') },
+      target:{ taskId, runId }, payload:{} }) } : undefined)
+}
+// 统一确认通道（confirm-execute）：各模块发 lmdesk:confirm，壳层弹窗
+function onConfirmEvent(e){
+  const d = e.detail || {}
+  if(confirmBox) confirmBox.value = { title:d.title || $t('确认'),
+    msg:d.msg || '', plain:!!d.plain, ok:d.ok || (()=>{}) }
+  else if(confirm(d.msg || d.title || '')) d.ok?.()
+}
 async function onCliOpen(payload){
   // C10: 指定 id 时绝不回退到同名连接，避免打开错误目标
   const findAsset = () => {

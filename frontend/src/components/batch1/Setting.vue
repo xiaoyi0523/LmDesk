@@ -147,6 +147,26 @@ defineProps({ asset:{type:Object,default:null}, preview:Boolean })
 const settingDefs = createSettingPages()
 const { nav, themes, palettes } = settingDefs
 const active = ref((()=>{ try{ const p=localStorage.getItem('lmdesk-setting-page'); localStorage.removeItem('lmdesk-setting-page'); return p||'general' }catch{ return 'general' } })())
+// 阶段 2 设置深链：#/setting/<page>/<row> 直达对应项并高亮滚动
+const highlightRow = ref('')
+function applySettingDeepLink(){
+  let page = '', row = ''
+  try{
+    const parts = location.hash.replace(/^#\/?/, '').split('/')
+      .map(x=>{ try{ return decodeURIComponent(x) }catch{ return x } })
+    if(parts[0]==='setting'){ page = parts[1]||''; row = parts.slice(2).join('/') }
+    if(!page){ page = localStorage.getItem('lmdesk-setting-page')||'' }
+    if(!row){ row = localStorage.getItem('lmdesk-setting-row')||'' }
+    localStorage.removeItem('lmdesk-setting-page')
+    localStorage.removeItem('lmdesk-setting-row')
+  }catch{}
+  if(page) active.value = page
+  highlightRow.value = row || ''
+  if(row) setTimeout(()=>{
+    document.querySelector('.setting-hl')
+      ?.scrollIntoView({ block:'center', behavior:'smooth' })
+  }, 120)
+}
 // 从 AI「添加模型」等入口跳来时带返回地址，左上给返回入口（全功能测试问题 5）
 const returnTo = ref((()=>{ try{ return sessionStorage.getItem('lmdesk-setting-return') || '' }catch{ return '' } })())
 function goBack(){
@@ -531,12 +551,14 @@ async function loadStorageStats(){
 }
 let offBindingsChange = null
 onMounted(()=>{
+  applySettingDeepLink()
+  addEventListener('hashchange', applySettingDeepLink)
   loadSettings().then(()=>loadAppSettings()); loadDataDir(); loadStorageStats()
   refreshHotkeyRows()
   loadBindings().then(refreshHotkeyRows)
   offBindingsChange = onBindingsChange(refreshHotkeyRows)
 })
-onUnmounted(()=>{ offBindingsChange?.(); setHotkeyRecording(false) })
+onUnmounted(()=>{ offBindingsChange?.(); setHotkeyRecording(false); removeEventListener('hashchange', applySettingDeepLink) })
 
 /* 分区渲染子组件（本文件内） */
 const SettingSections = defineComponent({
@@ -777,7 +799,12 @@ const SettingSections = defineComponent({
         h('div',{class:'item-group'}, sec.cols.map((col,ci)=>
           h('div',{class:'item-col',key:ci}, col.filter(row=>!row.hidden).map(row=>{
             const stacked = row.type==='health-interval' || row.type==='retention' || row.layout==='stack'
-            return h('div',{class:['item',{stack:stacked}],key:row.name}, stacked
+            return h('div',{class:['item',{stack:stacked,
+              'setting-hl': highlightRow.value
+                && (row._key === highlightRow.value
+                  || row.name === highlightRow.value
+                  || row._key?.endsWith('/' + highlightRow.value))}],
+              key:row.name,'data-setting-key':row._key || row.name}, stacked
               ? [
                   h('div',{class:'item-head'},[
                     h('span',{class:['name',{disabled:row.disabled}]},$t(row.name)),
@@ -802,6 +829,7 @@ const SettingSections = defineComponent({
 .setting-page{display:flex;flex-direction:column;height:100%;min-height:560px;background:var(--bg);border-radius:8px;overflow:hidden;--switch-track-off:rgba(49,49,49,.6)}
 :global(html[data-theme="dark"] .setting-page){--switch-track-off:rgba(255,255,255,.32)}
 .setting-main{flex:1;min-height:0;display:flex}
+:deep(.setting-hl){outline:2px solid var(--primary,#3671e8);outline-offset:2px;border-radius:6px;background:var(--hover,rgba(54,113,232,.08))}
 .setting-nav{width:218px;flex:none;padding:14px 10px;overflow:auto}
 .nav-group{font-size:13px;color:var(--muted);padding:12px 12px 5px}
 .nav-group:first-child{padding-top:2px}

@@ -88,6 +88,12 @@
         <div class="mi" @click="openDlg('rename',menu.row);menu=null"><v-icon size="15">mdi-rename-outline</v-icon>{{ $t('重命名') }}<span class="mi-hotkey">F2</span></div>
         <div class="mi" @click="openDlg('chmod',menu.row);menu=null"><v-icon size="15">mdi-shield-key-outline</v-icon>{{ $t('权限') }}<span class="mi-hotkey">Ctrl+Alt+M</span></div>
         <div class="sep"></div>
+        <div class="sep"></div>
+        <div v-for="a in sceneItems(menu.row)" :key="a.key" class="mi"
+          :class="{disabled:a.disabled}"
+          :title="a.disabled && a.reason ? $t(a.reason) : undefined"
+          @click="!a.disabled && act('scene:' + a.key, menu.row)">
+          <v-icon size="15">{{ a.icon }}</v-icon>{{ $t(a.label) }}</div>
         <div class="mi danger" @click="openDlg('delete',menu.row);menu=null"><v-icon size="15">mdi-delete-outline</v-icon>{{ $t('删除') }}<span class="mi-hotkey">Backspace</span></div>
       </template>
       <template v-else>
@@ -143,6 +149,7 @@ import CanvasGrid from '../shared/CanvasGrid.vue'
 import LmField from '../shared/LmField.vue'
 import { remoteFiles } from '../../mock/data.js'
 import { isArchive, formatFromSaveName } from '../../api/fileops.js'
+import { crossModuleMenuItems } from '../../scene-actions2.js'
 import { getAppSetting, settingBool, setAppSetting, onSettingsChange } from '../../api/app-settings.js'
 import { fileDnd, fbRegistry, beginFileDnd, moveFileDnd, setFileDndOver, endFileDnd, hitFolderInPane } from '../../api/file-dnd.js'
 import { t as $t } from '../../locales/index.js'
@@ -257,6 +264,12 @@ function open(f){
   emit('open',f); emit('action',{type:'open',row:f,side:props.local?'local':'remote'}); flash($t('打开 ')+f.name)
 }
 function selRows(row){ return row && selected.value.has(row.name) ? rows.value.filter(f=>selected.value.has(f.name)&&f.name!=='..') : (row?[row]:[]) }
+// 阶段 2 文件右键跨模块：建清理任务/问 AI/打开监控（本地侧无监控禁用说明）
+function sceneItems(row){
+  const full = (path.value || '/').replace(/\/$/, '') + '/' + (row?.name || '')
+  return crossModuleMenuItems('file',
+    { asset: props.local ? null : props.asset, path: full })
+}
 function act(type,row){ menu.value=null; emit('action',{type,row,rows:selRows(row),side:props.local?'local':'remote',path:path.value});
   flash({copy:$t('已复制'),cut:$t('已剪切'),paste:$t('已粘贴'),compress:$t('正在压缩…'),download:$t('开始下载 ')+row?.name,upload:$t('开始上传 ')+row?.name}[type]||type) }
 function openMenu(e,row){ if(row && !selected.value.has(row.name)) select(row,{})

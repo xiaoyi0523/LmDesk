@@ -3,6 +3,7 @@ import { ref, computed, nextTick } from 'vue'
 import { getBindings, formatComboKeys } from './utils/hotkeys.js'
 import { t as $t } from './locales/index.js'
 import { hashAgent, hashConn, hashHome, hashList, hashMonitor, hashSchedule, parseAppHash, setAppHash } from './app-route.js'
+import { normalizeDbState } from './tree-rows.js'
 
 export function useAppRail({ activeTab, tabs, groups, menu, submenu, openAsset, openAssetMenu, onSchedule }){
 const rail = [
@@ -106,12 +107,8 @@ function sshAction(action){ if(sshTab.value) dispatchEvent(new CustomEvent('lmde
 function onDbState(e){
   const d=e.detail; if(!d?.assetId) return
   const prev=dbTrees.value[d.assetId]||{}
-  const merged={...prev,...d,
-    expanded: prev.expanded===false?false:true,
-    expandedDbs: prev.expandedDbs?.length?prev.expandedDbs:(d.db?[d.db]:[]),
-    // 分类展开态由面板维护，视图 emit 不覆盖
-    expandedCats: prev.expandedCats||[],
-  }
+  // db-state 适配层收口：treeRows 为准，未报字段落默认值不残留
+  const merged=normalizeDbState(d, prev)
   dbTrees.value={...dbTrees.value,[d.assetId]:merged}
   // 已展开但还没有该库分类的库（刷新清缓存/首次展开）：让视图按库
   // 后台加载回填 catsByDb，不切换右侧面板、不串用当前库的表。
@@ -127,6 +124,19 @@ function onDbState(e){
   }
 }
 function dbNav(assetId,payload){
+  // treeRows 合成行展开箭头：面板本地切换展开态，不转发给视图
+  // （视图 onDbNav 会误当切库）；展开库时按需后台加载该库表。
+  if(typeof payload?.toggle==='string'){
+    if(payload.toggle.startsWith('db:')){
+      toggleDbExpand({assetId,db:payload.toggle.slice(3)}); return
+    }
+    if(payload.toggle.startsWith('cat:')){
+      const rest=payload.toggle.slice(4)
+      const i=rest.indexOf(':')
+      toggleCatExpand({assetId,db:rest.slice(0,i),cat:{label:rest.slice(i+1)}})
+      return
+    }
+  }
   const a=groups.value.flatMap(g=>g.assets).find(x=>x.id===assetId)
   const switched = !!(a && activeTab.value?.assetId!==assetId)
   if(switched) openAsset(a)
@@ -180,12 +190,19 @@ function clearAssetTree(assetId){
   delete next[assetId]
   dbTrees.value=next
 }
+function refreshTreeRows(assetId){
+  const tree=dbTrees.value[assetId]; if(!tree?.dbs?.length) return
+  // MySQL 合成 treeRows 随展开态刷新（原生 treeRows 视图不走此路）
+  dbTrees.value={...dbTrees.value,
+    [assetId]:normalizeDbState({...tree,treeRows:undefined},tree)}
+}
 function toggleDbExpand(row){
   const tree=dbTrees.value[row.assetId]; if(!tree) return
   const set=new Set(tree.expandedDbs||[])
   const opening=!set.has(row.db)
   opening?set.add(row.db):set.delete(row.db)
   dbTrees.value={...dbTrees.value,[row.assetId]:{...tree,expandedDbs:[...set]}}
+  refreshTreeRows(row.assetId)
   // 展开即按库后台加载该库表列表（不切换右侧面板）；视图回填
   // catsByDb 后该库下只显示自己的表。直派事件避免 dbNav 切标签。
   if(opening && tree.catsByDb && !Object.prototype.hasOwnProperty.call(tree.catsByDb,row.db))
@@ -198,6 +215,7 @@ function toggleCatExpand(row){
   const opening=!set.has(catKey)
   opening?set.add(catKey):set.delete(catKey)
   dbTrees.value={...dbTrees.value,[row.assetId]:{...tree,expandedCats:[...set]}}
+  refreshTreeRows(row.assetId)
   // 当前库展开时顺带加载该分类（序列/过程等需拉取）；非当前库的
   // 对象已按库加载，只展开查看，不切换右侧面板。
   if(opening && row.db===tree.db) dbNav(row.assetId,{db:row.db,cat:row.cat.label})

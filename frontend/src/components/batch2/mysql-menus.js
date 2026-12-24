@@ -4,8 +4,11 @@ import { quoteIdent, sqlLiteral } from '../../api/real.js'
 import { renameDir, deleteDir, moveToDir, toggleDirCollapsed, nextLockedCols } from '../../utils/db-features.js'
 import { t as $t } from '../../locales/index.js'
 import { rowIdsFor, pendingKey } from './table-draft.js'
+import { dbAutomationDrafts } from '../../scene-actions.js'
+import { crossModuleMenuItems } from '../../scene-actions2.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
 
-export function useMysqlMenus({ sel, checked, dirState, hotkeyLabel, ctxMenu, columnView, highlighted, lockedCols, selectCell, pinned, pinRow, openData, openDesigner, openQuery, createDirPrompt, saveDirs, toast, real, db, execWrite, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, tab, rows, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, fillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs }) {
+export function useMysqlMenus({ asset, sel, checked, dirState, hotkeyLabel, ctxMenu, columnView, highlighted, lockedCols, selectCell, pinned, pinRow, openData, openDesigner, openQuery, createDirPrompt, saveDirs, toast, real, db, execWrite, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, tab, rows, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, fillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs }) {
   const TABLE_MENU=[
     {label:$t('打开数据'),icon:'mdi-table-eye',hotkey:'Enter',action:'openData'},
     {label:$t('编辑结构'),icon:'mdi-table-cog',action:'design'},
@@ -58,8 +61,22 @@ export function useMysqlMenus({ sel, checked, dirState, hotkeyLabel, ctxMenu, co
       if (dirState.value.assign[r.name])
         moves.push({ label:$t('移出目录'), icon:'mdi-folder-remove-outline', action:'moveDir:' })
       if (moves.length) items.splice(items.findIndex(m => m.action === 'newDir') + 1, 0, ...moves)
+      // 场景链：表右键建自动化（草稿停用未授权，进编辑器确认）
+      items.push({ sep: true }, { label: $t('建自动化任务'),
+        icon: 'mdi-robot-outline',
+        submenu: dbAutomationDrafts({ asset, db: db.value, table: r.name })
+          .map(d => ({ label: d.label, icon: 'mdi-clock-plus-outline',
+            action: 'auto:' + d.key })) })
+      // 阶段 2 右键跨模块：问 AI / ER 图中查看 / 打开监控（不适用禁用说明）
+      for (const a of crossModuleMenuItems('table',
+          { asset, db: db.value, table: r.name }).slice(1))
+        items.push({ label: $t(a.label), icon: a.icon,
+          action: 'scene:' + a.key, disabled: a.disabled, reason: a.reason })
     }
-    ctxMenu.value = { x: Math.min(e.clientX,innerWidth-260), y: Math.min(e.clientY,innerHeight-520), row: r, items } }
+    const x = Math.min(e.clientX,innerWidth-260)
+    // 子菜单宽约 198px：菜单+子菜单放不下右侧时翻到左侧展开
+    ctxMenu.value = { x, flipSub: x > 220 && x + 480 > innerWidth,
+      y: Math.min(e.clientY,innerHeight-520), row: r, items } }
   function openDataCtx(e,r,c){ selectCell(r,c)
     const items = DATA_MENU.map(m =>
       m.action === 'columnView' ? { ...m, label: columnView.value ? $t('进入行式视图') : $t('进入列式视图') }
@@ -69,6 +86,20 @@ export function useMysqlMenus({ sel, checked, dirState, hotkeyLabel, ctxMenu, co
     ctxMenu.value = { x: Math.min(e.clientX,innerWidth-260), y: Math.min(e.clientY,innerHeight-520), row: sel.value, items } }
   async function ctxAction(action){
     const row=ctxMenu.value?.row; ctxMenu.value=null
+    if (action.startsWith('scene:')) {
+      const found = crossModuleMenuItems('table',
+        { asset, db: db.value, table: row?.name })
+        .find(a => a.key === action.slice(6))
+      if (found && !found.disabled && found.intent)
+        dispatchSceneIntent(found.intent)
+      return
+    }
+    if (action.startsWith('auto:')) {
+      const found = dbAutomationDrafts({ asset, db: db.value, table: row?.name })
+        .find(d => d.key === action.slice(5))
+      if (found) dispatchSceneIntent(found.intent)
+      return
+    }
     switch(action){
       case 'openData': openData(row); break
       case 'design': openDesigner(row); break

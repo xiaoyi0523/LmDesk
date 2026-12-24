@@ -1,7 +1,7 @@
 // node --test src/tree-rows.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildFlatRows, catsForDb } from './tree-rows.js'
+import { buildFlatRows, catsForDb, normalizeDbState } from './tree-rows.js'
 
 const sortObjs = (list) => list
 const isPinned = () => false
@@ -72,4 +72,39 @@ test('旧数据无 catsByDb 时仅当前库显示分类', () => {
 test('catsByDb 空数组表示已加载失败/无表，不回退当前库', () => {
   const tree = { db: 'db1', cats: [cat('表', ['x'])], catsByDb: { db2: [] } }
   assert.deepEqual(catsForDb(tree, 'db2'), [])
+})
+
+test('阶段0 db-state 适配层：treeRows 为准，旧值不残留', () => {
+  const prev = { dbs: ['old'], db: 'old', cat: '表', table: 't_old',
+    cats: [cat('表', ['x'])], expandedDbs: ['old'], expandedCats: [] }
+  const merged = normalizeDbState({ assetId: 2,
+    treeRows: [{ key: 'k1', label: '键1', depth: 1 }] }, prev)
+  assert.equal(merged.treeRows[0].label, '键1')
+  assert.deepEqual(merged.dbs, [])
+  assert.equal(merged.db, null)
+  assert.equal(merged.table, null)
+  assert.equal(merged.ssh, false)
+})
+
+test('阶段0 db-state 适配层：MySQL cats 合成 treeRows 三层', () => {
+  const detail = { assetId: 1, db: 'db1', cat: '表', table: 'a1',
+    dbs: ['db1', 'db2'],
+    cats: [cat('表', ['a1', 'a2'])],
+    catsByDb: { db1: [cat('表', ['a1', 'a2'])], db2: [cat('表', ['b1'])] } }
+  const prev = { expandedDbs: ['db1'], expandedCats: ['db1:表'] }
+  const merged = normalizeDbState(detail, prev)
+  const keys = merged.treeRows.map(r => r.key)
+  assert.deepEqual(keys, ['db:db1', 'cat:db1:表', 'obj:db1:表:a1',
+    'obj:db1:表:a2', 'db:db2'])
+  const obj = merged.treeRows.find(r => r.key === 'obj:db1:表:a1')
+  assert.equal(obj.current, true)
+  assert.equal(obj.pinnable, true)
+  assert.deepEqual(obj.nav, { db: 'db1', cat: '表', table: 'a1', objKind: 'table' })
+  assert.equal(merged.treeRows[0].menu, 'db')
+  assert.equal(merged.treeRows[1].menu, 'cat')
+  // 合成行进 buildFlatRows 不串库
+  const rows = buildFlatRows({ filteredGroups: groups, navMode: false,
+    collapsed: {}, dbTrees: { 1: merged }, rowH, sortObjs, isPinned })
+  assert.deepEqual(rows.filter(r => r.kind === 'tnode').map(r => r.label),
+    ['db1', '表', 'a1', 'a2', 'db2'])
 })

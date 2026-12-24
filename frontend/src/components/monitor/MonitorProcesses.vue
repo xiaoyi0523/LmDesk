@@ -17,6 +17,10 @@
         <span v-if="checked.size" class="mon-sub">{{ $t('已选 {0} 个', [checked.size]) }}</span>
         <label class="pr-check" :title="$t('强制结束（SIGKILL），默认先温和结束')">
           <input type="checkbox" v-model="forceKill">{{ $t('强制') }}</label>
+        <button v-if="source.kind === 'docker'" class="lm-btn"
+          :disabled="!selContainer" :title="selContainer ? $t('打开容器详情') : $t('先选中一个容器行')"
+          @click="openContainer">
+          <v-icon size="14">mdi-docker</v-icon>{{ $t('打开容器详情') }}</button>
         <button class="lm-btn pr-kill" :disabled="!checked.size || killing" @click="killChecked">
           <v-icon size="14">mdi-close-circle-outline</v-icon>{{ killing ? $t('结束中…') : $t('结束进程') }}</button>
       </div>
@@ -25,7 +29,8 @@
         <CanvasGrid :columns="gridCols" :rows="rows" selectable :row-height="32"
           :header-height="52" :sort-key="sortKey" :sort-dir="sortDir"
           :selected-indexes="selectedIndexes" :empty-text="emptyText"
-          @sort="onSort" @selection="onSelection" @row-click="onRowClick" />
+          @sort="onSort" @selection="onSelection" @row-click="onRowClick"
+          @row-contextmenu="onRowCtx" @row-dblclick="onRowDbl" />
       </div>
     </div>
   </div>
@@ -37,6 +42,8 @@ import TopStrip from './TopStrip.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import { fmtBytes, fmtRate, fmtPct, heatCellClass, killProcess } from '../../api/monitor.js'
 import { refreshSource } from '../../api/monitor-store.js'
+import { takePendingIntent, markIntentConsumed, dispatchSceneIntent } from '../../app-intent.js'
+import { monitorContainerIntent } from '../../scene-actions2.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({
@@ -97,6 +104,7 @@ function onSelection(indexes) {
   checked.value = new Set([...indexes].map(i => rows.value[i]?.pid).filter(v => v != null))
 }
 function onRowClick(row) {
+  selRow.value = row
   if (view.value !== 'tree' || !row?.hasKids) return
   const next = new Set(collapsed.value)
   if (next.has(row.pid)) next.delete(row.pid)
@@ -176,6 +184,41 @@ async function killChecked() {
   refreshSource(props.source, { force: true })
 }
 watch(() => props.source.id, () => { checked.value = new Set(); keyword.value = '' })
+// 场景链：告警「看进程」open-monitor 高亮 pid（已挂载事件/pending）
+function highlightPid(pid) {
+  if (pid == null || pid === '') return
+  // Docker 源高亮的是容器名（pid=0），按名称过滤定位
+  keyword.value = String(pid)
+  if (Number.isFinite(Number(pid))) checked.value = new Set([Number(pid)])
+}
+// 阶段 2 监控 Docker 源打开容器详情（选中/右键/双击）
+const selRow = ref(null)
+const selContainer = computed(() => selRow.value?.containerId
+  ? selRow.value : null)
+function openContainer(row = selContainer.value) {
+  if (!row?.containerId) return
+  dispatchSceneIntent(monitorContainerIntent({
+    asset: props.source.asset, container: { id: row.containerId, name: row.name } }))
+}
+function onRowCtx(row) { selRow.value = row; if (row?.containerId) openContainer(row) }
+function onRowDbl(row) { selRow.value = row; if (row?.containerId) openContainer(row) }
+function onIntent(e) {
+  const intent = e.detail?.intent
+  if (intent?.kind !== 'open-monitor') return
+  if (intent.target?.monitorSourceId
+      && intent.target.monitorSourceId !== props.source.id) return
+  highlightPid(intent.payload?.highlight)
+  e.detail.ack?.()
+}
+onMounted(() => {
+  addEventListener('lmdesk:intent', onIntent)
+  const pending = takePendingIntent({ kinds: ['open-monitor'] })
+  if (pending && markIntentConsumed(pending.id)
+      && (!pending.target?.monitorSourceId
+        || pending.target.monitorSourceId === props.source.id))
+    highlightPid(pending.payload?.highlight)
+})
+onUnmounted(() => removeEventListener('lmdesk:intent', onIntent))
 </script>
 <style scoped>
 .pr{display:flex;flex-direction:column;gap:10px}

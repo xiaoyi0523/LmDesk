@@ -309,6 +309,7 @@ export default {
  "模拟：将执行 {0}": "Mock: would run {0}",
  "模拟：执行完成": "Mock: completed",
  "模拟：用户模板": "Mock: user template",
+ "模拟：磁盘空间不足": "Mock: disk space is full",
  "模拟：目标连接超时": "Mock: target connection timed out",
  "模拟：等待审批": "Mock: awaiting approval",
  "模拟：调整调度": "Mock: schedule adjusted",

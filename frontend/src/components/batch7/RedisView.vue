@@ -1,6 +1,7 @@
 <template>
   <div class="redis-view">
-    <div v-if="errMsg" class="err-bar">{{ errMsg }}</div>
+    <div v-if="errMsg" class="err-bar">{{ errMsg }}
+      <ConnFailureNextSteps :asset="props.asset" :error="errMsg" /></div>
 
     <!-- 列表（参考实现：工具栏 + 键网格） -->
     <template v-if="mode === 'list'">
@@ -149,7 +150,11 @@
         <button class="lm-icon-btn" :title="$t('清空')" @click="consoleLines = []"><v-icon size="14">mdi-trash-can-outline</v-icon></button>
       </div>
       <div ref="consoleBody" class="console-body mono">
-        <div v-for="(l, i) in consoleLines" :key="i" :class="l.kind">{{ l.text }}</div>
+        <div v-for="(l, i) in consoleLines" :key="i" :class="l.kind">{{ l.text }}
+          <button v-if="l.kind === 'err'" class="lm-btn ghost sm-btn"
+            @click="askAiConsoleError(i)">
+            <v-icon size="13">mdi-creation-outline</v-icon>{{ $t('问 AI') }}</button>
+        </div>
       </div>
       <div class="console-input">
         <span class="mono prompt">{{ eff.host }}:{{ eff.port }}[{{ db }}]&gt;</span>
@@ -199,7 +204,9 @@
     <div v-if="ctxMenu" class="lm-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }" @click.stop>
       <template v-for="(m, i) in ctxMenu.items" :key="i">
         <div v-if="m.sep" class="menu-sep"></div>
-        <div v-else class="mi" :class="{ disabled: m.disabled }" @click="!m.disabled && ctxAction(m.action)">
+        <div v-else class="mi" :class="{ disabled: m.disabled }"
+          :title="m.disabled && m.reason ? $t(m.reason) : undefined"
+          @click="!m.disabled && ctxAction(m.action)">
           <v-icon v-if="m.icon" size="15">{{ m.icon }}</v-icon><span>{{ m.label }}</span>
           <span v-if="m.hotkey" class="mi-hotkey">{{ m.hotkey }}</span>
         </div>
@@ -265,7 +272,7 @@
       </template>
     </LmDialog>
 
-    <RedisBigKeys ref="bigKeysRef" v-model="bigKeysOpen" :real="real" :db="db" :raw-asset="rawAsset" :mock-keys="keys"
+    <RedisBigKeys ref="bigKeysRef" v-model="bigKeysOpen" :real="real" :db="db" :raw-asset="rawAsset" :mock-keys="keys" :asset="props.asset"
       @open-key="openBigKey" @delete-key="deleteBigKey" />
 
     <LmDialog v-model="deleteOpen" :title="$t('确认是否删除')" :width="420">
@@ -294,6 +301,9 @@ import LmDialog from '../shared/LmDialog.vue'
 import LmField from '../shared/LmField.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import RedisBigKeys from './RedisBigKeys.vue'
+import ConnFailureNextSteps from '../shared/ConnFailureNextSteps.vue'
+import { crossModuleMenuItems, redisConsoleErrorIntent } from '../../scene-actions2.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
 import { redisKeys } from '../../mock/data.js'
 import { isReal, rawOf, fmtCell } from '../../api/real.js'
 import { redisScan, redisSet, dbExecute, dbMetadata, redisInspectUnknown } from '../../api/tauri.js'
@@ -304,6 +314,8 @@ import { useRedisKeyOps } from './redis-key-ops.js'
 import { useRedisDialogs } from './redis-dialogs.js'
 import { useRedisConsole } from './redis-console.js'
 import { useRedisGrid } from './redis-grid.js'
+import { takePendingDbNav, clearPendingDbNav } from '../../api/tools.js'
+import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 
 const props = defineProps({ asset: Object, preview: Boolean })
 const real = computed(() => isReal(props.asset))
@@ -617,10 +629,32 @@ const KEY_MENU = [
 ]
 function openKeyMenu(e, row) {
   if (row?.kind === 'key' && !checked.value.has(row.k.key)) { checked.value = new Set([row.k.key]); current.value = row.k; renameTo.value = row.k.key }
-  ctxMenu.value = { x: Math.min(e.clientX, innerWidth - 240), y: Math.min(e.clientY, innerHeight - 520), k: row?.k || current.value, items: KEY_MENU }
+  const k = row?.k || current.value
+  const items = [...KEY_MENU]
+  if (k) {
+    // 阶段 2 键右键跨模块：问 AI/建大 key 巡检/打开监控（禁用说明）
+    items.push({ sep: true })
+    for (const a of crossModuleMenuItems('key', { asset: props.asset, db: db.value, key: k }))
+      items.push({ label: $t(a.label), icon: a.icon,
+        action: 'scene:' + a.key, disabled: a.disabled, reason: a.reason })
+  }
+  ctxMenu.value = { x: Math.min(e.clientX, innerWidth - 240), y: Math.min(e.clientY, innerHeight - 520), k, items }
 }
 async function ctxAction(action) {
   const k = ctxMenu.value?.k; ctxMenu.value = null
+  if (action.startsWith('scene:') && k) {
+    const found = crossModuleMenuItems('key',
+      { asset: props.asset, db: db.value, key: k })
+      .find(a => a.key === action.slice(6))
+    if (found && !found.disabled) {
+      if (found.submenu) {
+        const draft = found.submenu.find(d => d.key === 'bigkey-inspect')
+          || found.submenu[0]
+        if (draft?.intent) dispatchSceneIntent(draft.intent)
+      } else if (found.intent) dispatchSceneIntent(found.intent)
+    }
+    return
+  }
   if (action === 'refresh') refreshKeys()
   else if (action === 'add') addOpen.value = true
   else if (action === 'delete') { if (checked.value.size) askDelete([...checked.value]) }
@@ -645,6 +679,14 @@ async function doFill() {
   fillOpen.value = false
   if (current.value?.key === k.key) selectKey(k)
 }
+function askAiConsoleError(i) {
+  const lines = consoleLines.value
+  let command = ''
+  for (let j = i - 1; j >= 0; j--)
+    if (lines[j].kind === 'cmd') { command = lines[j].text; break }
+  dispatchSceneIntent(redisConsoleErrorIntent(
+    { asset: props.asset, db: db.value, command, error: lines[i].text }))
+}
 function toggleVisibleDb(i) {
   const s = new Set(visibleDbs.value); s.has(i) ? s.delete(i) : s.add(i); visibleDbs.value = s
 }
@@ -666,12 +708,49 @@ function emitState() {
     tabLabel: label, tabHidden: mode.value === 'list',
   } }))
 }
+// 全局搜索键定位（断链修复）：db-nav 的 table=键名，db=库序号。
+// 切到目标库后按精确模式扫描，命中打开键详情；键已不存在如实
+// 提示并停在列表，不构造假键。
+async function locateKey(name, dbRaw) {
+  const idx = dbRaw == null || dbRaw === '' ? null
+    : parseInt(String(dbRaw).replace(/^db/i, ''), 10)
+  keyword.value = String(name).replace(/([*?\[\]\\])/g, '\\$1')
+  searchMode.value = 'pattern'
+  if (Number.isFinite(idx) && idx !== db.value) selectDb(idx)
+  else if (real.value) await loadKeys(true)
+  // selectDb 触发的 loadKeys 可能还在跑，等它结束再判定命中
+  for (let i = 0; i < 50 && loading.value; i++)
+    await new Promise(r => setTimeout(r, 100))
+  const hit = keys.value.find(k => k.key === name)
+  if (hit) { openDetail(hit); return }
+  if (real.value) {
+    try {
+      const rows = await execLines(['TYPE ' + q(name)])
+      const type = fmtCell(rows[0]?.[0])
+      if (type && type !== 'none') {
+        openDetail({ key: name, type, ttl: null, size: '-' }); return
+      }
+    } catch (e) { fail(e); return }
+  }
+  mode.value = 'list'; current.value = null
+  notice.value = $t('键「{0}」不存在或已被删除', [name])
+}
 function onDbNav(e) {
   const d = e.detail; if (!d || String(d.assetId) !== String(props.asset?.id)) return
   if (d.action === 'backToList') backToList()
   else if (d.action === 'showDbs') { dbPop.value = dbPop.value ? null : { x: Math.min(d.x || 200, innerWidth - 280), y: (d.y || 200) + 6 } }
+  else if (d.table) { clearPendingDbNav(d.assetId); locateKey(d.table, d.db) }
   else if (d.redisDb != null && d.redisDb !== db.value) selectDb(d.redisDb)
   else if (d.redisDb != null) backToList()
+}
+function onIntent(e) {
+  const intent = e.detail?.intent
+  if (!intent || String(intent.target?.assetId) !== String(props.asset?.id)) return
+  if ((intent.kind === 'open-table' || intent.kind === 'open-conn')
+      && intent.target?.table) {
+    locateKey(intent.target.table, intent.target.db)
+    e.detail.ack?.()
+  }
 }
 function onViewKey(e) {
   const inInput = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')
@@ -683,8 +762,13 @@ function onViewKey(e) {
 }
 function onDocClick() { ctxMenu.value = null; dbPop.value = null }
 watch([db, mode, current, dbs, visibleDbs, keys], emitState, { deep: true })
-onMounted(() => { addEventListener('lmdesk:db-nav', onDbNav); addEventListener('keydown', onViewKey); addEventListener('click', onDocClick); emitState() })
-onUnmounted(() => { removeEventListener('lmdesk:db-nav', onDbNav); removeEventListener('keydown', onViewKey); removeEventListener('click', onDocClick) })
+onMounted(() => { addEventListener('lmdesk:db-nav', onDbNav); addEventListener('lmdesk:intent', onIntent); addEventListener('keydown', onViewKey); addEventListener('click', onDocClick); emitState()
+  const nav = takePendingDbNav(props.asset)
+  if (nav?.table) locateKey(nav.table, nav.db)
+  const pending = takePendingIntent({ assetId: props.asset?.id, kinds: ['open-table', 'open-conn'] })
+  if (pending?.target?.table && markIntentConsumed(pending.id))
+    locateKey(pending.target.table, pending.target.db) })
+onUnmounted(() => { removeEventListener('lmdesk:db-nav', onDbNav); removeEventListener('lmdesk:intent', onIntent); removeEventListener('keydown', onViewKey); removeEventListener('click', onDocClick) })
 
 let timer = null
 function initReal() {

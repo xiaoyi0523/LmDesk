@@ -8,9 +8,9 @@
         <input v-model="draft.name" class="lm-input mid" :placeholder="$t('规则名')">
         <input v-model="draft.target_id" class="lm-input mid" :placeholder="$t('目标连接 id')">
         <select v-model="draft.metric" class="lm-input">
-          <option value="cpu_percent">CPU</option>
-          <option value="memory_percent">{{ $t('内存') }}</option>
-          <option value="disk_percent">{{ $t('磁盘') }}</option>
+          <option value="cpu">CPU</option>
+          <option value="memory">{{ $t('内存') }}</option>
+          <option value="disk">{{ $t('磁盘') }}</option>
         </select>
         <label class="rh-label">{{ $t('阈值') }} <input v-model.number="draft.threshold" type="number" class="lm-input narrow"></label>
         <label class="rh-label">{{ $t('持续秒') }} <input v-model.number="draft.duration_secs" type="number" class="lm-input narrow"></label>
@@ -24,7 +24,7 @@
             <th>{{ $t('阈值') }}</th><th>{{ $t('持续秒') }}</th><th>{{ $t('启用') }}</th><th></th></tr></thead>
           <tbody>
             <tr v-for="r in rules" :key="r.id">
-              <td>{{ r.name }}</td><td class="rh-mono">{{ r.target_id }}</td><td>{{ r.metric }}</td>
+              <td>{{ r.name }}</td><td class="rh-mono">{{ r.asset_id }}</td><td>{{ r.metric }}</td>
               <td>{{ r.threshold }}</td><td>{{ r.duration_secs }}</td>
               <td><input v-model="r.enabled" type="checkbox" @change="persist"></td>
               <td><button class="lm-btn danger" @click="rules = rules.filter((x) => x.id !== r.id); persist()">{{ $t('删除') }}</button></td>
@@ -37,6 +37,23 @@
           <span class="k"><span class="rh-tag" :class="e.kind === 'firing' ? 'bad' : 'ok'">{{ e.kind === 'firing' ? $t('异常') : $t('恢复') }}</span> {{ e.message }}</span>
           <span class="v">{{ fmtTime(e.ts_ms) }}</span>
         </div>
+      </div>
+    </div>
+
+    <div class="rh-sec">
+      <div class="rh-sec-h"><v-icon size="15">mdi-bell-alert-outline</v-icon>{{ $t('告警中心') }}
+        <span class="sp"></span><span class="rh-sub">{{ $t('监控常驻采样统一评估，去重/静默/恢复在此') }}</span>
+      </div>
+      <div v-if="!centerIncidents.length" class="rh-empty">{{ $t('暂无告警；监控采样超阈值持续达标后在此出现，并同步到首页') }}</div>
+      <div v-for="inc in centerIncidents" :key="inc.id" class="rh-kv" style="align-items:flex-start">
+        <span class="k">
+          <span class="rh-tag" :class="inc.state === 'recovered' ? 'ok' : 'bad'">
+            {{ inc.state === 'recovered' ? $t('已恢复') : inc.state === 'silenced' ? $t('已静默') : inc.state === 'acked' ? $t('已确认') : $t('告警中') }}</span>
+          {{ inc.source_name || inc.source_id }} · {{ metricLabel(inc.metric) }}
+          {{ Math.round(inc.value) }}%（{{ $t('阈值') }} {{ inc.threshold }}%，×{{ inc.count }}）
+          <div class="rh-sub">{{ inc.rule_name }} · {{ fmtTime(inc.last_at * 1000) }}</div>
+        </span>
+        <AlertNextSteps v-if="inc.state !== 'recovered'" :incident="inc" manage />
       </div>
     </div>
 
@@ -130,6 +147,9 @@
 import { ref, computed, onMounted } from 'vue'
 import { alertEvaluate, alertPreview, alertAction, desktopNotify, diskForecast, certLevel } from '../../api/roadmap-d.js'
 import { guardGet, guardSet } from '../../api/guard-state.js'
+import AlertNextSteps from '../monitor/AlertNextSteps.vue'
+import { alertCenter, loadAlertCenter, saveAlertRules,
+  normalizeAlertRule, METRIC_LABEL } from '../../api/alert-engine.js'
 import { t as $t } from '../../locales/index.js'
 import './roadmap-d.css'
 
@@ -149,7 +169,7 @@ const emit = defineEmits(['evaluated', 'incident-changed'])
 const rules = ref([])
 const events = ref([])
 const incidents = ref([])
-const draft = ref({ name: '', target_id: '', metric: 'cpu_percent', threshold: 90, duration_secs: 60, recovery_threshold: 80 })
+const draft = ref({ name: '', target_id: '', metric: 'cpu', threshold: 90, duration_secs: 60, recovery_threshold: 80 })
 const channel = ref('desktop')
 const webhookUrl = ref('')
 const previewIncident = ref(null)
@@ -174,17 +194,26 @@ function certClass(c) {
   return { expired: 'bad', critical: 'bad', warn: 'warn', ok: 'ok' }[certLevel(certDays(c))]
 }
 
+const centerIncidents = computed(() => alertCenter.incidents)
+const metricLabel = (m) => $t(METRIC_LABEL[m] || m)
 async function persist() {
+  // 规则写共享告警引擎存储：监控常驻采样/自动化触发器同一份阈值
+  saveAlertRules(rules.value)
+  rules.value = alertCenter.rules
   await guardSet('alert_state', { rules: rules.value, events: events.value,
     incidents: incidents.value }).catch((e) => { sendNote.value = String(e?.message || e) })
 }
 onMounted(async () => {
+  loadAlertCenter()
   const saved = await guardGet('alert_state', null).catch(() => null)
   if (saved) {
-    rules.value = saved.rules || []
     events.value = saved.events || []
     incidents.value = saved.incidents || []
+    // 存量规则（cpu_percent/target_id 旧形状）迁移进共享存储
+    if (!alertCenter.rules.length && saved.rules?.length)
+      saveAlertRules(saved.rules)
   }
+  rules.value = alertCenter.rules
   const cfg = await guardGet('webhook_config', null).catch(() => null)
   if (cfg?.url) webhookUrl.value = cfg.url
 })
@@ -193,10 +222,14 @@ async function addRule() {
   const toast = (msg) => dispatchEvent(new CustomEvent('lmdesk:toast', { detail: msg }))
   if (!draft.value.name.trim()) { toast($t('请填写规则名')); return }
   if (!draft.value.target_id.trim()) { toast($t('请填写目标连接 id')); return }
-  rules.value.push({
-    id: `rule-${Date.now()}`, ...draft.value,
-    recovery_duration_secs: 30, enabled: true,
-  })
+  rules.value = [...rules.value, normalizeAlertRule({
+    id: `rule-${Date.now()}`, name: draft.value.name,
+    asset_id: draft.value.target_id, metric: draft.value.metric,
+    threshold: draft.value.threshold,
+    duration_secs: draft.value.duration_secs,
+    recovery_threshold: draft.value.recovery_threshold,
+    silence_secs: 1800, enabled: true,
+  })]
   await persist()
 }
 async function evaluate() {

@@ -150,6 +150,16 @@ textarea.lm-input{height:auto;padding:6px;resize:vertical;line-height:1.5}
 .lm-menu{position:fixed;z-index:3000;min-width:200px;background:var(--menu-bg);color:var(--text);
   border:.5px solid var(--border-soft);border-radius:6px;box-shadow:var(--shadow-menu);
   padding:5px 4px;font-size:12px;transform-origin:top left}
+/* 表右键「建自动化任务」等二级子菜单：悬停展开。has-sub 必须
+   overflow:visible，否则被 .mi 的 overflow:hidden 裁掉看不见；
+   靠右边缘时 flip-sub 把子菜单翻到左侧展开，不出视口 */
+.lm-menu .mi.has-sub{position:relative;overflow:visible}
+.lm-menu .mi-sub{display:none;position:absolute;left:calc(100% + 2px);top:-5px;
+  min-width:190px;background:var(--menu-bg);color:var(--text);
+  border:.5px solid var(--border-soft);border-radius:6px;
+  box-shadow:var(--shadow-menu);padding:5px 4px;z-index:3001}
+.lm-menu.flip-sub .mi-sub{left:auto;right:calc(100% + 2px)}
+.lm-menu .mi.has-sub:hover .mi-sub{display:block}
 @keyframes lm-menu-in{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
 @keyframes lm-menu-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-4px) scale(.98)}}
 .lm-menu-enter-active{animation:lm-menu-in .15s ease both}

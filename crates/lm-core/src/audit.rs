@@ -36,12 +36,15 @@ pub struct AuditEntry {
     pub result: AuditResult,
     #[serde(default)] pub task_id: String,
     #[serde(default)] pub detail: String,
+    /// 场景链来源（阶段 3 意图审计）：module:label，可按 source 查。
+    #[serde(default)] pub source: String,
 }
 impl Default for AuditEntry {
     fn default() -> Self { Self { id: String::new(), created_at: 0, project: String::new(),
         asset_id: String::new(), asset_name: String::new(), env: String::new(),
         target: String::new(), entrypoint: String::new(), action: String::new(),
-        result: AuditResult::Completed, task_id: String::new(), detail: String::new() } }
+        result: AuditResult::Completed, task_id: String::new(), detail: String::new(),
+        source: String::new() } }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -51,6 +54,7 @@ pub struct AuditFilter {
     #[serde(default)] pub entrypoint: String, #[serde(default)] pub result: String,
     #[serde(default)] pub task_id: String, #[serde(default)] pub limit: usize,
     #[serde(default)] pub offset: usize, #[serde(default)] pub asset_id: String,
+    #[serde(default)] pub source: String,
 }
 
 const SECRET_KEYS: &[&str] = &["password","passwd","pwd","token","secret","api_key",
@@ -99,6 +103,7 @@ pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
     for (table, col, ddl) in [
         ("audit_log","prev_hash","ALTER TABLE audit_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''"),
         ("audit_log","hash","ALTER TABLE audit_log ADD COLUMN hash TEXT NOT NULL DEFAULT ''"),
+        ("audit_log","source","ALTER TABLE audit_log ADD COLUMN source TEXT NOT NULL DEFAULT ''"),
         ("task_records","payload","ALTER TABLE task_records ADD COLUMN payload TEXT NOT NULL DEFAULT '{}'"),
         ("task_records","log","ALTER TABLE task_records ADD COLUMN log TEXT NOT NULL DEFAULT ''"),
         ("task_records","attempt","ALTER TABLE task_records ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1"),
@@ -143,6 +148,21 @@ pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// 审计链哈希：source 非空时纳入公式；为空沿用旧公式，
+/// 旧记录（source 列补齐前）校验不误报。
+fn audit_hash(prev: &str, id: &str, at: i64, entrypoint: &str,
+    action: &str, result: &str, detail: &str, source: &str) -> String {
+    if source.is_empty() {
+        crate::guard::fnv_hex(format!(
+            "{prev}|{id}|{at}|{entrypoint}|{action}|{result}|{detail}")
+            .as_bytes())
+    } else {
+        crate::guard::fnv_hex(format!(
+            "{prev}|{id}|{at}|{entrypoint}|{action}|{result}|{detail}|{source}")
+            .as_bytes())
+    }
+}
+
 impl AssetStore {
     pub fn audit_append(&self, mut entry: AuditEntry) -> Result<AuditEntry> {
         ensure_safety_tables(&self.conn)?;
@@ -155,16 +175,16 @@ impl AssetStore {
         let prev_hash: String = self.conn.query_row(
             "SELECT hash FROM audit_log ORDER BY rowid DESC LIMIT 1", [],
             |r| r.get(0)).unwrap_or_default();
-        let hash = crate::guard::fnv_hex(format!("{prev_hash}|{}|{}|{}|{}|{}|{}",
-            entry.id, entry.created_at, entry.entrypoint, entry.action,
-            entry.result.as_str(), entry.detail).as_bytes());
+        let hash = audit_hash(&prev_hash, &entry.id, entry.created_at,
+            &entry.entrypoint, &entry.action, entry.result.as_str(),
+            &entry.detail, &entry.source);
         self.conn.execute(
             "INSERT OR REPLACE INTO audit_log(id,created_at,project,asset_id,asset_name,env,\
-             target,entrypoint,action,result,task_id,detail,prev_hash,hash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+             target,entrypoint,action,result,task_id,detail,prev_hash,hash,source) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
             params![entry.id, entry.created_at, entry.project, entry.asset_id,
                 entry.asset_name, entry.env, entry.target, entry.entrypoint,
                 entry.action, entry.result.as_str(), entry.task_id, entry.detail,
-                prev_hash, hash])?;
+                prev_hash, hash, entry.source])?;
         Ok(entry)
     }
     pub fn audit_list(&self, filter: &AuditFilter) -> Result<Vec<AuditEntry>> {
@@ -172,7 +192,7 @@ impl AssetStore {
         let limit = if filter.limit == 0 { 200 } else { filter.limit.min(1000) };
         let mut sql = String::from(
             "SELECT id,created_at,project,asset_id,asset_name,env,target,entrypoint,\
-             action,result,task_id,detail FROM audit_log WHERE 1=1");
+             action,result,task_id,detail,source FROM audit_log WHERE 1=1");
         let mut vals: Vec<rusqlite::types::Value> = Vec::new();
         let mut add = |sql: &mut String, clause: &str, v: rusqlite::types::Value| {
             sql.push_str(clause); vals.push(v);
@@ -181,7 +201,7 @@ impl AssetStore {
         if let Some(t) = filter.to { add(&mut sql, " AND created_at<=?", t.into()); }
         for (col, v) in [("project",&filter.project),("entrypoint",&filter.entrypoint),
                          ("result",&filter.result),("task_id",&filter.task_id),
-                         ("asset_id",&filter.asset_id)] {
+                         ("asset_id",&filter.asset_id),("source",&filter.source)] {
             if !v.trim().is_empty() {
                 add(&mut sql, &format!(" AND {col}=?"), v.trim().to_string().into());
             }
@@ -201,7 +221,7 @@ impl AssetStore {
                 asset_id: r.get(3)?, asset_name: r.get(4)?, env: r.get(5)?,
                 target: r.get(6)?, entrypoint: r.get(7)?, action: r.get(8)?,
                 result: AuditResult::parse(&r.get::<_, String>(9)?),
-                task_id: r.get(10)?, detail: r.get(11)? })
+                task_id: r.get(10)?, detail: r.get(11)?, source: r.get(12)? })
         })?.collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -213,7 +233,7 @@ impl AssetStore {
         if let Some(t) = filter.to { sql.push_str(" AND created_at<=?"); vals.push(t.into()); }
         for (col, v) in [("project",&filter.project),("entrypoint",&filter.entrypoint),
                          ("result",&filter.result),("task_id",&filter.task_id),
-                         ("asset_id",&filter.asset_id)] {
+                         ("asset_id",&filter.asset_id),("source",&filter.source)] {
             if !v.trim().is_empty() {
                 sql.push_str(&format!(" AND {col}=?"));
                 vals.push(v.trim().to_string().into());
@@ -232,17 +252,19 @@ impl AssetStore {
     /// 链式哈希校验（40）：返回首个被篡改的审计 id，None=完好。
     pub fn audit_verify_chain(&self) -> Result<Option<String>> {
         ensure_safety_tables(&self.conn)?;
-        let mut stmt = self.conn.prepare("SELECT id,created_at,entrypoint,action,result,detail,prev_hash,hash FROM audit_log ORDER BY rowid ASC")?;
+        let mut stmt = self.conn.prepare("SELECT id,created_at,entrypoint,action,result,detail,prev_hash,hash,source FROM audit_log ORDER BY rowid ASC")?;
         let rows = stmt.query_map([], |r| Ok((
             r.get::<_,String>(0)?, r.get::<_,i64>(1)?, r.get::<_,String>(2)?,
             r.get::<_,String>(3)?, r.get::<_,String>(4)?, r.get::<_,String>(5)?,
-            r.get::<_,String>(6)?, r.get::<_,String>(7)?)))?
+            r.get::<_,String>(6)?, r.get::<_,String>(7)?,
+            r.get::<_,String>(8)?)))?
             .collect::<std::result::Result<Vec<_>,_>>()?;
         let mut prev = String::new();
-        for (id, at, ep, action, result, detail, ph, hash) in rows {
+        for (id, at, ep, action, result, detail, ph, hash, source) in rows {
             if hash.is_empty() { continue; } // 链启用前旧记录跳过
             if ph != prev { return Ok(Some(id)); }
-            let expect = crate::guard::fnv_hex(format!("{ph}|{id}|{at}|{ep}|{action}|{result}|{detail}").as_bytes());
+            let expect = audit_hash(&ph, &id, at, &ep, &action, &result,
+                &detail, &source);
             if expect != hash { return Ok(Some(id)); }
             prev = hash;
         }

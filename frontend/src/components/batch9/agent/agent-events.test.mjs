@@ -352,3 +352,20 @@ test('A10 同路径不同 asset/ledger 分行保留身份，远端不可撤销',
   assert.equal(b2.files[0].ledger_id, 'led-9')
   assert.equal(b2.files[0].additions, 3)
 })
+
+test('场景链建议工具结果出独立建议卡（折叠不藏）', () => {
+  const s = createAgentState(1000)
+  applyAgentEvent(s, { kind: 'tool_start', id: 'sg1',
+    tool: 'open_designer', args: { asset_id: 'a1', table: 'orders' } },
+    { now: 1100 })
+  applyAgentEvent(s, { kind: 'tool_result', id: 'sg1',
+    tool: 'open_designer', output: '已生成建议卡（只预填，未执行）',
+    card: { suggestion: { kind: 'designer', asset_id: 'a1',
+      table: 'orders', indexes: [{ name: 'idx_o_user',
+        columns: ['user_id'] }] } } }, { now: 1200 })
+  const block = s.blocks.find(b => b.type === 'suggestion')
+  assert.ok(block)
+  assert.equal(block.standalone, true)
+  assert.equal(block.suggestion.table, 'orders')
+  assert.ok(groupBlocks(s.blocks).some(g => g.kind === 'suggestion'))
+})

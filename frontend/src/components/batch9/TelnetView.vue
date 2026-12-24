@@ -48,6 +48,7 @@ import { getAppSetting, settingBool, settingNum, onSettingsChange } from '../../
 import TelnetView from './TelnetView.vue'
 import { t as $t } from '../../locales/index.js'
 import { confirmTerminalCommand, copyMasked } from '../safety/safety-runtime.js'
+import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 import { telnetOpen, telnetWrite, telnetResize, telnetClose, onTelnetData, onTelnetClosed } from '../../api/remote-ext.js'
 const props = defineProps({ asset: Object, preview: Boolean, embedded: Boolean })
 const splitDir = ref('')
@@ -279,10 +280,12 @@ async function runReal(cmd){
   scroll(); nextTick(focusInput)
 }
 async function run(){
-  const cmd = draft.value.trim(); draft.value = ''; histIdx=-1
-  if(real.value && cmd && !(await confirmTerminalCommand(rawOf(props.asset), cmd))){
+  const cmd = draft.value.trim(); histIdx=-1
+  // 与 SSH 终端同一危险确认（真/模拟一致，取消不发送且保留草稿）
+  if(cmd && !(await confirmTerminalCommand(rawOf(props.asset), cmd))){
     flash($t('已取消，未执行')); return
   }
+  draft.value = ''
   if(cmd){ cmdHist.value.push(cmd) }
   lines.value.push({ text:promptText.value + cmd })
   if(real.value){
@@ -326,13 +329,29 @@ function emitState(){
     breadcrumb:[], tabLabel:null, tabHidden:false,
   }}))
 }
+function onIntent(e){
+  const intent=e.detail?.intent
+  if(!intent || String(intent.target?.assetId)!==String(props.asset?.id)) return
+  if(intent.kind==='open-terminal' && intent.payload?.command){
+    // 意图预填只填输入框不发送；发送时走同一危险确认
+    draft.value=String(intent.payload.command).replace(/[\r\n]+/g,' ')
+    flash($t('命令已预填，核对后回车发送'))
+    nextTick(focusInput)
+    e.detail.ack?.()
+  }
+}
+function takePendingTerminalIntent(){
+  const pending=takePendingIntent({assetId:props.asset?.id,kinds:['open-terminal']})
+  if(pending?.payload?.command && markIntentConsumed(pending.id))
+    onIntent({detail:{intent:pending,ack:()=>{}}})
+}
 function onDocClick(){ ctxMenu.value=null }
 let offSettings=null
-onMounted(()=>{ emitState(); addEventListener('click',onDocClick)
+onMounted(()=>{ emitState(); addEventListener('click',onDocClick); addEventListener('lmdesk:intent',onIntent); takePendingTerminalIntent()
   offSettings=onSettingsChange((key)=>{ stripedOn.value=settingBool('appearance-terminal/终端显示/条纹背景'); trimLines()
     if(key==='ssh/终端/字符编码' && !(props.asset?.raw?.extra?.config?.encoding)) charset.value=normCharset(getAppSetting('ssh/终端/字符编码')) })
   if(real.value) openSession(); nextTick(focusInput) })
-onUnmounted(()=>{ offSettings?.(); removeEventListener('click',onDocClick); if(sessionId) telnetClose(sessionId).catch(()=>{}); unlistenData?.(); unlistenClosed?.() })
+onUnmounted(()=>{ offSettings?.(); removeEventListener('click',onDocClick); removeEventListener('lmdesk:intent',onIntent); if(sessionId) telnetClose(sessionId).catch(()=>{}); unlistenData?.(); unlistenClosed?.() })
 watch(()=>props.asset?.id, async ()=>{ emitState(); if(real.value){ if(sessionId) await telnetClose(sessionId).catch(()=>{}); sessionId=''; lines.value=[]; connected.value=true; openSession() } })
 </script>
 <style scoped>

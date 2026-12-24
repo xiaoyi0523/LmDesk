@@ -76,7 +76,10 @@
             <div v-for="r in center.failed || []" :key="'f' + r.id" class="ac-row">
               <span class="ac-name">{{ r.name }}</span>
               <span :style="{ color: statusOf(r.status).color }">{{ $t(statusOf(r.status).label) }}</span>
-              <button class="lm-btn ghost" @click="emit('retry-task', r.id)">{{ $t('失败目标重试') }}</button>
+              <FailureNextSteps v-if="failedRuns[r.id]?.run" :run="failedRuns[r.id].run"
+                :recent-runs="failedRuns[r.id].recent"
+                @retry="dispatchSceneIntent" @edit-task="emit('open-task', r.id)" />
+              <button v-else class="lm-btn ghost" @click="emit('retry-task', r.id)">{{ $t('看执行历史') }}</button>
             </div>
             <div v-if="!(center.failed || []).length" class="sc-empty">{{ $t('暂无失败项') }}</div>
             <p class="sc-hint">{{ $t('重试按冻结的规格与失败目标进行，不整任务重跑，避免重复已成功的写入') }}</p>
@@ -205,6 +208,8 @@
           <button class="lm-btn" @click="addNode"><v-icon size="15">mdi-plus</v-icon>{{ $t('添加节点') }}</button>
           <button class="lm-btn" @click="addEdge"><v-icon size="15">mdi-arrow-right</v-icon>{{ $t('添加边') }}</button>
           <button class="lm-btn primary" @click="validateDag">{{ $t('校验编排') }}</button>
+          <input v-model="dagName" class="lm-input" style="width:180px" :placeholder="$t('任务名称（保存为停用任务）')">
+          <button class="lm-btn" @click="saveDagAsTask">{{ $t('保存为任务') }}</button>
           <span v-if="dagResult" class="sc-tag" :class="{ ok: dagResult.ok, danger: !dagResult.ok }">
             {{ dagResult.ok ? $t('校验通过') : $t('校验未通过') }}</span>
           <span class="muted">{{ $t('分支用边条件、并行用同层无依赖、汇合用多入边；审批作屏障不能进并行组') }}</span>
@@ -318,17 +323,15 @@
           <div class="ac-form">
             <label class="ac-field">{{ $t('指标') }}
               <select v-model="alert.metric" class="lm-input" style="width:auto">
-                <option value="cpu">CPU</option><option value="mem">{{ $t('内存') }}</option>
+                <option value="cpu">CPU</option><option value="memory">{{ $t('内存') }}</option>
                 <option value="disk">{{ $t('磁盘') }}</option>
-                <option value="connections">{{ $t('连接数') }}</option>
-                <option value="slow">{{ $t('慢查询数') }}</option>
               </select></label>
             <label class="ac-field">{{ $t('阈值（≥ 触发）') }}
               <input v-model.number="alert.threshold" type="number" class="lm-input" style="width:90px"></label>
             <label class="ac-field">{{ $t('持续时长（秒）') }}
-              <input v-model.number="alert.duration_sec" type="number" min="0" class="lm-input" style="width:90px"></label>
+              <input v-model.number="alert.duration_secs" type="number" min="0" class="lm-input" style="width:90px"></label>
             <label class="ac-field">{{ $t('重复告警静默（秒）') }}
-              <input v-model.number="alert.silence_sec" type="number" min="0" class="lm-input" style="width:90px"></label>
+              <input v-model.number="alert.silence_secs" type="number" min="0" class="lm-input" style="width:90px"></label>
             <label class="ac-field"><input v-model="alert.acknowledged" type="checkbox">{{ $t('已确认（静默期内不重复通知）') }}</label>
             <label class="ac-field">{{ $t('恢复条件') }}
               <input v-model="alert.recovery" class="lm-input" style="width:200px"></label>
@@ -336,6 +339,8 @@
           <div class="sc-hint">{{ $t('样本：每行一个数值（按 30 秒间隔），或「秒偏移,数值」') }}</div>
           <textarea v-model="alertSamples" class="lm-input ac-json" rows="5" spellcheck="false"></textarea>
           <button class="lm-btn primary" style="margin-top:8px" @click="evalAlert">{{ $t('评估告警') }}</button>
+          <button class="lm-btn" style="margin-top:8px" @click="saveAlertRule">{{ $t('存为共享告警规则') }}</button>
+          <span class="sc-hint">{{ $t('与监控常驻采样、自动化指标触发器共用同一份阈值（conn/memory/duration_secs）') }}</span>
           <div v-if="alertResult" style="margin-top:12px">
             <div class="ac-row"><span>{{ $t('状态') }}</span>
               <span class="sc-tag" :class="{ danger: alertResult.state === 'firing', ok: alertResult.state !== 'firing' }">
@@ -353,6 +358,18 @@
         </div>
       </section>
 
+      <div class="sc-card ac-panel" style="margin-top:12px" v-if="tab === 'alert'">
+        <div class="sc-section"><v-icon size="15">mdi-bell-alert-outline</v-icon>{{ $t('告警中心') }}</div>
+        <div v-for="inc in alertCenter.incidents" :key="inc.id" class="ac-row">
+          <span class="sc-tag" :class="inc.state === 'recovered' ? 'ok' : 'danger'">
+            {{ inc.state === 'recovered' ? $t('已恢复') : $t('告警中') }}</span>
+          <span>{{ inc.source_name || inc.source_id }} · {{ $t(METRIC_LABEL[inc.metric] || inc.metric) }}
+            {{ Math.round(inc.value) }}%（{{ $t('阈值') }} {{ inc.threshold }}%，×{{ inc.count }}）</span>
+          <AlertNextSteps v-if="inc.state !== 'recovered'" :incident="inc" manage />
+        </div>
+        <div v-if="!alertCenter.incidents.length" class="sc-empty">{{ $t('暂无告警；监控采样超阈值持续达标后在此出现') }}</div>
+      </div>
+
       <!-- AI 草稿 -->
       <section v-else-if="tab === 'ai'">
         <div class="sc-card ac-panel">
@@ -361,6 +378,12 @@
           <textarea v-model="aiText" class="lm-input ac-json" rows="3"
             :placeholder="$t('用一句话描述：如 每晚备份数据库，完了通知我')"></textarea>
           <button class="lm-btn primary" style="margin-top:8px" @click="makeDraft">{{ $t('生成草稿') }}</button>
+          <div v-if="pendingAiDraft" class="ac-row" style="margin-top:10px">
+            <span class="sc-tag warn">{{ $t('待确认草稿') }}</span>
+            <b>{{ pendingAiDraft.name || $t('AI 自动化草稿') }}</b>
+            <span class="muted">{{ $t('与 Agent 建议共用同一存储，确认页为任务编辑器') }}</span>
+            <button class="lm-btn" @click="confirmPendingDraft">{{ $t('打开编辑器确认') }}</button>
+          </div>
           <div v-if="aiResult" style="margin-top:12px">
             <div class="ac-row"><b>{{ aiResult.draft.name }}</b>
               <span class="sc-tag">{{ $t(aiResult.draft.schedule) }}</span>
@@ -370,7 +393,12 @@
               <span v-if="n.approval" class="sc-tag danger">{{ $t('需审批') }}</span>
             </div>
             <pre class="sc-output">{{ JSON.stringify(aiResult.preview, null, 2) }}</pre>
+            <div v-if="aiResult.draft.target_label" class="ac-row">
+              <span class="muted">{{ $t('匹配目标') }}</span><span>{{ aiResult.draft.target_label }}</span></div>
+            <div v-for="m in (aiResult.missing || aiResult.draft.missing || [])" :key="m" class="ac-row ac-err">{{ m }}</div>
+            <div v-for="m in (aiResult.ambiguities || [])" :key="m" class="ac-row ac-warn">{{ m }}</div>
             <button class="lm-btn" @click="draftToDag">{{ $t('把草稿带入 DAG 编排确认') }}</button>
+            <button class="lm-btn primary" @click="saveDraftAsTask">{{ $t('保存为任务（停用）') }}</button>
           </div>
           <div class="sc-section" style="margin-top:16px"><v-icon size="15">mdi-stethoscope</v-icon>{{ $t('失败分析建议') }}</div>
           <textarea v-model="failText" class="lm-input ac-json" rows="2"
@@ -445,11 +473,18 @@ import { automationRegistry, automationRunCenter, automationValidateDag,
   automationLearning,
   validateDagLocal, failureAdviceLocal, TARGET_TYPES } from '../../api/automation.js'
 import { statusOf } from './schedule-meta.js'
+import FailureNextSteps from './FailureNextSteps.vue'
+import AlertNextSteps from '../monitor/AlertNextSteps.vue'
+import { dispatchSceneIntent, takePendingDraft }
+  from '../../app-intent.js'
+import { alertCenter, loadAlertCenter, saveAlertRules, normalizeAlertRule,
+  METRIC_LABEL } from '../../api/alert-engine.js'
+import { scheduleRuns } from '../../api/schedule.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ tasks: { type: Array, default: () => [] },
   assets: { type: Array, default: () => [] } })
-const emit = defineEmits(['toast', 'open-task', 'retry-task', 'adopt-suggestion'])
+const emit = defineEmits(['toast', 'open-task', 'retry-task', 'adopt-suggestion', 'save-dag'])
 const TABS = [
   { v: 'run', label: '运行中心', icon: 'mdi-play-circle-outline' },
   { v: 'registry', label: '动作注册表', icon: 'mdi-format-list-bulleted' },
@@ -472,6 +507,19 @@ const targetLabel = (t) => ({ local: '本机', ssh: 'SSH 主机', docker: 'Docke
   database: '数据库连接', redis: 'Redis 连接', any: '不绑定目标' }[t] || t)
 const alertStateLabel = (s) => ({ ok: '正常', firing: '告警中', recovered: '已恢复' }[s] || s)
 
+const failedRuns = ref({})
+async function loadFailedRuns() {
+  const out = {}
+  for (const r of (center.value.failed || []).slice(0, 10)) {
+    try {
+      const runs = await scheduleRuns(r.id, 4) || []
+      const run = runs.find(x => ['failed', 'timeout', 'partial'].includes(x.status))
+        || runs[0]
+      if (run) out[r.id] = { run, recent: runs.filter(x => x.id !== run.id).slice(0, 3) }
+    } catch { /* 取不到运行记录时回退看历史入口，不编造 */ }
+  }
+  failedRuns.value = out
+}
 async function refresh() {
   const [reg, run, wk, learn] = await Promise.all([
     automationRegistry(), automationRunCenter(props.tasks), automationWorkerPlan(),
@@ -481,9 +529,11 @@ async function refresh() {
   learning.value = learn.data || learning.value
   worker.value = wk.data || worker.value
   source.value = reg.source === 'backend' || run.source === 'backend' ? 'backend' : 'local'
+  loadAlertCenter()
+  loadFailedRuns()
 }
 watch(() => props.tasks, () => {
-  automationRunCenter(props.tasks).then(r => { center.value = r.data || {} })
+  automationRunCenter(props.tasks).then(r => { center.value = r.data || {}; loadFailedRuns() })
   automationLearning(props.tasks).then(r => { learning.value = r.data || learning.value })
 })
 onMounted(refresh)
@@ -532,6 +582,14 @@ const dag = reactive({ nodes: [
     approval: false, parallel_group: '', rollback: '', subtask_id: '' },
 ], edges: [{ from: 'n1', to: 'n2', condition: 'success' }] })
 const dagResult = ref(null), dagJson = ref(''), jsonDirty = ref(false), jsonError = ref('')
+const dagName = ref('')
+function saveDagAsTask() {
+  if (!dag.nodes.length) { emit('toast', $t('编排为空，先添加节点')); return }
+  // 真保存由 ScheduleView 落库为停用任务（未授权），保存后进编辑器确认
+  emit('save-dag', { name: dagName.value.trim() || $t('DAG 编排任务'),
+    nodes: JSON.parse(JSON.stringify(dag.nodes)),
+    edges: JSON.parse(JSON.stringify(dag.edges)) })
+}
 watch(dag, () => { if (!jsonDirty.value) dagJson.value = JSON.stringify(dag, null, 2) },
   { deep: true, immediate: true })
 function addNode(action = 'health') {
@@ -590,10 +648,20 @@ const backupResult = ref(null)
 async function verifyBackup() {
   backupResult.value = (await automationBackupVerify({ ...backup })).data
 }
-const alert = reactive({ metric: 'cpu', threshold: 90, duration_sec: 60,
-  silence_sec: 3600, acknowledged: false, recovery: '低于阈值即恢复通知' })
+const alert = reactive({ metric: 'cpu', threshold: 90, duration_secs: 60,
+  silence_secs: 3600, acknowledged: false, recovery: '低于阈值即恢复通知' })
 const alertSamples = ref('80\n92\n95\n96\n70')
 const alertResult = ref(null)
+function saveAlertRule() {
+  loadAlertCenter()
+  const rule = normalizeAlertRule({ id: `rule-${Date.now()}`,
+    name: $t('{0} 告警', [$t(METRIC_LABEL[alert.metric] || alert.metric)]),
+    asset_id: '*', metric: alert.metric, threshold: alert.threshold,
+    duration_secs: alert.duration_secs, silence_secs: alert.silence_secs,
+    enabled: true })
+  saveAlertRules([...alertCenter.rules, rule])
+  emit('toast', $t('已存为共享告警规则，监控常驻采样立即按此评估'))
+}
 async function evalAlert() {
   const samples = alertSamples.value.split('\n').map(s => s.trim()).filter(Boolean)
     .map((line, i) => line.includes(',')
@@ -602,9 +670,32 @@ async function evalAlert() {
   alertResult.value = (await automationAlertEval({ ...alert }, samples)).data
 }
 const aiText = ref(''), aiResult = ref(null), failText = ref(''), failAdvice = ref([])
+const pendingAiDraft = ref(null)
+watch(tab, (v) => {
+  if (v !== 'ai' || pendingAiDraft.value) return
+  // 与 Agent 建议同一存储（pending-draft）：带入展示，确认走同一编辑器
+  pendingAiDraft.value = takePendingDraft()
+})
+function confirmPendingDraft() {
+  if (!pendingAiDraft.value) return
+  const draft = pendingAiDraft.value
+  pendingAiDraft.value = null
+  dispatchSceneIntent({ kind: 'open-automation-draft', mode: 'prefill',
+    source: { module: 'automation-center', label: $t('AI 草稿') },
+    target: {}, payload: { draft } })
+}
 async function makeDraft() {
   if (!aiText.value.trim()) { emit('toast', $t('先描述想自动化的事')); return }
-  aiResult.value = (await automationAgentDraft(aiText.value)).data
+  aiResult.value = (await automationAgentDraft(aiText.value, props.assets)).data
+}
+function saveDraftAsTask() {
+  const d = aiResult.value?.draft
+  if (!d) return
+  emit('save-dag', { name: d.name, cron: d.cron || null,
+    target_asset_id: d.target_asset_id || null,
+    target_label: d.target_label || '',
+    nodes: JSON.parse(JSON.stringify(d.nodes || [])),
+    edges: JSON.parse(JSON.stringify(d.edges || [])) })
 }
 function draftToDag() {
   dag.nodes = aiResult.value.draft.nodes.map(n => ({ timeout_secs: 600, approval: false,

@@ -48,6 +48,7 @@ import { getAppSetting, settingBool, settingNum, onSettingsChange } from '../../
 import SerialView from './SerialView.vue'
 import { t as $t } from '../../locales/index.js'
 import { confirmTerminalCommand, copyMasked } from '../safety/safety-runtime.js'
+import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 import { serialOpen, serialWrite, serialSetSignals, serialSignals, serialClose, onSerialData, onSerialClosed } from '../../api/remote-ext.js'
 const props = defineProps({ asset: Object, preview: Boolean, embedded: Boolean })
 const real = computed(()=>isReal(props.asset))
@@ -309,7 +310,8 @@ async function sendReal(t){
 }
 async function send(cmd){
   const t = (cmd ?? draft.value).trim(); if(!t || !connected.value || busy.value) return
-  if(real.value && !(await confirmTerminalCommand(rawOf(props.asset), t))){
+  // 与 SSH 终端同一危险确认（真/模拟一致，取消不发送）
+  if(!(await confirmTerminalCommand(rawOf(props.asset), t))){
     flash($t('已取消，未执行')); return
   }
   draft.value = ''; sec += 2
@@ -342,13 +344,29 @@ function emitState(){
     breadcrumb:[], tabLabel:null, tabHidden:false,
   }}))
 }
+function onIntent(e){
+  const intent=e.detail?.intent
+  if(!intent || String(intent.target?.assetId)!==String(props.asset?.id)) return
+  if(intent.kind==='open-terminal' && intent.payload?.command){
+    // 意图预填只填输入框不发送；发送时走同一危险确认
+    draft.value=String(intent.payload.command).replace(/[\r\n]+/g,' ')
+    flash($t('命令已预填，核对后回车发送'))
+    nextTick(focusInput)
+    e.detail.ack?.()
+  }
+}
+function takePendingTerminalIntent(){
+  const pending=takePendingIntent({assetId:props.asset?.id,kinds:['open-terminal']})
+  if(pending?.payload?.command && markIntentConsumed(pending.id))
+    onIntent({detail:{intent:pending,ack:()=>{}}})
+}
 function onDocClick(){ ctxMenu.value=null }
 let offSettings=null
-onMounted(()=>{ emitState(); addEventListener('click',onDocClick)
+onMounted(()=>{ emitState(); addEventListener('click',onDocClick); addEventListener('lmdesk:intent',onIntent); takePendingTerminalIntent()
   offSettings=onSettingsChange((key)=>{ stripedOn.value=settingBool('appearance-terminal/终端显示/条纹背景'); trimLines()
     if(key==='ssh/终端/字符编码' && !(props.asset?.raw?.extra?.config?.encoding)) charset.value=normCharset(getAppSetting('ssh/终端/字符编码')) })
   if(real.value){ selectedPort.value = props.asset.host || ''; loadPorts(); openSession() } nextTick(focusInput) })
-onUnmounted(()=>{ offSettings?.(); removeEventListener('click',onDocClick); if(sessionId) serialClose(sessionId).catch(()=>{}); unlistenData?.(); unlistenClosed?.() })
+onUnmounted(()=>{ offSettings?.(); removeEventListener('click',onDocClick); removeEventListener('lmdesk:intent',onIntent); if(sessionId) serialClose(sessionId).catch(()=>{}); unlistenData?.(); unlistenClosed?.() })
 watch(()=>props.asset?.id, ()=>{ emitState()
   if(real.value){ lines.value=[]; selectedPort.value=props.asset.host||''; loadPorts() } })
 </script>

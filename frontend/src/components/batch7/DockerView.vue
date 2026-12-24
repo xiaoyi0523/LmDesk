@@ -1,6 +1,7 @@
 <template>
   <div class="docker-view">
-    <div v-if="errMsg" class="err-bar">{{ errMsg }}</div>
+    <div v-if="errMsg" class="err-bar">{{ errMsg }}
+      <ConnFailureNextSteps :asset="props.asset" :error="errMsg" /></div>
 
     <DockerAdvancedPanel v-if="showAdvanced" :asset="asset" />
     <!-- 分类列表 -->
@@ -49,6 +50,9 @@
           <button class="lm-icon-btn" :title="$t('容器日志')" @click="openLog(selected)"><v-icon size="16" color="#2E9E8B">mdi-text-box-outline</v-icon></button>
           <button class="lm-icon-btn" :title="$t('容器控制台')" @click="openConsole(selected)"><v-icon size="16" color="#3671E8">mdi-console</v-icon></button>
           <button class="lm-icon-btn" :title="$t('删除')" @click="askRemove(selected)"><v-icon size="16" color="#D64545">mdi-delete-outline</v-icon></button>
+          <button v-for="a in containerSceneActions" :key="a.key" class="lm-btn ghost sm-btn"
+            :title="$t(a.label)" @click="dispatchSceneIntent(a.intent)">
+            <v-icon size="14">{{ a.icon }}</v-icon>{{ $t(a.label) }}</button>
         </span>
       </div>
       <div class="seg-row">
@@ -103,6 +107,7 @@
             <label><input type="checkbox" v-model="logTime"> {{ $t('追加时间') }}</label>
             <label><input type="checkbox" v-model="logLineNo"> {{ $t('显示行号') }}</label>
             <button class="lm-btn sm-btn" @click="downloadLogs"><v-icon size="13">mdi-download</v-icon>{{ $t('下载日志') }}</button>
+            <button class="lm-btn sm-btn" @click="askAiLogs"><v-icon size="13">mdi-creation-outline</v-icon>{{ $t('问 AI 分析日志') }}</button>
           </div>
           <div class="log-body mono" :class="{ wrap: logWrap }">
             <div v-for="(l, i) in filteredLogs" :key="i" class="log-row">
@@ -266,15 +271,22 @@
     <LmDialog v-model="volDlg.open" :title="$t('数据卷文件 · ') + volDlg.name" :width="560">
       <div class="vol-path mono muted">{{ volDlg.mountpoint || volDlg.name }}{{ volDlg.path ? '/' + volDlg.path : '' }}<span v-if="volDlg.via"> · {{ volDlg.via }}</span></div>
       <div v-if="volDlg.err" class="stats-err">{{ volDlg.err }}</div>
-      <table v-else class="dv-table vol-table"><thead><tr><th>{{ $t('名称') }}</th><th style="width:90px">{{ $t('类型') }}</th><th style="width:110px">{{ $t('大小') }}</th></tr></thead>
+      <table v-else class="dv-table vol-table"><thead><tr><th>{{ $t('名称') }}</th><th style="width:90px">{{ $t('类型') }}</th><th style="width:110px">{{ $t('大小') }}</th><th>{{ $t('下一步') }}</th></tr></thead>
         <tbody>
           <tr v-if="volDlg.path" @click="browseVolume(volDlg.path.split('/').slice(0, -1).join('/'))"><td class="name-cell">..</td><td>{{ $t('目录') }}</td><td>-</td></tr>
           <tr v-for="e in volDlg.entries" :key="e.name" @click="e.dir && browseVolume(volDlg.path ? volDlg.path + '/' + e.name : e.name)">
             <td class="name-cell"><v-icon size="15" color="#2496ED">{{ e.dir ? 'mdi-folder-outline' : 'mdi-file-outline' }}</v-icon>{{ e.name }}</td>
             <td>{{ e.dir ? $t('目录') : $t('文件') }}</td><td>{{ e.size == null ? '-' : fmtBytes(e.size) }}</td>
+            <td @click.stop>
+              <button class="lm-btn ghost sm-btn" :title="$t('在同主机 SSH 文件浏览器只读打开')"
+                @click="openVolumeInFiles(e)">{{ $t('文件浏览器只读打开') }}</button>
+              <button v-if="!e.dir && (e.size || 0) > 100 * 1024 * 1024"
+                class="lm-btn ghost sm-btn" :title="$t('大文件走传输面板下载')"
+                @click="volumeToTransfer(e)">{{ $t('走传输面板') }}</button>
+            </td>
           </tr>
-          <tr v-if="!volDlg.entries.length && !volDlg.loading"><td colspan="3" class="empty">{{ $t('此目录为空') }}</td></tr>
-          <tr v-if="volDlg.loading"><td colspan="3" class="empty">{{ $t('加载中…') }}</td></tr>
+          <tr v-if="!volDlg.entries.length && !volDlg.loading"><td colspan="4" class="empty">{{ $t('此目录为空') }}</td></tr>
+          <tr v-if="volDlg.loading"><td colspan="4" class="empty">{{ $t('加载中…') }}</td></tr>
         </tbody></table>
       <template #footer><button class="lm-btn" @click="volDlg.open = false">{{ $t('关闭') }}</button></template>
     </LmDialog>
@@ -310,6 +322,10 @@ import { useDockerForms } from './docker-forms.js'
 import { useDockerDetail } from './docker-detail.js'
 import { useDockerMenus } from './docker-menus.js'
 import { useDockerGrid } from './docker-grid.js'
+import ConnFailureNextSteps from '../shared/ConnFailureNextSteps.vue'
+import { dockerContainerActions } from '../../scene-actions2.js'
+import { dispatchSceneIntent, takePendingIntent, markIntentConsumed } from '../../app-intent.js'
+import { loadAssets } from '../../api/tools.js'
 
 const props = defineProps({ asset: Object, preview: Boolean })
 const real = computed(() => isReal(props.asset))
@@ -655,7 +671,7 @@ function batchOrOne(action) {
   if (targets.length > 1 && ['start', 'stop', 'restart', 'pause'].includes(action)) { batchAction(action); return }
   if (selected.value) act(selected.value, action)
 }
-const { openMenu, ctxAction, menus: dockerMenus } = useDockerMenus({ ctxMenu, selected, selectedImage, tab, mode, imageList, refreshAll, openContainerDetail, openCommit, openLog, openConsole, renameDlg, act, batchOrOne, askRemove, composeOpen, openCreateContainer, openTag, openPush, repullImage, pullOpen, openExport, openImport, removeImage, addVolume, openVolumeBrowse, pruneVolOpen, removeVolume, addNetwork, inspectNetwork, removeNetwork, rowClick })
+const { openMenu, ctxAction, menus: dockerMenus } = useDockerMenus({ asset: props.asset, logs, ctxMenu, selected, selectedImage, tab, mode, imageList, refreshAll, openContainerDetail, openCommit, openLog, openConsole, renameDlg, act, batchOrOne, askRemove, composeOpen, openCreateContainer, openTag, openPush, repullImage, pullOpen, openExport, openImport, removeImage, addVolume, openVolumeBrowse, pruneVolOpen, removeVolume, addNetwork, inspectNetwork, removeNetwork, rowClick })
 const { cpuTrend, memTrend, inspectJson, detailLeft, detailRight, detailSections, imageLeft, imageRight, imageSections } = useDockerDetail({ selected, selectedImage, real, statsInfo, fmtBytes, relatedCount })
 const inspectTokens = computed(() => jsonTokens(inspectJson.value))
 // 分类树节点右键菜单（与列表右键同一动作分发）
@@ -798,6 +814,70 @@ onMounted(() => {
   }, 2000)
 })
 onUnmounted(() => { removeEventListener('lmdesk:hotkey', onDockerHotkey); clearInterval(timer); closeExec(); if (execUnlisten) execUnlisten(); execRo?.disconnect(); execTerm?.dispose() })
+// ---- 阶段 2 Docker 互跳 ----
+const containerSceneActions = computed(() => selected.value
+  ? dockerContainerActions({ asset: props.asset, container: selected.value,
+      logs: logs.value.join('\n') }) : [])
+function askAiLogs() {
+  const a = containerSceneActions.value.find(x => x.key === 'ask-ai-logs')
+  if (a) dispatchSceneIntent(a.intent)
+}
+async function openVolumeInFiles(e) {
+  const sub = volDlg.value.path ? volDlg.value.path + '/' + e.name : e.name
+  const hostPath = (volDlg.value.mountpoint || '') + '/' + sub
+  const assets = await loadAssets().catch(() => [])
+  const ssh = assets.find(a => a.kind === 'ssh'
+    && a.host && a.host === (props.asset?.host || rawOf(props.asset).host))
+  if (!ssh) {
+    errMsg.value = $t('没有同主机（{0}）的 SSH 连接，无法在文件浏览器打开卷路径 {1}；请先添加该主机的 SSH 连接',
+      [props.asset?.host || '-', hostPath])
+    return
+  }
+  volDlg.value.open = false
+  dispatchSceneIntent({ kind: 'open-files', mode: 'execute',
+    source: { module: 'docker-volume', label: $t('数据卷 {0}', [volDlg.value.name]) },
+    target: { assetId: ssh.id, path: e.dir ? hostPath
+      : hostPath.split('/').slice(0, -1).join('/') },
+    payload: { readOnly: true, highlightPath: hostPath } })
+}
+function volumeToTransfer(e) {
+  const sub = volDlg.value.path ? volDlg.value.path + '/' + e.name : e.name
+  const hostPath = (volDlg.value.mountpoint || '') + '/' + sub
+  dispatchSceneIntent({ kind: 'open-transfer', mode: 'execute',
+    source: { module: 'docker-volume', label: $t('数据卷 {0}', [volDlg.value.name]) },
+    target: { assetId: props.asset?.raw?.id ?? props.asset?.id },
+    payload: { volumePath: hostPath, note: $t('大文件 {0} 请经同主机 SSH/SFTP 传输下载', [hostPath]) } })
+  notice.value = $t('已打开传输面板：大文件 {0} 请经同主机 SSH/SFTP 下载', [hostPath])
+}
+// 监控/搜索跳入：open-conn 带 containerId 定位容器详情/日志
+function applyDockerIntent(intent) {
+  const cid = intent?.target?.containerId
+  if (!cid) return false
+  const c = containerList.value.find(x => String(x.id) === String(cid)
+    || x.name === cid || String(x.id).startsWith(String(cid)))
+  if (!c) {
+    errMsg.value = $t('容器 {0} 不存在或已删除，停留在容器列表', [cid])
+    tab.value = 'containers'; mode.value = 'list'
+    return true
+  }
+  if (intent.payload?.containerTab === 'log') { mode.value = 'detail'; openLog(c) }
+  else openContainerDetail(c)
+  return true
+}
+function onDockerIntent(e) {
+  const intent = e.detail?.intent
+  if (!intent || String(intent.target?.assetId)
+      !== String(props.asset?.raw?.id ?? props.asset?.id)) return
+  if (applyDockerIntent(intent)) e.detail.ack?.()
+}
+onMounted(() => {
+  addEventListener('lmdesk:intent', onDockerIntent)
+  const pending = takePendingIntent({ kinds: ['open-conn'],
+    assetId: props.asset?.raw?.id ?? props.asset?.id })
+  if (pending?.target?.containerId && markIntentConsumed(pending.id))
+    nextTick(() => applyDockerIntent(pending))
+})
+onUnmounted(() => removeEventListener('lmdesk:intent', onDockerIntent))
 // ---- Canvas 列表网格（列定义见 docker-grid.js） ----
 const { dockerGridRows, dockerSelIdx, dockerGridCols, onDockerRowClick, onDockerRowDblClick } = useDockerGrid({ sorted, tab, filteredContainers, filteredImages, filteredVolumes, filteredNetworks, checked, selectedImage, selRow, relatedCount, openMenu, ctxActionImage, rowClick, openContainerDetail, openImageDetail, openVolumeBrowse, inspectNetwork })
 

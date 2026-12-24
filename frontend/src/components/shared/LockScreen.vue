@@ -118,7 +118,11 @@ function onActivity() {
   scheduleIdle()
 }
 function onVisible() { if (!document.hidden) checkIdle() }
-function onLockEvent() { lockNow() }
+async function onLockEvent() {
+  if (!(await lockNow()))
+    dispatchEvent(new CustomEvent('lmdesk:toast',
+      { detail: $t('尚未设置锁屏密码，请先在设置中设置后再锁屏') }))
+}
 watch(() => appSettings['general/锁屏设置/自动锁屏'], scheduleIdle)
 onMounted(async () => {
   await loadAppSettings()

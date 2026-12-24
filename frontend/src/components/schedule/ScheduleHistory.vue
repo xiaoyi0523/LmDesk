@@ -63,8 +63,9 @@
               <button class="lm-btn danger" @click="approve(run, false)">
                 <v-icon size="15">mdi-close</v-icon>{{ $t('拒绝') }}</button>
             </template>
-            <button v-if="run.status==='failed' || run.status==='timeout'" class="lm-btn" @click="retry(run)">
-              <v-icon size="15">mdi-restart</v-icon>{{ $t('失败重试') }}</button>
+            <FailureNextSteps v-if="['failed','timeout','partial'].includes(run.status)"
+              :run="run" :recent-runs="recentOf(run)"
+              @retry="retryIntent" @edit-task="emit('edit-task', run.task_id)" />
             <button class="lm-btn" @click="replay(run)">
               <v-icon size="15">mdi-history</v-icon>{{ $t('回放重跑') }}</button>
           </div>
@@ -79,15 +80,17 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import './schedule.css'
 import Sparkline from '../home/Sparkline.vue'
-import { scheduleRuns, scheduleRunNow, scheduleReplay, scheduleApprove,
+import FailureNextSteps from './FailureNextSteps.vue'
+import { scheduleRuns, scheduleRetryFailed, scheduleReplay, scheduleApprove,
   fmtTime, fmtDuration, runNowToast } from '../../api/schedule.js'
 import { statusOf, actionOf, TRIGGER_LABEL } from './schedule-meta.js'
 import { friendlyError } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ tasks: { type: Array, default: () => [] },
-  initialTaskId: { type: String, default: '' } })
-const emit = defineEmits(['toast', 'refresh'])
+  initialTaskId: { type: String, default: '' },
+  initialRunId: { type: String, default: '' } })
+const emit = defineEmits(['toast', 'refresh', 'edit-task'])
 const STATUS_FILTERS = [
   { v: '', label: '全部状态' }, { v: 'completed', label: '成功' }, { v: 'failed', label: '失败' },
   { v: 'partial', label: '部分失败' }, { v: 'awaiting_approval', label: '等待审批' },
@@ -96,6 +99,7 @@ const STATUS_FILTERS = [
 const runs = ref([]), loading = ref(true), expanded = ref('')
 const taskId = ref(props.initialTaskId || ''), status = ref('')
 watch(() => props.initialTaskId, v => { if (v) { taskId.value = v; load() } })
+watch(() => props.initialRunId, v => { if (v) { expanded.value = v; load() } })
 
 const filtered = computed(() => runs.value.filter(r => !status.value || r.status === status.value))
 const finished = computed(() => filtered.value.filter(r => r.status !== 'awaiting_approval' && r.status !== 'running'))
@@ -119,11 +123,16 @@ async function act(fn, okMsg) {
     await load(); emit('refresh') }
   catch (e) { emit('toast', friendlyError(e)) }
 }
-const retry = (run) => act(() => scheduleRunNow(run.task_id), (r) => runNowToast(r, run.task_name))
+// 只重试失败目标（确认已在 FailureNextSteps 统一弹窗完成）
+const retryIntent = (intent) => act(
+  () => scheduleRetryFailed(intent.target.runId),
+  (r) => runNowToast(r, intent.payload.taskName || ''))
+const recentOf = (run) => runs.value
+  .filter(r => r.task_id === run.task_id && r.id !== run.id).slice(0, 3)
 const replay = (run) => act(() => scheduleReplay(run.id), (r) => runNowToast(r, run.task_name))
 const approve = (run, ok) => act(() => scheduleApprove(run.id, ok),
   ok ? $t('已批准「{0}」', [run.task_name]) : $t('已拒绝「{0}」', [run.task_name]))
-onMounted(load)
+onMounted(async () => { await load(); if (props.initialRunId) expanded.value = props.initialRunId })
 defineExpose({ refresh: load })
 </script>
 <style scoped>

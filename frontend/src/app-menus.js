@@ -8,6 +8,8 @@ import { DB_KINDS } from './api/tools.js'
 import { appSettings, setAppSetting } from './api/app-settings.js'
 import { transferTasks } from './api/transfers.js'
 import { isBuiltinAsset } from './builtin-assets.js'
+import { monitorSourceIdForAsset } from './scene-actions.js'
+import { crossModuleMenuItems } from './scene-actions2.js'
 import { t as $t } from './locales/index.js'
 
 export function useAppMenus({ menu, submenu, showToast, confirmBox, activeTab, tabs, flatRows, treeEl, collapsed, keyword, loadRealAssets, mockGroups, typeKind, navMode, category, onlyFavorite, activeTag, envFilter, healthFilter }){
@@ -45,6 +47,15 @@ function assetMenuItems(asset, group){
     {label:$t('编辑'),icon:'mdi-pencil-outline',action:'edit',disabled:builtin},
     {label:$t('克隆'),icon:'mdi-content-copy',action:'clone',disabled:builtin},
     {label:$t('复制 Host'),icon:'mdi-content-copy',action:'copyHost',disabled:!asset.host},
+    {sep:true},
+    // 阶段 2 连接右键跨模块：建备份任务/问 AI/打开监控/查看隧道/
+    // 经隧道打开（不适用禁用说明），复制连接信息不带密码
+    ...crossModuleMenuItems('connection', { asset }).map(a => ({
+      label: $t(a.label), icon: a.icon, action: 'scene:' + a.key,
+      disabled: a.disabled || (builtin && a.key !== 'ask-ai'),
+      reason: builtin && a.key !== 'ask-ai'
+        ? '内置本地终端不支持此操作' : a.reason })),
+    {label:$t('复制连接信息'),icon:'mdi-clipboard-text-outline',action:'copyConnInfo'},
     {sep:true},
     {label:$t('新建目录'),icon:'mdi-folder-plus-outline',action:'newGroup'},
     {label:$t('新建连接'),icon:'mdi-link-variant-plus',submenu:connTypes},

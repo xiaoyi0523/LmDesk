@@ -105,7 +105,8 @@
       </div>
 
       <ScheduleHistory v-else-if="tab==='history'" ref="historyRef" :tasks="tasks"
-        :initial-task-id="historyTaskId" @toast="emit('toast', $event)" @refresh="load" />
+        :initial-task-id="historyTaskId" :initial-run-id="historyRunId"
+        @toast="emit('toast', $event)" @refresh="load" @edit-task="openTaskById" />
       <ScheduleCalendar v-else-if="tab==='calendar'" ref="calendarRef" :tasks="tasks"
         @toast="emit('toast', $event)" @refresh="load" @open-task="openTaskById" />
       <ScheduleTemplates v-else-if="tab==='templates'" ref="templatesRef" :tasks="tasks"
@@ -114,7 +115,8 @@
         @toast="emit('toast', $event)" @open-task="openTaskById" />
       <AutomationCenter v-else-if="tab==='center'" ref="centerRef" :tasks="tasks"
         :assets="assets" @toast="emit('toast', $event)" @open-task="openTaskById"
-        @retry-task="retryFailed" @adopt-suggestion="adoptSuggestion" />
+        @retry-task="retryFailed" @adopt-suggestion="adoptSuggestion"
+        @save-dag="saveDagAsTask" />
     </div>
 
     <ScheduleDialogs v-if="dialog" :mode="dialog" :task="dialogTask" :diff-rows="diffRows"
@@ -136,13 +138,17 @@ import ScheduleDialogs from './ScheduleDialogs.vue'
 import AutomationCenter from './AutomationCenter.vue'
 import { scheduleList, scheduleUpsert, scheduleDelete, scheduleRunNow, scheduleDryRun,
   scheduleExport, scheduleTemplateSave, scheduleMock, scheduleSummary, newSchedule,
-  normalizeSchedule, fmtTimeSec, fmtCountdownSec, runNowToast } from '../../api/schedule.js'
+  normalizeSchedule, draftToSchedule, fmtTimeSec, fmtCountdownSec, runNowToast } from '../../api/schedule.js'
+import { takePendingDraft, sanitizeExternalDraft, takePendingIntent,
+  markIntentConsumed } from '../../app-intent.js'
+import { scheduleRetryFailed } from '../../api/schedule.js'
 import { statusOf, groupColor, actionOf, diffSchedules } from './schedule-meta.js'
 import { friendlyError } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ assets: { type: Array, default: () => [] },
-  initialTaskId: { type: String, default: '' } })
+  initialTaskId: { type: String, default: '' },
+  initialDraft: { type: Object, default: null } })
 const emit = defineEmits(['toast'])
 const mock = scheduleMock
 const TABS = [
@@ -161,6 +167,7 @@ const checked = ref(new Set())
 const draft = ref(null), original = ref(null), editorKey = ref(0)
 const dialog = ref(''), dialogTask = ref(null), diffRows = ref([]), dryResult = ref(null)
 const historyTaskId = ref('')
+const historyRunId = ref('')
 const historyRef = ref(null), calendarRef = ref(null), templatesRef = ref(null), healthRef = ref(null), centerRef = ref(null)
 const now = ref(Date.now())
 let timer = null
@@ -216,9 +223,19 @@ function adoptSuggestion({ taskId }) {
 }
 function openHistory(task) { historyTaskId.value = task.id; tab.value = 'history' }
 function retryFailed(id) {
-  // 失败目标重试入口：进历史页按冻结规格对失败目标重试，不整任务重跑
+  // 运行中心失败行：进历史页用四按钮重试失败目标，不整任务重跑
   historyTaskId.value = id; tab.value = 'history'
   emit('toast', $t('已定位到该自动化的执行历史，请对失败目标重试'))
+}
+async function retryRunIntent(intent) {
+  try {
+    const r = await scheduleRetryFailed(intent.target.runId)
+    emit('toast', runNowToast(r, intent.payload?.taskName || ''))
+    historyTaskId.value = intent.target.taskId || ''
+    historyRunId.value = intent.target.runId || ''
+    tab.value = 'history'
+    await load()
+  } catch (e) { emit('toast', friendlyError(e)) }
 }
 function openVersions(task) { dialogTask.value = task; dialog.value = 'versions' }
 function useTemplate(tpl) {
@@ -312,13 +329,69 @@ function applyInitial(id) {
   else if (id === '__templates__') tab.value = 'templates'
   else openTaskById(id)
 }
+// 外部预填草稿通道：initialDraft prop / pending-draft / 意图事件。
+// 草稿恒停用未授权，进编辑器由用户确认后才保存启用。
+function applyDraft(raw) {
+  const clean = sanitizeExternalDraft(raw)
+  if (!clean) return false
+  takePendingDraft() // 同一份草稿已由 prop/意图带入，清 pending 防重挂载重复带入
+  original.value = null
+  draft.value = reactive(draftToSchedule(clean))
+  editorKey.value++
+  tab.value = 'editor'
+  emit('toast', $t('草稿已带入编辑器（停用未授权，确认目标与危险动作后保存）'))
+  return true
+}
+async function saveDagAsTask(dagDraft) {
+  try {
+    const task = draftToSchedule(dagDraft)
+    const saved = await scheduleUpsert(JSON.parse(JSON.stringify(task)))
+    await load()
+    const hit = tasks.value.find(t => t.id === (saved?.id || task.id))
+      || tasks.value.find(t => t.name === task.name)
+    emit('toast', $t('已保存为停用任务「{0}」，确认后在编辑器启用', [task.name]))
+    if (hit) openEdit(hit)
+    else { original.value = null; draft.value = reactive(task); editorKey.value++; tab.value = 'editor' }
+  } catch (e) { emit('toast', friendlyError(e)) }
+}
+function applySceneIntent(intent) {
+  if (!intent) return false
+  if (intent.kind === 'open-automation-draft' && intent.payload?.draft)
+    return applyDraft(intent.payload.draft)
+  if (intent.kind === 'open-run') {
+    if (intent.payload?.editTask) { openTaskById(intent.target.taskId); return true }
+    historyTaskId.value = intent.target.taskId || ''
+    historyRunId.value = intent.target.runId || ''
+    tab.value = 'history'
+    return true
+  }
+  if (intent.kind === 'retry-run' && intent.target.runId) {
+    retryRunIntent(intent)
+    return true
+  }
+  return false
+}
+function onIntent(e) {
+  if (applySceneIntent(e.detail?.intent)) e.detail.ack?.()
+}
 watch(() => props.initialTaskId, applyInitial)
+watch(() => props.initialDraft, (d) => { if (d) applyDraft(d) })
 onMounted(async () => {
+  addEventListener('lmdesk:intent', onIntent)
   await load()
-  applyInitial(props.initialTaskId)
+  const pendingIntent = takePendingIntent(
+    { kinds: ['open-run', 'retry-run'] })
+  if (pendingIntent && markIntentConsumed(pendingIntent.id))
+    applySceneIntent(pendingIntent)
+  else if (props.initialDraft) applyDraft(props.initialDraft)
+  else if (props.initialTaskId) applyInitial(props.initialTaskId)
+  else {
+    const pending = takePendingDraft()
+    if (pending) applyDraft(pending)
+  }
   timer = setInterval(() => { now.value = Date.now() }, 1000)
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => { clearInterval(timer); removeEventListener('lmdesk:intent', onIntent) })
 defineExpose({ refresh: refreshAll })
 </script>
 <style scoped>

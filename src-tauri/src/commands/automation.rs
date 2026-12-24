@@ -269,17 +269,75 @@ pub(crate) fn automation_alert_eval(rule: Value, samples: Value) -> Result<Value
 }
 
 /// AI 草稿：自然语言→结构化草稿 + 影响预览。只起草，不授权不执行。
+/// known_targets 由前端真传（连接清单）；为空时后端从连接库兜底
+/// 读取，不再传空导致目标永远匹配不到。返回形状与前端期望一致：
+/// {draft:{name,schedule,cron,nodes,edges,enabled:false,...},preview}。
 #[tauri::command]
-pub(crate) fn automation_agent_draft(text: String) -> Value {
-    let draft = agent::parse_natural(&text, &[]);
-    let mut v = serde_json::to_value(&draft).unwrap_or(Value::Null);
-    if let Some(obj) = v.as_object_mut() {
-        obj.insert("authorized".into(), json!(false));
-        obj.insert("autoExecute".into(), json!(false));
-        obj.insert("note".into(),
-            json!("AI 只生成草稿：不自行授权、不直接执行，确认后才保存为自动化任务"));
+pub(crate) fn automation_agent_draft(
+    state: State<'_, AppState>,
+    text: String,
+    known_targets: Option<Vec<agent::KnownTarget>>,
+) -> Value {
+    let mut targets = known_targets.unwrap_or_default();
+    if targets.is_empty() {
+        if let Ok(assets) = with_store(&state, |s| s.list(None).map_err(friendly)) {
+            targets = assets.iter().map(|a| agent::KnownTarget {
+                asset_id: a.id.clone(),
+                name: a.name.clone(),
+                kind: match a.kind {
+                    lm_core::AssetKind::Ssh => "ssh",
+                    lm_core::AssetKind::Docker => "docker",
+                    lm_core::AssetKind::Redis => "redis",
+                    lm_core::AssetKind::Ftp => "ftp",
+                    lm_core::AssetKind::LocalTerminal => "local",
+                    _ => "db",
+                }.to_string(),
+            }).collect();
+        }
     }
-    v
+    let mut draft = agent::parse_natural(&text, &targets);
+    let preview = draft.preview();
+    let nodes: Vec<Value> = match &draft.action {
+        Some(action) => {
+            let spec = registry::action_spec(action);
+            vec![json!({
+                "id": "n1", "action": action,
+                "name": spec.as_ref().map(|s| s.name_zh).unwrap_or(action.as_str()),
+                "target_type": spec.as_ref()
+                    .and_then(|s| s.target_types.first().copied())
+                    .unwrap_or("any"),
+                "target_asset_id": draft.target_asset_id,
+                "config": draft.config,
+                "timeout_secs": 600,
+                "approval": spec.as_ref().map(|s| s.danger >= 2).unwrap_or(false),
+            })]
+        }
+        None => Vec::new(),
+    };
+    json!({
+        "draft": {
+            "name": text.chars().take(40).collect::<String>(),
+            "schedule": if draft.schedule_desc.is_empty() {
+                "触发方式待确认".to_string()
+            } else { draft.schedule_desc.clone() },
+            "cron": draft.cron,
+            "nodes": nodes,
+            "edges": [],
+            "enabled": false,
+            "target_asset_id": draft.target_asset_id,
+            "target_label": draft.target_label,
+            "missing": draft.missing,
+            "ambiguities": draft.ambiguities,
+            "original_text": draft.original_text,
+            "state": draft.state,
+        },
+        "preview": serde_json::to_value(&preview).unwrap_or(Value::Null),
+        "missing": draft.missing,
+        "ambiguities": draft.ambiguities,
+        "authorized": false,
+        "autoExecute": false,
+        "note": "AI 只生成草稿：不自行授权、不直接执行，确认后才保存为自动化任务",
+    })
 }
 
 /// 团队导出：模板版本/变量组 SecretRef/连接重映射/权限/审计包。

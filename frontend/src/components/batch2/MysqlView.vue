@@ -1,6 +1,7 @@
 <template>
 <div class="root">
-  <div v-if="real&&connErr" class="msg warn" style="margin:8px 12px 0">{{ $t('连接失败：{0}', [connErr]) }}<button class="lm-btn ghost" @click="connectReal">{{ $t('重试') }}</button></div>
+  <div v-if="real&&connErr" class="msg warn" style="margin:8px 12px 0">{{ $t('连接失败：{0}', [connErr]) }}<button class="lm-btn ghost" @click="connectReal">{{ $t('重试') }}</button><ConnFailureNextSteps :asset="props.asset" :error="connErr" /></div>
+  <DesignerSavedNext :asset="props.asset" :db="db" :table="savedTable" :tick="savedTick" />
   <div v-if="designerMsg" class="msg warn" style="margin:8px 12px 0">{{ designerMsg }}<button class="lm-btn ghost" @click="designerMsg=''">{{ $t('关闭') }}</button></div>
   <div v-if="real&&connecting" class="msg" style="margin:8px 12px 0">{{ $t('正在连接并加载元数据…') }}</div>
 
@@ -200,19 +201,29 @@
  </template>
   </template>
 
-  <template v-else-if="tab===$t('ER 图')"><ErDiagram :asset="props.asset" :schema="db" :schemas="dbs" /></template>
+  <template v-else-if="tab===$t('ER 图')"><ErDiagram :asset="props.asset" :schema="db" :schemas="dbs" :focus-table="erFocus" @open-data="openDataByName" /></template>
   <template v-else-if="tab===$t('查询历史')">
     <div style="flex:1;min-height:0;padding:0 12px"><QueryHistory :asset="props.asset" rerun-mode="fill" @fill-sql="onFillSql" /></div>
   </template>
 
-  <div v-if="ctxMenu" class="lm-menu" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop>
+  <div v-if="ctxMenu" class="lm-menu" :class="{'flip-sub':ctxMenu.flipSub}" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop>
     <div class="mi disabled">{{ $t('操作') }}</div><div class="sep"></div>
-    <div v-for="m in ctxMenu.items" :key="m.action" class="mi" @click="ctxAction(m.action)">
-      <v-icon size="15">{{ m.icon }}</v-icon>{{ m.label }}<span v-if="m.hotkey" class="mi-hotkey">{{ m.hotkey }}</span>
+    <div v-for="m in ctxMenu.items" :key="m.action || m.label" class="mi"
+         :class="{ 'has-sub': m.submenu, disabled: m.disabled }"
+         :title="m.disabled && m.reason ? $t(m.reason) : undefined"
+         @click="!m.disabled && !m.submenu && ctxAction(m.action)">
+      <v-icon size="15">{{ m.icon }}</v-icon>{{ m.label }}
+      <span v-if="m.hotkey" class="mi-hotkey">{{ m.hotkey }}</span>
+      <v-icon v-if="m.submenu" size="14" class="mi-hotkey">mdi-chevron-right</v-icon>
+      <div v-if="m.submenu" class="mi-sub">
+        <div v-for="sub in m.submenu" :key="sub.action" class="mi" @click.stop="ctxAction(sub.action)">
+          <v-icon size="15">{{ sub.icon }}</v-icon>{{ sub.label }}
+        </div>
+      </div>
     </div>
   </div>
 </div>
-<TableDesigner v-if="designer" :asset="props.asset" :schema="designer.schema" :table="designer.table" kind='mysql'
+<TableDesigner v-if="designer" :asset="props.asset" :schema="designer.schema" :table="designer.table" :prefill="designer.prefill" kind='mysql'
   @close="designer=null" @done="onDesignerDone" />
 <TransferDialog v-if="transfer" :asset="rawOf(props.asset)" :schema="transferSchema" :table="sel?.name||''" :sql="sql"
   :result-cols="resultCols" :result-rows="resultRows"
@@ -236,6 +247,8 @@ import TransferDialog from '../shared/TransferDialog.vue'
 import DbWorkbench from '../shared/DbWorkbench.vue'
 import ErDiagram from '../shared/ErDiagram.vue'
 import TableDesigner from '../shared/TableDesigner.vue'
+import ConnFailureNextSteps from '../shared/ConnFailureNextSteps.vue'
+import DesignerSavedNext from '../shared/DesignerSavedNext.vue'
 import SyncDialog from '../shared/SyncDialog.vue'
 import QueryHistory from '../shared/QueryHistory.vue'
 import { takePendingFill, takePendingDbNav, clearPendingDbNav } from '../../api/tools.js'
@@ -255,6 +268,7 @@ import { rowIdsFor } from './table-draft.js'
 import { useMysqlMenus } from './mysql-menus.js'
 import { useMysqlDdl } from './mysql-ddl.js'
 import { useMysqlGrid } from './mysql-grid.js'
+import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
 const tabs = isReal(props.asset) ? [$t('表'),$t('查询'),$t('数据'),$t('实时信息'),$t('账号'),$t('索引'),$t('ER 图'),$t('查询历史')] : [$t('表'),$t('查询'),$t('数据'),$t('实时信息'),$t('账号'),$t('ER 图'),$t('查询历史')]
 const tab = ref(tabs[0]); const kw = ref(''); const sel = ref(null); const checked = ref(new Set())
@@ -565,6 +579,55 @@ function onHotkeyAction(e) {
 }
 onMounted(() => addEventListener('lmdesk:hotkey', onHotkeyAction))
 onUnmounted(() => removeEventListener('lmdesk:hotkey', onHotkeyAction))
+const erFocus = ref(''), savedTable = ref(''), savedTick = ref(0)
+function openDataByName(name) {
+  openData(rows.value.find(r => r.name === name) || { name })
+}
+// 场景链：open-designer 预填索引 / open-query 只填 SQL 不执行 /
+// open-table 打开数据 / open-er 切 ER 图定位（阶段 2）
+function applyDbIntent(intent) {
+  if (!intent) return false
+  const mine = !intent.target?.assetId
+    || String(intent.target.assetId) === String(props.asset?.raw?.id ?? props.asset?.id)
+  if (!mine) return false
+  if (intent.kind === 'open-designer') {
+    if (intent.target.db) db.value = intent.target.db
+    designer.value = { table: intent.target.table || '',
+      schema: intent.target.schema || intent.target.db || db.value || '',
+      prefill: intent.payload?.prefill || null }
+    return true
+  }
+  if (intent.kind === 'open-query') {
+    if (intent.payload?.sql)
+      fillSql(intent.payload.sql, $t('已预填 SQL，确认后点运行执行'))
+    else openQuery()
+    return true
+  }
+  if (intent.kind === 'open-table' && intent.target.table) {
+    if (intent.target.db && intent.target.db !== db.value)
+      pickDb(intent.target.db)
+    openDataByName(intent.target.table)
+    return true
+  }
+  if (intent.kind === 'open-er') {
+    if (intent.target.db && intent.target.db !== db.value)
+      pickDb(intent.target.db)
+    erFocus.value = intent.payload?.highlight || intent.target.table || ''
+    tab.value = $t('ER 图')
+    return true
+  }
+  return false
+}
+function onDbIntent(e) {
+  if (applyDbIntent(e.detail?.intent)) e.detail.ack?.()
+}
+onMounted(() => {
+  addEventListener('lmdesk:intent', onDbIntent)
+  const pending = takePendingIntent({ kinds: ['open-designer', 'open-query', 'open-table', 'open-er'],
+    assetId: props.asset?.raw?.id ?? props.asset?.id })
+  if (pending && markIntentConsumed(pending.id)) applyDbIntent(pending)
+})
+onUnmounted(() => removeEventListener('lmdesk:intent', onDbIntent))
 async function pickDb(d) { db.value = d; rememberLastDb(props.asset, d); currentCat.value=''; tab.value=$t('表'); checked.value=new Set(); sel.value=null
   if (real) { try { await loadTablesFor(false) } catch (e) { connErr.value = errText(e) } if (sel.value) loadPage(1) }
   else rows.value = mysqlMock.tablesByDb[d] || mysqlMock.rowsData }
@@ -674,7 +737,7 @@ function onObjPin(e){
   const set=new Set(pinned.value); d.pinned?set.add(d.name):set.delete(d.name); pinned.value=set
   emitState()
 }
-const { openCtx, openDataCtx, ctxAction } = useMysqlMenus({ sel, checked, dirState, hotkeyLabel, ctxMenu, columnView, highlighted, lockedCols, selectCell, pinned, pinRow, openData, openDesigner, openQuery, createDirPrompt, saveDirs, toast, real, db, execWrite, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, tab, rows, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, fillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs })
+const { openCtx, openDataCtx, ctxAction } = useMysqlMenus({ asset: props.asset, sel, checked, dirState, hotkeyLabel, ctxMenu, columnView, highlighted, lockedCols, selectCell, pinned, pinRow, openData, openDesigner, openQuery, createDirPrompt, saveDirs, toast, real, db, execWrite, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, tab, rows, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, fillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs })
 // ---- 与主框架同步：面板库树 / 面包屑 / 页签标签（参考实现模型） ----
 function objectsForCat(label){
   let list=[]
@@ -795,7 +858,10 @@ onUnmounted(()=>{ removeEventListener('lmdesk:db-nav',onDbNav); removeEventListe
 let autoTimer=null
 watch(autoRefresh,v=>{ clearInterval(autoTimer); if(v) autoTimer=setInterval(()=>{ if(tab.value===$t('数据')) refreshData() },10000) })
 onUnmounted(()=>clearInterval(autoTimer))
-function onDesignerDone() { designer.value = null; refresh() }
+function onDesignerDone() {
+  savedTable.value = designer.value?.table || sel.value?.name || ''
+  designer.value = null; refresh(); savedTick.value++
+}
 const showAiSql = ref(false), queryError = ref('')
 function askAiErr() { askAiAboutError({ assetName: props.asset?.name || '', dialect: 'MySQL', sql: sql.value, error: queryError.value }) }
 function onFillSql(sqlText, runIt) { sql.value = sqlText; tab.value = $t('查询'); if (runIt) run() }

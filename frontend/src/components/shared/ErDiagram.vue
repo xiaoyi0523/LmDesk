@@ -25,6 +25,7 @@
     </div>
     <div v-if="err" class="lm-msg warn" style="margin:8px 12px 0">{{ $t('加载结构失败：{0}', [err]) }} <button class="lm-btn ghost" @click="load">{{ $t('重试') }}</button></div>
     <div v-if="msg" class="lm-msg" :class="{ ok: msgOk, warn: !msgOk }" style="margin:8px 12px 0">{{ msg }}</div>
+    <DesignerSavedNext :asset="props.asset" :db="curSchema" :table="savedTable" :tick="savedTick" />
     <div class="er-body">
       <div ref="canvasEl" class="er-canvas">
         <div v-if="loading" class="er-state">{{ $t('正在加载表结构…') }}</div>
@@ -72,6 +73,11 @@
           <button class="lm-btn primary" @click="designerOpen = true"><v-icon size="14">mdi-pencil-outline</v-icon>{{ $t('设计表') }}</button>
           <button class="lm-icon-btn" :title="$t('关闭面板')" @click="sel = ''"><v-icon size="16">mdi-close</v-icon></button>
         </div>
+        <div class="er-actions">
+          <button v-for="a in nodeActions" :key="a.key" class="lm-btn ghost"
+            @click="runNodeAction(a)">
+            <v-icon size="14">{{ a.icon }}</v-icon>{{ $t(a.label) }}</button>
+        </div>
         <div class="er-panel-body">
           <div class="er-sec">{{ $t('字段') }}</div>
           <div class="er-grid" :style="{ height: 30 + Math.min(selTable.columns.length, 12) * 28 + 'px' }">
@@ -117,15 +123,19 @@
 import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
 import TableDesigner from './TableDesigner.vue'
 import CanvasGrid from './CanvasGrid.vue'
-import { dbSchema } from '../../api/tauri.js'
+import { dbSchema, dbExportDdl } from '../../api/tauri.js'
+import DesignerSavedNext from './DesignerSavedNext.vue'
+import { erTableActions } from '../../scene-actions2.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
 import { isReal, rawOf } from '../../api/real.js'
 import { mockSchema, getSetting, setSetting, typeKind } from '../../api/tools.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ asset: { type: Object, default: null }, schema: { type: String, default: '' },
-  schemas: { type: Array, default: null } })
-const emit = defineEmits(['changed'])
+  schemas: { type: Array, default: null },
+  focusTable: { type: String, default: '' } })
+const emit = defineEmits(['changed', 'open-data'])
 const W = 236, HEAD = 32, ROW = 21, MAXROW = 16
 const real = computed(() => isReal(props.asset))
 const kind = computed(() => props.asset?.raw?.kind || typeKind[props.asset?.type] || 'mysql')
@@ -347,15 +357,53 @@ async function copyField(c) {
 }
 const designerOpen = ref(false)
 function selectTable(name) { sel.value = name }
+const savedTable = ref(''), savedTick = ref(0)
 async function onDesignerDone(info) {
   designerOpen.value = false
+  savedTable.value = sel.value
   showMsg(info?.simulated ? $t('表结构已更新（浏览器模拟，未写入数据库）') : $t('表结构已更新，ER 图已刷新'), true)
-  await load(); emit('changed')
+  await load(); emit('changed'); savedTick.value++
+  if (savedTable.value) focusOn(savedTable.value)
 }
-onMounted(load)
+// 阶段 2 ER 节点五出口：打开数据/新建查询/设计表/问 AI/导出 DDL
+const nodeActions = computed(() => selTable.value
+  ? erTableActions({ asset: props.asset, db: curSchema.value,
+      table: selTable.value.name, columns: selTable.value.columns })
+  : [])
+async function runNodeAction(a) {
+  if (a.key === 'design') { designerOpen.value = true; return }
+  if (a.key === 'export-ddl') return exportDdl()
+  if (a.key === 'open-data') emit('open-data', selTable.value.name)
+  if (a.intent) dispatchSceneIntent(a.intent)
+}
+async function exportDdl() {
+  if (!real.value) { showMsg($t('导出 DDL 需在桌面端连接真实数据库后使用'), false); return }
+  try {
+    const { save } = await import('@tauri-apps/plugin-dialog')
+    const path = await save({ defaultPath: selTable.value.name + '.sql',
+      filters: [{ name: 'SQL', extensions: ['sql'] }] })
+    if (!path) return
+    await dbExportDdl(rawOf(props.asset), curSchema.value || null,
+      selTable.value.name, path)
+    showMsg($t('DDL 已导出到 {0}', [path]), true)
+  } catch (e) { showMsg($t('导出 DDL 失败：') + errText(e), false) }
+}
+function focusOn(name) {
+  const t = tables.value.find(x => x.name === name)
+  if (!t || !pos[name]) return
+  selectTable(name)
+  const el = canvasEl.value
+  if (el) {
+    view.x = (el.clientWidth - 340) / 2 - (pos[name].x + W / 2) * view.k
+    view.y = el.clientHeight / 2 - (pos[name].y + nodeH(t) / 2) * view.k
+  }
+}
+watch(() => props.focusTable, v => { if (v) focusOn(v) })
+onMounted(async () => { await load(); if (props.focusTable) focusOn(props.focusTable) })
 </script>
 <style scoped>
 .er-root{height:100%;min-height:0;display:flex;flex-direction:column;background:var(--surface)}
+.er-actions{display:flex;gap:4px;flex-wrap:wrap;padding:6px 12px;border-bottom:1px solid var(--border)}
 .er-search{position:relative;width:190px}.er-search input{height:26px;padding-left:26px}
 .er-search .v-icon{position:absolute;left:6px;top:5px;color:var(--muted)}
 .er-body{flex:1;min-height:0;display:flex}

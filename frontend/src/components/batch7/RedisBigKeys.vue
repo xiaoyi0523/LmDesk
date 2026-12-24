@@ -68,7 +68,12 @@
             </td>
             <td class="mono">{{ r.length == null ? '-' : r.length }}</td>
             <td class="mono">{{ ttlText(r.ttl) }}</td>
-            <td class="act-cell">
+            <td class="act-cell" @click.stop>
+              <button v-for="a in redisBigKeyActions({ asset, db, row: r })"
+                :key="a.key" class="lm-icon-btn sm" :title="$t(a.label)"
+                @click="bigKeyAction(r, a)">
+                <v-icon size="15">{{ a.icon }}</v-icon>
+              </button>
               <button class="lm-icon-btn sm danger" :title="$t('删除')" @click.stop="$emit('delete-key', r.key)">
                 <v-icon size="15">mdi-delete-outline</v-icon>
               </button>
@@ -90,6 +95,8 @@ import LmDialog from '../shared/LmDialog.vue'
 import { redisBigKeysChunk } from '../../api/remote-ext.js'
 import { friendlyError } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
+import { redisBigKeyActions } from '../../scene-actions2.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
 
 const props = defineProps({
   modelValue: Boolean,
@@ -97,8 +104,14 @@ const props = defineProps({
   db: { type: Number, default: 0 },
   rawAsset: { type: Function, required: true },
   mockKeys: { type: Array, default: () => [] },
+  asset: { type: Object, default: null },
 })
 const emit = defineEmits(['update:modelValue', 'open-key', 'delete-key'])
+// 阶段 2 大 key 页：打开键/建清理归档草稿/问 AI
+function bigKeyAction(r, a) {
+  if (a.key === 'open-key') { emit('open-key', r); return }
+  if (a.intent) dispatchSceneIntent(a.intent)
+}
 const open = computed({
   get: () => props.modelValue,
   set: (v) => emit('update:modelValue', v),

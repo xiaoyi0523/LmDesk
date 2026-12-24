@@ -86,7 +86,7 @@ pub(crate) fn ai_tool_approve(state: State<'_, AppState>, approval_id: String,
     Ok(false)
 }
 
-/// 全部 33 个工具定义（前端工具卡/设置页展示用）。
+/// 全部 36 个工具定义（前端工具卡/设置页展示用）。
 #[tauri::command]
 pub(crate) fn ai_tools_list() -> Result<Vec<lm_ai::ToolDef>, String> {
     Ok(lm_ai::tool_definitions(None))

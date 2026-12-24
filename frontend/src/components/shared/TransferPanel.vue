@@ -19,7 +19,8 @@
             <v-icon size="64" class="tp-cloud">mdi-cloud-outline</v-icon>
             <div>{{ $t('暂无数据') }}</div>
           </div>
-          <div v-for="t in rows" :key="t.id" class="tp-row">
+          <div v-for="t in rows" :key="t.id" class="tp-row"
+            :class="{ hl: t.id === focusId }">
             <span class="c-name" :title="t.name">
               <v-icon size="15">{{ t.direction === 'upload' ? 'mdi-upload-outline' : 'mdi-download-outline' }}</v-icon>
               <span class="tp-fname">{{ t.name }}</span>
@@ -43,9 +44,12 @@
               <button v-if="['paused','interrupted','cancelled'].includes(t.status)" class="tp-act" :title="$t('继续（.part 续传）')" @click="resumeTransfer(t)">
                 <v-icon size="14">mdi-play</v-icon>
               </button>
-              <button v-if="t.status === 'failed'" class="tp-act" :title="$t('手动重试')" @click="retryTransfer(t)">
-                <v-icon size="14">mdi-refresh</v-icon>
-              </button>
+              <template v-if="t.status === 'failed'">
+                <button v-for="a in transferFailureActions(t)" :key="a.key"
+                  class="tp-act" :title="$t(a.label)" @click="failAction(t, a)">
+                  <v-icon size="14">{{ a.icon }}</v-icon>
+                </button>
+              </template>
               <button v-if="['running','queued','paused','interrupted'].includes(t.status)" class="tp-act" :title="$t('取消（询问半成品去留）')" @click="cancelTransfer(t)">
                 <v-icon size="14">mdi-close</v-icon>
               </button>
@@ -60,9 +64,45 @@
 import { ref, computed, watch } from 'vue'
 import { transferTasks, cancelTransfer, pauseTransfer, resumeTransfer, retryTransfer, clearFinishedTransfers, fmtSize, restorePersistedTransfers, setTransferRate, setGlobalTransferRate } from '../../api/transfers.js'
 import { t as $t } from '../../locales/index.js'
+import { transferFailureActions } from '../../scene-actions2.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
+import { auditAppend } from '../../api/safety-tasks.js'
 const props = defineProps({ open: { type: Boolean, default: false } })
 const globalRateKb = ref(0)
-watch(() => props.open, (v) => { if (v) restorePersistedTransfers().catch(() => {}) }, { immediate: true })
+const focusId = ref('')
+watch(() => props.open, (v) => {
+  if (!v) return
+  restorePersistedTransfers().catch(() => {})
+  // 阶段 2 open-transfer 高亮：切失败页签并高亮目标行
+  try {
+    const f = JSON.parse(localStorage.getItem('lmdesk-transfer-focus') || 'null')
+    if (f && Date.now() - (f.at || 0) < 60000) {
+      if (f.transferId) { tab.value = 'failed'; focusId.value = f.transferId }
+      else if (f.volumePath) tab.value = 'running'
+    }
+  } catch {}
+}, { immediate: true })
+// 阶段 2 传输失败三角：重试 confirm+审计 / 打开目标目录 / 问 AI
+function failAction(t, a) {
+  if (a.key === 'retry') {
+    dispatchEvent(new CustomEvent('lmdesk:confirm', { detail: {
+      title: $t('重试传输'),
+      msg: $t('重试「{0}」（{1} → {2}）。目标文件可能被覆盖，半成品会续传或重传。',
+        [t.name, t.localPath || '-', t.remotePath || '-']),
+      ok: () => {
+        auditAppend({ project: '', asset_id: String(t.assetId || ''),
+          asset_name: t.assetName || '', env: '', target: t.name,
+          entrypoint: 'scene', action: 'transfer-retry',
+          result: 'unknown', task_id: String(t.id || ''),
+          source: 'transfer-panel:传输失败',
+          detail: 'confirm-execute 已确认重试传输' }).catch(() => {})
+        retryTransfer(t)
+      },
+    } }))
+    return
+  }
+  if (a.intent) { dispatchSceneIntent(a.intent); emit('close') }
+}
 async function applyGlobalRate() {
   try { await setGlobalTransferRate(Math.max(0, globalRateKb.value || 0) * 1024) } catch {}
 }
@@ -97,6 +137,7 @@ const statusText = (t) => ({ running: $t('传输中'), queued: $t('队列中'), 
 .tp-head{height:30px;background:var(--surface-2,#f7f7f8);color:var(--text-2);border-radius:4px}
 .tp-body{flex:1;overflow-y:auto}
 .tp-row{min-height:36px;border-bottom:1px solid var(--border)}
+.tp-row.hl{background:var(--hover,rgba(54,113,232,.08))}
 .c-name{flex:1.6;min-width:0;display:flex;align-items:center;gap:6px}
 .tp-fname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .c-asset{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

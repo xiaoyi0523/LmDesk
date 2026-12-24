@@ -1,5 +1,5 @@
 <template>
-  <LmDialog ref="dlg" :title="$t('AI 写 SQL')" :width="640" @close="$emit('close')">
+  <LmDialog ref="dlg" :title="queryKind === 'mongo' ? $t('AI 写 Mongo 查询') : queryKind === 'es' ? $t('AI 写 ES DSL') : $t('AI 写 SQL')" :width="640" @close="$emit('close')">
     <div class="ai-dlg">
       <div class="row muted">
         <span class="lm-tag"><v-icon size="12">mdi-database-outline</v-icon>{{ asset?.name || $t('当前连接') }}</span>
@@ -19,7 +19,7 @@
       <div class="row">
         <button v-if="generating" class="lm-btn danger" @click="stop"><v-icon size="14">mdi-stop</v-icon>{{ $t('停止生成') }}</button>
         <button v-else class="lm-btn primary" :disabled="!requirement.trim()" @click="generate">
-          <v-icon size="14">mdi-creation-outline</v-icon>{{ output ? $t('重新生成') : $t('生成 SQL') }}</button>
+          <v-icon size="14">mdi-creation-outline</v-icon>{{ output ? $t('重新生成') : queryKind === 'mongo' ? $t('生成 Pipeline') : queryKind === 'es' ? $t('生成 DSL') : $t('生成 SQL') }}</button>
         <span class="muted hint">{{ schemaNote }}</span>
       </div>
       <div v-if="error" class="lm-msg warn">{{ error }}</div>
@@ -29,7 +29,7 @@
         <div class="row foot">
           <span class="muted hint">{{ $t('只填入编辑器，不会自动执行，请检查后再运行') }}</span>
           <span class="sp"></span>
-          <button class="lm-btn" :disabled="!sqlOut" @click="copy"><v-icon size="14">{{ copied ? 'mdi-check' : 'mdi-content-copy' }}</v-icon>{{ $t('复制 SQL') }}</button>
+          <button class="lm-btn" :disabled="!sqlOut" @click="copy"><v-icon size="14">{{ copied ? 'mdi-check' : 'mdi-content-copy' }}</v-icon>{{ $t('复制') }}</button>
           <button class="lm-btn primary" :disabled="!sqlOut || generating" @click="fill">
             <v-icon size="14">mdi-arrow-down-bold-box-outline</v-icon>{{ $t('填入编辑器') }}</button>
         </div>
@@ -45,16 +45,17 @@ import { isReal, rawOf } from '../../api/real.js'
 import { mockSchema } from '../../api/tools.js'
 import { aiModelsList, pickModel, createChatStream, extractSql, schemaToContext, goAiSettings } from '../../api/ai.js'
 import { errText } from '../../utils/errors.js'
+import { aiQueryPrompt, extractQueryForKind } from '../../scene-actions2.js'
 import { t as $t } from '../../locales/index.js'
 const dlg = ref(null) // LmDialog ref：内部关闭先退场再 emit close
 
-const props = defineProps({ asset: { type: Object, default: null }, database: { type: String, default: '' }, dialect: { type: String, default: '' } })
+const props = defineProps({ asset: { type: Object, default: null }, database: { type: String, default: '' }, dialect: { type: String, default: '' }, queryKind: { type: String, default: 'sql' } })
 const emit = defineEmits(['close', 'fill'])
 const models = ref([]), modelId = ref('')
 const requirement = ref(''), output = ref(''), error = ref(''), schemaNote = ref('')
 const generating = ref(false), isMock = ref(false), copied = ref(false)
 let handle = null
-const sqlOut = computed(() => extractSql(output.value))
+const sqlOut = computed(() => extractQueryForKind(props.queryKind, output.value) || (props.queryKind === 'sql' ? extractSql(output.value) : ''))
 
 onMounted(async () => {
   try { models.value = await aiModelsList(); modelId.value = await pickModel(models.value) || '' }
@@ -86,13 +87,13 @@ async function generate() {
     const context = await buildContext()
     handle = createChatStream({
       modelId: modelId.value || null, scene: 'sql_generate', context,
-      messages: [{ role: 'user', content: req }],
+      messages: [{ role: 'user', content: aiQueryPrompt(props.queryKind, req) }],
       onDelta: (_d, full) => { output.value = full },
     })
     isMock.value = handle.mock
     const r = await handle.promise
     output.value = r.text
-    if (!r.cancelled && !extractSql(r.text)) error.value = $t('生成结果里没有提取到 SQL，可换个说法重新生成')
+    if (!r.cancelled && !sqlOut.value) error.value = $t('生成结果里没有提取到可用查询，可换个说法重新生成')
   } catch (e) {
     error.value = $t('生成失败：') + errText(e)
   } finally { generating.value = false; handle = null }

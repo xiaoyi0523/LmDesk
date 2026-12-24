@@ -8,6 +8,8 @@ import { appSettings, setAppSetting } from './api/app-settings.js'
 import { t as $t } from './locales/index.js'
 import { ENV_VALUES, assetEnv } from './utils/db-features.js'
 import { isBuiltinAsset, persistBuiltinFavorite } from './builtin-assets.js'
+import { dispatchSceneIntent } from './app-intent.js'
+import { connFailureActions } from './scene-actions2.js'
 
 export function useAppFilters({ groups, category, dbKindTypes, consoleTypes, keyword, collapsed, showEmptyGroups, typeKind, showToast, loadRealAssets, openAsset }){
 const anyCollapsed = computed(()=> filteredGroups.value.some(g=>collapsed[g.name]))
@@ -55,11 +57,22 @@ async function checkAllAssets(){
   }catch(e){ showToast($t('检测全部失败：')+friendlyError(e)) }
 }
 async function checkOneAsset(asset){
+  // 阶段 2 连接失败排查链：检测离线时 toast 带「排查」动作，
+  // 打开连接后错误横幅承接查看隧道/终端排查/问 AI/编辑四按钮
+  const failToast = (error) => showToast(
+    $t('「{0}」离线：{1}', [asset.name, error || $t('检测失败')]),
+    { label: $t('排查'), fn: () => {
+        const probe = connFailureActions({ asset, error })
+          .find(a => a.key === 'terminal-probe')
+        if (probe && !probe.disabled) dispatchSceneIntent(probe.intent)
+        else openAsset(asset)
+      } })
   try{
     const rec = await checkAssetHealth(asset)
-    if(rec) showToast(`「${$t(asset.name)}」${rec.status==='online'?$t('在线'):$t('离线')}${rec.latency_ms!=null?' · '+rec.latency_ms+' ms':''}${inTauriEnv()?'':$t('（浏览器模拟）')}`)
+    if(rec && rec.status !== 'online') failToast(rec.error)
+    else if(rec) showToast(`「${$t(asset.name)}」${$t('在线')}${rec.latency_ms!=null?' · '+rec.latency_ms+' ms':''}${inTauriEnv()?'':$t('（浏览器模拟）')}`)
     else showToast($t('该连接不在连接库中，无法检测'))
-  }catch(e){ showToast($t('检测失败：')+friendlyError(e)) }
+  }catch(e){ failToast(friendlyError(e)) }
 }
 const envFilters = computed(()=>{
   const counts = new Map()

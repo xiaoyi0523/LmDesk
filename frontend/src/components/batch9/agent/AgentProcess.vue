@@ -40,6 +40,7 @@
         @revert-all="(b) => $emit('revert-all', b)"
         @redo-file="(b, f) => $emit('redo-file', b, f)" />
       <AgentChart v-else-if="g.kind === 'chart'" :block="g.block" />
+      <AgentSuggestion v-else-if="g.kind === 'suggestion'" :block="g.block" />
       <slot v-else-if="g.kind === 'text'" name="text" :block="g.block" />
     </template>
     <div v-if="state.status === 'running' && !state.blocks.length" class="muted running-tip">
@@ -52,6 +53,7 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import AgentToolCard from './AgentToolCard.vue'
 import AgentFileChanges from './AgentFileChanges.vue'
 import AgentChart from './AgentChart.vue'
+import AgentSuggestion from './AgentSuggestion.vue'
 import { groupBlocks, opSummary, formatDurationParts, hasProcess } from './agent-events.js'
 import { t as $t } from '../../../locales/index.js'
 

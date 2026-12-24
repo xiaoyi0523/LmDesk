@@ -69,6 +69,7 @@ import {
 import { getAppSetting, settingBool, settingNum, onSettingsChange, fontStack } from '../../api/app-settings.js'
 import { createRendererManager } from '../../api/term-renderer.js'
 import { t as $t } from '../../locales/index.js'
+import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 import { createLineTracker, confirmTerminalCommand, copyMasked }
   from '../safety/safety-runtime.js'
 
@@ -403,6 +404,45 @@ watch(() => props.asset?.raw?.id || props.asset?.id, async (id, oldId) => {
   if (real.value) openReal()
   else { connected.value = true; mockBanner() }
 })
+// 场景链：告警/AI 的 open-terminal 预填排查命令（只填不回车）
+function applyTerminalIntent(intent) {
+  // 阶段 2 磁盘/传输本地目录：打开文件面板定位（真本地文件浏览器）
+  if (intent?.kind === 'open-files' && intent.target?.path) {
+    const mine = !intent.target?.assetId
+      || String(intent.target.assetId) === String(props.asset?.id)
+      || intent.target.assetId === 'builtin:local-terminal'
+    if (!mine) return false
+    filePanel.value = true
+    loadFiles(intent.target.path)
+    flash($t('已在文件面板打开 {0}', [intent.target.path]))
+    return true
+  }
+  if (intent?.kind !== 'open-terminal' || !intent.payload?.command) return false
+  const mine = !intent.target?.assetId
+    || String(intent.target.assetId) === String(props.asset?.id)
+  if (!mine) return false
+  const cmd = String(intent.payload.command).replace(/[\r\n]+/g, ' ')
+  let tries = 0
+  const fill = () => {
+    if (connected.value || !real.value) {
+      sendInput(cmd)
+      flash($t('已预填排查命令，确认后回车执行'))
+      term?.focus()
+    } else if (++tries < 20) setTimeout(fill, 300)
+  }
+  fill()
+  return true
+}
+function onTerminalIntent(e) {
+  if (applyTerminalIntent(e.detail?.intent)) e.detail.ack?.()
+}
+onMounted(() => {
+  addEventListener('lmdesk:intent', onTerminalIntent)
+  const pending = takePendingIntent({ kinds: ['open-terminal', 'open-files'],
+    assetId: props.asset?.id })
+  if (pending && markIntentConsumed(pending.id)) applyTerminalIntent(pending)
+})
+onUnmounted(() => removeEventListener('lmdesk:intent', onTerminalIntent))
 onUnmounted(() => {
   removeEventListener('lmdesk:theme', applyTermSettings)
   removeEventListener('click', onDocClick)

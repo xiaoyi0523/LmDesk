@@ -12,7 +12,7 @@
 //!   （服务端响应体里若回显密钥也会被打码）；
 //! - 普通对话里 AI 生成的 SQL/命令只填入不自动执行；Agent 模式
 //!   （[`agent::run_agent`]）走 OpenAI tools/function calling 循环：
-//!   33 个工具（[`tools`]）逐个判定审批——只读直接执行、危险操作
+//!   36 个工具（[`tools`]）逐个判定审批——只读直接执行、危险操作
 //!   （终端命令/写删文件/写 SQL 等）等用户确认、超时拒绝；事件流
 //!   （thinking/tool_start/tool_args/tool_result/chart/fileChanges/
 //!   diff/ssh-tunnel 等）推给前端卡片。本地文件/Shell/网络执行器在

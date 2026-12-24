@@ -15,6 +15,10 @@
       <button class="lm-icon-btn" :title="state.paused ? $t('继续采样') : $t('暂停采样')"
               @click="setMonitorPaused(!state.paused)">
         <v-icon size="16">{{ state.paused ? 'mdi-play' : 'mdi-pause' }}</v-icon></button>
+      <button v-if="source.kind === 'ssh'" class="lm-btn"
+        :title="$t('打开服务器管理')"
+        @click="dispatchSceneIntent(monitorServerAdminIntent(source))">
+        <v-icon size="14">mdi-server</v-icon>{{ $t('服务器管理') }}</button>
       <button class="lm-icon-btn" :title="$t('立即刷新')" @click="refreshSource(source,{force:true})">
         <v-icon size="16">mdi-refresh</v-icon></button>
     </div>
@@ -25,6 +29,16 @@
       <span v-if="sample" class="mon-sub mv-sys">
         {{ sample.source.hostname }} · {{ sample.source.os }} · {{ $t('运行') }} {{ fmtUptime(sample.source.uptimeSecs) }}
       </span>
+    </div>
+    <div v-if="sourceIncidents.length" class="mv-alerts">
+      <div v-for="inc in sourceIncidents" :key="inc.id" class="mv-alert">
+        <v-icon size="16" color="var(--danger)">mdi-bell-alert-outline</v-icon>
+        <span class="mv-alert-t">{{ inc.rule_name || $t('阈值告警') }}：
+          {{ metricLabel(inc.metric) }} {{ Math.round(inc.value) }}%
+          （{{ $t('阈值') }} {{ inc.threshold }}%，{{ $t('已触发 {0} 次', [inc.count]) }}）</span>
+        <span style="flex:1"></span>
+        <AlertNextSteps :incident="inc" manage />
+      </div>
     </div>
     <div ref="bodyEl" class="mv-body">
       <div v-if="entry?.status==='error' && !sample" class="mon-card mv-error">
@@ -63,6 +77,8 @@
 <script setup>
 // 监控详情独立页（标签页/路由共用）：数据源切换、本机/SSH/Docker 同一套卡片，
 // 子页签 总览｜性能｜进程｜连接与端口｜历史。
+import { dispatchSceneIntent } from '../../app-intent.js'
+import { monitorServerAdminIntent } from '../../scene-actions2.js'
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import MonitorOverview from './MonitorOverview.vue'
 import MonitorPerformance from './MonitorPerformance.vue'
@@ -70,6 +86,8 @@ import MonitorProcesses from './MonitorProcesses.vue'
 import MonitorPorts from './MonitorPorts.vue'
 import MonitorHistory from './MonitorHistory.vue'
 import MonitorDisk from './MonitorDisk.vue'
+import AlertNextSteps from './AlertNextSteps.vue'
+import { alertCenter, METRIC_LABEL } from '../../api/alert-engine.js'
 import './monitor.css'
 import { monitorState as state, selectedSource, selectSource, entryOf,
   refreshSource, watchMonitor, bindMonitorEvents,
@@ -107,6 +125,9 @@ const tabComponent = computed(() => TAB_COMPONENTS[tab.value] || MonitorOverview
 const bodyEl = ref(null)
 const scrollByTab = new Map() // 源:页签 -> 滚动位置，切回来恢复
 const source = computed(() => selectedSource())
+const sourceIncidents = computed(() => alertCenter.incidents
+  .filter(i => i.state !== 'recovered' && i.source_id === source.value.id))
+const metricLabel = (m) => $t(METRIC_LABEL[m] || m)
 const entry = computed(() => entryOf(source.value.id))
 const sample = computed(() => entry.value?.sample || null)
 function applyAssetSource() {
@@ -178,6 +199,11 @@ onUnmounted(() => {
 .mv-tab.on{color:var(--text);font-weight:650;border-bottom-color:var(--primary)}
 .mv-sys{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mv-body{flex:1;min-height:0;overflow:auto;padding:12px}
+.mv-alerts{display:flex;flex-direction:column;gap:6px;padding:8px 12px 0}
+.mv-alert{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;
+  border-radius:10px;background:rgba(214,69,69,.08);
+  border:1px solid rgba(214,69,69,.28);font-size:12.5px}
+.mv-alert-t{font-weight:600}
 .mv-error{display:flex;flex-direction:column;align-items:center;gap:9px;padding:44px 24px;text-align:center}
 .mv-error-t{font-size:15px;font-weight:650}
 .mv-error-m{max-width:640px;word-break:break-all}

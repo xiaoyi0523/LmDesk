@@ -2,6 +2,9 @@
   <div class="admin-panel">
     <div class="seg">
       <button v-for="t in tabs" :key="t.key" :class="{ on: tab === t.key }" @click="tab = t.key">{{ t.label }}</button>
+      <button class="lm-btn ghost" :title="$t('打开资源监控')"
+        @click="dispatchSceneIntent(serverAdminMonitorIntent(props.asset))">
+        <v-icon size="14">mdi-chart-line</v-icon>{{ $t('资源监控') }}</button>
     </div>
     <div v-if="!real" class="muted note">{{ $t('服务器管理需要真实 SSH 连接，预览模式不展示模拟数据') }}</div>
     <div v-if="err" class="err">{{ err }}</div>
@@ -198,6 +201,8 @@
   </div>
 </template>
 <script setup>
+import { dispatchSceneIntent } from '../../app-intent.js'
+import { serverAdminMonitorIntent } from '../../scene-actions2.js'
 import { ref, computed } from 'vue'
 import { isReal, rawOf } from '../../api/real.js'
 import { sshAdmin } from '../../api/roadmap-c.js'

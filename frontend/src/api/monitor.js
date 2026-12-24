@@ -66,6 +66,7 @@ export function normalizeProcess(p) {
     threads: num(pick(p, ['threads', 'thread_count', 'num_threads']), null),
     cmd: Array.isArray(p.cmd) ? p.cmd.join(' ')
       : String(pick(p, ['cmd', 'command', 'cmdline', 'exe']) ?? ''),
+    containerId: String(pick(p, ['containerId', 'container_id']) ?? ''),
     startedAt: num(pick(p, ['started_at', 'startedAt', 'start_time']), null)
       ?? (p.start_time_secs ? p.start_time_secs * 1000 : null),
   }
@@ -510,7 +511,7 @@ export async function fetchSnapshot(source) {
     unsupported: { temp: 'Docker 主机口径下不采集温度传感器' },
   }, source)
   snap.processes = arr(containers).map((c) => ({
-    pid: 0, name: c.name || c.id, cpu: c.cpu_percent, mem: c.memory_percent,
+    pid: 0, containerId: c.id || '', name: c.name || c.id, cpu: c.cpu_percent, mem: c.memory_percent,
     mem_bytes: c.memory_bytes, user: c.state || '', command: c.image || '',
     net_rx_bps: c.net_rx_bps, net_tx_bps: c.net_tx_bps,
     disk_read_bps: c.blk_read_bps, disk_write_bps: c.blk_write_bps,

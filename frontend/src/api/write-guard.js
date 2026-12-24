@@ -190,6 +190,15 @@ export function startScheduleTicker() {
   addEventListener('lmdesk:task-failed', (e) => {
     toast($t('自动化「{0}」执行失败：{1}', [e.detail?.title || '', e.detail?.error || '']))
   })
+  // 默认通知渠道 feed/toast（后端事件桥接后在此真处理，不再发进虚空）
+  addEventListener('lmdesk:schedule-toast', (e) => {
+    const d = e.detail || {}
+    toast([d.title, d.text].filter(Boolean).join('：'))
+  })
+  addEventListener('lmdesk:schedule-feed', (e) => {
+    const d = e.detail || {}
+    if (d.title) toast(d.text ? `${d.title}：${d.text}` : d.title)
+  })
   return true
 }
 export function stopScheduleTicker() { /* 事件监听随页面生命周期，无定时器可停 */ }

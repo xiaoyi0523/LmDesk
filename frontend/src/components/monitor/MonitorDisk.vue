@@ -81,6 +81,10 @@
           <button v-if="detail.isDir" class="lm-btn" @click="goto(detail.path)">{{ $t('进入目录') }}</button>
           <button v-if="detail.level !== 'forbidden'" class="lm-btn"
             @click="toggleCollector(detail)">{{ inCollector(detail) ? $t('移出收集器') : $t('加入收集器') }}</button>
+          <button v-for="a in diskActions" :key="a.key" class="lm-btn"
+            :disabled="a.disabled" :title="a.disabled ? $t(a.reason) : $t(a.label)"
+            @click="!a.disabled && dispatchSceneIntent(a.intent)">
+            <v-icon size="14">{{ a.icon }}</v-icon>{{ $t(a.label) }}</button>
         </div>
         <div class="dk-detail-path">{{ detail.path }}</div>
         <div class="dk-detail-grid">
@@ -134,6 +138,8 @@ import { fmtBytes, fmtClock } from '../../api/monitor.js'
 import { diskScanState, runDiskScan, bindDiskScanProgress, isScanStale }
   from '../../api/disk-scan-store.js'
 import { t as $t } from '../../locales/index.js'
+import { diskDirActions } from '../../scene-actions2.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
 
 const props = defineProps({ source: { type: Object, required: true } })
 // 状态活在 disk-scan-store（按源缓存）：切子页签/外层标签页回来，
@@ -153,6 +159,10 @@ const collector = field('collector')
 const resultMsg = field('resultMsg')
 const activeIndex = field('activeIndex')
 const detail = field('detail')
+// 阶段 2 磁盘三角：文件浏览器打开/建清理任务草稿/终端排查 prefill
+const diskActions = computed(() => detail.value
+  ? diskDirActions({ source: props.source, path: detail.value.path,
+      level: detail.value.level, asset: props.source.asset }) : [])
 const scannedAt = computed(() => st.value.scannedAt)
 const confirmOpen = ref(false)
 const deleting = ref(false)

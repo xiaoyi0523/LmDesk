@@ -1,6 +1,7 @@
 <template>
 <div class="root">
-  <div v-if="real&&connErr" class="msg warn" style="margin:8px 12px 0">{{ $t('连接失败：{0}', [connErr]) }}<button class="lm-btn ghost" @click="connectReal">{{ $t('重试') }}</button></div>
+  <div v-if="real&&connErr" class="msg warn" style="margin:8px 12px 0">{{ $t('连接失败：{0}', [connErr]) }}<button class="lm-btn ghost" @click="connectReal">{{ $t('重试') }}</button><ConnFailureNextSteps :asset="props.asset" :error="connErr" /></div>
+  <DesignerSavedNext :asset="props.asset" :db="db" :schema="schema" :table="savedTable" :tick="savedTick" />
   <div v-if="designerMsg" class="msg warn" style="margin:8px 12px 0">{{ designerMsg }}<button class="lm-btn ghost" @click="designerMsg=''">{{ $t('关闭') }}</button></div>
   <div v-if="real&&connecting" class="msg" style="margin:8px 12px 0">{{ $t('正在连接并加载元数据…') }}</div>
   <!-- 列表（参考实现：工具栏 + 网格，面板树在主框架） -->
@@ -43,6 +44,8 @@
         <button class="lm-icon-btn" :title="$t('格式化')" @click="formatSql"><v-icon size="15">mdi-code-parentheses</v-icon></button>
         <button class="lm-icon-btn" :title="$t('压缩')" @click="compressSql"><v-icon size="15">mdi-code-json</v-icon></button>
         <button class="tbtn teal" @click="run"><v-icon size="15">mdi-play-circle-outline</v-icon>{{ $t('运行全部') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
+        <button class="tbtn plain" @click="showAiSql=true"><v-icon size="15">mdi-creation-outline</v-icon>AI</button>
+        <button v-if="queryError" class="tbtn plain" @click="askAiErr"><v-icon size="15">mdi-help-circle-outline</v-icon>{{ $t('问 AI') }}</button>
         <button class="tbtn plain" @click="saveQuery"><v-icon size="15">mdi-content-save-outline</v-icon>{{ $t('保存') }} <span class="hotkey">({{ hotkeyLabel('saveQuery') }})</span></button>
       </template>
       <template v-else>
@@ -186,29 +189,38 @@
     <textarea v-model="validator.json" class="code validator-code" spellcheck="false"></textarea>
   </template>
 
-  <template v-else-if="mode==='er'"><ErDiagram :asset="props.asset" :schema="schema||db" :schemas="cfg.schemaLevel?schemas:dbs" /></template>
+  <template v-else-if="mode==='er'"><ErDiagram :asset="props.asset" :schema="schema||db" :schemas="cfg.schemaLevel?schemas:dbs" :focus-table="erFocus" @open-data="openDataByName" /></template>
   <template v-else-if="mode==='history'">
     <div style="flex:1;min-height:0;padding:0 12px"><QueryHistory :asset="props.asset" rerun-mode="fill" @fill-sql="onFillSql" /></div>
   </template>
 
-  <div v-if="ctxMenu" class="lm-menu" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop>
+  <div v-if="ctxMenu" class="lm-menu" :class="{'flip-sub':ctxMenu.flipSub}" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop>
     <div class="mi disabled">{{ $t('操作') }}</div><div class="sep"></div>
     <template v-for="(m,mi) in ctxMenu.items" :key="mi">
       <div v-if="m.sep" class="sep"></div>
-      <div v-else class="mi" @click="ctxAction(m.action)">
-        <v-icon size="15">{{ m.icon }}</v-icon>{{ m.label }}<span v-if="m.hotkey" class="mi-hotkey">{{ m.hotkey }}</span>
+      <div v-else class="mi" :class="{ 'has-sub': m.submenu, disabled: m.disabled }"
+           :title="m.disabled && m.reason ? $t(m.reason) : undefined"
+           @click="!m.disabled && !m.submenu && ctxAction(m.action)">
+        <v-icon size="15">{{ m.icon }}</v-icon>{{ m.label }}
+        <span v-if="m.hotkey" class="mi-hotkey">{{ m.hotkey }}</span>
+        <v-icon v-if="m.submenu" size="14" class="mi-hotkey">mdi-chevron-right</v-icon>
+        <div v-if="m.submenu" class="mi-sub">
+          <div v-for="sub in m.submenu" :key="sub.action" class="mi" @click.stop="ctxAction(sub.action)">
+            <v-icon size="15">{{ sub.icon }}</v-icon>{{ sub.label }}
+          </div>
+        </div>
       </div>
     </template>
   </div>
 </div>
-<TableDesigner v-if="designer" :asset="props.asset" :schema="designer.schema" :table="designer.table" :kind="cfg.designerKind"
+<TableDesigner v-if="designer" :asset="props.asset" :schema="designer.schema" :table="designer.table" :prefill="designer.prefill" :kind="cfg.designerKind"
   @close="designer=null" @done="onDesignerDone" />
 <TransferDialog v-if="transfer" :asset="rawOf(props.asset)" :schema="transferSchema" :table="sel?.name||''" :sql="sql"
   :result-cols="resultCols" :result-rows="resultRows"
   :initial-mode="transfer.mode" :initial-kind="transfer.kind" @close="transfer=null" @done="onTransferDone" />
 <DbWorkbench v-if="showWorkbench" :asset="rawOf(props.asset)" :asset-name="props.asset?.name||''" :database="db" :schemas="dbs" @close="closeWorkbench" />
 <SyncDialog v-if="showSync" :source-asset="props.asset" :schema="schema||db" @close="closeSync" />
-<AiSqlDialog v-if="showAiSql" :asset="props.asset" :database="db" :dialect="props.asset?.type||''" @close="showAiSql=false" @fill="onFillSql($event,false)" />
+<AiSqlDialog v-if="showAiSql" :asset="props.asset" :database="db" :dialect="props.asset?.type||''" :query-kind="cfg.queryKind||'sql'" @close="showAiSql=false" @fill="onFillSql($event,false)" />
 </template>
 <script setup>
 // 其他数据源参考实现形态共享视图（第4批）：面板树/工具栏/网格列/右键/详情页签/面包屑
@@ -229,6 +241,8 @@ import TransferDialog from '../shared/TransferDialog.vue'
 import DbWorkbench from '../shared/DbWorkbench.vue'
 import ErDiagram from '../shared/ErDiagram.vue'
 import TableDesigner from '../shared/TableDesigner.vue'
+import ConnFailureNextSteps from '../shared/ConnFailureNextSteps.vue'
+import DesignerSavedNext from '../shared/DesignerSavedNext.vue'
 import SyncDialog from '../shared/SyncDialog.vue'
 import QueryHistory from '../shared/QueryHistory.vue'
 import DdlPopover from '../shared/DdlPopover.vue'
@@ -237,6 +251,7 @@ import { hashConn, parseAppHash, setAppHash } from '../../app-route.js'
 import AiSqlDialog from '../shared/AiSqlDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import { askAiAboutError } from '../../api/ai.js'
+import { queryKindFill } from '../../scene-actions2.js'
 import { parseDirs, createDir, toggleDirCollapsed,
   groupRows, PAGE_SIZES } from '../../utils/db-features.js'
 import { t as $t } from '../../locales/index.js'
@@ -251,6 +266,7 @@ import { useDbMenus } from './db-generic-menus.js'
 import { useDbGrid } from './db-generic-grid.js'
 import { formatSqlText, explainStatement } from './db-dialect.js'
 import { useSavedQueries, parseMongosh } from './db-generic-query.js'
+import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
 const type = props.asset?.type || 'PostgreSQL'
 const { COLS, CONFIG } = buildDbConfig()
@@ -448,8 +464,61 @@ async function runReal(sqlText = sql.value){
     runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · ')+Math.round(performance.now()-t0)+' ms'
   }catch(e){ resultCols.value=[]; resultRows.value=[]; queryError.value=errText(e); runMsg.value=$t('执行失败') }
 }
-function askAiErr(){ askAiAboutError({ assetName:props.asset?.name||'', dialect:type, sql:sql.value, error:queryError.value }) }
-function onFillSql(sqlText,runIt){ sql.value=sqlText; mode.value='query'; if(runIt) run() }
+function askAiErr(){ askAiAboutError({ assetName:props.asset?.name||'', dialect:type, sql:sql.value, error:queryError.value, queryKind:cfg.queryKind||'sql' }) }
+function onFillSql(sqlText,runIt){
+  // fill 按 queryKind 分发：Mongo 只填 pipeline、ES 只填 DSL，拒绝 SQL
+  const check = queryKindFill(cfg.queryKind || 'sql', sqlText)
+  if (!check.ok) { toast($t(check.reason)); return }
+  sql.value=check.text; mode.value='query'; if(runIt) run()
+}
+const erFocus = ref(''), savedTable = ref(''), savedTick = ref(0)
+function openDataByName(name) { openData({ name }) }
+// 场景链：open-designer 预填索引 / open-query 只填不执行 /
+// open-table 打开数据 / open-er 切 ER 图定位（阶段 2）
+function applyDbIntent(intent) {
+  if (!intent) return false
+  const mine = !intent.target?.assetId
+    || String(intent.target.assetId) === String(props.asset?.raw?.id ?? props.asset?.id)
+  if (!mine) return false
+  if (intent.kind === 'open-designer') {
+    designer.value = { table: intent.target.table || '',
+      schema: intent.target.schema || intent.target.db || schema.value || db.value || '',
+      prefill: intent.payload?.prefill || null }
+    return true
+  }
+  if (intent.kind === 'open-query') {
+    if (intent.payload?.sql) {
+      onFillSql(intent.payload.sql, false)
+      toast($t('已预填，确认后点运行执行'))
+    } else mode.value = 'query'
+    return true
+  }
+  if (intent.kind === 'open-table' && intent.target.table) {
+    if (intent.target.db) db.value = intent.target.db
+    if (intent.target.schema) schema.value = intent.target.schema
+    openDataByName(intent.target.table)
+    return true
+  }
+  if (intent.kind === 'open-er') {
+    if (cfg.queryKind) { toast($t('该数据源没有 ER 图')); return true }
+    if (intent.target.db) db.value = intent.target.db
+    if (intent.target.schema) schema.value = intent.target.schema
+    erFocus.value = intent.payload?.highlight || intent.target.table || ''
+    mode.value = 'er'
+    return true
+  }
+  return false
+}
+function onDbIntent(e) {
+  if (applyDbIntent(e.detail?.intent)) e.detail.ack?.()
+}
+onMounted(() => {
+  addEventListener('lmdesk:intent', onDbIntent)
+  const pending = takePendingIntent({ kinds: ['open-designer', 'open-query', 'open-table', 'open-er'],
+    assetId: props.asset?.raw?.id ?? props.asset?.id })
+  if (pending && markIntentConsumed(pending.id)) applyDbIntent(pending)
+})
+onUnmounted(() => removeEventListener('lmdesk:intent', onDbIntent))
 function onFillEvent(e){ const d=e.detail
   if(d && ((d.assetId==null&&!d.assetName)||String(d.assetId)===String(props.asset?.raw?.id??props.asset?.id)||d.assetName===props.asset?.name))
     onFillSql(d.sql,d.run) }
@@ -565,7 +634,11 @@ const addRow = onAddRow // 右键菜单等入口统一走可滚动的新增
 // ---- 真连接与元数据懒加载（见 db-generic-connect.js） ----
 const { tablesCache, fetchTablesForScope, loadColumnsFor, connectReal, pickDb, pickSchema, pickCat } = useDbConnect({ props, cfg, type, real, db, schema, dbs, schemasByDb, schemas, expandedDbs, expandedSchemas, sel, checked, cat, mode, rows, metaTables, mockRow, toast, connecting, connErr, dataCols, dataRows, total, loadPage, routineRows, takePendingSearchNav: () => { const d = pendingSearchNav; pendingSearchNav = null; return d }, openSearchTable: (...a) => openSearchTable(...a) })
 // ---- 实时信息 / 账号 / 索引 / 校验器 / 设计器 / DDL（见 db-generic-info.js） ----
-const { manageAccountProfiles, esIndexAction, copyRestTemplate, infoSets, infoKey, infoTitle, openInfo, validator, validatorErr, validatorLoadErr, validatorSaving, saveValidator, openValidator, designer, designerMsg, transfer, showSync, transferSchema, openDesigner, openDesignerSel, onDesignerDone, openTransfer, onTransferDone, ddlOpen, ddlText, fetchDdl, toggleDdl } = useDbInfo({ props, cfg, type, real, db, schema, sel, mode, toast, loadColumnsFor, refresh, qualName, connectReal })
+function onDesignerDone() {
+  savedTable.value = designer.value?.table || sel.value?.name || ''
+  designerDoneRaw(); savedTick.value++
+}
+const { manageAccountProfiles, esIndexAction, copyRestTemplate, infoSets, infoKey, infoTitle, openInfo, validator, validatorErr, validatorLoadErr, validatorSaving, saveValidator, openValidator, designer, designerMsg, transfer, showSync, transferSchema, openDesigner, openDesignerSel, onDesignerDone: designerDoneRaw, openTransfer, onTransferDone, ddlOpen, ddlText, fetchDdl, toggleDdl } = useDbInfo({ props, cfg, type, real, db, schema, sel, mode, toast, loadColumnsFor, refresh, qualName, connectReal })
 function openSync(){ showSync.value = true }
 function closeSync(){ showSync.value = false }
 function openWorkbench(){ showWorkbench.value = true }
@@ -592,7 +665,7 @@ function onObjPin(e){
   const set=new Set(pinned.value); d.pinned?set.add(d.name):set.delete(d.name); pinned.value=set
   emitState()
 }
-const { ctxMenu, openCtx, openDataCtx, ctxAction } = useDbMenus({ cfg, type, sel, db, schema, coords, checked, dirState, hotkeyLabel, selectCell, columnView, highlighted, lockedCols, pinned, pinRow, openData, openDesigner, openValidator, onNew, openQuery, createDirPrompt, saveDirs, toast, execObjPlan, real, execWrite, qualName, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, mode, rows, openInfo, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, onFillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs })
+const { ctxMenu, openCtx, openDataCtx, ctxAction } = useDbMenus({ asset: props.asset, cfg, type, sel, db, schema, coords, checked, dirState, hotkeyLabel, selectCell, columnView, highlighted, lockedCols, pinned, pinRow, openData, openDesigner, openValidator, onNew, openQuery, createDirPrompt, saveDirs, toast, execObjPlan, real, execWrite, qualName, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, mode, rows, openInfo, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, onFillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs })
 // ---- 面板树 / 面包屑 / 页签同步（参考实现模型，treeRows） ----
 // 左侧树按库/schema 缓存表：展开非当前库后台加载该 scope 的表，
 // 只显示自己的对象，不切换右侧面板、不串用当前库的表。

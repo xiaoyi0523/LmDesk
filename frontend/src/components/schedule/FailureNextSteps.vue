@@ -1,0 +1,65 @@
+<template>
+  <div class="fns">
+    <button v-for="a in actions" :key="a.key" class="lm-btn ghost"
+            :disabled="busy && a.key === 'retry'" @click="go(a)">
+      <v-icon size="14">{{ ICONS[a.key] }}</v-icon>{{ $t(a.label) }}</button>
+    <span v-if="basis" class="fns-basis">{{ $t(basis) }}</span>
+  </div>
+</template>
+<script setup>
+// 自动化失败四按钮（场景链阶段 1）：首页失败卡、运行中心失败行、
+// 执行历史共用同一组意图——重试失败目标（confirm-execute，统一
+// 确认后只重试失败目标）、看日志 open-run、问 AI 带失败上下文、
+// 改任务。确认弹窗走壳层 confirmBox 通道（lmdesk:confirm 事件）。
+import { computed, ref } from 'vue'
+import { failureActions } from '../../scene-actions.js'
+import { loadSceneUsage, recordSceneUsage, orderByUsage, usageBasisText }
+  from '../../scene-actions2.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
+import { t as $t } from '../../locales/index.js'
+
+const props = defineProps({
+  run: { type: Object, required: true },
+  recentRuns: { type: Array, default: () => [] },
+})
+const emit = defineEmits(['retry', 'open-run', 'edit-task'])
+const ICONS = { retry: 'mdi-restart', log: 'mdi-text-box-outline',
+  'ask-ai': 'mdi-creation-outline', edit: 'mdi-pencil-outline' }
+const usage = ref(loadSceneUsage())
+const rawActions = computed(() => failureActions(props.run, props.recentRuns))
+// 阶段 3 动态学习：按钮按使用习惯排序，依据可展示
+const actions = computed(() => orderByUsage(
+  rawActions.value.map(a => ({ ...a, usageKey: 'failure:' + a.key })),
+  usage.value, a => a.usageKey))
+const basis = computed(() => usageBasisText(actions.value, usage.value, a => a.usageKey))
+const busy = ref(false)
+
+function go(action) {
+  recordSceneUsage('failure:' + action.key)
+  usage.value = loadSceneUsage()
+  const intent = action.intent
+  if (action.key === 'retry') {
+    // confirm-execute：统一确认展示影响面，确认后才派发重试意图
+    const targets = intent.payload.failedTargets || []
+    dispatchEvent(new CustomEvent('lmdesk:confirm', { detail: {
+      title: $t('重试失败目标'),
+      msg: targets.length
+        ? $t('只重试失败目标：{0}。已成功的目标不重跑，写操作可能重复生效，结果未知的请先核对。',
+            [targets.join('、')])
+        : $t('只重试这次运行的失败目标（后端按运行记录识别），已成功的目标不重跑。写操作可能重复生效，结果未知的请先核对。'),
+      // 只 emit：历史页直调重试命令，首页/运行中心派发 retry-run
+      // 意图由 ScheduleView 消费，避免同一重试执行两次
+      ok: () => { busy.value = true; emit('retry', intent); busy.value = false },
+    } }))
+    return
+  }
+  if (action.key === 'log') emit('open-run', intent)
+  if (action.key === 'edit') emit('edit-task', intent)
+  dispatchSceneIntent(intent)
+}
+</script>
+<style scoped>
+.fns{display:inline-flex;align-items:center;gap:2px;flex-wrap:wrap}
+.fns .lm-btn.ghost{padding:4px 8px;gap:3px}
+.fns-basis{font-size:11px;color:var(--muted)}
+</style>

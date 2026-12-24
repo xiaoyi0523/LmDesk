@@ -11,7 +11,7 @@
 // 卡片类型：text / thinking / command / diff / fileChanges / chart /
 // ssh-tunnel / generic。fileChanges 与 chart 为独立卡（过程折叠时仍可见）。
 
-export const STANDALONE_TYPES = new Set(['fileChanges', 'chart'])
+export const STANDALONE_TYPES = new Set(['fileChanges', 'chart', 'suggestion'])
 export const TOOL_CARD_TYPES = new Set(['command', 'diff', 'ssh-tunnel', 'generic'])
 
 const KIND_ALIASES = {
@@ -463,6 +463,13 @@ export function applyAgentEvent(state, raw, opts = {}) {
       card.detail = String(pick(src, ['detail']) || card.detail || '')
       card.endedAt = now
       card.prefix = toolPrefix(card.tool, card.type, card.status, pick(src, ['prefix']))
+      // 场景链建议卡：独立卡常驻可见（折叠过程也不藏），点卡才预填
+      if (cardData.suggestion && card.status === 'done') {
+        const sid = 'suggestion-' + card.id
+        if (!state.blocks.some((b) => b.id === sid))
+          state.blocks.push({ id: sid, type: 'suggestion',
+            standalone: true, suggestion: cardData.suggestion })
+      }
       break
     }
     case 'diff': {

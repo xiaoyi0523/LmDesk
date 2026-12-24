@@ -23,6 +23,7 @@ export async function auditList(filter = {}) {
     && (!filter.entrypoint || e.entrypoint === filter.entrypoint)
     && (!filter.result || e.result === filter.result)
     && (!filter.task_id || e.task_id === filter.task_id)
+    && (!filter.source || (e.source || '').includes(filter.source))
     && (!filter.target || (e.target || '').includes(filter.target) || (e.asset_name || '').includes(filter.target)))
     .slice(0, filter.limit || 200)
 }

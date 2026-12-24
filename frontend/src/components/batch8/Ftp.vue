@@ -95,7 +95,10 @@ import { sshSftpList, localListDir, localMkdir, localRemove, localRename, sshExe
   sftpUpload, sftpDownload, sftpUploadDir, sftpDownloadDir, sftpMkdir, sftpRemove, sftpRename, onEvent,
   scpUpload, scpDownload,
   localCopy, localCreateFile, localChmod, localDecompress, remoteFileOp,
-  localPathInfo, localReveal, localReadFile, localWriteFile, inTauriEnv } from '../../api/tauri.js'
+  localPathInfo, localReveal, localReadFile, localWriteFile, inTauriEnv, assetList } from '../../api/tauri.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
+import { crossModuleMenuItems } from '../../scene-actions2.js'
+import { assetGroups } from '../../mock/data.js'
 import { startTransfer, cancelTransfer, transferPanelOpen } from '../../api/transfers.js'
 import { compressMulti, ftpListEntries, sftpChmod } from '../../api/remote-ext.js'
 import { getAppSetting, onSettingsChange } from '../../api/app-settings.js'
@@ -114,6 +117,29 @@ const hideLocalPane = computed(()=>String(fileLayout.value)==='right-no-local')
 let offSettings=null
 const favPaths = ref([]), showFavs = ref(false)
 const assetKey = computed(()=> String(props.asset?.id || `${user.value}@${host.value}:${port.value}`))
+// 同主机 SSH 连接查找：本连接是 SSH 直接用自己；否则按 host 匹配
+// SSH 连接（同端口/同用户优先），找不到返回 null 由调用方提示+复制。
+async function findSameHostSsh(){
+  if(props.asset?.type==='SSH') return props.asset
+  const myHost=String(props.asset?.host||'').toLowerCase()
+  if(!myHost) return null
+  let candidates=[]
+  if(inTauriEnv()){
+    try{
+      const list=await assetList(null)||[]
+      candidates=list.filter(a=>a.kind==='ssh'
+        && String(a.host||'').toLowerCase()===myHost)
+        .map(a=>({id:a.id,name:a.name,type:'SSH',host:a.host,port:a.port,user:a.username,raw:a}))
+    }catch{ return null }
+  } else {
+    candidates=assetGroups.flatMap(g=>g.assets)
+      .filter(a=>a.type==='SSH' && String(a.host||'').toLowerCase()===myHost)
+  }
+  candidates.sort((x,y)=>
+    ((y.port===port.value)-(x.port===port.value))
+    || ((y.user===user.value)-(x.user===user.value)))
+  return candidates[0]||null
+}
 const favLabel = computed(()=> favPaths.value.includes(remotePath.value) ? $t('取消收藏路径') : $t('收藏路径'))
 function toggleFav(){
   if(favPaths.value.includes(remotePath.value)){ favPaths.value=favPaths.value.filter(x=>x!==remotePath.value); flash($t('已取消收藏路径 ')+remotePath.value) }
@@ -400,10 +426,21 @@ async function realFileOp(a){
         await copyText('cd ' + quote(dir))
         flash($t('已复制终端命令 cd ') + dir + $t('（本地终端粘贴执行）'))
       } else {
-        dispatchEvent(new CustomEvent('lmdesk:ssh-action',
-          { detail: { assetId: props.asset?.id, action: 'cd', path: dir } }))
-        await copyText('cd ' + quote(dir))
-        flash($t('已发送 cd ') + dir + $t(' 到同连接 SSH 终端（未打开时命令已复制）'))
+        // 同主机匹配 SSH 连接走场景意图（open-terminal 预填 cd）；
+        // 本连接本身是 SFTP 时优先同 id 的 ShellView。找不到同主机
+        // SSH 连接则如实提示并复制命令，不假装已发送。
+        const cmd = 'cd ' + quote(dir)
+        const sshAsset = await findSameHostSsh()
+        if (sshAsset) {
+          dispatchSceneIntent({ kind: 'open-terminal', mode: 'prefill',
+            source: { module: 'files', label: $t('文件浏览器') },
+            target: { assetId: sshAsset.id, path: dir },
+            payload: { command: cmd } })
+          flash($t('已在同主机 SSH 终端预填 ') + cmd + $t('，回车执行'))
+        } else {
+          await copyText(cmd)
+          flash($t('未找到同主机 SSH 连接，命令已复制：') + cmd)
+        }
       }
       return
     }
@@ -657,6 +694,16 @@ async function handleDropOs(a){
   } catch (e) { flash($t('上传失败：') + friendlyError(e)); loadRemote(remotePath.value, false) }
 }
 function onAction(a){
+  if(a.type?.startsWith('scene:')){
+    const full = (a.path || '/').replace(/\/$/, '') + '/' + (a.row?.name || '')
+    const found = crossModuleMenuItems('file',
+      { asset: a.side === 'local' ? null : props.asset, path: full })
+      .find(x => x.key === a.type.slice(6))
+    if(found && !found.disabled && found.intent)
+      dispatchSceneIntent(found.intent)
+    else if(found?.reason) flash($t(found.reason))
+    return
+  }
   if(a.type === 'drop'){ handleDrop(a); return }
   if(a.type === 'drop-os'){ handleDropOs(a); return }
   if(real.value){

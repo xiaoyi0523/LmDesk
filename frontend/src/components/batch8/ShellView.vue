@@ -32,6 +32,8 @@
           <button class="lm-icon-btn" :title="$t('更多')" @click.stop="showFileMenu=!showFileMenu"><v-icon size="15">mdi-dots-vertical</v-icon></button>
         </div>
         <input v-if="fileSearching" v-model="fileKw" class="lm-input file-search" :placeholder="$t('搜索文件名')">
+        <div v-if="readOnlyFiles" class="file-err">{{ $t('只读浏览（来自 Docker 卷）：写操作已禁用') }}
+          <button class="lm-btn ghost" @click="readOnlyFiles=false">{{ $t('退出只读') }}</button></div>
         <div class="file-summary">{{ $t('共 {0} 个文件，{1} 个文件夹，{2}', [fileCount, dirCount, totalSize]) }}<span v-if="selFiles.size>1">{{ $t('，已选 {0} 项', [selFiles.size]) }}</span></div>
         <div v-if="fileErr" class="file-err">{{ fileErr }}</div>
         <div class="file-scroll">
@@ -118,7 +120,9 @@
       <template v-for="m in ctxItems" :key="m.action">
         <div v-if="m.sepBefore" class="sep"></div>
         <div class="mi-wrap" @mouseenter="submenu=m.sub?m.action:null">
-          <div class="mi" :class="{disabled:m.disabled,subon:submenu===m.action}" @click="m.sub?null:fileCtxAction(m.action)">
+          <div class="mi" :class="{disabled:m.disabled,subon:submenu===m.action}"
+            :title="m.disabled && m.reason ? $t(m.reason) : undefined"
+            @click="m.disabled||m.sub?null:fileCtxAction(m.action)">
             <v-icon size="15">{{ m.icon }}</v-icon>{{ m.label }}
             <span v-if="m.hotkey" class="mi-hotkey">{{ m.hotkey }}</span>
             <v-icon v-if="m.sub" size="14" class="mi-arrow">mdi-menu-right</v-icon>
@@ -195,6 +199,8 @@ import { formatFromSaveName, uniqueName, baseName, joinRemote, joinLocal,
   copyText, pickLocalFile, pickLocalDir, pickDownloadDir, loadFavPaths, loadFavPathsRemote,
   saveFavPaths, mockTransferRun } from '../../api/fileops.js'
 import { t as $t } from '../../locales/index.js'
+import { takePendingIntent, markIntentConsumed, dispatchSceneIntent } from '../../app-intent.js'
+import { crossModuleMenuItems } from '../../scene-actions2.js'
 import { MOCK_FILES, fmtSize, parentPath, quote, buildFileGridCols, buildCtxItems } from './shell-files.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:Boolean })
 const isSsh = computed(()=>props.asset?.type==='SSH'||props.asset?.type==='SFTP')
@@ -318,7 +324,21 @@ function removeFav(p){ favPaths.value=favPaths.value.filter(x=>x!==p); saveFavPa
 // ---- 右键菜单 ----
 const ctxMenu = ref(null), submenu = ref(null)
 const ctxSel = computed(()=> ctxMenu.value?.items || selItems.value)
-const ctxItems = computed(()=> buildCtxItems(ctxSel.value, isFav.value))
+const readOnlyFiles = ref(false)
+const ctxItems = computed(()=> {
+  const items = buildCtxItems(ctxSel.value, isFav.value)
+  const single = ctxSel.value.length === 1 ? ctxSel.value[0] : null
+  if (single) {
+    // 阶段 2 文件右键跨模块：建清理任务/问 AI/打开监控
+    items.push({ sepBefore: true, label: $t('场景链'), icon: 'mdi-link-variant',
+      action: 'scene-head', disabled: true })
+    for (const a of crossModuleMenuItems('file',
+        { asset: props.asset, path: joinPath(filePath.value, single.name) }))
+      items.push({ label: $t(a.label), icon: a.icon,
+        action: 'scene:' + a.key, disabled: a.disabled, reason: a.reason })
+  }
+  return items
+})
 function placeCtx(e, items){
   ctxMenu.value={x:Math.max(8,Math.min(e.clientX,innerWidth-218)),y:Math.max(8,Math.min(e.clientY,innerHeight-478)),items}
   submenu.value=null
@@ -567,6 +587,20 @@ async function scpUploadFile(){
 
 async function fileCtxAction(action){
   const items=ctxSel.value.slice(); ctxMenu.value=null; submenu.value=null
+  if (action.startsWith('scene:')) {
+    const single = items[0]
+    const found = single && crossModuleMenuItems('file',
+      { asset: props.asset, path: joinPath(filePath.value, single.name) })
+      .find(a => a.key === action.slice(6))
+    if (found && !found.disabled && found.intent)
+      dispatchSceneIntent(found.intent)
+    return
+  }
+  if (readOnlyFiles.value && ['edit','upload','uploadDir','scpUpload',
+      'compress','decompress','rename','delete','mkdir','newfile','chmod']
+      .includes(action)) {
+    flash($t('只读浏览中，写操作已禁用（退出只读后可操作）')); return
+  }
   const single=items.length===1?items[0]:null
   try{
     switch(action){
@@ -657,6 +691,11 @@ function emitState(){
     tabLabel:null, tabHidden:false, ssh:true,
   }}))
 }
+const quotePath=(x)=>`'${String(x).replace(/'/g,`'\\''`)}'`
+function prefillTerminal(cmd){
+  const t=activePane.value===2?term2Ref.value:termRef.value
+  return !!t?.prefillCmd?.(cmd)
+}
 function onSshAction(e){
   if(String(e.detail?.assetId)!==String(props.asset?.id)) return
   const a=e.detail.action
@@ -664,6 +703,43 @@ function onSshAction(e){
   else if(a==='history') pop.value = pop.value==='history'?'':'history'
   else if(a==='server'){ if(!serverMetricsOn.value) flash($t('服务器指标已在设置中关闭（通用/基本/服务器指标）')); else showServer.value=!showServer.value }
   else if(a==='quick') dispatchEvent(new CustomEvent('lmdesk:open-quick-panel'))
+  else if(a==='cd' && e.detail.path){
+    // SFTP->SSH cd 断链修复：同连接终端预填 cd（只填不执行，
+    // 用户回车确认）；终端未就绪则复制命令并如实提示。
+    const cmd='cd '+quotePath(e.detail.path)
+    if(prefillTerminal(cmd)) flash($t('已在终端预填 ')+cmd+$t('，回车执行'))
+    else copyText(cmd).then(ok=>flash(ok
+      ? $t('终端未就绪，命令已复制：')+cmd
+      : $t('终端未就绪，命令：')+cmd))
+  }
+}
+// 场景意图消费：open-terminal 预填命令 / open-files 定位路径。
+// 回执 ack 防多视图重复消费；未挂载时挂载后取 pending。
+function applyIntent(intent){
+  const cmd=intent.payload?.command
+  if(intent.kind==='open-terminal' && cmd){
+    if(intent.mode==='confirm-execute') runCmd(cmd)
+    else if(!prefillTerminal(cmd)) copyText(cmd).then(()=>flash($t('终端未就绪，命令已复制：')+cmd))
+    return true
+  }
+  if(intent.kind==='open-files' && (intent.target?.path || intent.payload?.path)){
+    showFiles.value=true
+    readOnlyFiles.value = !!intent.payload?.readOnly
+    const hl = intent.payload?.highlightPath
+    loadFiles(intent.target?.path || intent.payload.path, false)
+      .then(() => { if (hl) selFiles.value = new Set([hl.split('/').pop()]) })
+    return true
+  }
+  if(intent.kind==='open-conn' && intent.payload?.openServerAdmin){
+    showServer.value=true; drawerTab.value='admin'
+    return true
+  }
+  return false
+}
+function onIntent(e){
+  const intent=e.detail?.intent
+  if(!intent || String(intent.target?.assetId)!==String(props.asset?.id)) return
+  if(applyIntent(intent)) e.detail.ack?.()
 }
 function setFileLayout(v){ fileLayout.value=v
   setAppSetting('appearance-terminal/文件列表显示/文件列表布局', v==='bottom'?'bottom':'right') }
@@ -681,8 +757,10 @@ function applyFileSettings(){
 }
 function onDocClick(){ pop.value=''; showPathHist.value=false; showFileMenu.value=false; ctxMenu.value=null; submenu.value=null }
 onMounted(()=>{ applyFileSettings(); offSettings=onSettingsChange(applyFileSettings); favPaths.value=loadFavPaths(assetKey.value); refreshFavs(); loadFiles(homePath.value,false); emitState()
-  addEventListener('lmdesk:ssh-action',onSshAction); addEventListener('click',onDocClick) })
-onUnmounted(()=>{ offSettings?.(); removeEventListener('lmdesk:ssh-action',onSshAction); removeEventListener('click',onDocClick) })
+  addEventListener('lmdesk:ssh-action',onSshAction); addEventListener('lmdesk:intent',onIntent); addEventListener('click',onDocClick)
+  const pending=takePendingIntent({assetId:props.asset?.id,kinds:['open-terminal','open-files','open-conn']})
+  if(pending && markIntentConsumed(pending.id)) nextTick(()=>applyIntent(pending)) })
+onUnmounted(()=>{ offSettings?.(); removeEventListener('lmdesk:ssh-action',onSshAction); removeEventListener('lmdesk:intent',onIntent); removeEventListener('click',onDocClick) })
 watch(()=>props.asset?.id,()=>{ favPaths.value=loadFavPaths(assetKey.value); refreshFavs(); loadFiles(homePath.value,false); emitState() })
 </script>
 <style scoped>

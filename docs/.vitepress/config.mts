@@ -55,6 +55,7 @@ export default defineConfig({
           { text: '自动化', link: '/guide/schedule' },
           { text: '磁盘分析', link: '/guide/disk' },
           { text: '智能动态首页', link: '/guide/home-feed' },
+          { text: '场景链互通', link: '/guide/scene-chain' },
           { text: '备份', link: '/guide/backup' }
         ]
       },

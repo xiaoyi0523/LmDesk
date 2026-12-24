@@ -14,6 +14,7 @@
         <div v-if="summary?.quiet_active" class="feed-quiet">
           <v-icon size="14">mdi-moon-waning-crescent</v-icon>
           <span>{{ summary.quiet_text }} · {{ $t('只推要紧的') }}<template v-if="summary.held_count">，{{ $t('已暂缓 {0} 条', [summary.held_count]) }}</template></span>
+          <button class="lm-btn ghost" @click="goQuietSetting">{{ $t('去设置') }}</button>
         </div>
       </header>
 
@@ -57,13 +58,29 @@
               <div class="deck-foot">
                 <button class="feed-ignore" :title="$t('忽略这类动态一段时间')" @click.stop="dismiss(it)">{{ $t('忽略') }}</button>
                 <span style="flex:1"></span>
-                <button v-if="it.quick?.label" class="lm-btn feed-quick" :class="{ danger: it.quick.danger }"
-                        :disabled="quickBusy === it.id" @click.stop="quick(it)">
-                  <v-icon size="13">mdi-lightning-bolt-outline</v-icon>{{ quickBusy === it.id ? $t('处理中…') : it.quick.label }}
-                </button>
-                <button class="lm-btn primary feed-act" @click.stop="open(it)">
-                  {{ it.action?.label || $t('查看') }}<v-icon size="13">mdi-chevron-right</v-icon>
-                </button>
+                <AlertNextSteps v-if="it.incident" :incident="it.incident" manage @click.stop />
+                <FailureNextSteps v-else-if="failureRun(it)" :run="failureRun(it)"
+                  :recent-runs="failureRecent(it)" @retry="dispatchSceneIntent" @click.stop />
+                <template v-else>
+                  <ConnFailureNextSteps v-if="it.kind === 'offline' && assetOf(it)"
+                    :asset="assetOf(it)" :error="it.body" @click.stop />
+                  <button v-if="predNext(it)" class="lm-btn feed-quick"
+                          @click.stop="goPred(it)">
+                    <v-icon size="13">{{ predNext(it).icon }}</v-icon>{{ $t(predNext(it).label) }}
+                  </button>
+                  <template v-for="b in orderedBtns(it)" :key="b.key">
+                    <button v-if="b.key === 'quick'" class="lm-btn feed-quick"
+                            :class="{ danger: it.quick.danger, primary: b.primary }"
+                            :disabled="quickBusy === it.id" @click.stop="quick(it)">
+                      <v-icon size="13">mdi-lightning-bolt-outline</v-icon>{{ quickBusy === it.id ? $t('处理中…') : it.quick.label }}
+                    </button>
+                    <button v-else class="lm-btn feed-act" :class="{ primary: b.primary }"
+                            @click.stop="open(it)">
+                      {{ it.action?.label || $t('查看') }}<v-icon size="13">mdi-chevron-right</v-icon>
+                    </button>
+                  </template>
+                  <span v-if="feedBasis(it)" class="feed-basis">{{ $t(feedBasis(it)) }}</span>
+                </template>
               </div>
             </div>
           </article>
@@ -122,13 +139,29 @@
                 <span v-if="it.metric_value" class="feed-metric">{{ it.metric_label }} <b>{{ it.metric_value }}</b></span>
                 <span style="flex:1"></span>
                 <button class="feed-ignore" @click.stop="dismiss(it)">{{ $t('忽略') }}</button>
-                <button v-if="it.quick?.label" class="lm-btn feed-quick" :class="{ danger: it.quick.danger }"
-                        :disabled="quickBusy === it.id" @click.stop="quick(it)">
-                  <v-icon size="13">mdi-lightning-bolt-outline</v-icon>{{ quickBusy === it.id ? $t('处理中…') : it.quick.label }}
-                </button>
-                <button class="lm-btn primary feed-act" @click.stop="open(it)">
-                  {{ it.action?.label || $t('查看') }}<v-icon size="13">mdi-chevron-right</v-icon>
-                </button>
+                <AlertNextSteps v-if="it.incident" :incident="it.incident" manage @click.stop />
+                <FailureNextSteps v-else-if="failureRun(it)" :run="failureRun(it)"
+                  :recent-runs="failureRecent(it)" @retry="dispatchSceneIntent" @click.stop />
+                <template v-else>
+                  <ConnFailureNextSteps v-if="it.kind === 'offline' && assetOf(it)"
+                    :asset="assetOf(it)" :error="it.body" @click.stop />
+                  <button v-if="predNext(it)" class="lm-btn feed-quick"
+                          @click.stop="goPred(it)">
+                    <v-icon size="13">{{ predNext(it).icon }}</v-icon>{{ $t(predNext(it).label) }}
+                  </button>
+                  <template v-for="b in orderedBtns(it)" :key="b.key">
+                    <button v-if="b.key === 'quick'" class="lm-btn feed-quick"
+                            :class="{ danger: it.quick.danger, primary: b.primary }"
+                            :disabled="quickBusy === it.id" @click.stop="quick(it)">
+                      <v-icon size="13">mdi-lightning-bolt-outline</v-icon>{{ quickBusy === it.id ? $t('处理中…') : it.quick.label }}
+                    </button>
+                    <button v-else class="lm-btn feed-act" :class="{ primary: b.primary }"
+                            @click.stop="open(it)">
+                      {{ it.action?.label || $t('查看') }}<v-icon size="13">mdi-chevron-right</v-icon>
+                    </button>
+                  </template>
+                  <span v-if="feedBasis(it)" class="feed-basis">{{ $t(feedBasis(it)) }}</span>
+                </template>
               </div>
             </div>
             <Sparkline v-if="it.spark?.length > 1" :data="it.spark" :color="levelColor(it.level)" />
@@ -150,8 +183,18 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import Sparkline from './Sparkline.vue'
 import { feedGenerate, feedFeedback } from '../../api/feed.js'
+import AlertNextSteps from '../monitor/AlertNextSteps.vue'
+import FailureNextSteps from '../schedule/FailureNextSteps.vue'
+import { alertFeedItems, loadAlertCenter } from '../../api/alert-engine.js'
+import { runFromFeedItem } from '../../scene-actions.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
+import { scheduleRuns } from '../../api/schedule.js'
 import { t as $t } from '../../locales/index.js'
+import ConnFailureNextSteps from '../shared/ConnFailureNextSteps.vue'
+import { loadSceneUsage, recordSceneUsage, orderByUsage, usageBasisText,
+  predictionNextStep, settingIntent } from '../../scene-actions2.js'
 
+const props = defineProps({ assets: { type: Array, default: () => [] } })
 const emit = defineEmits(['open', 'quick'])
 const items = ref([])
 const summary = ref(null)
@@ -247,7 +290,12 @@ async function refresh(manual = false) {
   error.value = ''
   try {
     const r = await feedGenerate()
-    items.value = r?.items || []
+    // 告警中心事件合并进首页动态（去重：告警卡 id 独立命名空间）
+    loadAlertCenter()
+    const alerts = alertFeedItems()
+    const rest = (r?.items || []).filter(i => !alerts.some(a => a.id === i.id))
+    items.value = [...alerts, ...rest]
+    loadFailureRuns()
     summary.value = r?.summary || null
     simulated.value = !!r?.simulated
     go(active.value)
@@ -273,12 +321,43 @@ async function dismiss(it) {
   try { await feedFeedback(it, 'dismiss') } catch { /* 忽略失败不回滚 UI */ }
 }
 function open(it) {
+  recordSceneUsage('feed:open'); usage.value = loadSceneUsage()
   feedFeedback(it, 'click').catch(() => {})
   emit('open', it)
+}
+// 阶段 3 动态学习：quick/open 按使用习惯排序（常用者靠前并作主按钮），
+// 预测卡带推荐下一步，离线卡同连接失败四按钮，设置深链直达安静时段
+const usage = ref(loadSceneUsage())
+function orderedBtns(it) {
+  const btns = []
+  if (it.quick?.label) btns.push({ key: 'quick', usageKey: 'feed:quick',
+    label: it.quick.label })
+  btns.push({ key: 'open', usageKey: 'feed:open',
+    label: it.action?.label || $t('查看') })
+  const ordered = orderByUsage(btns, usage.value, b => b.usageKey)
+  return ordered.map((b, i) => ({ ...b, primary: i === 0 }))
+}
+function feedBasis(it) {
+  return usageBasisText(orderedBtns(it), usage.value, b => b.usageKey)
+}
+const assetOf = (it) => props.assets.find(a =>
+  String(a.id) === String(it.asset_id)) || null
+// 离线卡已有排查四按钮（含终端排查），不再叠「推荐：终端排查」
+const predNext = (it) => (it.kind === 'offline' && assetOf(it))
+  ? null : predictionNextStep(it, props.assets)
+function goPred(it) {
+  const next = predNext(it)
+  if (!next) return
+  recordSceneUsage('feed:pred'); usage.value = loadSceneUsage()
+  dispatchSceneIntent(next.intent)
+}
+function goQuietSetting() {
+  dispatchSceneIntent(settingIntent({ page: 'general', row: '安静时段' }))
 }
 // 一键处理：安全动作 App 直接执行，危险动作 App 走统一确认；完成后刷新动态
 async function quick(it) {
   if (quickBusy.value) return
+  recordSceneUsage('feed:quick'); usage.value = loadSceneUsage()
   quickBusy.value = it.id
   feedFeedback(it, 'click').catch(() => {})
   try {
@@ -289,12 +368,38 @@ async function quick(it) {
   }
 }
 
+// 失败卡四按钮需要真运行记录：按任务拉最近运行补齐 run/最近三次
+const failureRuns = ref({})
+const isFailureItem = (it) => it.quick?.kind === 'retry-task'
+  || String(it.id || '').startsWith('task-failed:')
+const failureRun = (it) => isFailureItem(it) ? failureRuns.value[it.id]?.run : null
+const failureRecent = (it) => failureRuns.value[it.id]?.recent || []
+async function loadFailureRuns() {
+  for (const it of items.value.filter(isFailureItem)) {
+    if (failureRuns.value[it.id]) continue
+    const base = runFromFeedItem(it)
+    try {
+      const runs = await scheduleRuns(base.task_id, 4) || []
+      const run = runs.find(x => ['failed', 'timeout', 'partial'].includes(x.status))
+        || runs[0]
+      if (run) failureRuns.value = { ...failureRuns.value, [it.id]: {
+        run: { ...run, task_name: run.task_name || base.task_name },
+        recent: runs.filter(x => x.id !== run.id).slice(0, 3) } }
+    } catch { /* 拉不到运行记录保留一键入口兜底，不编造 */ }
+  }
+}
+const onScheduleFeed = () => refresh()
 onMounted(() => {
   refresh()
   requestAnimationFrame(() => setTimeout(() => { entered.value = true }, 30))
   timer = setInterval(() => refresh(), 5 * 60 * 1000)
+  // 自动化 feed 通知到达即刷新首页动态（后端事件桥）
+  addEventListener('lmdesk:schedule-feed', onScheduleFeed)
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => {
+  clearInterval(timer)
+  removeEventListener('lmdesk:schedule-feed', onScheduleFeed)
+})
 </script>
 <style scoped>
 .feed-wrap{height:100%;overflow-y:auto;display:flex;justify-content:center;padding:28px 20px 40px;outline:none}
@@ -338,7 +443,7 @@ onUnmounted(() => clearInterval(timer))
 .deck-metric{display:flex;flex-direction:column;gap:2px}
 .deck-metric span{font-size:11px;color:var(--muted)}
 .deck-metric b{font-size:26px;font-weight:700;color:var(--lv);line-height:1.1}
-.deck-foot{display:flex;align-items:center;gap:10px;margin-top:12px}
+.deck-foot{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}
 .feed-ignore{font-size:12px;color:var(--muted);padding:6px 12px;border-radius:8px;transition:background .2s var(--ease),color .2s var(--ease)}
 .feed-ignore:hover{background:var(--hover);color:var(--text)}
 .feed-act{display:inline-flex;align-items:center;gap:2px;border-radius:9px;padding:7px 14px}
@@ -369,7 +474,7 @@ onUnmounted(() => clearInterval(timer))
 .feed-title-row{display:flex;align-items:center;gap:8px}
 .feed-title{font-size:14px;font-weight:700;color:var(--text)}
 .feed-body{margin-top:5px;font-size:12.5px;line-height:1.65;color:var(--text-2)}
-.feed-foot{display:flex;align-items:center;gap:10px;margin-top:11px}
+.feed-foot{display:flex;align-items:center;gap:10px;margin-top:11px;flex-wrap:wrap}
 .feed-metric{font-size:12px;color:var(--muted)}
 .feed-metric b{color:var(--lv);font-size:14px}
 .flow-card-enter-active{transition:opacity .45s var(--ease),transform .45s cubic-bezier(.22,1,.36,1)}
@@ -398,6 +503,7 @@ onUnmounted(() => clearInterval(timer))
   color:var(--lv,var(--primary));background:color-mix(in srgb,var(--lv,var(--primary)) 8%,transparent);
   transition:transform .18s var(--ease),background .2s var(--ease)}
 .feed-quick:hover:not(:disabled){transform:translateY(-1px)}
+.feed-basis{font-size:11px;color:var(--muted)}
 .feed-quick.danger{color:#D64545;border-color:rgba(214,69,69,.4);background:rgba(214,69,69,.07)}
 .feed-acc{display:flex;align-items:center;gap:4px}
 .feed-evidence{margin-top:4px;font-size:11.5px;line-height:1.6;color:var(--muted)}

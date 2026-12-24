@@ -39,7 +39,8 @@
               {{ loading ? $t('加载中…') : $t('暂无隧道，点击「新增隧道」创建') }}
             </td>
           </tr>
-          <tr v-for="t in tunnels" :key="t.id">
+          <tr v-for="t in tunnels" :key="t.id"
+            :class="{ 'tm-focus': focusIds.has(t.id) }">
             <td>
               <b>{{ t.name }}</b>
               <div v-if="statusOf(t).error" class="tm-err">{{ statusOf(t).error }}</div>
@@ -61,6 +62,10 @@
               <button v-if="statusOf(t).running" class="lm-btn ghost" @click="act(t, 'stop')">{{ $t('停止') }}</button>
               <button v-else class="lm-btn ghost tm-start" @click="act(t, 'start')">{{ $t('启动') }}</button>
               <button class="lm-btn ghost" @click="openForm(t)">{{ $t('编辑') }}</button>
+              <button class="lm-btn ghost" :title="$t('打开 SSH 连接')"
+                @click="openSsh(t)">{{ $t('打开 SSH') }}</button>
+              <button v-if="viaFocus && focusIds.has(t.id) && statusOf(t).running"
+                class="lm-btn primary" @click="openViaTunnel(t)">{{ $t('已运行，打开连接') }}</button>
               <button v-if="confirmDel === t.id" class="lm-btn danger" @click="act(t, 'delete')">{{ $t('确认删除') }}</button>
               <button v-else class="lm-btn ghost tm-del" @click="confirmDel = t.id">{{ $t('删除') }}</button>
             </td>
@@ -129,6 +134,7 @@ import { inTauriEnv, tunnelList, tunnelCreate, tunnelUpdate, tunnelDelete, tunne
 import { loadAssets, mockTunnels, fmtBytes } from '../../api/tools.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
 
 const real = inTauriEnv()
 const KINDS = {
@@ -192,9 +198,50 @@ async function refreshStatus() {
   }
 }
 
+// 阶段 2 隧道互跳：连接右键查看/经隧道打开时定位绑定或目标隧道；
+// 无匹配且经隧道打开时预填新建表单（不自动创建/启动）。
+const focusIds = ref(new Set()), viaFocus = ref(null)
+function applyTunnelFocus() {
+  let f = null
+  try { f = JSON.parse(localStorage.getItem('lmdesk-tunnel-focus') || 'null') }
+  catch {}
+  if (!f || Date.now() - (f.at || 0) > 60000) return
+  viaFocus.value = f.viaTunnel ? f : null
+  const matched = tunnels.value.filter(t =>
+    String(t.ssh_asset_id) === String(f.focusAssetId || f.assetId)
+    || (f.host && t.target_host === f.host
+      && String(t.target_port) === String(f.port)))
+  focusIds.value = new Set(matched.map(t => t.id))
+  if (f.viaTunnel && !matched.length) {
+    const ssh = sshAssets.value.find(a =>
+      String(a.id) === String(f.focusAssetId)) || sshAssets.value[0]
+    openForm(null)
+    Object.assign(form, {
+      name: $t('经隧道访问 {0}', [f.name || f.host || '']),
+      ssh_asset_id: String(ssh?.id || ''),
+      target_host: f.host || '', target_port: Number(f.port) || 0,
+    })
+    msg.value = $t('已预填隧道表单，确认后保存并启动')
+  } else if (matched.length) {
+    msg.value = $t('已定位 {0} 条相关隧道', [matched.length])
+  }
+}
+function openSsh(t) {
+  dispatchSceneIntent({ kind: 'open-conn', mode: 'execute',
+    source: { module: 'tunnel', label: $t('隧道：{0}', [t.name]) },
+    target: { assetId: t.ssh_asset_id }, payload: {} })
+}
+function openViaTunnel(t) {
+  const f = viaFocus.value
+  if (f?.focusAssetId) dispatchSceneIntent({ kind: 'open-conn',
+    mode: 'execute',
+    source: { module: 'tunnel', label: $t('隧道：{0}', [t.name]) },
+    target: { assetId: f.focusAssetId }, payload: {} })
+}
 let timer = null, unlistenStatus = null
 onMounted(async () => {
-  load(); timer = setInterval(refreshStatus, 3000)
+  await load(); applyTunnelFocus()
+  timer = setInterval(refreshStatus, 3000)
   if (real) {
     const { onTunnelStatus } = await import('../../api/remote-ext.js')
     unlistenStatus = await onTunnelStatus((st) => {
@@ -315,6 +362,7 @@ async function act(t, action) {
 .tm-status.on .dot{background:var(--success)}
 .tm-status.off{color:var(--muted)}
 .tm-ops{display:flex;align-items:center;gap:2px}
+.tm-focus{background:var(--hover,rgba(54,113,232,.08))}
 .tm-start{color:var(--success)}
 .tm-del{color:var(--danger)}
 .tm-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}

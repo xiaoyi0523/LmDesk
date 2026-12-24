@@ -199,7 +199,10 @@ import { t as $t } from '../../locales/index.js'
 const dlg = ref(null) // LmDialog ref：内部关闭先退场再 emit close
 
 const props = defineProps({ asset: { type: Object, default: null }, schema: { type: String, default: '' },
-  table: { type: String, default: '' }, kind: { type: String, default: '' } })
+  table: { type: String, default: '' }, kind: { type: String, default: '' },
+  // 场景链预填（慢查询建索引/AI 建议）：只填进设计器不执行，
+  // 用户核对后点应用才落库；original 不含预填，变更预览能看到差异
+  prefill: { type: Object, default: null } })
 const emit = defineEmits(['close', 'done'])
 const kind = computed(() => props.kind || rawOf(props.asset)?.kind || typeKind[props.asset?.type] || 'mysql')
 const real = computed(() => inTauriEnv() && !!(props.asset?.raw || props.asset?.kind))
@@ -689,8 +692,26 @@ async function rollbackApplied() {
   } catch (e) { applyErr.value = $t('回滚失败：') + errText(e) }
   finally { applying.value = false }
 }
+function applyPrefill() {
+  const pf = props.prefill
+  if (!pf) return
+  const indexes = Array.isArray(pf.indexes) ? pf.indexes : []
+  for (const ix of indexes) {
+    const columns = (ix.columns || []).filter(Boolean)
+    if (!columns.length) continue
+    if (design.indexes.some(x => x.name === ix.name)) continue
+    design.indexes.push({ _id: ++uid, original_name: '',
+      name: ix.name || 'idx_' + (design.name || 'table') + '_' + columns.join('_'),
+      columns, unique: !!ix.unique })
+  }
+  if (indexes.length) {
+    tab.value = $t('索引')
+    notice.value = $t('已预填建议索引（未保存），核对列与名称后点应用才会执行')
+  }
+}
 onMounted(async () => {
   await load()
+  applyPrefill()
   if (real.value) {
     try { const t = await dbDesignTypes(kind.value); if (Array.isArray(t) && t.length) typeList.value = t }
     catch (e) { notice.value = $t('类型列表拉取失败，已用内置列表：') + errText(e) }

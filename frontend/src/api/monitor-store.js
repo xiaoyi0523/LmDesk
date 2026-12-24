@@ -1,11 +1,15 @@
 // 资源监控共享状态：数据源清单（本机 + SSH + Docker 连接）、当前选中源、
 // 每源最新采样与 5 分钟环形曲线缓冲、轮询调度（面板开时巡检全部源的
 // 小读数，详情页开时当前源按采样间隔刷新；无人看时停采，不常驻耗电）。
+// 场景链阶段 1：每次采样统一喂告警引擎（监控真产生告警事件），另有
+// 常驻低频采样与自动化指标触发器同生命周期（应用开着就采本机 +
+// 有启用规则的源，30 秒一轮），告警落告警中心喂首页与 feed 触发器。
 import { reactive } from 'vue'
 import { fetchSnapshot, normalizeSnapshot, startSampler, stopSampler,
   forgetMonitorSource } from './monitor.js'
-import { inTauriEnv, onEvent } from './tauri.js'
+import { inTauriEnv, onEvent, invoke } from './tauri.js'
 import { forgetDiskScan } from './disk-scan-store.js'
+import { ingestMonitorSample, effectiveAlertRules } from './alert-engine.js'
 import { t as $t } from '../locales/index.js'
 
 const RING = 300 // 1 秒间隔约 5 分钟
@@ -96,7 +100,64 @@ export function ingest(source, sample, token = null) {
   entry.sample = sample; entry.status = 'ok'; entry.error = ''
   entry.lastAt = Date.now(); entry.failCount = 0
   pushSeries(entry, sample)
+  // 统一告警评估：面板/详情/常驻采样都走这一处，事件落告警中心；
+  // 需通知的事件喂 feed 触发器（alert_firing/alert_recovered）并
+  // 广播给壳层弹可点通知。mock 采样不产生真告警。
+  if (!sample.mock) {
+    try {
+      for (const { event, incident, notify }
+          of ingestMonitorSample(source, sample)) {
+        if (!notify) continue
+        if (inTauriEnv())
+          invoke('schedule_trigger_event', {
+            kind: event.kind === 'recovered'
+              ? 'alert_recovered' : 'alert_firing',
+            payload: { rule_id: event.rule_id, asset_id: event.asset_id,
+              metric: event.metric, value: event.value,
+              threshold: event.threshold },
+          }).catch(() => {})
+        if (typeof dispatchEvent === 'function'
+            && typeof CustomEvent === 'function')
+          dispatchEvent(new CustomEvent('lmdesk:alert', {
+            detail: { event, incident } }))
+      }
+    } catch { /* 告警评估失败不拖垮采样展示 */ }
+  }
   return true
+}
+
+// ---------- 常驻低频采样（与自动化指标触发器同生命周期） ----------
+export const RESIDENT_ALERT_INTERVAL_MS = 30000
+let residentTimer = null, residentAssets = null
+/** 应用启动即常驻：30 秒采一轮本机 + 有启用规则指向的 SSH 源。
+ *  规则 asset_id='*' 时只采本机（不为默认规则去连全部 SSH）；
+ *  规则明确指向 ssh:<id>/连接 id 时才采对应源。返回停止函数。 */
+export function startResidentAlertSampling(getAssets) {
+  residentAssets = getAssets
+  if (residentTimer) return stopResidentAlertSampling
+  const tick = async () => {
+    if (monitorState.paused) return
+    try {
+      const assets = residentAssets?.() || []
+      if (assets.length) syncSources(assets)
+      const wanted = new Set(['local'])
+      for (const rule of effectiveAlertRules()) {
+        if (rule.asset_id === '*') continue
+        const src = monitorState.sources.find(s => s.id === rule.asset_id
+          || String(s.asset?.id ?? '') === rule.asset_id)
+        if (src) wanted.add(src.id)
+      }
+      for (const source of monitorState.sources)
+        if (wanted.has(source.id)) refreshSource(source)
+    } catch { /* 本轮失败下轮再试，不常驻报错 */ }
+  }
+  residentTimer = setInterval(tick, RESIDENT_ALERT_INTERVAL_MS)
+  tick()
+  return stopResidentAlertSampling
+}
+export function stopResidentAlertSampling() {
+  if (residentTimer) clearInterval(residentTimer)
+  residentTimer = null
 }
 
 export async function refreshSource(source, { force = false } = {}) {

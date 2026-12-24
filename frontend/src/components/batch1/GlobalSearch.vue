@@ -29,6 +29,11 @@
               <div class="right-area">
                 <span class="datetime">{{ item.time }}</span>
                 <span class="asset-path">{{ item.path }}</span>
+                <span v-if="nextSteps(item).length" class="gs-next">
+                  <button v-for="a in nextSteps(item)" :key="a.key"
+                    class="gs-next-btn" :title="$t(a.label)"
+                    @click.stop="goNext(item, a)">{{ $t(a.label) }}</button>
+                </span>
               </div>
             </div>
           </template>
@@ -43,14 +48,18 @@
 <script setup>
 import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import { assetGroups, tables, typeIcon, typeColor } from '../../mock/data.js'
-import { inTauriEnv, assetList, globalSearch } from '../../api/tauri.js'
+import { inTauriEnv, assetList, globalSearch, dockerContainers } from '../../api/tauri.js'
+import { scheduleList } from '../../api/schedule.js'
+import { transferTasks } from '../../api/transfers.js'
+import { searchNextSteps } from '../../scene-actions2.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
 import { t as $t } from '../../locales/index.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:Boolean })
 const emit = defineEmits(['close','select'])
 const open = ref(props.preview)
 const keyword = ref('')
 const filter = ref('all')
-const filters = [{key:'all',label:$t('全部')},{key:'asset',label:$t('连接')},{key:'table',label:$t('表/对象')},{key:'recent',label:$t('最近使用')}]
+const filters = [{key:'all',label:$t('全部')},{key:'asset',label:$t('连接')},{key:'table',label:$t('表/对象')},{key:'more',label:$t('容器/任务/文件')},{key:'recent',label:$t('最近使用')}]
 const listEl = ref(null)
 const renderLimit = ref(60)
 const inputEl = ref(null)
@@ -90,8 +99,16 @@ const mockAssetItems = assetGroups.flatMap(g=>g.assets.map(a=>({
   path:'/'+g.name, time:'',
   asset:{...a,group:g.name},
 })))
+// mock 表结果与真结果同字段（table/db/objKind/asset）：searchNextSteps
+// 靠 table 出打开数据/设计/ER 图，靠 asset.id 定位所属连接。
+// 桌面端 assetGroups 为空（真数据路径不用 mock），取不到就 asset=null。
+const mockOrderGroup = assetGroups[0]
+const mockOrderAsset = mockOrderGroup?.assets?.[0]
+  ? { ...mockOrderGroup.assets[0], group: mockOrderGroup.name } : null
 const mockTableItems = tables.map((t,i)=>({
-  id:'t'+i, kind:'table', name:t.name, type:'MySQL', icon:'mdi-table',
+  id:'t'+i, kind:'table', objKind:'table', name:t.name, table:t.name,
+  db:'order_db', schema:null, asset:mockOrderAsset,
+  type:'MySQL', icon:'mdi-table',
   subtitle:$t('{0} · {1} 行 · {2}', [t.comment, t.rows.toLocaleString(), t.data]),
   host:'order_db', path:$t('/生产环境/订单库 MySQL'), time:t.updated,
 }))
@@ -139,20 +156,89 @@ async function loadTables(kw){
 }
 const searchStatus = computed(()=> searchingTables.value ? $t('正在搜索各连接的表/视图/库名…')
   : tableSearchNote.value)
+/* 阶段 2 搜索补源：容器（各 Docker 连接并发查，限量失败静默）/
+   自动化任务 / 传输文件路径，与表搜索同防抖 */
+const extraItems = ref([])
+let extraSeq = 0
+async function loadExtra(kw){
+  const seq = ++extraSeq
+  if(!kw){ extraItems.value=[]; return }
+  const items = []
+  try{
+    const tasks = await scheduleList().catch(()=>[])
+    for(const t of (Array.isArray(tasks)?tasks:[]))
+      if((t.name||'').toLowerCase().includes(kw.toLowerCase()))
+        items.push({ id:'task-'+t.id, kind:'task', taskId:t.id, name:t.name,
+          type:'', icon:'mdi-clock-outline', subtitle:$t('自动化任务'),
+          host:'', path:$t('/自动化'), time:'' })
+  }catch{}
+  const seenPath = new Set()
+  for(const t of transferTasks){
+    for(const [path, side] of [[t.localPath,'local'],[t.remotePath,'remote']]){
+      if(!path || seenPath.has(path)) continue
+      if(!path.toLowerCase().includes(kw.toLowerCase())) continue
+      seenPath.add(path)
+      const dir = path.split('/').slice(0,-1).join('/') || '/'
+      items.push({ id:'file-'+side+'-'+path, kind:'file',
+        name:path.split('/').pop(), type:'', icon:'mdi-file-outline',
+        subtitle:path, host:dir, path:dir, time:'',
+        filePath:dir, side,
+        asset: side==='remote' && t.assetId
+          ? { id:t.assetId, name:t.assetName||'', type:'SSH', raw:{ id:t.assetId } }
+          : null })
+    }
+  }
+  if(inTauriEnv()){
+    const dockers = (allRealItems.value||realItems.value||[])
+      .filter(a=>a.asset?.raw?.kind==='docker').slice(0,5)
+    const lists = await Promise.all(dockers.map(a=>
+      dockerContainers(a.asset.raw).then(cs=>({a,cs})).catch(()=>null)))
+    if(seq!==extraSeq) return
+    for(const hit of lists){
+      if(!hit) continue
+      for(const c of (Array.isArray(hit.cs)?hit.cs:[]).slice(0,50)){
+        const name = c.name || c.id || ''
+        if(!name.toLowerCase().includes(kw.toLowerCase())) continue
+        items.push({ id:'cont-'+hit.a.asset.id+'-'+(c.id||name),
+          kind:'container', containerId:c.id||name, name, type:'Docker',
+          icon:'mdi-docker', subtitle:`${hit.a.name} · ${c.image||''} · ${c.state||''}`,
+          host:hit.a.host||'', path:'/'+hit.a.name, time:'',
+          asset:hit.a.asset })
+      }
+    }
+  }
+  if(seq===extraSeq) extraItems.value = items.slice(0,60)
+}
 const tableItems = computed(()=> realItems.value ? realTableItems.value : (inTauriEnv() ? [] : mockTableItems))
 const assetItems = computed(()=> realItems.value || (inTauriEnv() ? [] : mockAssetItems))
 /* 最近使用真实落地（审计四-15）：打开即记录连接/表/入口，持久化可清除 */
 const RECENT_KEY = 'lmdesk-gs-recent'
+// 只存 id + 定位字段，绝不存整 asset/raw（凭据明文进 localStorage
+// 是上下文安全隐患）；打开时按 assetId 回查当前连接清单。
+const sanitizeRecent = (e) => e && e.assetId != null ? {
+  assetId: e.assetId, name: e.name || '', type: e.type || '',
+  subtitle: e.subtitle || '', host: e.host || '', path: e.path || '',
+  db: e.db || null, schema: e.schema || null, table: e.table || null,
+  objKind: e.objKind || null, at: e.at || 0,
+} : null
 const recentEntries = ref(loadRecent())
 function loadRecent(){
-  try{ const v = JSON.parse(localStorage.getItem(RECENT_KEY)||'[]'); return Array.isArray(v)?v:[] }catch{ return [] }
+  try{
+    const v = JSON.parse(localStorage.getItem(RECENT_KEY)||'[]')
+    if(!Array.isArray(v)) return []
+    const clean = v.map(sanitizeRecent).filter(Boolean)
+    // 存量旧记录含整 asset/raw：清洗后回写，不留明文
+    if(JSON.stringify(clean) !== JSON.stringify(v))
+      try{ localStorage.setItem(RECENT_KEY, JSON.stringify(clean)) }catch{}
+    return clean
+  }catch{ return [] }
 }
 function recordRecent(item){
   if(!item?.asset) return
-  const entry = { assetId:item.asset.id, name:item.name, type:item.type,
-    subtitle:item.subtitle||'', host:item.host||'', path:item.path||'',
-    db:item.db||null, schema:item.schema||null, table:item.table||null,
-    objKind:item.objKind||null, asset:item.asset, at:Date.now() }
+  const entry = sanitizeRecent({ assetId:item.asset.id, name:item.name,
+    type:item.type, subtitle:item.subtitle||'', host:item.host||'',
+    path:item.path||'', db:item.db||null, schema:item.schema||null,
+    table:item.table||null, objKind:item.objKind||null, at:Date.now() })
   recentEntries.value = [entry, ...recentEntries.value.filter(e=>
     !(String(e.assetId)===String(entry.assetId) && e.table===entry.table && e.db===entry.db))].slice(0,30)
   try{ localStorage.setItem(RECENT_KEY, JSON.stringify(recentEntries.value)) }catch{}
@@ -161,12 +247,19 @@ function clearRecent(){
   recentEntries.value = []
   try{ localStorage.removeItem(RECENT_KEY) }catch{}
 }
-const recentItems = computed(()=> recentEntries.value.map((e,i)=>({
-  id:'r'+i+'-'+e.assetId+'-'+(e.table||''), kind:'recent', name:e.name, type:e.type,
-  subtitle:e.subtitle, host:e.host, path:e.path, db:e.db, schema:e.schema, table:e.table,
-  objKind:e.objKind, asset:e.asset,
-  time:new Date(e.at).toLocaleString(),
-})))
+const recentItems = computed(()=> recentEntries.value.map((e,i)=>{
+  // 按 id 回查当前连接（真环境全量清单 / 浏览器模拟清单）；
+  // 连接已删则 asset 为空，点选时由 App 如实提示不存在。
+  const pool = allRealItems.value || realItems.value
+    || (inTauriEnv() ? [] : mockAssetItems)
+  const owner = pool.find(a=>String(a.asset.id)===String(e.assetId))
+  return {
+    id:'r'+i+'-'+e.assetId+'-'+(e.table||''), kind:'recent', name:e.name, type:e.type,
+    subtitle:e.subtitle, host:e.host, path:e.path, db:e.db, schema:e.schema, table:e.table,
+    objKind:e.objKind, asset:owner?.asset || null, assetId:e.assetId,
+    time:new Date(e.at).toLocaleString(),
+  }
+}))
 let searchTimer=null
 watch(keyword,kw=>{
   renderLimit.value = 60
@@ -175,8 +268,8 @@ watch(keyword,kw=>{
   searchTimer=setTimeout(()=>loadReal(kw.trim()||null),250)
   clearTimeout(tableTimer)
   const q = kw.trim()
-  if(!q){ tableSeq++; realTableItems.value=[]; searchingTables.value=false; tableSearchNote.value=''; return }
-  tableTimer=setTimeout(()=>loadTables(q),300)
+  if(!q){ tableSeq++; extraSeq++; extraItems.value=[]; realTableItems.value=[]; searchingTables.value=false; tableSearchNote.value=''; return }
+  tableTimer=setTimeout(()=>{ loadTables(q); loadExtra(q) },300)
 })
 watch(filter, ()=>{ renderLimit.value = 60 })
 
@@ -193,6 +286,10 @@ const matchedTables = computed(()=>{
   const kw = keyword.value.trim().toLowerCase()
   return tableItems.value.filter(it=>matchKw(it,kw))
 })
+const matchedExtra = computed(()=>{
+  const kw = keyword.value.trim().toLowerCase()
+  return extraItems.value.filter(it=>matchKw(it,kw))
+})
 const matchedRecent = computed(()=>{
   const kw = keyword.value.trim().toLowerCase()
   return recentItems.value.filter(it=>matchKw(it,kw))
@@ -201,7 +298,8 @@ function filterCount(key){
   if(key==='asset') return matchedAssets.value.length
   if(key==='table') return matchedTables.value.length
   if(key==='recent') return matchedRecent.value.length
-  return matchedAssets.value.length + matchedTables.value.length + matchedRecent.value.length
+  if(key==='more') return matchedExtra.value.length
+  return matchedAssets.value.length + matchedTables.value.length + matchedRecent.value.length + matchedExtra.value.length
 }
 const groupedAll = computed(()=>{
   const kw = keyword.value.trim()
@@ -212,6 +310,8 @@ const groupedAll = computed(()=>{
     groups.push({key:'asset', title:$t('连接'), items:matchedAssets.value})
   if(kw && (filter.value==='all' || filter.value==='table'))
     groups.push({key:'table', title:$t('数据表与对象'), items:matchedTables.value})
+  if(kw && (filter.value==='all' || filter.value==='more'))
+    groups.push({key:'more', title:$t('容器 / 任务 / 文件'), items:matchedExtra.value})
   return groups.filter(g=>g.items.length)
 })
 const visibleTotal = computed(()=> groupedAll.value.reduce((n,g)=>n+g.items.length,0))
@@ -263,7 +363,21 @@ function onKey(e){
   else if (e.key==='Escape') close()
 }
 let pendingSelect=null
-function pick(item){ picked.value=item.name; recordRecent(item); pendingSelect=item; open.value=false }
+function nextSteps(item){
+  if(item.kind==='asset' || item.kind==='database') return []
+  return searchNextSteps({ ...item, path:item.filePath || item.path })
+}
+function goNext(item, a){
+  if(a.intent) dispatchSceneIntent(a.intent)
+  open.value=false
+}
+function pick(item){
+  const steps = nextSteps(item)
+  if(['container','task','file'].includes(item.kind) && steps.length){
+    goNext(item, steps[0]); return
+  }
+  picked.value=item.name; recordRecent(item); pendingSelect=item; open.value=false
+}
 function onAfterLeave(){ if(pendingSelect){ emit('select',pendingSelect); pendingSelect=null } else emit('close') }
 function close(){ open.value=false }
 onMounted(()=>{ nextTick(()=>inputEl.value?.focus()); loadReal() })
@@ -295,6 +409,9 @@ onMounted(()=>{ nextTick(()=>inputEl.value?.focus()); loadReal() })
 .right-area{display:flex;flex-direction:column;align-items:flex-end;flex:none;max-width:150px}
 .datetime{font-size:12px;color:var(--muted)}
 .asset-path{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--muted)}
+.gs-next{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.gs-next-btn{border:1px solid var(--border-soft);background:transparent;border-radius:999px;padding:1px 8px;font-size:11px;color:var(--muted);cursor:pointer}
+.gs-next-btn:hover{color:var(--primary);border-color:var(--primary)}
 .gs-empty{padding:22px 16px;color:var(--muted);font-size:12px;text-align:center}
 html[data-theme="dark"] .gs-overlay{background:rgba(0,0,0,.18)}
 </style>

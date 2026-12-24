@@ -24,7 +24,10 @@
       <div class="mi disabled">{{ $t('操作') }}</div><div class="sep"></div>
       <template v-for="m in MENU" :key="m.action">
         <div v-if="m.sep" class="sep"></div>
-        <div v-else class="mi" @mouseenter="submenu=m.sub?m.action:null" @click="menuAction(m.action)">
+        <div v-else class="mi" :class="{disabled:m.disabled}"
+          :title="m.disabled && m.reason ? $t(m.reason) : undefined"
+          @mouseenter="submenu=m.sub?m.action:null"
+          @click="!m.disabled && menuAction(m.action)">
           <v-icon size="15">{{ m.icon }}</v-icon>{{ m.label }}
           <span v-if="m.hotkey" class="mi-hotkey">{{ m.hotkey }}</span>
           <span v-if="m.sub" class="sub">›</span>
@@ -86,6 +89,8 @@ import { sshAgentIdentitiesDetailed, sshAgentTestSign, hostKeyList, hostKeyRevok
 import { openWebSearch, customSearchEngine } from '../../api/search-engines.js'
 import { getAppSetting, settingBool, settingNum, onSettingsChange, fontStack } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
+import { dispatchSceneIntent } from '../../app-intent.js'
+import { pathFromSelection, terminalPathIntent } from '../../scene-actions2.js'
 import { createLineTracker, confirmTerminalCommand, copyMasked, parseOsc133 }
   from '../safety/safety-runtime.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:Boolean })
@@ -153,6 +158,21 @@ function run(cmd){
     default: term.writeln(`\x1b[31m-bash: ${c}: command not found\x1b[0m`)
   }
   writePrompt()
+}
+// 场景意图 prefill：命令只填进当前行不回车，用户回车时仍走
+// onRealData 的危险确认；多行压成一行防整段注入直接执行。
+function prefillCmd(cmd){
+  const text=String(cmd||'').replace(/[\r\n]+/g,' ').trim()
+  if(!text) return false
+  if(!term||!connected.value){ flash($t('终端未连接，命令未预填')); return false }
+  if(real.value){
+    if(!sessionId){ flash($t('终端未连接，命令未预填')); return false }
+    lineTracker.feed(text); line=lineTracker.line
+    sshTerminalWrite(sessionId, text).catch(e=>flash($t('发送失败：')+e))
+  } else { line+=text; term.write(text) }
+  term.focus()
+  flash($t('命令已预填，核对后回车执行'))
+  return true
 }
 async function execCmd(cmd){
   if(!term||!connected.value){ flash(real.value?$t('终端未连接，命令未发送'):$t('终端已断开')); return false }
@@ -347,12 +367,20 @@ function applyTermSettings(){
   try{ term.refresh(0, term.rows-1) }catch{}
 }
 function onCliSend(e){
+  // 外部 CLI 注入改走意图通道语义：默认 prefill 只填不执行，
+  // 不再整段文本带换行直喂 PTY 绕过危险确认（阶段 0 审批收口）。
+  // mode=confirm-execute 时走 execCmd 的统一危险确认后才发送。
   const d=e.detail||{}
   const myId=props.asset?.raw?.id ?? props.asset?.id
   if(String(d.id)!==String(myId) && d.name!==props.asset?.name) return
-  if(d.text) onData(String(d.text).endsWith('\n') ? String(d.text) : String(d.text)+'\n')
+  if(!d.text) return
+  if(d.mode==='confirm-execute') execCmd(String(d.text).trim())
+  else prefillCmd(d.text)
 }
 function onBell(){
+  // 标签活动生产者：后台标签响铃 -> 壳层闪烁提醒（死链修复）
+  dispatchEvent(new CustomEvent('lmdesk:tab-activity',
+    { detail: { assetId: props.asset?.id } }))
   if(!settingBool('ssh/终端/响铃提醒')) return
   bellFlash.value=true; setTimeout(()=>bellFlash.value=false,350)
   try{
@@ -466,10 +494,13 @@ function onSshHotkey(e){
     case 'newTerminal': emit('new-terminal'); break
   }
 }
+const selPath = ref('')
 const MENU=computed(()=>[
   {label:$t('复制'),icon:'mdi-content-copy',hotkey:'Ctrl+Shift+C',action:'copy'},
   {label:$t('粘贴'),icon:'mdi-content-paste',hotkey:'Ctrl+Shift+V',action:'paste'},
   {label:$t('粘贴选中文本'),icon:'mdi-clipboard-text-outline',action:'pasteSel'},
+  {label:$t('在文件浏览器打开选中路径'),icon:'mdi-folder-open-outline',action:'openSelPath',
+   disabled:!selPath.value, reason:'选中文本里没有路径'},
   {label:$t('搜索'),icon:'mdi-magnify',action:'search',sub:true},
   {label:$t('通过服务器代理 Chrome'),icon:'mdi-google-chrome',action:'proxyChrome'},
   {label:$t('SSH Agent 身份'),icon:'mdi-key-outline',action:'agentIdentities'},
@@ -524,6 +555,10 @@ function menuAction(action){
   menu.value=null; submenu.value=null
   switch(action){
     case 'copy': copySel(); break
+    case 'openSelPath': { const intent = terminalPathIntent(
+        { asset: props.asset, selection: term?.getSelection() || '' })
+      if (intent) dispatchSceneIntent(intent)
+      else flash($t('选中文本里没有路径')); break }
     case 'paste': paste(); break
     case 'pasteSel': { const s=term?.getSelection(); if(s){ if(real.value&&sessionId) sshTerminalWrite(sessionId,s).catch(()=>{}); else { line+=s; term.write(s) } } else flash($t('没有选中文本')); break }
     case 'find': showSearch.value=true; break
@@ -605,6 +640,7 @@ async function openMenu(e){
         return }
     }catch{ /* 无权限走菜单 */ }
   }
+  selPath.value = pathFromSelection(term?.getSelection() || '') || ''
   menu.value={x:Math.min(e.clientX,innerWidth-280),y:Math.min(e.clientY,innerHeight-560)}; submenu.value=null
 }
 function scan(){ hits.value=[]; if(!term||!keyword.value) return; const buf=term.buffer.active; for(let i=0;i<buf.length;i++){ const s=buf.getLine(i)?.translateToString()||''; if(s.includes(keyword.value)) hits.value.push(i) } hitIdx.value=0 }
@@ -674,7 +710,7 @@ watch(()=>props.asset?.raw?.id, async (id, oldId)=>{
   if(real.value) openReal(); else { connected.value=true; banner(); emit('connected') }
 })
 onUnmounted(()=>{ manualClose=true; clearTimeout(reconnectTimer); flushLog(); offSettings?.(); ro?.disconnect(); if(unlisten) unlisten(); closeReal(); renderer.dispose(); term?.dispose(); removeEventListener('click',closeMenu); removeEventListener('lmdesk:hotkey',onSshHotkey); removeEventListener('keydown',onTermKey,true); removeEventListener('lmdesk:theme', applyTermSettings); removeEventListener('lmdesk:cli-send',onCliSend) })
-defineExpose({ execCmd, clearTerm, disconnect, reconnect, connected, focus:()=>term?.focus() })
+defineExpose({ execCmd, prefillCmd, clearTerm, disconnect, reconnect, connected, focus:()=>term?.focus() })
 </script>
 <style scoped>
 .ssh-terminal{display:flex;flex-direction:column;height:100%;min-height:0;position:relative;background:var(--surface)}

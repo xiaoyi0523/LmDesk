@@ -181,13 +181,28 @@ fn advance_schedule(state: &AppState, schedule: &lm_core::Schedule, ran: bool,
 pub(crate) fn start_pipeline_run<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
     schedule: &lm_core::Schedule, trigger: &str, extra: Value, manual: bool)
     -> lm_core::TaskRecord {
+    start_pipeline_run_inner(app, state, schedule, trigger, extra, manual, None)
+}
+/// spec_override：只重试失败目标时传入裁剪后的 spec（步骤/目标子集），
+/// 此时不以库中全量 spec 覆盖（任务本体仍须存在），运行记录仍挂原任务。
+pub(crate) fn start_pipeline_run_with_spec<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>, state: AppState,
+    schedule: &lm_core::Schedule, trigger: &str, extra: Value,
+    spec_override: Value) -> lm_core::TaskRecord {
+    start_pipeline_run_inner(app, state, schedule, trigger, extra, true,
+        Some(spec_override))
+}
+fn start_pipeline_run_inner<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState,
+    schedule: &lm_core::Schedule, trigger: &str, extra: Value, manual: bool,
+    spec_override: Option<Value>)
+    -> lm_core::TaskRecord {
     let _gate = start_gate().lock().unwrap_or_else(|e| e.into_inner());
     // 最新快照：查得到就用库里的（enabled/spec 都是最新的）；
     // 查不到且非 manual = 已删除，取消；库读失败非 manual 也取消
     // （查不清状态时不裸跑），manual 才退回传入快照。
     let fresh = with_store_state(&state, |st| st.schedule_list().map_err(friendly))
         .map(|list| list.into_iter().find(|x| x.id == schedule.id));
-    let (schedule_owned, mut skip_reason): (lm_core::Schedule, Option<String>) =
+    let (mut schedule_owned, mut skip_reason): (lm_core::Schedule, Option<String>) =
         match fresh {
             Ok(Some(f)) => (f, None),
             Ok(None) if manual => (schedule.clone(), None),
@@ -197,6 +212,13 @@ pub(crate) fn start_pipeline_run<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
             Err(e) => (schedule.clone(),
                 Some(format!("读取任务状态失败，取消本次运行：{e}"))),
         };
+    // 裁剪 spec 写回本次运行的 schedule 快照（不落库），执行线程同源
+    if let Some(over) = &spec_override {
+        if !schedule_owned.payload.is_object() {
+            schedule_owned.payload = json!({ "action": "pipeline" });
+        }
+        schedule_owned.payload["spec"] = over.clone();
+    }
     let schedule = &schedule_owned;
     let spec = spec_of(schedule);
     let policies = spec.get("policies").cloned().unwrap_or_else(|| json!({}));

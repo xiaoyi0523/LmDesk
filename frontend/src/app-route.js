@@ -18,7 +18,8 @@ export function parseAppHash(hash = location.hash) {
   const head = parts[0] || ''
   if (head === 'home') return { kind: 'feed' }
   if (!head || head === 'list') return { kind: 'list' }
-  if (head === 'setting' || head.startsWith('setting')) return { kind: 'setting' }
+  if (head === 'setting') return { kind: 'setting', page: parts[1] || null,
+    row: parts.slice(2).join('/') || null }
   if (head === 'editor') return { kind: 'editor' }
   if (head === 'monitor') {
     const a = parts[1] || null, b = parts[2] || null
@@ -56,7 +57,12 @@ export function hashConn(assetId, detail) {
   }
   return h
 }
-export function hashSetting() { return '#/setting' }
+export function hashSetting(page, row) {
+  let h = '#/setting'
+  if (page) h += `/${encodeURIComponent(String(page))}`
+  if (page && row) h += `/${encodeURIComponent(String(row))}`
+  return h
+}
 export function hashEditor() { return '#/editor' }
 export function hashMonitor(sourceId, tab) {
   let h = '#/monitor'

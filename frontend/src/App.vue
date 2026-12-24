@@ -9,6 +9,7 @@
           <span class="crumb"><v-icon size="14">{{ c.icon }}</v-icon>{{ $t(c.label) }}</span>
         </template>
       </nav>
+      <SceneReturn />
       <SafetyBadge v-if="activeTab && envOf(activeTab.asset)" :asset="activeTab.asset"
         :grant="activeGrant" @request-grant="onRequestGrant" />
       <span class="top-spacer"></span>
@@ -25,6 +26,7 @@
                 @click.stop="toggleTheme($event)" @contextmenu.prevent.stop="openThemeMenu($event)">
           <v-icon size="14">mdi-theme-light-dark</v-icon>
         </button>
+        <button class="ext-btn" :title="$t('立即锁屏')" @click.stop="lockNow"><v-icon size="14">mdi-lock-outline</v-icon></button>
         <button class="ext-btn" :title="$t('检查更新')" @click="checkUpdate"><v-icon size="14">mdi-arrow-up-circle-outline</v-icon></button>
         <button class="ext-btn" :title="$t('菜单')" @click.stop="openTopMenu($event)"><v-icon size="14">mdi-dots-vertical</v-icon></button>
         <!-- 桌面壳：Mac 用原生红绿灯，只留置顶；Win/Linux 显示完整窗口按钮；Web 全部隐藏 -->
@@ -105,12 +107,16 @@
                 </div>
                 <div v-else-if="row.kind==='tnode'" class="tnode-row" :style="{height:row.h+'px',paddingLeft:(8+row.depth*20)+'px'}" :class="{on:row.current}"
                      @click="dbNav(row.assetId,row.nav||{})" @dblclick="dbNav(row.assetId,{...(row.nav||{}),dbl:true})"
-                     @contextmenu.prevent.stop="row.menu==='db'?openDbMenu($event,row):openTnodeMenu($event,row)">
+                     @contextmenu.prevent.stop="row.menu==='db'?openDbMenu($event,row):(row.menu==='cat'||row.pinnable)?openCatMenu($event,{assetId:row.assetId,db:row.db,cat:{label:row.catLabel}}):openTnodeMenu($event,row)">
                   <v-icon v-if="row.hasChildren" size="15" @click.stop="dbNav(row.assetId,{...(row.nav||{}),toggle:row.key})">{{ row.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
                   <span v-else class="tnode-sp"></span>
                   <span v-if="row.dot" class="tnode-dot" :style="{background:row.dot}"></span>
                   <v-icon size="17" :color="row.color">{{ row.icon }}</v-icon><span class="asset-name">{{ row.label }}</span>
                   <span v-if="row.count!=null" class="cat-cnt" :class="{on:row.countOn}">{{ row.count }}</span>
+                  <button v-if="row.pinnable" class="fav-btn obj-pin" :class="{on:row.pinned}" :title="row.pinned?$t('取消置顶'):$t('点击置顶')"
+                          @click.stop="pinTreeObj(row)">
+                    <v-icon size="14" :color="row.pinned?'var(--primary)':undefined">{{ row.pinned?'mdi-pin':'mdi-pin-outline' }}</v-icon>
+                  </button>
                 </div>
                 <div v-else-if="row.kind==='db'" class="db-row" :style="{height:row.h+'px'}" :class="{on:row.current,catcur:row.catCurrent}"
                      @click="dbNav(row.assetId,{db:row.db})" @dblclick="dbNav(row.assetId,{db:row.db})"
@@ -182,8 +188,8 @@
               </KeepAlive>
             </template>
             <div v-else-if="activeTab" class="placeholder">{{ $t('{0} 视图组件尚未还原', [activeTab.asset.name]) }}</div>
-            <ScheduleView v-else-if="scheduleOpen" :assets="allFlatAssets" :initial-task-id="scheduleTaskId" @toast="showToast" />
-            <HomeFeed v-else-if="feedOpen && settingBool('general/基本/智能动态首页')" @open="onFeedOpen" @quick="onFeedQuick" />
+            <ScheduleView v-else-if="scheduleOpen" :assets="allFlatAssets" :initial-task-id="scheduleTaskId" :initial-draft="scheduleDraft" @toast="showToast" />
+            <HomeFeed v-else-if="feedOpen && settingBool('general/基本/智能动态首页')" :assets="allFlatAssets" @open="onFeedOpen" @quick="onFeedQuick" />
             <div v-else class="home-empty">
               <div class="shortcuts">
                 <div v-for="s in shortcuts" :key="s.label" class="sc-row"><span class="sc-label">{{ s.label }}</span>
@@ -201,7 +207,7 @@
       <div v-if="menu" :key="menu.kind||'ctx'" class="lm-menu" :style="{left:menu.x+'px',top:menu.y+'px',minWidth:(menu.width||200)+'px',width:menu.width?menu.width+'px':undefined,transformOrigin:menu.origin||'top left'}" @click.stop>
         <template v-for="(m,i) in menu.items" :key="i">
           <div v-if="m.sep" class="sep"></div>
-          <div v-else class="mi" :class="{disabled:m.disabled}" @mouseenter="m.submenu?openSubmenu(m,$event):submenu=null" @click="menuClick(m)">
+          <div v-else class="mi" :class="{disabled:m.disabled}" :title="m.disabled&&m.reason?$t(m.reason):undefined" @mouseenter="m.submenu?openSubmenu(m,$event):submenu=null" @click="menuClick(m)">
             <v-icon v-if="m.icon" size="15">{{ m.icon }}</v-icon>{{ m.label }}
             <span v-if="m.hotkey" class="mi-hotkey">{{ menuHotkey(m.hotkey) }}</span>
             <span v-if="m.submenu" class="sub">›</span>
@@ -398,7 +404,9 @@
         </div>
       </div>
     </div></Transition>
-    <div v-if="toast" class="lm-toast">{{ toast }}</div>
+    <div v-if="toast" class="lm-toast">{{ toast }}
+      <button v-if="toastAction" class="lm-toast-act" @click="runToastAction">{{ toastAction.label }}</button>
+    </div>
   </div>
 </template>
 <script setup>
@@ -407,6 +415,7 @@ import { assetGroups, typeIcon, typeColor } from './mock/data.js'
 import { inTauriEnv, onEvent, invoke } from './api/tauri.js'
 import LmDialog from './components/shared/LmDialog.vue'
 import TransferPanel from './components/shared/TransferPanel.vue'
+import SceneReturn from './components/shared/SceneReturn.vue'
 import SafetyConfirmHost from './components/safety/SafetyConfirmHost.vue'
 import LockScreen from './components/shared/LockScreen.vue'
 import { transferPanelOpen } from './api/transfers.js'
@@ -442,6 +451,8 @@ import { friendlyError } from './utils/errors.js'
 import { t as $t } from './locales/index.js'
 import { healthRecord, checkAssetHealth } from './api/health.js'
 import { taskAction } from './api/safety-tasks.js'
+import { installIntentRouter } from './app-intent-router.js'
+import { monitorState, syncSources } from './api/monitor-store.js'
 
 // 核心共享状态（各 composable 以依赖注入方式共用同一批 ref；
 // 后置定义的函数以懒包装传入，避免 const 解构的 TDZ）
@@ -480,7 +491,7 @@ async function releaseClaimUi(id){ try{ await releaseClaim(id); showToast($t('�
 const menu = ref(null); const submenu = ref(null)
 const dialogComp = shallowRef(null); const searchComp = shallowRef(null); const historyComp = shallowRef(null)
 
-const { dark, isMac, applyThemeSetting, toggleTheme, loadAppearanceSettings, toast, showToast,
+const { dark, isMac, applyThemeSetting, toggleTheme, loadAppearanceSettings, toast, toastAction, showToast, runToastAction,
   confirmBox, closeAskOpen, closeAskChoice, closeAskTrayOk, closeAskRemember, confirmCloseAsk } = useAppTheme()
 // 窗口控件按运行环境：Web 无；Mac 桌面仅置顶（Overlay 红绿灯）；Win/Linux 桌面完整按钮
 const isDesktop = inTauriEnv()
@@ -493,13 +504,19 @@ const { kindType, assetsLoading, loadRealAssets, unlockOpen, masterPassword, unl
     loadAppearanceSettings, restoreTabs: (...a) => restoreTabs(...a) })
 const scheduleOpen = ref(location.hash.startsWith('#/schedule'))
 const scheduleTaskId = ref(null)
-function openSchedule(taskId){
+const scheduleDraft = ref(null)
+function openSchedule(taskId, draft){
   activeTab.value=null; feedOpen.value=false; scheduleOpen.value=true
   scheduleTaskId.value = null
-  requestAnimationFrame(()=>{ scheduleTaskId.value = taskId || null })
+  scheduleDraft.value = null
+  requestAnimationFrame(()=>{
+    scheduleTaskId.value = taskId || null
+    scheduleDraft.value = draft || null
+  })
   panelMode.value='schedule'; showAssets.value=true; railActive.value='schedule'
   setAppHash(hashSchedule(taskId))
 }
+function lockNow(){ dispatchEvent(new CustomEvent('lmdesk:lock')) }
 const { rail, railActive, railTitle, showAssets, panelMode, category, dbKindTypes, consoleTypes,
   openAiPanel, railClick, railOn, dbTrees, assetTreeExpandable, breadcrumb, sshTab, sshAction, onDbState, dbNav,
   assetMore, toggleAssetExpand, onAssetRowClick, clearAssetTree, toggleDbExpand, toggleCatExpand, openDbMenu, openCatMenu, openTnodeMenu, listTabClick } =
@@ -580,16 +597,29 @@ async function onRequestGrant(){
 // 智能动态首页：无激活标签时按设置/路由显示；动作直达连接/监控/枢纽
 const feedOpen = ref(getAppSetting('general/基本/启动打开') !== 'list')
 function openFeed(){ activeTab.value=null; feedOpen.value=true; scheduleOpen.value=false; railActive.value='home'; setAppHash(hashHome()) }
-function onFeedOpen(it){
+async function onFeedOpen(it){
   const a = it?.action || {}
   if(a.kind==='conn' && a.target){
     const asset = groups.value.flatMap(g=>g.assets).find(x=>String(x.id)===String(a.target))
     if(asset){ openAsset(asset,true); return }
     showToast($t('连接不存在或连接库未解锁')); return
   }
-  if(a.kind==='monitor'){ openMonitor({ id:a.target||'local', kind:'local', name:$t('本机'), host:'' }, a.tab||'overview'); return }
+  if(a.kind==='monitor'){
+    // 远程源按 id 在监控源清单里解析（ssh:/docker:），不当本机；
+    // 源已不存在如实提示，不打开错误的主机监控。
+    syncSources(allFlatAssets.value)
+    const src = monitorState.sources.find(s=>s.id===(a.target||'local'))
+    if(!src){ showToast($t('监控数据源不存在（连接可能已删除）')); return }
+    openMonitor(src, a.tab||'overview'); return
+  }
   if(a.kind==='hub'){ openHub(a.target||'tasks'); return }
-  if(a.kind==='setting'){ setAppHash('#/setting'); return }
+  if(a.kind==='setting'){
+    // 设置深链：直达对应设置页/行（安静时段、模型配置等）
+    const { dispatchSceneIntent } = await import('./app-intent.js')
+    const { settingIntent, settingTargetForFeedItem } =
+      await import('./scene-actions2.js')
+    dispatchSceneIntent(settingIntent(settingTargetForFeedItem(it)))
+    return }
   feedOpen.value=false; setAppHash('#/list')
 }
 // 一键处理：安全动作直接执行；危险动作（重试任务）走统一确认弹窗
@@ -606,18 +636,25 @@ async function onFeedQuick(it, done){
       return
     }
     if(q.kind==='disk-scan'){
-      // 磁盘分析页挂载即自动扫描，直达即一键扫描
-      openMonitor({ id:'local', kind:'local', name:$t('本机'), host:'' }, 'disk')
+      // 磁盘分析页挂载即自动扫描，直达即一键扫描；payload 是源 id，
+      // 远程源解析不到不回退本机（避免扫错机器）。
+      syncSources(allFlatAssets.value)
+      const src = monitorState.sources.find(s=>s.id===(q.payload||'local'))
+      if(!src){ showToast($t('监控数据源不存在（连接可能已删除）')); return }
+      openMonitor(src, 'disk')
       return
     }
     if(q.kind==='retry-task'){
-      // 统一确认：确认后才重试，取消不执行
+      // 只重试失败目标：先定位最近失败运行，识别不了不整任务重跑
+      const { scheduleRuns, scheduleRetryFailed } = await import('./api/schedule.js')
+      const runs = await scheduleRuns(q.payload, 4).catch(() => [])
+      const run = runs.find(x => ['failed','timeout','partial'].includes(x.status))
+      if(!run){ showToast($t('没找到可重试的失败运行，请到运行中心核对')); return }
       await new Promise(resolve=>{
-        confirmBox.value = { title:$t('一键重试'), plain:false,
-          msg:$t('确定重试任务吗？写操作可能重复生效，结果未知的任务请先核对'),
-          ok: async()=>{ try{ await taskAction(q.payload,'retry'); showToast($t('已提交重试')) }
+        confirmBox.value = { title:$t('重试失败目标'), plain:false,
+          msg:$t('只重试这次运行的失败目标，已成功的目标不重跑。写操作可能重复生效，结果未知的请先核对'),
+          ok: async()=>{ try{ await scheduleRetryFailed(run.id); showToast($t('已提交重试失败目标')) }
                          catch(e){ showToast(String(e?.message || e)) } resolve() } }
-        // 用户点取消时 confirmBox 被置空，轮询兜底 resolve
         const iv=setInterval(()=>{ if(!confirmBox.value){ clearInterval(iv); resolve() } },300)
       })
       return
@@ -625,11 +662,16 @@ async function onFeedQuick(it, done){
     onFeedOpen(it)
   } finally { done && done() }
 }
+// 场景意图路由器（阶段 0）：装配见 app-intent-router.js
+installIntentRouter({ groups, allFlatAssets, activeTab, feedOpen,
+  scheduleOpen, showToast, openAsset, openMonitor, openSchedule,
+  openAiPanel, tunnelOpen, transferPanelOpen, openAssetForm })
 const { route, aiPanelComp, routeComponent } =
-  useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets,
+  useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, confirmBox, allFlatAssets,
     closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice,
     closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset,
-    loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups, feedOpen })
+    loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups, feedOpen,
+    openSchedule, closeSchedule: () => { scheduleOpen.value=false } })
 </script>
 <style scoped>
 .app{height:100%;display:flex;flex-direction:column}
@@ -783,7 +825,9 @@ html[data-theme="dark"] .lm-mask{background:rgba(0,0,0,.18)}
 .lm-btn.danger{background:var(--danger);color:#fff;border-color:var(--danger)}
 .mi-hotkey{margin-left:auto;font-size:11px;opacity:.65}
 .lm-toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--text);color:var(--bg);
-  padding:8px 16px;border-radius:6px;font-size:13px;z-index:300;box-shadow:var(--shadow);max-width:80vw}
+  padding:8px 16px;border-radius:6px;font-size:13px;z-index:300;box-shadow:var(--shadow);max-width:80vw;
+  display:flex;align-items:center;gap:12px}
+.lm-toast-act{color:inherit;font-weight:700;text-decoration:underline;white-space:nowrap}
 
 .dir-dialog{width:350px}
 .batch-text{width:100%;resize:vertical;font-family:var(--mono);font-size:12px;line-height:1.7;padding:8px 10px;box-sizing:border-box}

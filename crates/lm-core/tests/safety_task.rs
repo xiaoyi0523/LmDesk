@@ -192,3 +192,29 @@ fn task04_schedule_tz_missed_concurrency() {
     assert!(store.schedule_delete(&saved.id).unwrap());
     drop(store); let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn audit_source_filter_and_chain() {
+    // 阶段 3 意图审计：confirm-execute 落审计带 source，可按 source 查，
+    // 链式哈希含 source 且校验通过；无 source 旧公式记录混排不误报。
+    let (store, _p) = temp_store();
+    store.audit_append(AuditEntry { entrypoint: "sql".into(),
+        action: "UPDATE".into(), result: AuditResult::Completed,
+        ..Default::default() }).unwrap();
+    store.audit_append(AuditEntry { entrypoint: "scene".into(),
+        action: "retry-run".into(), result: AuditResult::Unknown,
+        source: "automation-failure:失败下一步".into(),
+        detail: "confirm-execute 已派发".into(),
+        ..Default::default() }).unwrap();
+    store.audit_append(AuditEntry { entrypoint: "scene".into(),
+        action: "open-terminal".into(), result: AuditResult::Unknown,
+        source: "monitor-alert:监控告警".into(),
+        ..Default::default() }).unwrap();
+    let f = AuditFilter { source: "automation-failure:失败下一步".into(),
+        ..Default::default() };
+    let rows = store.audit_list(&f).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].action, "retry-run");
+    assert_eq!(store.audit_count(&f).unwrap(), 1);
+    assert_eq!(store.audit_verify_chain().unwrap(), None);
+}

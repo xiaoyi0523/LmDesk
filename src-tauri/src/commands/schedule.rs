@@ -330,10 +330,11 @@ fn run_shape(r: &lm_core::TaskRecord) -> Value {
             let targets = step.get("targets").and_then(|v| v.as_array()) .cloned().unwrap_or_default();
             if targets.is_empty() { steps.push(json!({ "id": step["step_id"], "name": step["name"],
                     "action": step["action"], "status": step["status"], "duration_ms": step["duration_ms"], "target_label": "",
-                    "output": "", "error": "" })); } else {
-                for t in targets { steps.push(json!({ "id": step["step_id"], "name": step["name"], "action": step["action"],
+                    "output": "", "error": "", "targets": [] })); } else {
+                for t in &targets { steps.push(json!({ "id": step["step_id"], "name": step["name"], "action": step["action"],
                         "status": t["status"], "duration_ms": step["duration_ms"],
-                        "target_label": t["target"], "output": t["output"], "error": t["error"] })); } } } }
+                        "target_label": t["target"], "output": t["output"], "error": t["error"],
+                        "targets": targets })); } } } }
     json!({ "id": r.id, "task_id": r.schedule_id, "task_name": r.title,
         "trigger": detail.get("trigger").cloned().unwrap_or_else(|| json!("")),
         "status": status, "started_at": r.started_at * 1000, "finished_at": r.finished_at * 1000,
@@ -652,6 +653,73 @@ pub(crate) fn schedule_replay<R: tauri::Runtime>(app: tauri::AppHandle<R>, state
                 serde_json::from_str(text).unwrap_or_else(|_| json!(text))); } }
     audit_event(state.inner(), "schedule", "schedule_replay", lm_core::AuditResult::Completed, &run_id, "用历史输入变量回放重跑");
     Ok(start_pipeline_run(app, state.inner().clone(), &schedule, &format!("replay:{run_id}"), Value::Object(extra), true)) }
+/// 从运行记录识别失败的（步骤下标 -> 失败目标下标集）。
+/// 旧记录没有 run_detail 时返回空——调用方必须报错，绝不退化整任务重跑。
+pub(crate) fn failed_step_targets(run_payload: &Value)
+    -> Vec<(usize, Vec<usize>)> {
+    let mut out = Vec::new();
+    let Some(steps) = run_payload.pointer("/run_detail/steps")
+        .and_then(|v| v.as_array()) else { return out };
+    for (i, step) in steps.iter().enumerate() {
+        let mut idxs = Vec::new();
+        if let Some(targets) = step.get("targets").and_then(|v| v.as_array()) {
+            for t in targets {
+                let status = t.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                if matches!(status, "failed" | "timeout") {
+                    if let Some(idx) = t.get("target_index")
+                        .and_then(|v| v.as_u64()) { idxs.push(idx as usize); }
+                }
+            }
+        }
+        if !idxs.is_empty() { out.push((i, idxs)); }
+    }
+    out
+}
+/// 裁剪 spec：只保留失败步骤，步骤目标只留失败目标（step.config.targets
+/// 优先，其次 spec.targets 写回该步）。其余步骤/成功目标不重跑。
+pub(crate) fn retry_spec_of(spec: &Value, failed: &[(usize, Vec<usize>)])
+    -> Option<Value> {
+    let steps = spec.get("steps").and_then(|v| v.as_array())?;
+    let spec_targets = spec.get("targets").and_then(|v| v.as_array())
+        .cloned().unwrap_or_default();
+    let mut kept = Vec::new();
+    for (step_idx, target_idxs) in failed {
+        let mut step = steps.get(*step_idx)?.clone();
+        let own = step.pointer("/config/targets").and_then(|v| v.as_array())
+            .cloned().unwrap_or_else(|| spec_targets.clone());
+        let subset: Vec<Value> = target_idxs.iter()
+            .filter_map(|i| own.get(*i).cloned()).collect();
+        if subset.is_empty() { return None; }
+        if !step["config"].is_object() { step["config"] = json!({}); }
+        step["config"]["targets"] = Value::Array(subset);
+        kept.push(step);
+    }
+    if kept.is_empty() { return None; }
+    let mut out = spec.clone();
+    out["steps"] = Value::Array(kept);
+    Some(out)
+}
+/// 只重试失败目标（场景链阶段 1）：首页失败卡/运行中心/历史共用。
+/// 识别不了失败目标（旧记录无详情）明确报错，不整任务重跑。
+#[tauri::command]
+pub(crate) fn schedule_retry_failed<R: tauri::Runtime>(app: tauri::AppHandle<R>,
+    state: State<'_, AppState>, run_id: String)
+    -> Result<lm_core::TaskRecord, String> {
+    let run = with_store_state(state.inner(), |st| st.task_get(&run_id).map_err(friendly))?
+        .ok_or_else(|| "运行记录不存在".to_string())?;
+    let failed = failed_step_targets(&run.payload);
+    if failed.is_empty() {
+        return Err("这次运行没有可识别的失败目标（旧记录可能没有步骤详情），已拒绝整任务重跑；请在运行中心核对后手动运行".into());
+    }
+    let schedule = find_schedule(state.inner(), &run.schedule_id)?;
+    let spec = retry_spec_of(&spec_of(&schedule), &failed)
+        .ok_or_else(|| "任务定义已变更，失败目标对不上当前步骤/目标，已拒绝重试".to_string())?;
+    audit_event(state.inner(), "schedule", "schedule_retry_failed",
+        lm_core::AuditResult::Completed, &run_id,
+        &format!("只重试失败目标：{} 个步骤", failed.len()));
+    Ok(start_pipeline_run_with_spec(app, state.inner().clone(), &schedule,
+        &format!("retry:{run_id}"), json!({}), spec))
+}
 #[tauri::command]
 pub(crate) fn schedule_global_vars_get(state: State<'_, AppState>)
     -> Result<Vec<Value>, String> {
@@ -692,9 +760,10 @@ pub(crate) async fn send_channels<R: tauri::Runtime>(ctx: &Ctx<R>, channels: &[S
     for ch in channels {
         let r = match ch.as_str() { "feed" => {
                 let _ = ctx.app.emit("schedule-feed", json!({ "title": title, "text": text, "level": level,
-                    "schedule_id": ctx.schedule.id, "at": now_secs() * 1000 })); Ok(()) }
+                    "schedule_id": ctx.schedule.id, "run_id": ctx.run_id, "at": now_secs() * 1000 })); Ok(()) }
             "toast" => {
-                let _ = ctx.app.emit("schedule-toast", json!({ "title": title, "text": text, "level": level })); Ok(()) }
+                let _ = ctx.app.emit("schedule-toast", json!({ "title": title, "text": text, "level": level,
+                    "schedule_id": ctx.schedule.id, "run_id": ctx.run_id })); Ok(()) }
             "webhook" => {
                 let url = s(cfg, "webhook_url");
                 if url.is_empty() { webhook_notify(&ctx.state, &json!({ "event": "schedule_notify", "title": title,
@@ -770,7 +839,8 @@ pub(crate) async fn notify_result<R: tauri::Runtime>(app: &tauri::AppHandle<R>, 
             let streak = runs.iter() .take_while(|r| matches!(r.status,
                     lm_core::TaskStatus::Failed | lm_core::TaskStatus::Partial)) .count();
             if streak < consecutive { return; } }
-        let _ = app.emit("task-failed", json!({ "id": task.id, "title": task.title, "error": task.error })); }
+        let _ = app.emit("task-failed", json!({ "id": task.id, "run_id": task.id,
+            "schedule_id": schedule.id, "title": task.title, "error": task.error })); }
     let channels: Vec<String> = notify.get("channels") .and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
         .unwrap_or_else(|| vec!["feed".into(), "toast".into()]);
@@ -827,29 +897,17 @@ fn fire_trigger<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState, 
 /// 未满时长、后续 edge=false，永远不触发。
 pub(crate) fn metric_step(entry: &Value, value: f64, threshold: f64,
     hysteresis: f64, op: &str, duration: i64, now: i64) -> (Value, bool) {
-    let h = hysteresis.abs();
-    let breached = if op == "<" { value < threshold }
-        else { value > threshold };
-    let recovered = if op == "<" { value > threshold + h }
-        else { value < threshold - h };
-    let mut since = entry["since"].as_i64().unwrap_or(0);
-    let mut fired = entry["fired"].as_bool().unwrap_or(false);
-    let mut active = entry["active"].as_bool().unwrap_or(false);
-    let mut fire = false;
-    if recovered {
-        since = 0; fired = false; active = false;
-    } else if breached {
-        active = true;
-        if since == 0 { since = now; }
-        if !fired && now - since >= duration.max(0) {
-            fire = true; fired = true;
-        }
-    } else {
-        // 迟滞带内：不算持续越界，持续计时清零但 episode 不重置
-        since = 0;
-    }
-    (json!({ "active": active, "since": since, "fired": fired,
-        "value": value }), fire) }
+    metric_step_for(entry, "cpu", value, threshold, hysteresis, op, duration, now) }
+/// 场景链阶段 1：指标触发器与监控告警/AlertPanel 共用 lm-core
+/// AlertEngine 一份评估（字段 conn/memory/duration_secs 以后端为准），
+/// 不再自带第二套状态机。恢复时另发 alert_recovered feed 事件由
+/// 调用方处理（见 trigger_tick metric 分支）。
+pub(crate) fn metric_step_for(entry: &Value, metric: &str, value: f64,
+    threshold: f64, hysteresis: f64, op: &str, duration: i64, now: i64)
+    -> (Value, bool) {
+    let (next, fire, _recovered) = lm_core::automation_alert::metric_trigger_step(
+        entry, metric, value, threshold, hysteresis, op, duration, now);
+    (next, fire) }
 /// 心跳：last_ping=0（从未 ping）时首次见到先登记 registered_at
 /// 起始点，之后超过 interval 仍无 ping 才超时触发一次；旧实现
 /// last_ping=0 永不判超时。返回 (需落盘的新状态, 是否触发)。
@@ -1085,7 +1143,10 @@ pub(crate) async fn trigger_tick<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
     let mut kv = trigger_state(&state);
     let health = with_store_state(&state, |st| st.health_list().map_err(friendly)).unwrap_or_default();
     let has_metric = pipelines.iter().any(|sch| spec_of(sch) .get("triggers").and_then(|v| v.as_array())
-        .map(|ts| ts.iter().any(|t| s(t, "type") == "metric")).unwrap_or(false));
+        .map(|ts| ts.iter().any(|t| s(t, "type") == "metric"
+            || (s(t, "type") == "feed"
+                && s(t.get("config").unwrap_or(&Value::Null), "event") == "disk_full")))
+        .unwrap_or(false));
     let metric_sample = if has_metric {
         // 采样名额 CAS 领取，多实例只有一个采样
         let now = now_secs();
@@ -1171,10 +1232,13 @@ pub(crate) async fn trigger_tick<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
                     let hyst = cfg.get("hysteresis") .and_then(|v| v.as_f64()).unwrap_or(5.0);
                     let op = { let o = s(&cfg, "op");
                         if o.is_empty() { ">".into() } else { o } };
-                    let duration = cfg.get("duration_sec") .and_then(|v| v.as_i64()).unwrap_or(0);
+                    // 字段以后端 canonical duration_secs 为准，兼容存量 duration_sec
+                    let duration = cfg.get("duration_secs")
+                        .or_else(|| cfg.get("duration_sec"))
+                        .and_then(|v| v.as_i64()).unwrap_or(0);
                     let entry = kv.pointer(&format!("/metric/{key}")) .cloned().unwrap_or_else(|| json!({}));
                     // S13 持续阈值状态机：满时长才触发、只触发一次
-                    let (new_entry, fire) = metric_step(&entry, value,
+                    let (new_entry, fire) = metric_step_for(&entry, &metric, value,
                         threshold, hyst, &op, duration, now_secs());
                     if new_entry != entry {
                         set_path_value(&mut kv, &["metric", &key],
@@ -1239,6 +1303,78 @@ pub(crate) async fn trigger_tick<R: tauri::Runtime>(app: tauri::AppHandle<R>, st
                     }
                     if let Some(name) = fire {
                         fire_trigger(&app, &state, sch, name, &cfg, json!({ "path": path, "sig": sig })); } }
+                "feed" => {
+                    // feed 触发器生产者（阶段 0 点火）：task_failed 查
+                    // 真失败运行记录（水位去重、排除自身防自循环）；
+                    // disk_full 用本机磁盘采样边沿触发。
+                    // cert_expiring/bigkey 暂无真信号源，不编造事件。
+                    let event = s(&cfg, "event");
+                    match event.as_str() {
+                        "task_failed" => {
+                            let wm = kv.pointer(&format!("/feed_failed/{key}"))
+                                .and_then(|v| v.as_i64()).unwrap_or(0);
+                            if wm == 0 {
+                                // 首次只记水位，不拿历史失败开火
+                                let _ = state_set_path(&state,
+                                    &["feed_failed", &key], json!(now_secs()));
+                                set_path_value(&mut kv,
+                                    &["feed_failed", &key], json!(now_secs()));
+                            } else {
+                                let failed = with_store_state(&state, |st|
+                                    st.task_list(None, Some("failed"), 50)
+                                        .map_err(friendly))
+                                    .unwrap_or_default();
+                                let fresh: Vec<_> = failed.iter()
+                                    .filter(|r| r.source == "schedule"
+                                        && r.schedule_id != sch.id
+                                        && r.finished_at > wm)
+                                    .collect();
+                                if let Some(latest) = fresh.iter()
+                                    .max_by_key(|r| r.finished_at) {
+                                    let fired = fire_trigger(&app, &state, sch,
+                                        "feed:task_failed", &cfg,
+                                        json!({ "event": "task_failed",
+                                            "run_id": latest.id,
+                                            "schedule_id": latest.schedule_id,
+                                            "title": latest.title,
+                                            "error": latest.error,
+                                            "finished_at": latest.finished_at }));
+                                    if fired {
+                                        let next = latest.finished_at;
+                                        let _ = state_set_path(&state,
+                                            &["feed_failed", &key], json!(next));
+                                        set_path_value(&mut kv,
+                                            &["feed_failed", &key], json!(next));
+                                    }
+                                }
+                            }
+                        }
+                        "disk_full" => {
+                            let Some(sample) = &metric_sample else { continue; };
+                            let threshold = cfg.get("threshold")
+                                .and_then(|v| v.as_f64()).unwrap_or(90.0);
+                            let value = sample.disks.iter()
+                                .map(|d| d.used_percent)
+                                .fold(0.0f64, f64::max);
+                            let was = kv.pointer(&format!("/feed_disk/{key}"))
+                                .and_then(|v| v.as_bool()).unwrap_or(false);
+                            let over = value >= threshold;
+                            if over != was {
+                                let _ = state_set_path(&state,
+                                    &["feed_disk", &key], json!(over));
+                                set_path_value(&mut kv,
+                                    &["feed_disk", &key], json!(over));
+                            }
+                            if over && !was {
+                                fire_trigger(&app, &state, sch,
+                                    "feed:disk_full", &cfg,
+                                    json!({ "event": "disk_full",
+                                        "used_percent": value,
+                                        "threshold": threshold }));
+                            }
+                        }
+                        _ => {}
+                    } }
                 _ => {} } } }
     // conn 状态在所有任务都判断完后统一推进（扇出不互消费）
     for (asset_id, status) in conn_current {
@@ -1781,6 +1917,37 @@ mod tests {
         let (run, skip) = select_slots(slots, true, "all");
         assert_eq!(run.len(), 5);
         assert!(skip.is_empty());
+    }
+    #[test]
+    fn retry_failed_only_keeps_failed_step_targets() {
+        let payload = json!({ "run_detail": { "steps": [
+            { "targets": [
+                { "target_index": 0, "status": "completed" },
+                { "target_index": 1, "status": "failed" } ] },
+            { "targets": [ { "target_index": 0, "status": "completed" } ] },
+            { "targets": [ { "target_index": 2, "status": "timeout" } ] },
+        ] } });
+        let failed = failed_step_targets(&payload);
+        assert_eq!(failed, vec![(0, vec![1]), (2, vec![2])]);
+        let spec = json!({
+            "targets": [ { "type": "local" }, { "type": "ssh", "asset_id": "a" },
+                         { "type": "ssh", "asset_id": "b" } ],
+            "steps": [
+                { "id": "s1", "action": "backup_db", "config": {} },
+                { "id": "s2", "action": "notify", "config": {} },
+                { "id": "s3", "action": "shell", "config": {} },
+            ] });
+        let retry = retry_spec_of(&spec, &failed).expect("retry spec");
+        let steps = retry["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 2, "成功步骤不重跑");
+        assert_eq!(steps[0]["id"], "s1");
+        assert_eq!(steps[0]["config"]["targets"].as_array().unwrap().len(), 1);
+        assert_eq!(steps[0]["config"]["targets"][0]["asset_id"], "a");
+        assert_eq!(steps[1]["config"]["targets"][0]["asset_id"], "b");
+        // 旧记录无详情：识别为空，命令层报错不整任务重跑
+        assert!(failed_step_targets(&json!({})).is_empty());
+        // 目标下标对不上当前定义：拒绝
+        assert!(retry_spec_of(&spec, &[(0, vec![9])]).is_none());
     }
     #[test]
     fn s13_metric_sustained_threshold_fires_once() {

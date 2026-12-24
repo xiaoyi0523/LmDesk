@@ -30,7 +30,7 @@ pub fn estimate_tokens(messages: &[ChatMessage]) -> u64 {
 }
 
 /// 工具定义（schema）本身占用的输入 token 估算（A06：预算必须扣掉它，
-/// 33 个工具的 schema 量级为数千 token，小窗口模型装不下要明说）。
+/// 36 个工具的 schema 量级为数千 token，小窗口模型装不下要明说）。
 pub fn tool_schema_tokens(tools: &[crate::ToolDef]) -> u64 {
     if tools.is_empty() {
         return 0;

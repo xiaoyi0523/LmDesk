@@ -1,4 +1,5 @@
-//! AI 工具集定义（33 个，与参考实现 Agent 工具卡标签同名）与审批分类。
+//! AI 工具集定义（36 个：原 33 个与参考实现 Agent 工具卡标签同名，
+//! 另 3 个场景链建议工具只发意图不执行）与审批分类。
 //!
 //! 命名对齐参考实现：`list_db_objects` / `db_table_ddl` / `execute_sql` /
 //! `redis_command`、`bash` / `bashOutput` / `killShell`、文件
@@ -10,8 +11,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// 全部 33 个工具名（顺序即给模型的暴露顺序，也是前端工具卡标签集）。
-pub const TOOL_NAMES: [&str; 33] = [
+/// 全部 36 个工具名（顺序即给模型的暴露顺序，也是前端工具卡标签集）。
+pub const TOOL_NAMES: [&str; 36] = [
     "list_assets",
     "list_db_objects",
     "db_table_ddl",
@@ -45,6 +46,10 @@ pub const TOOL_NAMES: [&str; 33] = [
     "server_metrics",
     "render_chart",
     "todo_write",
+    // 场景链建议工具：只生成结构化建议卡（prefill），不执行任何动作
+    "open_designer",
+    "create_automation_draft",
+    "open_terminal_prefill",
 ];
 
 /// 一个工具定义（OpenAI `tools[]` 元素形状的来源）。
@@ -270,6 +275,34 @@ fn all_tool_definitions() -> Vec<ToolDef> {
                 "status": {"type": "string", "enum": ["pending", "in_progress", "completed"], "description": "状态"},
             }, "required": ["content", "status"], "additionalProperties": false}, "description": "完整任务清单（全量覆盖）"},
         }), &["todos"])),
+        def("open_designer", "给用户一张「打开表设计器」建议卡（预填建议索引，如慢查询建索引）。只发建议、不打开不执行，用户点卡才打开设计器核对，应用才落库。", obj(json!({
+            "asset_id": asset_id(),
+            "schema": s("库/schema 名（可选）"),
+            "table": s("表名"),
+            "indexes": {"type": "array", "items": {"type": "object", "properties": {
+                "name": s("索引名（可选，缺省按表名与列生成）"),
+                "columns": {"type": "array", "items": {"type": "string"}, "description": "索引列（按顺序）"},
+                "unique": {"type": "boolean", "description": "是否唯一索引"},
+            }, "required": ["columns"], "additionalProperties": false}, "description": "建议索引（可选）"},
+            "reason": s("为什么建议（给用户看的一句话，可选）"),
+        }), &["asset_id", "table"])),
+        def("create_automation_draft", "给用户一张「生成自动化草稿」建议卡（定时备份/巡检/清理等）。只生成停用未授权草稿进编辑器确认，不保存不启用不执行；cron 留空由用户填。", obj(json!({
+            "name": s("任务名"),
+            "asset_id": opt_asset_id("目标连接 id（可选；本机任务留空）"),
+            "cron": s("cron 表达式（可选，留空由用户在编辑器填）"),
+            "steps": {"type": "array", "items": {"type": "object", "properties": {
+                "name": s("步骤名"),
+                "action": s("动作 id（如 backup_db/patrol/shell/notify，先看自动化动作注册表语义，不要编造）"),
+                "config": {"type": "object", "description": "动作参数（自由对象，如 database/table/command）"},
+                "approval": {"type": "boolean", "description": "执行前需审批（清理/删除类必须 true）"},
+            }, "required": ["action"], "additionalProperties": false}, "description": "步骤列表"},
+            "reason": s("为什么建议（给用户看的一句话，可选）"),
+        }), &["name", "steps"])),
+        def("open_terminal_prefill", "给用户一张「打开终端排查」建议卡（预填命令只填不回车）。只发建议、不执行命令，用户点卡打开终端核对后自己回车。", obj(json!({
+            "asset_id": opt_asset_id("SSH 连接 id（可选；留空为本机终端）"),
+            "command": s("预填命令（单行，不要带换行与危险写操作）"),
+            "reason": s("为什么建议（给用户看的一句话，可选）"),
+        }), &["command"])),
     ]
 }
 
@@ -700,7 +733,10 @@ pub fn classify_tool(name: &str, args: &Value) -> ApprovalDecision {
         // 纯只读 / 无副作用
         "list_assets" | "list_db_objects" | "db_table_ddl" | "bashOutput"
         | "glob" | "ls" | "webSearch" | "ssh_tunnel_status" | "docker_list"
-        | "docker_logs" | "server_metrics" | "render_chart" | "todo_write" => Direct,
+        | "docker_logs" | "server_metrics" | "render_chart" | "todo_write"
+        // 场景链建议工具只发意图卡（prefill），无副作用
+        | "open_designer" | "create_automation_draft"
+        | "open_terminal_prefill" => Direct,
         "killShell" => {
             // 杀自己会话低风险、外部 PID 高风险（4），均需审批
             if args.get("pid").is_some() {
@@ -974,13 +1010,13 @@ mod tests {
     #[test]
     fn thirty_three_tools_unique_and_schemas_valid() {
         let defs = tool_definitions(None);
-        assert_eq!(defs.len(), 33);
-        assert_eq!(TOOL_NAMES.len(), 33);
+        assert_eq!(defs.len(), 36);
+        assert_eq!(TOOL_NAMES.len(), 36);
         let mut names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, TOOL_NAMES.to_vec());
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 33, "工具名不能重复");
+        assert_eq!(names.len(), 36, "工具名不能重复");
         for d in &defs {
             assert!(!d.description.is_empty(), "{}", d.name);
             assert_eq!(d.parameters["type"], "object", "{}", d.name);

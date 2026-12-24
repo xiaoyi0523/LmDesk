@@ -14,6 +14,7 @@
       </select>
       <input v-model="filter.task_id" class="lm-input mid" :placeholder="$t('任务 ID')">
       <input v-model="filter.asset_id" class="lm-input mid" :placeholder="$t('连接 ID')">
+      <input v-model="filter.source" class="lm-input mid" :placeholder="$t('来源（场景链）')">
       <input v-model="fromDate" type="date" class="lm-input" :title="$t('开始日期')">
       <input v-model="toDate" type="date" class="lm-input" :title="$t('结束日期')">
       <button class="lm-btn" @click="page = 0; load()">{{ $t('查询') }}</button>
@@ -86,7 +87,7 @@
     <div class="lm-grid-wrap rh-scroll">
       <table class="lm-grid">
         <thead><tr><th>{{ $t('时间') }}</th><th>{{ $t('项目') }}</th><th>{{ $t('目标') }}</th>
-          <th>{{ $t('入口') }}</th><th>{{ $t('动作') }}</th><th>{{ $t('结果') }}</th><th>{{ $t('任务 ID') }}</th></tr></thead>
+          <th>{{ $t('入口') }}</th><th>{{ $t('动作') }}</th><th>{{ $t('结果') }}</th><th>{{ $t('任务 ID') }}</th><th>{{ $t('来源') }}</th></tr></thead>
         <tbody>
           <tr v-for="e in rows" :key="e.id">
             <td>{{ fmtTime(e.created_at) }}</td><td>{{ e.project }}</td>
@@ -97,9 +98,9 @@
                 {{ $t(RESULTS[e.result] || e.result) }}
               </span>
             </td>
-            <td class="rh-mono">{{ e.task_id }}</td>
+            <td class="rh-mono">{{ e.task_id }}</td><td :title="e.source || ''">{{ e.source || '—' }}</td>
           </tr>
-          <tr v-if="!rows.length"><td colspan="7" class="rh-sub">{{ $t('暂无数据') }}</td></tr>
+          <tr v-if="!rows.length"><td colspan="8" class="rh-sub">{{ $t('暂无数据') }}</td></tr>
         </tbody>
       </table>
     </div>
@@ -127,12 +128,12 @@ import { restorePlanOf, checkRestoreCounts, restoreTxSql, verifyRestoreAffected,
   isRestoreConflictError } from '../batch2/table-write-safety.js'
 import '../roadmap-d/roadmap-d.css'
 
-const ENTRYPOINTS = ['sql', 'table', 'sync', 'redis', 'file', 'docker', 'ai', 'terminal', 'schedule']
+const ENTRYPOINTS = ['sql', 'table', 'sync', 'redis', 'file', 'docker', 'ai', 'terminal', 'schedule', 'scene']
 const RESULTS = { completed: '已完成', partial: '部分成功', failed: '失败', cancelled: '已取消', unknown: '结果未知' }
 const EXITS = [{ key: 'screen', label: '屏幕' }, { key: 'copy', label: '复制' },
   { key: 'export', label: '导出' }, { key: 'ai', label: '发送给 AI' }]
 const PAGE_SIZE = 50
-const filter = reactive({ target: '', project: '', entrypoint: '', result: '', task_id: '', asset_id: '' })
+const filter = reactive({ target: '', project: '', entrypoint: '', result: '', task_id: '', asset_id: '', source: '' })
 const page = ref(0); const total = ref(0)
 const fromDate = ref(''); const toDate = ref('')
 const usage = ref(null)

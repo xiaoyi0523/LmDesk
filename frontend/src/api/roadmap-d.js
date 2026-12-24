@@ -5,6 +5,7 @@ import { invoke, inTauriEnv } from './tauri.js'
 import { confirmTerminalCommand } from '../components/safety/safety-runtime.js'
 import { maskText } from '../components/safety/safety.js'
 import { guardGet, guardSet } from './guard-state.js'
+import { createAlertEngine, normalizeAlertRule, canonicalMetric } from './alert-engine.js'
 
 export const inTauri = () => inTauriEnv()
 
@@ -85,30 +86,29 @@ export async function alertEvaluate(rules, samples, observations) {
   }
   return { events: rules.flatMap((r) => evaluateRule(r, samples)), incidents: mergeIncidents(classifyObservations(observations)) }
 }
-/** 阈值状态机（ALERT01）：持续时长+恢复滞回，只报翻转 */
+/** 阈值评估（ALERT01，阶段 1 统一引擎）：与监控/自动化触发器同一
+ *  状态机（alert-engine），旧形状 target_id/cpu_percent/
+ *  recovery_threshold 在 normalize 时迁移；恢复持续时长并入回滞带
+ *  语义（降到恢复线以下即恢复通知），不再自带第二套状态机。 */
 export function evaluateRule(rule, samples) {
   if (rule.enabled === false) return []
-  const recovery = rule.recovery_threshold ?? rule.threshold
-  const pts = (samples || []).filter((s) => s.target_id === rule.target_id && s.metric === rule.metric)
+  const canonical = normalizeAlertRule(rule)
+  const engine = createAlertEngine()
+  const pts = (samples || [])
+    .filter((s) => String(s.target_id ?? s.asset_id ?? '') === canonical.asset_id
+      && canonicalMetric(s.metric) === canonical.metric)
     .sort((a, b) => a.ts_ms - b.ts_ms)
   const events = []
-  let firing = false, overSince = null, underSince = null
   for (const p of pts) {
-    if (!firing) {
-      if (p.value >= rule.threshold) {
-        if (overSince == null) overSince = p.ts_ms
-        if (p.ts_ms - overSince >= (rule.duration_secs || 0) * 1000) {
-          firing = true; underSince = null
-          events.push({ rule_id: rule.id, target_id: rule.target_id, kind: 'firing', ts_ms: p.ts_ms, value: p.value, message: `${rule.name} 持续超阈 ${p.value}` })
-        }
-      } else overSince = null
-    } else if (p.value <= recovery) {
-      if (underSince == null) underSince = p.ts_ms
-      if (p.ts_ms - underSince >= (rule.recovery_duration_secs || 0) * 1000) {
-        firing = false; overSince = null
-        events.push({ rule_id: rule.id, target_id: rule.target_id, kind: 'recovered', ts_ms: p.ts_ms, value: p.value, message: `${rule.name} 已恢复 ${p.value}` })
-      }
-    } else underSince = null
+    const ev = engine.ingest(canonical, {
+      asset_id: canonical.asset_id, metric: canonical.metric,
+      value: p.value, at: Math.floor(p.ts_ms / 1000) })
+    if (ev && ev.kind !== 'reminder')
+      events.push({ rule_id: rule.id, target_id: canonical.asset_id,
+        kind: ev.kind, ts_ms: p.ts_ms, value: p.value,
+        message: ev.kind === 'firing'
+          ? `${rule.name} 持续超阈 ${p.value}`
+          : `${rule.name} 已恢复 ${p.value}` })
   }
   return events
 }

@@ -316,7 +316,7 @@ pub fn run() {
             schedule_templates, schedule_template_save, schedule_export, schedule_import,
             schedule_versions, schedule_rollback, schedule_trash_list, schedule_trash_restore,
             schedule_approve, schedule_heartbeat, schedule_trigger_event, schedule_health,
-            schedule_replay, schedule_global_vars_get, schedule_global_vars_set,
+            schedule_replay, schedule_retry_failed, schedule_global_vars_get, schedule_global_vars_set,
             automation_registry, automation_validate_dag, automation_preview,
             automation_run_center, automation_worker_plan, automation_backup_verify,
             automation_alert_eval, automation_agent_draft, automation_team_export,
