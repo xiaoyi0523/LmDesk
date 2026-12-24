@@ -308,7 +308,6 @@ import '@xterm/xterm/css/xterm.css'
 import LmDialog from '../shared/LmDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import DockerAdvancedPanel from './DockerAdvancedPanel.vue'
-import { containers, images } from '../../mock/data.js'
 import { isReal, rawOf } from '../../api/real.js'
 import { dockerStats, dockerExecOpen, dockerExecWrite,
   dockerExecResize, dockerExecClose, onEvent, dockerRenameContainer } from '../../api/tauri.js'
@@ -322,6 +321,9 @@ import { useDockerForms } from './docker-forms.js'
 import { useDockerDetail } from './docker-detail.js'
 import { useDockerMenus } from './docker-menus.js'
 import { useDockerGrid } from './docker-grid.js'
+import { mockDockerLists } from './docker-mock.js'
+import { parseStats } from './docker-stats.js'
+import { emitDockerState } from './docker-state.js'
 import ConnFailureNextSteps from '../shared/ConnFailureNextSteps.vue'
 import { dockerContainerActions } from '../../scene-actions2.js'
 import { dispatchSceneIntent, takePendingIntent, markIntentConsumed } from '../../app-intent.js'
@@ -344,44 +346,7 @@ const detailTabs = [
   { key: 'summary', label: $t('摘要') }, { key: 'trend', label: $t('趋势') }, { key: 'inspect', label: $t('检查') },
   { key: 'log', label: $t('容器日志') }, { key: 'console', label: $t('容器控制台') },
 ]
-const extra = {
-  'lmdesk-web': { id: 'a1b2c3d4e5f6a1b2c3d4e5f6', ip: '172.18.0.2', status: 'Up 2 days' },
-  'order-api': { id: 'b2c3d4e5f6a1b2c3d4e5f6a1', ip: '172.18.0.3', status: 'Up 14 hours' },
-  'mysql-main': { id: 'c3d4e5f6a1b2c3d4e5f6a1b2', ip: '172.18.0.4', status: 'Up 10 days (healthy)' },
-  'redis-cache': { id: 'd4e5f6a1b2c3d4e5f6a1b2c3', ip: '172.18.0.5', status: 'Up 10 days' },
-  'worker-1': { id: 'e5f6a1b2c3d4e5f6a1b2c3d4', ip: '-', status: 'Exited (0) 3 hours ago' },
-  'worker-2': { id: 'f6a1b2c3d4e5f6a1b2c3d4e5', ip: '172.18.0.6', status: 'Up 14 hours' },
-  'postgres-user': { id: 'a7b8c9d0e1f2a3b4c5d6e7f8', ip: '172.18.0.7', status: 'Up 9 days' },
-  'mongo-goods': { id: 'b8c9d0e1f2a3b4c5d6e7f8a9', ip: '172.18.0.8', status: 'Up 8 days' },
-  'es-search': { id: 'c9d0e1f2a3b4c5d6e7f8a9b0', ip: '172.18.0.9', status: 'Up 7 days' },
-  'clickhouse': { id: 'd0e1f2a3b4c5d6e7f8a9b0c1', ip: '172.18.0.10', status: 'Up 6 days' },
-  'minio': { id: 'e1f2a3b4c5d6e7f8a9b0c1d2', ip: '172.18.0.11', status: 'Up 5 days' },
-  'prometheus': { id: 'f2a3b4c5d6e7f8a9b0c1d2e3', ip: '172.18.0.12', status: 'Up 4 days' },
-  'grafana': { id: 'a3b4c5d6e7f8a9b0c1d2e3f4', ip: '172.18.0.13', status: 'Up 4 days' },
-  'jaeger': { id: 'b4c5d6e7f8a9b0c1d2e3f4a5', ip: '-', status: 'Exited (0) 1 day ago' },
-  'nginx-edge': { id: 'c5d6e7f8a9b0c1d2e3f4a5b6', ip: '172.18.0.14', status: 'Up 2 days' },
-}
-// 模拟容器必须有唯一 id：左侧树 nav.dockerContainer 靠它定位，缺 id 时 find(undefined) 会命中第一个无 id 项，表现为点了没反应
-const containerList = ref(containers.map((c, i) => ({
-  ...c, state: c.status, id: 'mock-ctr-' + (i + 1), ip: '172.18.0.' + (i + 2),
-  status: c.status === 'running' ? 'Up' : 'Exited',
-  ...extra[c.name],
-})))
-const imageList = ref(real.value ? [] : images.map(i => ({ ...i })).concat([
-  { repo: 'order-worker', tag: '2.1.6', id: 'e5f6a1b2c3d4', size: '244 MB', created: '2026-12-19 08:20' },
-  { repo: 'postgres', tag: '16-alpine', id: 'f6a1b2c3d4e5', size: '268 MB', created: '2026-11-08 05:46' },
-]))
-const networks = ref(real.value ? [] : [
-  { name: 'bridge', id: 'a1b2c3d4e5f6', driver: 'bridge', scope: 'local', subnet: '172.17.0.0/16', gateway: '172.17.0.1', ipv6: false, containers: 0, created: '2026-12-01 09:00' },
-  { name: 'lmdesk-net', id: 'b2c3d4e5f6a1', driver: 'bridge', scope: 'local', subnet: '172.18.0.0/16', gateway: '172.18.0.1', ipv6: false, containers: 4, created: '2026-12-02 09:00' },
-  { name: 'host', id: 'c3d4e5f6a1b2', driver: 'host', scope: 'local', subnet: '-', gateway: '-', ipv6: false, containers: 0, created: '2026-12-01 09:00' },
-  { name: 'none', id: 'd4e5f6a1b2c3', driver: 'null', scope: 'local', subnet: '-', gateway: '-', ipv6: false, containers: 0, created: '2026-12-01 09:00' },
-])
-const volumes = ref(real.value ? [] : [
-  { name: 'mysql-data', driver: 'local', mountpoint: '/var/lib/docker/volumes/mysql-data/_data', size: '2.4 GB', containers: 'mysql-main', created: '2026-12-10 10:00', scope: 'local' },
-  { name: 'redis-data', driver: 'local', mountpoint: '/var/lib/docker/volumes/redis-data/_data', size: '128 MB', containers: 'redis-cache', created: '2026-12-10 10:00', scope: 'local' },
-  { name: 'lmdesk-uploads', driver: 'local', mountpoint: '/var/lib/docker/volumes/lmdesk-uploads/_data', size: '856 MB', containers: 'order-api', created: '2026-12-18 10:00', scope: 'local' },
-])
+const { containerList, imageList, networks, volumes } = mockDockerLists(real.value)
 const { fmtBytes, loadAll } = useDockerData({ props, real, busy, errMsg, containerList, imageList, networks, volumes, selected, selectedImage })
 const filteredContainers = computed(() => containerList.value.filter(c =>
   (!filter.value || (c.name + c.image).toLowerCase().includes(filter.value.toLowerCase())) &&
@@ -481,26 +446,6 @@ function downloadLogs() {
 const statsInfo = ref(null); const statsLoading = ref(false); const statsErr = ref('')
 const cpuHist = ref([]); const memHist = ref([])
 let statsSeq = 0
-function parseStats(s) {
-  const cpu = s?.cpu_stats || {}, pre = s?.precpu_stats || {}
-  const cpuDelta = (cpu.cpu_usage?.total_usage || 0) - (pre.cpu_usage?.total_usage || 0)
-  const sysDelta = (cpu.system_cpu_usage || 0) - (pre.system_cpu_usage || 0)
-  const cpus = cpu.online_cpus || cpu.cpu_usage?.percpu_usage?.length || 1
-  const cpuPct = sysDelta > 0 && cpuDelta > 0 ? +(cpuDelta / sysDelta * cpus * 100).toFixed(2) : 0
-  const mem = s?.memory_stats || {}
-  const cache = mem.stats?.inactive_file ?? mem.stats?.cache ?? 0
-  const memUsed = Math.max(0, (mem.usage || 0) - cache)
-  const memLimit = mem.limit || 0
-  const memPct = memLimit ? +(memUsed / memLimit * 100).toFixed(2) : 0
-  let netRx = 0, netTx = 0
-  Object.values(s?.networks || {}).forEach(n => { netRx += n.rx_bytes || 0; netTx += n.tx_bytes || 0 })
-  let blkRead = 0, blkWrite = 0
-  ;(s?.blkio_stats?.io_service_bytes_recursive || []).forEach(e => {
-    if (/^read$/i.test(e.op)) blkRead += e.value || 0
-    else if (/^write$/i.test(e.op)) blkWrite += e.value || 0
-  })
-  return { cpuPct, memUsed, memLimit, memPct, netRx, netTx, blkRead, blkWrite }
-}
 async function loadStats(c = selected.value) {
   if (!real.value || !c) return
   const seq = ++statsSeq
@@ -675,58 +620,11 @@ const { openMenu, ctxAction, menus: dockerMenus } = useDockerMenus({ asset: prop
 const { cpuTrend, memTrend, inspectJson, detailLeft, detailRight, detailSections, imageLeft, imageRight, imageSections } = useDockerDetail({ selected, selectedImage, real, statsInfo, fmtBytes, relatedCount })
 const inspectTokens = computed(() => jsonTokens(inspectJson.value))
 // 分类树节点右键菜单（与列表右键同一动作分发）
-const catMenu = [{ label: $t('刷新'), icon: 'mdi-refresh', action: 'refresh' }]
 function emitState() {
-  if (!props.asset?.id) return
-  const name = eff.value.name
-  const rows = []
-  rows.push({ key: 'cat-containers', label: 'Containers', icon: 'mdi-cube-outline', color: '#2496ED', depth: 1,
-    count: containerList.value.length, countOn: tab.value === 'containers' && mode.value === 'list',
-    current: tab.value === 'containers' && mode.value === 'list', hasChildren: true, expanded: containersExpanded.value,
-    nav: { dockerCat: 'containers' } })
-  if (containersExpanded.value) for (const c of containerList.value) {
-    const cid = c.id || c.name
-    rows.push({ key: 'cont-' + cid, label: c.name, icon: 'mdi-cube-outline', color: '#2496ED', depth: 2,
-      dot: c.state === 'running' ? '#2E9E5B' : c.state === 'paused' ? '#E8B93C' : '#D64545',
-      current: mode.value === 'detail' && selected.value?.id === c.id, nav: { dockerContainer: cid } })
-  }
-  for (const [key, label, icon, count, list] of [
-    ['images', 'Images', 'mdi-layers-outline', imageList.value.length, imageList.value],
-    ['volumes', 'Volumes', 'mdi-harddisk', volumes.value.length, volumes.value],
-    ['networks', 'Networks', 'mdi-lan', networks.value.length, networks.value],
-  ]) {
-    const expanded = catExpanded[key].value
-    rows.push({ key: 'cat-' + key, label, icon, color: '#2496ED', depth: 1, count,
-      countOn: tab.value === key && mode.value === 'list', current: tab.value === key && mode.value === 'list',
-      hasChildren: true, expanded, menuItems: catMenu, nav: { dockerCat: key } })
-    if (!expanded) continue
-    if (key === 'images') for (const im of list) {
-      const iid = im.id || (im.repo + ':' + im.tag)
-      rows.push({ key: 'img-' + iid, label: im.repo + ':' + im.tag, icon: 'mdi-layers-outline', color: '#2496ED', depth: 2,
-        current: mode.value === 'image' && (selectedImage.value?.id === im.id || selectedImage.value?.repo + ':' + selectedImage.value?.tag === im.repo + ':' + im.tag),
-        menuItems: dockerMenus.images, nav: { dockerImage: iid } })
-    } else if (key === 'volumes') for (const v of list) {
-      rows.push({ key: 'vol-' + v.name, label: v.name, icon: 'mdi-harddisk', color: '#2496ED', depth: 2,
-        current: tab.value === 'volumes' && mode.value === 'list' && selRow.value?.name === v.name,
-        menuItems: dockerMenus.volumes, nav: { dockerVolume: v.name } })
-    } else for (const n of list) {
-      const nid = n.id || n.name
-      rows.push({ key: 'net-' + nid, label: n.name, icon: 'mdi-lan', color: '#2496ED', depth: 2,
-        current: tab.value === 'networks' && mode.value === 'list' && (selRow.value?.id === n.id || selRow.value?.name === n.name),
-        menuItems: dockerMenus.networks, nav: { dockerNetwork: nid } })
-    }
-  }
-  const label = mode.value === 'detail' && selected.value ? selected.value.name
-    : mode.value === 'image' && selectedImage.value ? selectedImage.value.repo + ':' + selectedImage.value.tag : null
-  dispatchEvent(new CustomEvent('lmdesk:db-state', { detail: {
-    assetId: props.asset.id, backToList: true, treeRows: rows,
-    breadcrumb: [{ icon: 'mdi-docker', label: name },
-      mode.value === 'detail' && selected.value ? { icon: 'mdi-cube-outline', label: selected.value.name }
-      : mode.value === 'image' && selectedImage.value ? { icon: 'mdi-layers-outline', label: selectedImage.value.repo + ':' + selectedImage.value.tag }
-      : { icon: 'mdi-cube-outline', label: catLabel[tab.value] || 'Containers' }],
-    tabLabel: label, tabHidden: mode.value === 'list',
-  } }))
+  emitDockerState({ props, eff, containerList, imageList, volumes, networks, tab, mode,
+    containersExpanded, catExpanded, selected, selectedImage, selRow, catMenu, dockerMenus, catLabel })
 }
+const catMenu = [{ label: $t('刷新'), icon: 'mdi-refresh', action: 'refresh' }]
 function onDbNav(e) {
   const d = e.detail; if (!d || String(d.assetId) !== String(props.asset?.id)) return
   if (typeof d.action === 'string' && d.action.startsWith('tnodeMenu:')) {
@@ -882,97 +780,4 @@ onUnmounted(() => removeEventListener('lmdesk:intent', onDockerIntent))
 const { dockerGridRows, dockerSelIdx, dockerGridCols, onDockerRowClick, onDockerRowDblClick } = useDockerGrid({ sorted, tab, filteredContainers, filteredImages, filteredVolumes, filteredNetworks, checked, selectedImage, selRow, relatedCount, openMenu, ctxActionImage, rowClick, openContainerDetail, openImageDetail, openVolumeBrowse, inspectNetwork })
 
 </script>
-<style scoped>
-.docker-view{height:100%;display:flex;flex-direction:column;min-height:0;font-size:12px;background:var(--surface);color:var(--text);position:relative}
-.err-bar{flex:none;padding:7px 12px;color:var(--danger);font-size:12px;white-space:pre-wrap;word-break:break-all;border-bottom:1px solid var(--border-soft)}
-.toolbar{flex:none;display:flex;align-items:center;gap:4px;height:40px;padding:0 10px;border-bottom:1px solid var(--border-soft)}
-.tb-btn{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 8px;font-size:12px;border-radius:4px;color:var(--text-2)}
-.tb-btn:hover{background:var(--hover)}
-.tb-btn.teal{color:#2E9E8B}.tb-btn.blue{color:var(--primary)}.tb-btn.green{color:#2E9E5B}.tb-btn.red{color:#D64545}
-.tb-btn:disabled{opacity:.5;cursor:not-allowed}
-.tb-status{flex:1;text-align:center;color:var(--text-2);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.spacer{flex:1}.notice{color:var(--success);font-size:12px}
-.vline{width:1px;height:18px;background:rgba(160,160,160,.5);margin:0 8px;flex:none}
-.filter-input{width:190px;height:26px;font-size:12px}
-.grid-wrap{flex:1;min-height:0;overflow:auto}
-.grid-wrap.cg-host{display:flex;flex-direction:column;overflow:hidden}
-.grid-wrap.cg-host>*{flex:1;min-height:0}
-.dv-table{width:100%;border-collapse:collapse;font-size:12px}
-.dv-table th{text-align:left;height:30px;padding:2px 8px;background:var(--th-bg);color:var(--text-2);font-weight:500;position:sticky;top:0;z-index:1;white-space:nowrap}
-.dv-table th.sortable{cursor:pointer}
-.dv-table th .v-icon{vertical-align:-2px;margin-left:2px;opacity:.55}
-.dv-table td{height:30px;padding:0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:460px}
-.dv-table tbody tr{cursor:pointer;transition:background-color .15s var(--ease)}
-.dv-table tbody tr:nth-child(even):not(.sel){background:var(--tr-striped)}
-.dv-table tbody tr.sel{background:var(--selected-list);color:var(--selected-font)}
-.dv-table tbody tr.sel .muted{color:var(--selected-font)}
-.name-cell{font-weight:500}
-.img-link{color:var(--text);text-decoration:underline;cursor:pointer}
-.state-chip{display:inline-flex;align-items:center;height:22px;padding:0 10px;border-radius:4px;font-size:11px}
-.st-running{background:#E2F4E9;color:#2E9E5B}.st-exited{background:#FBE7E7;color:#D64545}
-.st-paused{background:#FBF0DC;color:#C47B12}.st-restarting,.st-created{background:#E3EEFC;color:#3671E8}
-.grey-chip{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:4px;background:rgba(120,120,120,.14);color:var(--text-2);font-size:11px}
-.empty{text-align:center;color:var(--muted);padding:28px!important}
-.lm-icon-btn.sm{width:24px;height:24px}
-.detail-page{flex:1;min-height:0;display:flex;flex-direction:column;margin:8px;border:1px solid var(--border-soft);border-radius:6px;overflow:hidden}
-.detail-head{flex:none;display:flex;align-items:flex-start;gap:10px;padding:14px 16px 10px;border-bottom:1px solid var(--border-soft);background:var(--surface-2)}
-.detail-name{font-size:20px;font-weight:900;line-height:1.25}
-.detail-id{font-size:12px;margin-top:3px;display:flex;gap:5px;align-items:center}
-.detail-actions{display:inline-flex;border:1px solid var(--input-border);border-radius:4px;overflow:hidden;background:var(--surface)}
-.detail-actions .lm-icon-btn{width:38px;height:32px;border-radius:0}
-.detail-actions .lm-icon-btn+.lm-icon-btn{border-left:1px solid var(--border-soft)}
-.detail-actions .lm-icon-btn:disabled{opacity:.4}
-.seg-row{flex:none;display:flex;justify-content:center;padding:10px 0 2px}
-.lm-seg{display:inline-flex;align-items:center;height:auto;border:1px solid var(--input-border);border-radius:6px;overflow:hidden;background:var(--surface-2);padding:2px}
-.lm-seg button{display:inline-flex;align-items:center;justify-content:center;height:26px;padding:0 16px;line-height:1;font-size:12px;color:var(--text-2);border-radius:4px;background:transparent}
-.lm-seg button.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.12)}
-.detail-scroll{flex:1;min-height:0;overflow:auto;padding:12px 16px 18px}
-.info-cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.info-card{border:1px solid var(--border-soft);border-radius:6px;overflow:hidden}
-.info-row{display:flex;align-items:center;justify-content:space-between;gap:16px;height:35px;padding:0 12px;font-size:12px}
-.info-row+.info-row{border-top:1px solid var(--border-soft)}
-.sec-label{margin:16px 0 7px;font-size:12px}
-.sec-box{border:1px solid var(--border-soft);border-radius:6px;padding:14px 12px;font-size:12px;word-break:break-all}
-.sec-box.empty{text-align:center;color:var(--text-2);padding:18px 12px}
-.trend{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.trend-chart{border:1px solid var(--border-soft);border-radius:6px;padding:12px}
-.trend-title{display:flex;align-items:center;gap:10px;margin-bottom:10px;font-size:12px}
-.bars{display:flex;align-items:flex-end;gap:3px;height:110px}
-.bars i{flex:1;background:var(--primary);border-radius:2px 2px 0 0;min-height:2px;opacity:.75}
-.bars.mem i{background:#2E9E5B}
-.inspect{white-space:pre-wrap;word-break:break-all;font-size:12px;line-height:1.6;border:1px solid var(--border-soft);border-radius:6px;padding:12px;background:var(--surface-2);overflow:auto;max-height:560px}
-.inspect :deep(.tok-key){color:var(--tok-property)}
-.inspect :deep(.tok-str){color:var(--tok-string)}
-.inspect :deep(.tok-num){color:var(--tok-number)}
-.inspect :deep(.tok-lit){color:var(--tok-keyword)}
-.log-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;font-size:12px}
-.log-tools label{display:flex;gap:5px;align-items:center}
-.log-filter{width:220px;height:27px}.shell-sel{width:120px;height:27px}.user-input{width:140px;height:27px}
-.log-body{border:1px solid var(--border-soft);border-radius:6px;padding:10px 12px;background:var(--log-bg,#fff);font-size:12px;line-height:18px;overflow:auto;max-height:560px;white-space:pre}
-.log-body.wrap{white-space:pre-wrap;word-break:break-all}
-.log-row{display:flex;gap:10px}
-.log-linenum{flex:none;width:34px;text-align:right;color:var(--muted);background:var(--surface-2)}
-.log-row .err{color:var(--danger)}
-.exec-host{height:480px;border:1px solid var(--border-soft);border-radius:6px;overflow:hidden;background:var(--surface)}
-.exec-host :deep(.xterm-viewport){background-color:transparent!important}
-.exec-host :deep(.xterm-screen){background-color:transparent}
-.console-line{display:flex;gap:8px;align-items:center}
-.console-line input{flex:1;border:none;outline:none;background:transparent;font-size:12px}
-.prompt{color:var(--primary)}
-.lm-menu{position:fixed;z-index:80}
-.menu-sep{height:1px;background:var(--border-soft);margin:4px 8px}
-.mi-hotkey{margin-left:auto;font-size:11px;opacity:.65;padding-left:18px}
-.confirm-text{margin:4px 0 12px;line-height:1.6}
-.dlg-label{display:flex;flex-direction:column;gap:6px;font-size:12px;margin-bottom:12px}
-.form-grid{display:flex;flex-direction:column;gap:12px}
-.form-grid label{display:flex;flex-direction:column;gap:6px;font-size:12px}
-.chk-line{flex-direction:row!important;align-items:center;gap:7px}
-.path-row{display:flex;gap:7px}.path-row input{flex:1}
-.vol-path{margin-bottom:10px;font-size:12px;word-break:break-all}
-.stats-err{color:var(--danger);font-size:12px;margin-top:8px}
-.small{font-size:11px}
-.sm-btn{height:26px;padding:0 10px;font-size:12px}
-.compose-overlay{position:absolute;inset:0;z-index:50;background:var(--surface);display:flex;flex-direction:column}
-.compose-head{flex:none;display:flex;align-items:center;height:38px;padding:0 12px;border-bottom:1px solid var(--border-soft);font-weight:600}
-.compose-body{flex:1;min-height:0}
-</style>
+<style scoped src="./docker-view.css"></style>

@@ -25,17 +25,17 @@
       <template v-for="m in MENU" :key="m.action">
         <div v-if="m.sep" class="sep"></div>
         <div v-else class="mi" :class="{disabled:m.disabled}"
-          :title="m.disabled && m.reason ? $t(m.reason) : undefined"
+          :title="m.disabled && m.reason ? $t(m.reason || '') : undefined"
           @mouseenter="submenu=m.sub?m.action:null"
           @click="!m.disabled && menuAction(m.action)">
-          <v-icon size="15">{{ m.icon }}</v-icon>{{ m.label }}
+          <v-icon size="15">{{ m.icon }}</v-icon>{{ $t(m.label || '') }}
           <span v-if="m.hotkey" class="mi-hotkey">{{ m.hotkey }}</span>
           <span v-if="m.sub" class="sub">›</span>
         </div>
       </template>
       <div v-if="submenu" class="lm-menu sub-menu">
         <div v-for="m in SUBMENUS[submenu]" :key="m.action" class="mi" @click="menuAction(m.action)">
-          <v-icon size="15">{{ m.icon }}</v-icon>{{ m.label }}
+          <v-icon size="15">{{ m.icon }}</v-icon>{{ $t(m.label || '') }}
         </div>
       </div>
     </div>
@@ -53,7 +53,7 @@
     <Transition name="lm-pop"><div v-if="proxyInfo" class="cmd-mask" @click.self="proxyInfo=null">
       <div class="cmd-dialog proxy-dialog">
         <div class="cmd-title"><v-icon size="16">mdi-google-chrome</v-icon> {{ $t('通过服务器代理 Chrome') }}</div>
-        <p class="proxy-note">{{ proxyInfo.note }}</p>
+        <p class="proxy-note">{{ $t(proxyInfo.note || '') }}</p>
         <div class="proxy-row"><span class="muted">{{ $t('SOCKS5 代理') }}</span><code class="mono">{{ proxyInfo.socks }}</code>
           <button class="lm-btn ghost" @click="copyText(proxyInfo.socks)">{{ $t('复制') }}</button></div>
         <div class="proxy-row"><span class="muted">{{ $t('Chrome 启动参数') }}</span><code class="mono proxy-arg">{{ proxyInfo.chromeArg }}</code>

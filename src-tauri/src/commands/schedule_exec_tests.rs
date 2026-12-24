@@ -395,10 +395,10 @@ fn audit_s06_persist_never_overwrites_cancelled_and_read_fail_conservative() {
     let mut task = lm_core::TaskRecord::new("pipeline", "取消防覆盖");
     task.status = lm_core::TaskStatus::Cancelled;
     save_task(&state, &task).unwrap();
-    // 内存旧状态 Running 不得覆盖已落库 Cancelled
+    // 内存旧状态 Running 不得覆盖已落库 Cancelled（CAS 挡下并报错）
     let mut stale = task.clone();
     stale.status = lm_core::TaskStatus::Running;
-    save_task(&state, &stale).unwrap();
+    assert!(save_task(&state, &stale).is_err());
     let got = with_store_state(&state, |st| st.task_get(&task.id).map_err(friendly))
         .unwrap().unwrap();
     assert_eq!(got.status, lm_core::TaskStatus::Cancelled);

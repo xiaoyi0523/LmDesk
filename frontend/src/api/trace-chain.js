@@ -7,6 +7,7 @@
 //   sourceId, revision, origin }  revision = 任务/规则版本标识
 //   （后端给出什么存什么：数字、hash、时间戳均可，展示时原样带出）。
 
+import { t as $t } from '../locales/index.js'
 const str = (v) => (v == null || v === '' ? '' : String(v))
 
 /** 归一化来源引用：只保留已知字段、统一成字符串，空字段剔除。 */
@@ -149,11 +150,11 @@ export function tracePromptSuffix(trace) {
   const t = normalizeTrace(trace)
   if (!t) return ''
   const parts = [
-    t.incidentId && `告警 ${t.incidentId}`,
-    t.runId && `运行 #${t.runId}`,
-    t.taskId && `任务 ${t.taskName || t.taskId}`,
-    t.assetName && `连接 ${t.assetName}`,
+    t.incidentId && $t("告警 {0}", [t.incidentId]),
+    t.runId && $t("运行 #{0}", [t.runId]),
+    t.taskId && $t("任务 {0}", [t.taskName || t.taskId]),
+    t.assetName && $t("连接 {0}", [t.assetName]),
     revisionLabel(t),
   ].filter(Boolean)
-  return parts.length ? `\n来源引用：${parts.join(' · ')}` : ''
+  return parts.length ? $t("\n来源引用：{0}", [parts.join(' · ')]) : ''
 }

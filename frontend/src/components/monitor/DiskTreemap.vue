@@ -6,7 +6,7 @@
       <div v-if="tip" class="dt-tip" :style="{ left: tip.x + 'px', top: tip.y + 'px' }">
         <div class="dt-tip-name">{{ tip.item.name }}</div>
         <div class="dt-tip-row"><b>{{ fmtBytes(tip.item.allocated) }}</b>
-          <span>{{ tip.pct }}%</span><span class="dt-tip-cat">{{ tip.item.title }}</span></div>
+          <span>{{ tip.pct }}%</span><span class="dt-tip-cat">{{ $t(tip.item.title || '') }}</span></div>
         <div class="dt-tip-sub">{{ tip.item.isDir ? $t('双击下钻') : tip.item.path }}</div>
       </div>
     </Transition>

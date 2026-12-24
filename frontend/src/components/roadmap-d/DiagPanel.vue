@@ -10,7 +10,7 @@
       <div class="rh-row">
         <div class="lm-seg">
           <button v-for="s in sections" :key="s.key" :class="{ on: section === s.key }"
-                  @click="section = s.key">{{ s.label }}</button>
+                  @click="section = s.key">{{ $t(s.label || '') }}</button>
         </div>
         <button class="lm-btn primary" :disabled="!asset || loading" @click="collect">
           <v-icon size="14">mdi-play</v-icon>{{ loading ? $t('采集中…') : $t('采集') }}
@@ -28,14 +28,14 @@
         <span class="sp"></span>
         <span class="rh-sub">{{ $t('所需权限') }}：{{ q.required_privilege }}</span>
       </div>
-      <div class="rh-sub" style="margin-bottom:6px">{{ q.note }}</div>
+      <div class="rh-sub" style="margin-bottom:6px">{{ $t(q.note || '') }}</div>
       <div v-if="q.error" class="rh-note">{{ q.error }}</div>
       <template v-for="(res, ri) in q.result || []" :key="ri">
         <div v-if="section === 'slow'" class="rh-row" style="margin-bottom:6px">
           <span class="rh-sub">{{ $t('排名口径') }}</span>
           <div class="lm-seg">
             <button v-for="s in slowSorts" :key="s.key" :class="{ on: slowSort === s.key }"
-                    @click="slowSort = s.key">{{ s.label }}</button>
+                    @click="slowSort = s.key">{{ $t(s.label || '') }}</button>
           </div>
         </div>
         <div class="lm-grid-wrap rh-scroll">
@@ -50,7 +50,7 @@
                 </td>
                 <td v-else-if="isSlowTable(res)" class="rh-row">
                   <button v-for="a in slowActions(res, row)" :key="a.key" class="lm-btn"
-                          @click="dispatchSceneIntent(a.intent)">{{ $t(a.label) }}</button>
+                          @click="dispatchSceneIntent(a.intent)">{{ $t(a.label || '') }}</button>
                 </td>
               </tr>
               <tr v-if="!res.rows.length"><td :colspan="res.columns.length + 1" class="rh-sub">{{ $t('无数据（空结果不等于故障，见上方口径说明）') }}</td></tr>
@@ -91,8 +91,8 @@
           <thead><tr><th>{{ $t('问题') }}</th><th>{{ $t('证据') }}</th><th>{{ $t('影响') }}</th><th>{{ $t('建议') }}</th></tr></thead>
           <tbody>
             <tr v-for="(f, i) in findings" :key="i">
-              <td><span class="rh-tag" :class="f.status === 'unknown' ? 'warn' : f.severity === 'critical' ? 'bad' : 'warn'">{{ f.status === 'unknown' ? $t('未知') : f.severity }}</span> {{ f.title }}</td>
-              <td>{{ f.evidence }}</td><td>{{ f.impact }}</td><td>{{ f.suggestion }}</td>
+              <td><span class="rh-tag" :class="f.status === 'unknown' ? 'warn' : f.severity === 'critical' ? 'bad' : 'warn'">{{ f.status === 'unknown' ? $t('未知') : f.severity }}</span> {{ $t(f.title || '') }}</td>
+              <td>{{ f.evidence }}</td><td>{{ $t(f.impact || '') }}</td><td>{{ f.suggestion }}</td>
             </tr>
           </tbody>
         </table>
@@ -211,7 +211,7 @@ async function kill(row, mode) {
   // row 列序与后端会话查询一致：session_id, user_name, host, ...
   const [sessionId, user, host] = row
   const label = mode === 'query' ? $t('终止查询（连接保留）') : $t('断开连接（未提交事务回滚）')
-  if (!window.confirm(`${label}：会话 ${sessionId}（${user}@${host}）？执行前会复核会话身份。`)) return
+  if (!window.confirm($t("{0}：会话 {1}（{2}@{3}）？执行前会复核会话身份。", [label, sessionId, user, host]))) return
   try {
     const message = await diagKill(props.asset, sessionId, mode, user, host)
     emit('killed', message)

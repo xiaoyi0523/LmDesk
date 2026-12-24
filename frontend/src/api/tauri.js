@@ -246,10 +246,10 @@ export const dockerContainerAction = (asset, id, action, opts = {}) => {
   const risky = destructive || ['stop', 'kill', 'restart'].includes(action)
   const run = () => invoke('docker_container_action', { asset, id, action })
   if (!risky && !opts.requireConfirm) {
-    return guardedWrite({ asset, entrypoint: 'docker', action: `容器操作 ${action}`,
+    return guardedWrite({ asset, entrypoint: 'docker', action: $t("容器操作 {0}", [action]),
       title: $t('容器 {0} · {1}', [action, String(id).slice(0, 12)]), detail: `${action} ${id}` }, run)
   }
-  return guardedWrite(riskMeta(asset, 'docker', `容器操作 ${action}`,
+  return guardedWrite(riskMeta(asset, 'docker', $t("容器操作 {0}", [action]),
     $t('容器 {0} · {1}', [action, String(id).slice(0, 12)]), `${action} ${id}`,
     destructive ? 'container_delete' : 'container_stop',
     previewOf(asset, $t('{0}容器 {1}', [action, String(id).slice(0, 12)]),
@@ -615,7 +615,7 @@ export const remoteFileOp = (asset, op, from, to, mode, recursive, isDir, format
     format: format || null, level: level ?? null })
   if (['size', 'stat', 'list', 'read'].includes(op)) return run()
   const destructive = ['delete', 'remove', 'rm'].includes(op)
-  return guardedWrite(riskMeta(asset, 'file', `远程文件操作 ${op}`,
+  return guardedWrite(riskMeta(asset, 'file', $t("远程文件操作 {0}", [op]),
     $t('远程文件 {0} · {1}', [op, from]), `${op} ${from}${to ? ' -> ' + to : ''}`,
     destructive ? 'file_delete' : op === 'move' ? 'file_rename' : 'file_replace',
     previewOf(asset, $t('远程{0} {1}{2}', [op, from, to ? ' -> ' + to : '']),

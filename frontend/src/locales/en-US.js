@@ -7,10 +7,12 @@ import part05 from './en-US/part-05.js'
 import part06 from './en-US/part-06.js'
 import part07 from './en-US/part-07.js'
 import part08 from './en-US/part-08.js'
+import part13 from './en-US/part-13.js'
 import part09 from './en-US/part-09.js'
 import part10 from './en-US/part-10.js'
 import part11 from './en-US/part-11.js'
+import part14 from './en-US/part-14.js'
 import part12 from './en-US/part-12.js'
 
-export default { ...part01, ...part02, ...part03, ...part04, ...part05, ...part06, ...part07, ...part08, ...part09, ...part10,
-  ...part11, ...part12 }
+export default { ...part01, ...part02, ...part03, ...part04, ...part05, ...part06, ...part07, ...part08, ...part13, ...part09, ...part10,
+  ...part11, ...part14, ...part12 }

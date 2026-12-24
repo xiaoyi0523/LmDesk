@@ -56,7 +56,7 @@
  */
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { appSettings, settingBool, onSettingsChange } from '../../api/app-settings.js'
-import { cmpVal, rawVal, readTheme, glyph, ellipsize, resolveColor, cellSpec, drawCheckbox } from './canvas-grid-utils.js'
+import { cmpVal, rawVal, readTheme, glyph, ellipsize, resolveColor, cellSpec, drawCheckbox, wrapLines } from './canvas-grid-utils.js'
 import { useCanvasGridEdit } from './canvas-grid-edit.js'
 import { headerSubText, resolveAlign } from './table-ui.js'
 import { t as $t } from '../../locales/index.js'
@@ -215,23 +215,6 @@ let headerZones = [] // {x,w,ci,action}
 const snapTop = v => props.roundRowScroll ? v - (v % effRowHeight.value) : v
 function scheduleDraw() { if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; draw() }) }
 
-/* 长文本换行：按字符折行（中英文混排），最多 3 行，末行省略 */
-function wrapLines(ctx, text, maxW, maxLines = 3) {
-  const lines = []; let cur = ''
-  for (const ch of String(text)) {
-    if (ch === '\n') { lines.push(cur); cur = ''; if (lines.length >= maxLines) break; continue }
-    if (cur && ctx.measureText(cur + ch).width > maxW) {
-      lines.push(cur); cur = ch
-      if (lines.length >= maxLines) { cur = ''; break }
-    } else cur += ch
-  }
-  if (cur && lines.length < maxLines) lines.push(cur)
-  if (lines.length === maxLines && ctx.measureText(lines[maxLines - 1]).width > maxW)
-    lines[maxLines - 1] = ellipsize(ctx, lines[maxLines - 1], maxW)
-  else if (lines.length === maxLines && String(text).length > lines.join('').length)
-    lines[maxLines - 1] = ellipsize(ctx, lines[maxLines - 1] + '…', maxW)
-  return lines.length ? lines : ['']
-}
 function draw() {
   const el = scrollEl.value, cv = canvasEl.value
   if (!el || !cv) return
@@ -805,15 +788,4 @@ defineExpose({
 })
 </script>
 
-<style scoped>
-.cg-wrap{position:relative;height:100%;min-height:0;display:flex;flex-direction:column;background:var(--surface)}
-.cg-scroll{flex:1;min-height:0;overflow:auto;outline:none;position:relative;user-select:none;-webkit-user-select:none}
-.cg-scroll:focus-visible{outline:none;box-shadow:inset 0 0 0 1px var(--input-focus)}
-.cg-spacer{position:relative;min-width:100%}
-.cg-canvas{position:sticky;left:0;top:0;display:block}
-.cg-empty{position:absolute;left:0;right:0;padding:26px 0;text-align:center;color:var(--muted);font-size:12px;pointer-events:none}
-.cg-edit{position:absolute;z-index:5;border:none;border-bottom:1px solid var(--input-focus);border-radius:0;
-  padding:0 6px;background:var(--input-light-bg);color:var(--text);font-size:12px;outline:none}
-.cg-draft-input{border-bottom:1px solid var(--border-soft)}
-.cg-draft-input:focus{border-bottom:1px solid var(--input-focus)}
-</style>
+<style scoped src="./canvas-grid.css"></style>

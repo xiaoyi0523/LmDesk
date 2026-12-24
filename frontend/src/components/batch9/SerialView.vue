@@ -26,12 +26,12 @@
       <template v-for="(m,i) in menuItems" :key="i">
         <div v-if="m.sep" class="sep"></div>
         <div v-else class="mi" :class="{danger:m.danger}" @click="menuAct(m)">
-          <v-icon size="15">{{ m.icon }}</v-icon><span>{{ m.label }}</span>
+          <v-icon size="15">{{ m.icon }}</v-icon><span>{{ $t(m.label || '') }}</span>
           <span v-if="m.key" class="sub">{{ m.key }}</span>
           <v-icon v-if="m.sub" size="14" class="sub-arrow">mdi-chevron-right</v-icon>
           <div v-if="m.sub" class="lm-submenu">
             <div v-for="s in m.sub" :key="s.label" class="mi" @click.stop="menuAct(s)">
-              <v-icon size="14">{{ s.checked?'mdi-check':'mdi-blank' }}</v-icon><span>{{ s.label }}</span>
+              <v-icon size="14">{{ s.checked?'mdi-check':'mdi-blank' }}</v-icon><span>{{ $t(s.label || '') }}</span>
             </div>
           </div>
         </div>

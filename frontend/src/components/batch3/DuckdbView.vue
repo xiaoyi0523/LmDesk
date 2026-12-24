@@ -21,7 +21,7 @@
           <div v-for="n in shownTree" :key="n.label+n.depth" class="node" :class="{on:sel===n.label}"
                :style="{paddingLeft:(7+n.depth*16)+'px'}" @click="pick(n)">
             <v-icon size="15" :color="n.color||'var(--muted)'">{{ n.icon }}</v-icon>
-            <span>{{ n.label }}</span>
+            <span>{{ $t(n.label || '') }}</span>
             <span v-if="n.ro" class="ro">{{ $t('只读') }}</span>
             <span v-if="n.cnt" class="cnt">{{ n.cnt }}</span>
           </div>

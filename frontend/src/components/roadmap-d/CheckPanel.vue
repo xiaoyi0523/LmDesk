@@ -63,7 +63,7 @@
               <td><span class="rh-tag" :class="statusClass(c.status)">{{ statusLabel(c.status) }}</span></td>
               <td>{{ changeLabel(c.item_id) }}</td>
               <td>
-                <span class="rh-sub">{{ c.detail }}</span>
+                <span class="rh-sub">{{ $t(c.detail || '') }}</span>
                 <button v-if="c.detail_ref" class="lm-btn" @click="$emit('open-detail', c)">{{ $t('查看') }}</button>
               </td>
             </tr>

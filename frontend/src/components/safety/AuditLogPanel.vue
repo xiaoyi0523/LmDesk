@@ -41,7 +41,7 @@
       <span class="rh-sub">{{ $t('隐私脱敏') }}：</span>
       <label v-for="exit in EXITS" :key="exit.key" class="rh-label">
         <input type="checkbox" v-model="privacy[exit.key]" @change="onPrivacyChange">
-        {{ $t(exit.label) }}
+        {{ $t(exit.label || '') }}
       </label>
       <span class="rh-sub">{{ $t('脱敏展示不会被当作真实值保存') }}</span>
     </div>
@@ -71,7 +71,7 @@
         <div class="lm-snap-detail">
           {{ $t('修改前') }}：{{ maskedSummary(snap.before) }}
           → {{ $t('修改后') }}：{{ maskedSummary(snap.after) }}
-          <span v-if="snap.note" class="rh-warn">{{ snap.note }}</span>
+          <span v-if="snap.note" class="rh-warn">{{ $t(snap.note || '') }}</span>
         </div>
         <div class="lm-snap-actions">
           <button v-if="snap.recoverable && snap.status !== 'restored'" class="lm-btn"
@@ -92,7 +92,7 @@
           <tr v-for="e in rows" :key="e.id">
             <td>{{ fmtTime(e.created_at) }}</td><td>{{ e.project }}</td>
             <td :title="maskedText(e.detail)">{{ maskedText(e.target || e.asset_name) }}</td>
-            <td>{{ $t(e.entrypoint) }}</td><td>{{ e.action }}</td>
+            <td>{{ $t(e.entrypoint || '') }}</td><td>{{ e.action }}</td>
             <td>
               <span class="rh-tag" :class="{ warn: e.result === 'unknown', bad: e.result === 'failed' }">
                 {{ $t(RESULTS[e.result] || e.result) }}

@@ -55,6 +55,8 @@ pub use progress::*;
 mod advanced;
 pub use advanced::*;
 #[cfg(test)]
+pub(crate) static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod cov_tests;

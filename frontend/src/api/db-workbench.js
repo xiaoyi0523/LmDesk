@@ -115,7 +115,7 @@ export function createQueryTab(asset, database = '') {
   tabSeq += 1
   return {
     id: `wb-tab-${Date.now()}-${tabSeq}`,
-    title: `查询 ${tabSeq}`,
+    title: $t("查询 {0}", [tabSeq]),
     assetId: asset?.id || '',
     assetName: asset?.name || '',
     kind: asset?.kind || asset?.type || '',

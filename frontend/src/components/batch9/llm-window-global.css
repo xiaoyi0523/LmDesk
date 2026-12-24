@@ -1,0 +1,8 @@
+/* LLMWindow.vue 样式（由 LLMWindow.vue 内联 <style> 拆出，语义不变） */
+@keyframes silent-pop-in{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes silent-pop-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(8px) scale(.96)}}
+.silent-panel-anchor{transform-origin:bottom left}
+.silent-pop-enter-active{animation:silent-pop-in .2s cubic-bezier(.4,0,.2,1) both}
+.silent-pop-leave-active{animation:silent-pop-out .16s cubic-bezier(.4,0,.2,1) both;pointer-events:none}
+html.no-anim .silent-pop-enter-active{animation-duration:.2s!important}
+html.no-anim .silent-pop-leave-active{animation-duration:.16s!important}

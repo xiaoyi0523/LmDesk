@@ -40,7 +40,7 @@
             <div class="file-table">
               <div class="file-head" :style="gridStyle">
                 <span v-for="c in columns" :key="c.key" class="head-cell">
-                  <span class="head-label">{{ c.label }}</span>
+                  <span class="head-label">{{ $t(c.label || '') }}</span>
                   <span class="sort-mark mdi mdi-unfold-more-horizontal" aria-hidden="true"></span>
                 </span>
               </div>

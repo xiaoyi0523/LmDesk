@@ -1,6 +1,7 @@
 // 场景链阶段 2/3 动作构建：补齐孤岛（ER/Docker/文件三角/Redis/
 // Mongo/ES/连接失败/搜索/设置/右键全覆盖/隧道/ServerAdmin）与
 // 动态学习排序。草稿恒停用未授权，命令恒 prefill 只填不执行。
+import { t as $t } from './locales/index.js'
 import { draftIntent, step, targetOf, dbAutomationDrafts,
   connBackupDraftIntent, monitorSourceIdForAsset } from './scene-actions.js'
 
@@ -22,14 +23,14 @@ export function truncateLog(text, { maxLines = 120, maxChars = 6000 } = {}) {
   return { text: out, truncated, totalLines,
     keptLines: kept.length,
     note: truncated
-      ? `（日志已截断：共 ${totalLines} 行，只带最后 ${kept.length} 行${charCut ? '并限长 ' + maxChars + ' 字符' : ''}）`
-      : `（共 ${totalLines} 行，未截断）` }
+      ? $t("（日志已截断：共 {0} 行，只带最后 {1} 行{2}）", [totalLines, kept.length, charCut ? '并限长 ' + maxChars + ' 字符' : ''])
+      : $t("（共 {0} 行，未截断）", [totalLines]) }
 }
 
 // ER 节点 / 设计器保存后互跳
 export function erTableActions({ asset, db = '', schema = '', table = '',
   columns = [] } = {}) {
-  const src = { module: 'er-diagram', label: `ER 图：${table}` }
+  const src = { module: 'er-diagram', label: $t("ER 图：{0}", [table]) }
   const target = { assetId: assetIdOf(asset), db, schema: schema || db, table }
   const colText = columns.map(c => typeof c === 'string' ? c
     : `${c.name} ${c.data_type || ''}`.trim()).join(', ')
@@ -45,8 +46,8 @@ export function erTableActions({ asset, db = '', schema = '', table = '',
         target, payload: {} } },
     { key: 'ask-ai', icon: 'mdi-creation-outline', label: '问 AI',
       intent: askAi(src, [
-        `帮我分析表 ${db ? db + '.' : ''}${table} 的结构与关系，给出索引/外键/拆表建议（只建议，不直接改表）：`,
-        colText ? `字段：${colText}` : '',
+        $t("帮我分析表 {0}{1} 的结构与关系，给出索引/外键/拆表建议（只建议，不直接改表）：", [db ? db + '.' : '', table]),
+        colText ? $t("字段：{0}", [colText]) : '',
       ].filter(Boolean).join('\n'), { assetId: target.assetId }) },
     // 导出 DDL 由 ER 页本地执行（db_export_ddl），无意图
     { key: 'export-ddl', icon: 'mdi-export', label: '导出 DDL', intent: null },
@@ -55,7 +56,7 @@ export function erTableActions({ asset, db = '', schema = '', table = '',
 /** 设计器保存后：回 ER 定位 + 打开数据验证。 */
 export function designerSavedActions({ asset, db = '', schema = '',
   table = '' } = {}) {
-  const src = { module: 'table-designer', label: `设计器保存：${table}` }
+  const src = { module: 'table-designer', label: $t("设计器保存：{0}", [table]) }
   const target = { assetId: assetIdOf(asset), db, schema: schema || db, table }
   return [
     { key: 'back-er', icon: 'mdi-relation-many-to-many', label: '回 ER 图定位',
@@ -71,7 +72,7 @@ export function designerSavedActions({ asset, db = '', schema = '',
 export function dockerContainerActions({ asset, container = {},
   logs = '' } = {}) {
   const name = container.name || container.id || ''
-  const src = { module: 'docker', label: `容器：${name}` }
+  const src = { module: 'docker', label: $t("容器：{0}", [name]) }
   const log = truncateLog(logs)
   const target = { type: 'docker', asset_id: assetIdOf(asset),
     label: asset?.name || '', host: asset?.host || '',
@@ -88,15 +89,15 @@ export function dockerContainerActions({ asset, container = {},
         payload: { highlight: name } } },
     { key: 'ask-ai-logs', icon: 'mdi-creation-outline', label: '问 AI 分析日志',
       intent: askAi(src, [
-        `帮我分析容器 ${name}（镜像 ${container.image || '未知'}，状态 ${container.state || '未知'}）的日志，指出错误原因与下一步排查（只建议，不直接重启/删除）：`,
+        $t("帮我分析容器 {0}（镜像 {1}，状态 {2}）的日志，指出错误原因与下一步排查（只建议，不直接重启/删除）：", [name, container.image || '未知', container.state || '未知']),
         log.note, log.text || '（当前没有已加载的日志，请先打开容器日志页加载后再问）',
       ].join('\n'), { assetId: assetIdOf(asset) }) },
     { key: 'restart-task', icon: 'mdi-restart', label: '建重启任务',
-      intent: draft(`定时重启容器 ${name}`,
+      intent: draft($t("定时重启容器 {0}", [name]),
         [step('s1', '重启容器', 'restart_service',
           { service: name }, true)]) },
     { key: 'cleanup-task', icon: 'mdi-broom', label: '建清理任务',
-      intent: draft(`定时清理容器 ${name} 临时文件`,
+      intent: draft($t("定时清理容器 {0} 临时文件", [name]),
         [step('s1', '清理容器临时文件', 'docker_command',
           { container: name,
             command: 'find /tmp -type f -mtime +7 -delete; echo cleaned' },
@@ -107,7 +108,7 @@ export function dockerContainerActions({ asset, container = {},
 export function monitorContainerIntent({ asset, container = {},
   tab = 'summary' } = {}) {
   return { kind: 'open-conn', mode: 'execute',
-    source: { module: 'monitor', label: `监控容器：${container.name || ''}` },
+    source: { module: 'monitor', label: $t("监控容器：{0}", [container.name || '']) },
     target: { assetId: assetIdOf(asset),
       containerId: container.id || container.name || '' },
     payload: { containerTab: tab } }
@@ -115,7 +116,7 @@ export function monitorContainerIntent({ asset, container = {},
 
 // 文件 / 传输 / 磁盘三角
 export function transferFailureActions(task = {}) {
-  const src = { module: 'transfer', label: `传输失败：${task.name || ''}` }
+  const src = { module: 'transfer', label: $t("传输失败：{0}", [task.name || '']) }
   const dirOf = (p) => String(p || '').replace(/\/[^/]*$/, '') || '/'
   const remote = task.direction === 'download'
   const targetPath = remote ? task.localPath : task.remotePath
@@ -131,15 +132,15 @@ export function transferFailureActions(task = {}) {
     { key: 'ask-ai', icon: 'mdi-creation-outline', label: '问 AI',
       intent: askAi(src, [
         '帮我分析这次文件传输为什么失败，并给出排查步骤（只建议，不直接重试）：',
-        `文件：${task.name || ''}，方向：${remote ? '下载' : '上传'}，连接：${task.assetName || ''}`,
-        `本地路径：${task.localPath || ''}，远端路径：${task.remotePath || ''}`,
-        `错误：${task.error || '（无错误文本）'}`,
+        $t("文件：{0}，方向：{1}，连接：{2}", [task.name || '', remote ? '下载' : '上传', task.assetName || '']),
+        $t("本地路径：{0}，远端路径：{1}", [task.localPath || '', task.remotePath || '']),
+        $t("错误：{0}", [task.error || '（无错误文本）']),
       ].join('\n'), {}) },
   ]
 }
 export function diskDirActions({ source = {}, path = '', level = '',
   asset = null } = {}) {
-  const src = { module: 'disk-analysis', label: `磁盘分析：${path}` }
+  const src = { module: 'disk-analysis', label: $t("磁盘分析：{0}", [path]) }
   const isSsh = source.kind === 'ssh'
   const sshAsset = asset || source.asset || null
   const termAssetId = isSsh ? assetIdOf(sshAsset)
@@ -161,7 +162,7 @@ export function diskDirActions({ source = {}, path = '', level = '',
       disabled: level === 'forbidden',
       reason: level === 'forbidden' ? '禁删目录不能建清理任务' : '',
       intent: level === 'forbidden' ? null : draftIntent(src, {
-        name: `定时清理 ${path}`, enabled: false, authorized: false,
+        name: $t("定时清理 {0}", [path]), enabled: false, authorized: false,
         targets: [draftTarget],
         steps: [step('s1', '清理日志/缓存', 'cleanup_files',
           { path, keep_days: 30, max_delete: 1000, pattern: '' }, true)],
@@ -189,7 +190,7 @@ export function terminalPathIntent({ asset, selection = '' } = {}) {
   const dir = /\.[A-Za-z0-9]{1,8}$/.test(path.split('/').pop() || '')
     ? path.replace(/\/[^/]*$/, '') || '/' : path
   return { kind: 'open-files', mode: 'execute',
-    source: { module: 'terminal', label: `终端选中路径：${path}` },
+    source: { module: 'terminal', label: $t("终端选中路径：{0}", [path]) },
     target: { assetId: assetIdOf(asset), path: dir },
     payload: { highlightPath: path } }
 }
@@ -197,15 +198,15 @@ export function terminalPathIntent({ asset, selection = '' } = {}) {
 // Redis / Mongo / ES 补链
 export function redisKeyActions({ asset, db = 0, key = {}, } = {}) {
   const name = key.key || key.name || ''
-  const src = { module: 'redis', label: `Redis 键：${name}` }
+  const src = { module: 'redis', label: $t("Redis 键：{0}", [name]) }
   return [
     { key: 'ask-ai', icon: 'mdi-creation-outline', label: '问 AI',
       intent: askAi(src, [
-        `帮我分析 Redis 键 ${name}（db${db}，类型 ${key.type || '未知'}，TTL ${key.ttl ?? '未知'}，大小 ${key.size || '未知'}）：它可能是什么业务数据、是否异常、清理或拆分建议（只建议，不直接删除）：`,
+        $t("帮我分析 Redis 键 {0}（db{1}，类型 {2}，TTL {3}，大小 {4}）：它可能是什么业务数据、是否异常、清理或拆分建议（只建议，不直接删除）：", [name, db, key.type || '未知', key.ttl ?? '未知', key.size || '未知']),
       ].join('\n'), { assetId: assetIdOf(asset) }) },
     { key: 'bigkey-patrol', icon: 'mdi-link-variant', label: '建大 key 巡检任务',
       intent: draftIntent(src, {
-        name: `Redis 大 key 巡检 ${asset?.name || ''}`.trim(),
+        name: $t("Redis 大 key 巡检 {0}", [asset?.name || '']).trim(),
         enabled: false, authorized: false,
         targets: [targetOf(asset, 'redis')],
         steps: [step('s1', '大 key 分析', 'redis_bigkeys',
@@ -217,7 +218,7 @@ export function redisKeyActions({ asset, db = 0, key = {}, } = {}) {
   ]
 }
 export function redisBigKeyActions({ asset, db = 0, row = {} } = {}) {
-  const src = { module: 'redis-bigkeys', label: `大 key：${row.key || ''}` }
+  const src = { module: 'redis-bigkeys', label: $t("大 key：{0}", [row.key || '']) }
   return [
     { key: 'open-key', icon: 'mdi-key-outline', label: '打开该键',
       intent: { kind: 'open-table', mode: 'execute', source: src,
@@ -225,12 +226,12 @@ export function redisBigKeyActions({ asset, db = 0, row = {} } = {}) {
           table: row.key || '' }, payload: {} } },
     { key: 'cleanup-task', icon: 'mdi-broom', label: '建清理/归档任务',
       intent: draftIntent(src, {
-        name: `Redis 大 key 清理/归档 ${row.key || ''}`.trim(),
+        name: $t("Redis 大 key 清理/归档 {0}", [row.key || '']).trim(),
         enabled: false, authorized: false,
         targets: [targetOf(asset, 'redis')],
         steps: [
           step('s1', '等待审批', 'approval',
-            { message: `确认已归档键 ${row.key || ''}（db${db}）后再继续；删除/过期需在 Redis 页人工执行，任务只做复检提醒` },
+            { message: $t("确认已归档键 {0}（db{1}）后再继续；删除/过期需在 Redis 页人工执行，任务只做复检提醒", [row.key || '', db]) },
             true),
           step('s2', '复检大 key', 'redis_bigkeys',
             { threshold_kb: 1024, threshold_bytes: 1048576,
@@ -238,15 +239,15 @@ export function redisBigKeyActions({ asset, db = 0, row = {} } = {}) {
         schedule: { cron: '' } }) },
     { key: 'ask-ai', icon: 'mdi-creation-outline', label: '问 AI',
       intent: askAi(src, [
-        `帮我分析 Redis 大 key ${row.key || ''}（db${db}，类型 ${row.type || '未知'}，内存 ${row.memory ?? '未知'} 字节，元素数 ${row.length ?? '未知'}，TTL ${row.ttl ?? '未知'}）：成因、拆分/归档/过期策略建议（只建议，不直接删除）：`,
+        $t("帮我分析 Redis 大 key {0}（db{1}，类型 {2}，内存 {3} 字节，元素数 {4}，TTL {5}）：成因、拆分/归档/过期策略建议（只建议，不直接删除）：", [row.key || '', db, row.type || '未知', row.memory ?? '未知', row.length ?? '未知', row.ttl ?? '未知']),
       ].join('\n'), { assetId: assetIdOf(asset) }) },
   ]
 }
 export function redisConsoleErrorIntent({ asset, db = 0, command = '',
   error = '' } = {}) {
   return askAi({ module: 'redis-console', label: 'Redis 控制台报错' }, [
-    `我在 Redis（${asset?.name || ''}，db${db}）执行命令报错，请分析原因并给出修正命令（只给命令，不要替我执行）：`,
-    command ? `命令：${command}` : '', `报错：${error}`,
+    $t("我在 Redis（{0}，db{1}）执行命令报错，请分析原因并给出修正命令（只给命令，不要替我执行）：", [asset?.name || '', db]),
+    command ? $t("命令：{0}", [command]) : '', $t("报错：{0}", [error]),
   ].filter(Boolean).join('\n'), { assetId: assetIdOf(asset) })
 }
 /** fill 按 queryKind 分发：mongo 填 pipeline/mongosh、es 填 DSL，
@@ -298,7 +299,7 @@ export function extractQueryForKind(queryKind, output) {
 // 连接失败排查链
 export function connFailureActions({ asset, error = '',
   localTerminalId = 'builtin:local-terminal' } = {}) {
-  const src = { module: 'conn-failure', label: `连接失败：${asset?.name || ''}` }
+  const src = { module: 'conn-failure', label: $t("连接失败：{0}", [asset?.name || '']) }
   const host = asset?.host || asset?.raw?.host || ''
   const port = asset?.port || asset?.raw?.port || ''
   const probe = host
@@ -316,8 +317,8 @@ export function connFailureActions({ asset, error = '',
         payload: { command: probe } } : null },
     { key: 'ask-ai', icon: 'mdi-creation-outline', label: '问 AI',
       intent: askAi(src, [
-        `连接「${asset?.name || ''}」（${asset?.type || asset?.raw?.kind || ''} ${host}${port ? ':' + port : ''}）连不上，请分析可能原因与排查顺序（网络/端口/隧道/认证/服务状态，只建议不直接改配置）：`,
-        `错误：${error || '（无错误文本）'}`,
+        $t("连接「{0}」（{1} {2}{3}）连不上，请分析可能原因与排查顺序（网络/端口/隧道/认证/服务状态，只建议不直接改配置）：", [asset?.name || '', asset?.type || asset?.raw?.kind || '', host, port ? ':' + port : '']),
+        $t("错误：{0}", [error || '（无错误文本）']),
       ].join('\n'), { assetId: assetIdOf(asset) }) },
     { key: 'edit', icon: 'mdi-pencil-outline', label: '编辑连接',
       intent: { kind: 'edit-conn', mode: 'execute', source: src,
@@ -327,7 +328,7 @@ export function connFailureActions({ asset, error = '',
 
 // 全局搜索下一步
 export function searchNextSteps(item = {}) {
-  const src = { module: 'global-search', label: `搜索：${item.name || ''}` }
+  const src = { module: 'global-search', label: $t("搜索：{0}", [item.name || '']) }
   const assetId = String(item.asset?.id ?? item.assetId ?? '')
   const base = { assetId, db: item.db || '', schema: item.schema || '',
     table: item.table || '' }
@@ -416,12 +417,12 @@ export function crossModuleMenuItems(kind, ctx = {}) {
         reason: '', submenu: drafts.map(d => ({ key: d.key,
           label: d.label, intent: d.intent })) },
       { key: 'ask-ai', icon: 'mdi-creation-outline', label: '问 AI', disabled: false, reason: '',
-        intent: askAi({ module: 'table-menu', label: `表：${ctx.table || ''}` },
-          `帮我分析表 ${ctx.db ? ctx.db + '.' : ''}${ctx.table || ''} 的结构、数据量与优化建议（只建议，不直接改表）：`,
+        intent: askAi({ module: 'table-menu', label: $t("表：{0}", [ctx.table || '']) },
+          $t("帮我分析表 {0}{1} 的结构、数据量与优化建议（只建议，不直接改表）：", [ctx.db ? ctx.db + '.' : '', ctx.table || '']),
           { assetId: assetIdOf(asset) }) },
       { key: 'open-er', icon: 'mdi-relation-many-to-many', label: '在 ER 图中查看', disabled: false, reason: '',
         intent: { kind: 'open-er', mode: 'execute',
-          source: { module: 'table-menu', label: `表：${ctx.table || ''}` },
+          source: { module: 'table-menu', label: $t("表：{0}", [ctx.table || '']) },
           target: { assetId: assetIdOf(asset), db: ctx.db || '',
             schema: ctx.schema || ctx.db || '', table: ctx.table || '' },
           payload: { highlight: ctx.table || '' } } },
@@ -458,8 +459,8 @@ export function crossModuleMenuItems(kind, ctx = {}) {
       { key: 'build-task', icon: 'mdi-robot-outline', label: '建清理任务',
         disabled: !path, reason: path ? '' : '未选中文件',
         intent: path ? draftIntent(
-          { module: 'file-menu', label: `文件：${path}` }, {
-            name: `定时清理 ${path}`, enabled: false, authorized: false,
+          { module: 'file-menu', label: $t("文件：{0}", [path]) }, {
+            name: $t("定时清理 {0}", [path]), enabled: false, authorized: false,
             targets: [isSsh ? targetOf(asset, 'ssh')
               : { type: 'local', asset_id: '', label: '本机', host: '',
                   port: 0, container: '' }],
@@ -468,8 +469,8 @@ export function crossModuleMenuItems(kind, ctx = {}) {
             schedule: { cron: '' } }) : null },
       { key: 'ask-ai', icon: 'mdi-creation-outline', label: '问 AI', disabled: !path,
         reason: path ? '' : '未选中文件',
-        intent: path ? askAi({ module: 'file-menu', label: `文件：${path}` },
-          `帮我分析路径 ${path} 可能是什么、能否清理、清理影响（只建议，不直接删除）：`,
+        intent: path ? askAi({ module: 'file-menu', label: $t("文件：{0}", [path]) },
+          $t("帮我分析路径 {0} 可能是什么、能否清理、清理影响（只建议，不直接删除）：", [path]),
           { assetId: assetIdOf(asset) }) : null },
       monitorItem,
     ]
@@ -479,8 +480,8 @@ export function crossModuleMenuItems(kind, ctx = {}) {
     { key: 'build-task', icon: 'mdi-robot-outline', label: '建备份任务', disabled: false, reason: '',
       intent: connBackupDraftIntent(asset) },
     { key: 'ask-ai', icon: 'mdi-creation-outline', label: '问 AI', disabled: false, reason: '',
-      intent: askAi({ module: 'conn-menu', label: `连接：${asset?.name || ''}` },
-        `帮我分析连接「${asset?.name || ''}」（${asset?.type || ''} ${asset?.host || ''}${asset?.port ? ':' + asset.port : ''}）的用途、风险与巡检建议（只建议）：`,
+      intent: askAi({ module: 'conn-menu', label: $t("连接：{0}", [asset?.name || '']) },
+        $t("帮我分析连接「{0}」（{1} {2}{3}）的用途、风险与巡检建议（只建议）：", [asset?.name || '', asset?.type || '', asset?.host || '', asset?.port ? ':' + asset.port : '']),
         { assetId: assetIdOf(asset) }) },
     monitorItem,
     { key: 'tunnel', icon: 'mdi-lan-connect', label: '查看隧道', disabled: false, reason: '',
@@ -502,7 +503,7 @@ export function crossModuleMenuItems(kind, ctx = {}) {
 // ServerAdmin <-> 资源监控
 export function serverAdminMonitorIntent(asset) {
   return { kind: 'open-monitor', mode: 'execute',
-    source: { module: 'server-admin', label: `服务器管理：${asset?.name || ''}` },
+    source: { module: 'server-admin', label: $t("服务器管理：{0}", [asset?.name || '']) },
     target: { assetId: assetIdOf(asset),
       monitorSourceId: 'ssh:' + assetIdOf(asset), monitorTab: 'overview' },
     payload: {} }
@@ -511,7 +512,7 @@ export function monitorServerAdminIntent(source = {}) {
   const assetId = String(source.asset?.id
     ?? String(source.id || '').replace(/^ssh:/, ''))
   return { kind: 'open-conn', mode: 'execute',
-    source: { module: 'monitor', label: `资源监控：${source.name || ''}` },
+    source: { module: 'monitor', label: $t("资源监控：{0}", [source.name || '']) },
     target: { assetId }, payload: { openServerAdmin: true } }
 }
 

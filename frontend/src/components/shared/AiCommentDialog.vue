@@ -49,7 +49,7 @@
         <div v-if="preview.rejected.length" class="lm-msg warn">
           <div>{{ $t('不可写 {0} 条（不会执行）', [preview.rejected.length]) }}</div>
           <div v-for="r in preview.rejected" :key="r.key" class="mono sub">
-            {{ r.column ? `${r.table}.${r.column}` : r.table }}：{{ r.reason }}
+            {{ r.column ? `${r.table}.${r.column}` : r.table }}：{{ $t(r.reason || '') }}
           </div>
         </div>
         <div v-if="preview.statements.length" class="preview">

@@ -9,7 +9,7 @@
         </div>
         <div class="rh-list">
           <template v-for="group in grouped" :key="group.title">
-            <div class="rh-group-title">{{ group.title }}</div>
+            <div class="rh-group-title">{{ $t(group.title || '') }}</div>
             <div v-for="item in group.items" :key="item.id" class="rh-item" :class="{sel:selectedId===item.id}"
                  @mouseenter="selectedId=item.id" @click="pick(item)">
               <v-icon size="25" :color="typeColor[item.asset.type]||'#888'">{{ typeIcon[item.asset.type]||'mdi-database' }}</v-icon>

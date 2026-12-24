@@ -20,7 +20,7 @@
         <div v-for="(ln, i) in diffLines" :key="i" class="diff-line" :class="ln.kind">{{ ln.text || ' ' }}</div>
       </div>
       <pre v-if="card.output" class="detail-block mono">{{ card.output }}</pre>
-      <pre v-if="card.detail && card.detail !== card.output" class="detail-block mono">{{ card.detail }}</pre>
+      <pre v-if="card.detail && card.detail !== card.output" class="detail-block mono">{{ $t(card.detail || '') }}</pre>
       <div v-if="card.error" class="detail-error">{{ card.error }}</div>
     </div>
   </div>

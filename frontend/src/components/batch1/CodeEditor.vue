@@ -2,7 +2,7 @@
   <div class="code-editor-wrap">
     <div v-if="toolbar" class="ce-toolbar">
       <select v-model="lang" class="lm-input lang-sel" @change="rebuild">
-        <option v-for="o in LANGUAGE_OPTIONS" :key="o.v" :value="o.v">{{ o.label }}</option>
+        <option v-for="o in LANGUAGE_OPTIONS" :key="o.v" :value="o.v">{{ $t(o.label || '') }}</option>
       </select>
       <button class="lm-btn ghost" :title="$t('格式化')" @click="format"><v-icon size="15">mdi-format-align-left</v-icon>{{ $t('格式化') }}</button>
       <button class="lm-btn ghost" :title="$t('查找')" @click="find"><v-icon size="15">mdi-magnify</v-icon>{{ $t('查找') }}</button>

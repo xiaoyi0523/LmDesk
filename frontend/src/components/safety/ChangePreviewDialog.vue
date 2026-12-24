@@ -2,7 +2,7 @@
   <!-- SAFE02 变更预览 + SAFE03 高风险确认 + SAFE06 恢复说明（统一入口） -->
   <div v-if="open" class="cp-mask" @click.self="cancel">
     <div class="cp-panel" role="dialog" aria-modal="true">
-      <div class="cp-title">{{ spec.title }}</div>
+      <div class="cp-title">{{ $t(spec.title || '') }}</div>
       <div class="cp-target">{{ previewTarget }}</div>
       <div v-if="!preview" class="cp-body">
         <div>{{ $t('目标') }}：{{ target || $t('未提供预览') }}</div>

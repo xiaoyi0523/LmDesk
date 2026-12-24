@@ -75,23 +75,23 @@
           <v-icon size="16">{{ detail.isDir ? 'mdi-folder-outline' : 'mdi-file-outline' }}</v-icon>
           <span class="dk-detail-name">{{ detail.name }}</span>
           <span class="dk-level" :class="detail.level">{{ levelText(detail.level) }}</span>
-          <span class="mon-chip">{{ detail.title }}</span>
+          <span class="mon-chip">{{ $t(detail.title || '') }}</span>
           <span style="flex:1"></span>
           <b>{{ fmtBytes(detail.allocated) }}</b>
           <button v-if="detail.isDir" class="lm-btn" @click="goto(detail.path)">{{ $t('进入目录') }}</button>
           <button v-if="detail.level !== 'forbidden'" class="lm-btn"
             @click="toggleCollector(detail)">{{ inCollector(detail) ? $t('移出收集器') : $t('加入收集器') }}</button>
           <button v-for="a in diskActions" :key="a.key" class="lm-btn"
-            :disabled="a.disabled" :title="a.disabled ? $t(a.reason) : $t(a.label)"
+            :disabled="a.disabled" :title="a.disabled ? $t(a.reason || '') : $t(a.label || '')"
             @click="!a.disabled && dispatchSceneIntent(a.intent)">
-            <v-icon size="14">{{ a.icon }}</v-icon>{{ $t(a.label) }}</button>
+            <v-icon size="14">{{ a.icon }}</v-icon>{{ $t(a.label || '') }}</button>
         </div>
         <div class="dk-detail-path">{{ detail.path }}</div>
         <div class="dk-detail-grid">
-          <div><div class="mon-sub">{{ $t('这是什么') }}</div><div>{{ detail.what }}</div></div>
-          <div><div class="mon-sub">{{ $t('谁产生的') }}</div><div>{{ detail.source }}</div></div>
-          <div><div class="mon-sub">{{ $t('清了的影响') }}</div><div>{{ detail.impact }}</div></div>
-          <div><div class="mon-sub">{{ $t('建议清理方式') }}</div><div>{{ detail.advice }}</div></div>
+          <div><div class="mon-sub">{{ $t('这是什么') }}</div><div>{{ $t(detail.what || '') }}</div></div>
+          <div><div class="mon-sub">{{ $t('谁产生的') }}</div><div>{{ $t(detail.source || '') }}</div></div>
+          <div><div class="mon-sub">{{ $t('清了的影响') }}</div><div>{{ $t(detail.impact || '') }}</div></div>
+          <div><div class="mon-sub">{{ $t('建议清理方式') }}</div><div>{{ $t(detail.advice || '') }}</div></div>
         </div>
       </div>
       <div class="mon-card dk-compare">
@@ -149,7 +149,7 @@
             <div class="dk-group-h"><span class="dk-level" :class="g.level">{{ levelText(g.level) }}</span>
               <span class="mon-sub">{{ g.items.length }} · {{ fmtBytes(g.bytes) }}</span></div>
             <div v-for="c in g.items" :key="c.path" class="mon-kv">
-              <span class="k dk-path-cell">{{ c.path }}<span class="mon-sub"> · {{ c.title }}</span></span>
+              <span class="k dk-path-cell">{{ c.path }}<span class="mon-sub"> · {{ $t(c.title || '') }}</span></span>
               <span class="v">{{ fmtBytes(c.allocated) }}</span></div>
           </template>
         </div>

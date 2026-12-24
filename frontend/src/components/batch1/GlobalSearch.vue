@@ -15,7 +15,7 @@
           <button v-for="f in filters" :key="f.key" class="gs-filter" :class="{on:filter===f.key}"
                   role="tab" :aria-selected="filter===f.key"
                   @mousedown.prevent @click="filter=f.key">
-            <span class="gs-filter-label">{{ f.label }}</span>
+            <span class="gs-filter-label">{{ $t(f.label || '') }}</span>
             <span class="gs-count">{{ filterCount(f.key) }}</span>
           </button>
         </div>
@@ -23,7 +23,7 @@
         <div class="gs-list" ref="listEl" @scroll.passive="onListScroll">
           <template v-for="g in groupedVisible" :key="g.key">
             <div class="gs-group">
-              <span>{{ g.title }}</span>
+              <span>{{ $t(g.title || '') }}</span>
               <button v-if="g.key==='recent' && recentEntries.length" class="gs-clear" @click="clearRecent">{{ $t('清除最近使用') }}</button>
             </div>
             <div v-for="item in g.items" :key="item.id" class="gs-item" :class="{sel:selectedId===item.id}"
@@ -40,8 +40,8 @@
                 <span v-if="metaText(item)" class="gs-meta" :title="metaText(item)">{{ metaText(item) }}</span>
                 <span v-if="nextSteps(item).length" class="gs-next">
                   <button v-for="a in nextSteps(item)" :key="a.key"
-                    class="gs-next-btn" :title="$t(a.label)"
-                    @click.stop="goNext(item, a)">{{ $t(a.label) }}</button>
+                    class="gs-next-btn" :title="$t(a.label || '')"
+                    @click.stop="goNext(item, a)">{{ $t(a.label || '') }}</button>
                 </span>
               </div>
             </div>

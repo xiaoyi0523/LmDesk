@@ -10,6 +10,7 @@
 // mode 三级：prefill 只填不执行（默认）/ execute 只读直达 /
 // confirm-execute 写或危险动作须统一确认。AI 发出的意图永远不能是
 // execute（AI 不自授权），路由器强制降为 prefill。
+import { t as $t } from './locales/index.js'
 import { hashConn, hashMonitor, hashSchedule, hashAgent, hashSetting } from './app-route.js'
 import { normalizeTrace } from './api/trace-chain.js'
 
@@ -34,9 +35,9 @@ const isAiSource = (source) => ['ai', 'agent', 'llm'].includes(
 /** 构造并校验意图；非法 kind/mode 抛错，不静默生成假意图。 */
 export function createIntent(input = {}) {
   const kind = input.kind
-  if (!INTENT_KINDS.includes(kind)) throw new Error(`未知意图 kind：${kind}`)
+  if (!INTENT_KINDS.includes(kind)) throw new Error($t("未知意图 kind：{0}", [kind]))
   let mode = input.mode || 'prefill'
-  if (!INTENT_MODES.includes(mode)) throw new Error(`未知意图 mode：${mode}`)
+  if (!INTENT_MODES.includes(mode)) throw new Error($t("未知意图 mode：{0}", [mode]))
   const source = {
     module: String(input.source?.module || 'unknown'),
     label: String(input.source?.label || ''),
@@ -225,14 +226,14 @@ export function createIntentRouter(deps = {}) {
       toast(String(e?.message || e)); return { status: 'invalid', error: e }
     }
     if (intentExpired(intent, now())) {
-      toast('该跳转已过期，请重新触发')
+      toast($t('该跳转已过期，请重新触发'))
       return { status: 'expired', intent }
     }
     if (intentConsumed(intent.id)) return { status: 'duplicate', intent }
     const assetId = intent.target?.assetId
     if (assetId != null && assetId !== '' && deps.assetExists
         && deps.assetExists(assetId) === false) {
-      toast('目标连接已不存在，已回到连接列表')
+      toast($t('目标连接已不存在，已回到连接列表'))
       deps.setHash?.('#/list')
       deps.onMissingTarget?.(intent)
       return { status: 'missing-target', intent }
@@ -265,7 +266,7 @@ export function createIntentRouter(deps = {}) {
         .some((i) => i.id === intent.id)
       if (!still && !intentExpired(intent, now())) return
       clearPendingIntent(intent.id, { storage })
-      toast('目标页面加载超时，可从连接列表或自动化中心手动打开')
+      toast($t('目标页面加载超时，可从连接列表或自动化中心手动打开'))
       deps.onTimeout?.(intent)
     }, INTENT_TTL_MS)
     return { status: 'pending', intent }

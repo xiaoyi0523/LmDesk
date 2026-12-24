@@ -2,6 +2,7 @@
 // 告警/巡检/项目空间等一律加密落连接库（guard_state_get/set，乐观锁），
 // 不再明文 localStorage。旧 localStorage 数据首次读取时一次性导入
 // 校验后清除；浏览器预览（非 Tauri）降级内存，不落明文。
+import { t as $t } from '../locales/index.js'
 import { invoke, inTauriEnv } from './invoke.js'
 
 const cache = new Map() // key -> {value, version}
@@ -28,7 +29,7 @@ async function migrateLegacy(key) {
   let value
   try { value = JSON.parse(raw) } catch {
     // 损坏旧数据不导入，保留原样并报错提示（不静默丢弃）
-    throw new Error(`旧本地数据 ${legacyKey} 已损坏，未导入也未删除，请手动处理`)
+    throw new Error($t("旧本地数据 {0} 已损坏，未导入也未删除，请手动处理", [legacyKey]))
   }
   if (key === 'check_state' && Array.isArray(value)) value = { history: value }
   const saved = await invoke('guard_state_set', { key, value, expectedVersion: null })

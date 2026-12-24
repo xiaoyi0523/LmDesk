@@ -2,6 +2,7 @@
 // 自动化失败四按钮、AI 建议落点——各处共用同一组意图构建，
 // 不再各拼各的。草稿恒停用未授权（sanitizeExternalDraft 再兜底），
 // 命令/SQL/设计器变更恒 prefill 只填不执行。
+import { t as $t } from './locales/index.js'
 import { sanitizeExternalDraft } from './app-intent.js'
 import { traceFromRun, mergeTrace, tracePromptSuffix } from './api/trace-chain.js'
 
@@ -22,7 +23,7 @@ export const step = (id, name, action, config = {}, approval = false) =>
  *  时间留空待选（schedule 空 cron），连接/库/表/动作预填。 */
 export function dbAutomationDrafts({ asset, db = '', table = '' } = {}) {
   const where = table ? `${db}.${table}` : db
-  const src = { module: 'database', label: `表右键：${where}` }
+  const src = { module: 'database', label: $t("表右键：{0}", [where]) }
   const base = (name, steps, triggers = []) => draftIntent(src, {
     name, enabled: false, authorized: false,
     targets: [targetOf(asset)], steps, triggers,
@@ -30,33 +31,33 @@ export function dbAutomationDrafts({ asset, db = '', table = '' } = {}) {
   })
   return [
     { key: 'backup-table', label: '定时备份这张表',
-      intent: base(`定时备份 ${where}`,
+      intent: base($t("定时备份 {0}", [where]),
         [step('s1', '备份库/表', 'backup_db',
           { schema: db, tables: table ? [table] : [], dir: '', keep: 7,
             include_structure: true, include_data: true })]) },
     { key: 'backup-db', label: '定时备份这个库',
-      intent: base(`定时备份库 ${db}`,
+      intent: base($t("定时备份库 {0}", [db]),
         [step('s1', '备份库/表', 'backup_db',
           { schema: db, tables: [], dir: '', keep: 7,
             include_structure: true, include_data: true })]) },
     { key: 'archive-cleanup', label: '定时归档清理',
-      intent: base(`定时归档清理 ${where}`,
+      intent: base($t("定时归档清理 {0}", [where]),
         [step('s1', '清理旧数据', 'cleanup_data',
           { table, where: '', batch_size: 1000, max_rows: 10000,
             allow_all: false }, true)]) },
     { key: 'growth-monitor', label: '表增长监控告警',
-      intent: base(`表增长监控 ${where}`,
+      intent: base($t("表增长监控 {0}", [where]),
         [step('s1', '一键巡检', 'patrol', { allow_offline: false })],
         [{ type: 'feed', config: { event: 'alert_firing' } }]) },
     { key: 'slow-patrol', label: '慢查询巡检',
-      intent: base(`慢查询巡检 ${asset?.name || ''}`.trim(),
+      intent: base($t("慢查询巡检 {0}", [asset?.name || '']).trim(),
         [step('s1', '慢查询采集', 'slow_query', { limit: 50 })]) },
   ]
 }
 /** 连接右键：建备份任务草稿（库留空待选）。 */
 export function connBackupDraftIntent(asset) {
-  return draftIntent({ module: 'connection', label: `连接右键：${asset?.name || ''}` }, {
-    name: `定时备份 ${asset?.name || ''}`.trim(), enabled: false,
+  return draftIntent({ module: 'connection', label: $t("连接右键：{0}", [asset?.name || '']) }, {
+    name: $t("定时备份 {0}", [asset?.name || '']).trim(), enabled: false,
     authorized: false, targets: [targetOf(asset)],
     steps: [step('s1', '备份库/表', 'backup_db',
       { schema: asset?.raw?.database || asset?.database || '', tables: [],
@@ -81,12 +82,12 @@ export function connectionInfoText(asset) {
     ? `${scheme}://${auth}${host}${port ? ':' + port : ''}${db ? '/' + db : ''}`
     : ''
   const lines = [
-    `名称：${asset?.name || ''}`,
-    `类型：${asset?.type || kind}`,
-    host ? `主机：${host}${port ? ':' + port : ''}` : '',
-    user ? `用户：${user}` : '',
-    db ? `数据库：${db}` : '',
-    url ? `连接串（密码已脱敏）：${url}` : '',
+    $t("名称：{0}", [asset?.name || '']),
+    $t("类型：{0}", [asset?.type || kind]),
+    host ? $t("主机：{0}{1}", [host, port ? ':' + port : '']) : '',
+    user ? $t("用户：{0}", [user]) : '',
+    db ? $t("数据库：{0}", [db]) : '',
+    url ? $t("连接串（密码已脱敏）：{0}", [url]) : '',
   ].filter(Boolean)
   return lines.join('\n')
 }
@@ -117,7 +118,7 @@ export function slowQueryActions({ asset, db = '', table = '', sql = '',
     if (wm) columns = [wm[1]]
   }
   const assetId = String(asset?.raw?.id ?? asset?.id ?? '')
-  const src = { module: 'slow-query', label: `慢查询：${table || db}` }
+  const src = { module: 'slow-query', label: $t("慢查询：{0}", [table || db]) }
   const idxName = `idx_${table || 'table'}_${(columns[0] || 'col')}`
     .replace(/[^A-Za-z0-9_]/g, '_')
   return [
@@ -131,9 +132,9 @@ export function slowQueryActions({ asset, db = '', table = '', sql = '',
         target: { assetId },
         payload: { text: [
           '帮我分析这条慢查询/表统计异常，给出索引与改写建议（只建议，不直接执行）：',
-          `连接：${asset?.name || ''}，库：${db}，表：${table}`,
+          $t("连接：{0}，库：{1}，表：{2}", [asset?.name || '', db, table]),
           sql ? `SQL：${sql}` : '',
-          statsText ? `统计：${statsText}` : '',
+          statsText ? $t("统计：{0}", [statsText]) : '',
         ].filter(Boolean).join('\n') } } },
     { key: 'patrol', label: '建巡检任务',
       intent: dbAutomationDrafts({ asset, db, table })
@@ -147,14 +148,14 @@ export function slowQueryActions({ asset, db = '', table = '', sql = '',
  *  重试恒 confirm-execute 且只重试失败目标（后端 schedule_retry_failed
  *  按 run_detail 失败目标过滤，识别不了明确报错不整任务重跑）。 */
 export function failureActions(run, recentRuns = []) {
-  const src = { module: 'automation-failure', label: `失败：${run?.task_name || ''}`,
+  const src = { module: 'automation-failure', label: $t("失败：{0}", [run?.task_name || '']),
     trace: mergeTrace(run?.trace, traceFromRun(run)) }
   const target = { taskId: run?.task_id || '', runId: run?.id || '' }
   const failedTargets = [...new Set((run?.steps || []).flatMap(st =>
     (st.targets || []).filter(t => ['failed', 'timeout'].includes(t.status))
       .map(t => `${st.name || st.action} → ${t.target}`)))]
   const recentText = (recentRuns || []).slice(0, 3).map((r, i) =>
-    `第${i + 1}次：${r.status}${r.error ? `（${String(r.error).slice(0, 200)}）` : ''}`
+    $t("第{0}次：{1}{2}", [i + 1, r.status, r.error ? `（${String(r.error).slice(0, 200)}）` : ''])
     ).join('\n')
   return [
     { key: 'retry', label: '重试失败目标',
@@ -167,10 +168,10 @@ export function failureActions(run, recentRuns = []) {
       intent: { kind: 'ask-ai', mode: 'prefill', source: src, target: {},
         payload: { text: [
           '帮我分析这个自动化任务为什么失败，并给出修复建议（只建议，不直接改任务或重试）：',
-          `任务：${run?.task_name || ''}（${run?.task_id || ''}）`,
-          `失败目标：${failedTargets.join('、') || run?.target_label || '未识别'}`,
-          `错误：${run?.error || '（无错误文本，看运行日志）'}`,
-          recentText ? `最近三次运行：\n${recentText}` : '',
+          $t("任务：{0}（{1}）", [run?.task_name || '', run?.task_id || '']),
+          $t("失败目标：{0}", [failedTargets.join('、') || run?.target_label || '未识别']),
+          $t("错误：{0}", [run?.error || '（无错误文本，看运行日志）']),
+          recentText ? $t("最近三次运行：\n{0}", [recentText]) : '',
         ].filter(Boolean).join('\n') + tracePromptSuffix(src.trace) } } },
     { key: 'edit', label: '改任务',
       intent: { kind: 'open-run', mode: 'execute', source: src,

@@ -3,6 +3,7 @@
 // 本地注册表与 components/schedule/schedule-meta.js 的 ACTION_TYPES 对齐
 // （31 个现行动作为 + remind/script/backup/check 4 个旧版兼容动作 = 35），
 // automation.test.mjs 会逐项核对中文名/分类/参数名，不在此另编动作。
+import { t as $t } from '../locales/index.js'
 import { invoke, inTauriEnv } from './invoke.js'
 import { normalizeAlertRule as normalizeSharedRule, canonicalMetric,
   evaluateRuleSamples } from './alert-engine.js'
@@ -144,32 +145,32 @@ export function validateDagLocal(dag = {}) {
   const ids = new Set()
   for (const n of nodes) {
     if (!n.id) errors.push('存在缺少 id 的节点')
-    else if (ids.has(n.id)) errors.push(`节点 id 重复：${n.id}`)
+    else if (ids.has(n.id)) errors.push($t("节点 id 重复：{0}", [n.id]))
     ids.add(n.id)
     const action = actionById(n.action)
-    if (!action) errors.push(`节点 ${n.id} 动作未知：${n.action || '（空）'}`)
+    if (!action) errors.push($t("节点 {0} 动作未知：{1}", [n.id, n.action || '（空）']))
     else if (action.supported !== true)
-      errors.push(`节点 ${n.id} 使用不支持新建的动作：${action.label}`)
+      errors.push($t("节点 {0} 使用不支持新建的动作：{1}", [n.id, action.label]))
     if (n.target_type && action && !actionSupportsTarget(action, n.target_type))
-      errors.push(`节点 ${n.id} 目标类型 ${n.target_type} 与动作 ${action.label} 不兼容`)
+      errors.push($t("节点 {0} 目标类型 {1} 与动作 {2} 不兼容", [n.id, n.target_type, action.label]))
     if (n.timeout_secs != null && !(Number(n.timeout_secs) >= 0))
-      errors.push(`节点 ${n.id} 超时须为非负秒数（0 为默认）`)
+      errors.push($t("节点 {0} 超时须为非负秒数（0 为默认）", [n.id]))
     if (n.action === 'subtask' && !n.config?.task_id && !n.subtask_id)
-      errors.push(`节点 ${n.id} 子任务缺少 task_id`)
+      errors.push($t("节点 {0} 子任务缺少 task_id", [n.id]))
     if (n.rollback && !ids.has(n.rollback) && !nodes.some(x => x.id === n.rollback))
-      errors.push(`节点 ${n.id} 回滚节点不存在：${n.rollback}`)
+      errors.push($t("节点 {0} 回滚节点不存在：{1}", [n.id, n.rollback]))
     if (n.approval && n.parallel_group)
-      errors.push(`节点 ${n.id} 审批不能放在并行组内（须作汇合屏障）`)
+      errors.push($t("节点 {0} 审批不能放在并行组内（须作汇合屏障）", [n.id]))
     if (action?.danger && !n.approval)
-      warnings.push(`节点 ${n.id} 为危险动作，建议前置审批`)
+      warnings.push($t("节点 {0} 为危险动作，建议前置审批", [n.id]))
   }
   const indeg = new Map([...ids].map(id => [id, 0]))
   const adj = new Map([...ids].map(id => [id, []]))
   for (const e of edges) {
     if (!ids.has(e.from) || !ids.has(e.to)) {
-      errors.push(`边引用不存在的节点：${e.from} → ${e.to}`); continue
+      errors.push($t("边引用不存在的节点：{0} → {1}", [e.from, e.to])); continue
     }
-    if (e.from === e.to) { errors.push(`节点 ${e.from} 不能指向自己`); continue }
+    if (e.from === e.to) { errors.push($t("节点 {0} 不能指向自己", [e.from])); continue }
     adj.get(e.from).push(e.to)
     indeg.set(e.to, indeg.get(e.to) + 1)
   }

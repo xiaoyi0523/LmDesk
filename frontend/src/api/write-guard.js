@@ -149,7 +149,7 @@ export async function guardedWrite(meta, fn, opts = {}) {
         targetLabel: targetLabelOf(targetDescriptor(asset, identityExtra)),
         ...snap,
       })
-      if (snapshot) auditBase.detail = `${auditBase.detail} [快照 ${snapshot.id}]`.trim().slice(0, 500)
+      if (snapshot) auditBase.detail = $t("{0} [快照 {1}]", [auditBase.detail, snapshot.id]).trim().slice(0, 500)
     }
   }
   const task = registerTask(createTask({ kind: meta.kind || meta.entrypoint || 'write',

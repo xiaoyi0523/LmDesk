@@ -1,6 +1,7 @@
 // 路线图任务D 前端适配层：DIAG/ALERT/SPACE/CHECK/AI。
 // Tauri 内走后端命令（roadmap_*，逻辑在 lm-monitor/lm-ai）；
 // 浏览器预览走本文件等价纯逻辑兜底并由组件标注，不冒充真采集。
+import { t as $t } from '../locales/index.js'
 import { invoke, inTauriEnv } from './tauri.js'
 import { confirmTerminalCommand } from '../components/safety/safety-runtime.js'
 import { maskText } from '../components/safety/safety.js'
@@ -68,7 +69,7 @@ export function healthReport(findings) {
   let score = 100
   const basis = []
   for (const f of findings) {
-    if (f.status === 'unknown') basis.push(`未知（不扣分、不可判健康）：${f.title}——${f.evidence}`)
+    if (f.status === 'unknown') basis.push($t("未知（不扣分、不可判健康）：{0}——{1}", [f.title, f.evidence]))
     else if (f.deduction > 0) { score -= f.deduction; basis.push(`-${f.deduction}：${f.title}（${f.evidence}）`) }
   }
   score = Math.max(0, Math.min(100, score))
@@ -107,8 +108,8 @@ export function evaluateRule(rule, samples) {
       events.push({ rule_id: rule.id, target_id: canonical.asset_id,
         kind: ev.kind, ts_ms: p.ts_ms, value: p.value,
         message: ev.kind === 'firing'
-          ? `${rule.name} 持续超阈 ${p.value}`
-          : `${rule.name} 已恢复 ${p.value}` })
+          ? $t("{0} 持续超阈 {1}", [rule.name, p.value])
+          : $t("{0} 已恢复 {1}", [rule.name, p.value]) })
   }
   return events
 }
@@ -126,7 +127,7 @@ export function classifyObservations(obs) {
     const label = DETECT_LABEL[o.kind] || o.kind
     const [severity, title] = o.status === 'target_fault'
       ? [['server_offline', 'database_unavailable', 'container_exited'].includes(o.kind) ? 'critical' : 'warn', `${o.target_name}：${label}`]
-      : ['unknown', `${o.target_name}：${label} ${o.status === 'collect_failed' ? '采集失败' : '权限不足'}，无法判断`]
+      : ['unknown', $t("{0}：{1} {2}，无法判断", [o.target_name, label, o.status === 'collect_failed' ? '采集失败' : '权限不足'])]
     out.push({
       id: `${o.target_id}-${o.kind}-${o.ts_ms}`, fingerprint: `${o.target_id}:${o.kind}:${o.status}`,
       target_id: o.target_id, title, severity, state: 'active',
@@ -152,7 +153,7 @@ export function mergeIncidents(incidents, windowMs = 300000) {
 export async function alertPreview(channel, incident) {
   if (inTauriEnv()) return invoke('roadmap_alert_preview', { channel, incident })
   const title = redactText(incident.title)
-  const body = redactText(`${incident.detail || ''}\n目标：${incident.target_id}\n级别：${incident.severity}\n次数：${incident.count}`)
+  const body = redactText($t("{0}\n目标：{1}\n级别：{2}\n次数：{3}", [incident.detail || '', incident.target_id, incident.severity, incident.count]))
   if (channel === 'feishu') return { msg_type: 'text', content: { text: `${title}\n${body}` } }
   if (channel === 'dingtalk') return { msgtype: 'markdown', markdown: { title, text: `### ${title}\n\n${body}` } }
   if (channel === 'wecom') return { msgtype: 'markdown', markdown: { content: `**${title}**\n${body}` } }
@@ -172,7 +173,7 @@ export function diskForecast(points, totalBytes) {
   const pts = [...(points || [])].sort((a, b) => a[0] - b[0])
   const span = pts.length > 1 ? pts[pts.length - 1][0] - pts[0][0] : 0
   if (pts.length < 4 || span < 3 * 86400000) {
-    return { status: 'insufficient_history', eta_ms: null, growth_bytes_per_day: null, basis: `历史样本 ${pts.length} 个、跨度 ${(span / 86400000).toFixed(1)} 天，不足 4 个样本/3 天，不输出确定预测` }
+    return { status: 'insufficient_history', eta_ms: null, growth_bytes_per_day: null, basis: $t("历史样本 {0} 个、跨度 {1} 天，不足 4 个样本/3 天，不输出确定预测", [pts.length, (span / 86400000).toFixed(1)]) }
   }
   const n = pts.length
   const xs = pts.map((p) => p[0] / 86400000); const ys = pts.map((p) => p[1])
@@ -183,7 +184,7 @@ export function diskForecast(points, totalBytes) {
   const last = pts[pts.length - 1]
   return {
     status: 'exhausting', eta_ms: last[0] + ((totalBytes - last[1]) / slope) * 86400000,
-    growth_bytes_per_day: slope, basis: `${n} 个样本线性回归：增长 ${slope.toFixed(0)} 字节/天`,
+    growth_bytes_per_day: slope, basis: $t("{0} 个样本线性回归：增长 {1} 字节/天", [n, slope.toFixed(0)]),
   }
 }
 export function certLevel(daysLeft, warnDays = 30, criticalDays = 7) {
@@ -200,7 +201,7 @@ export function emptySpaceStore() {
 export function validateSpaceStore(store) {
   if (!store || typeof store !== 'object') throw new Error('项目空间数据损坏')
   for (const k of ['projects', 'refs', 'relations', 'favorites']) {
-    if (!Array.isArray(store[k])) throw new Error(`项目空间字段 ${k} 损坏`)
+    if (!Array.isArray(store[k])) throw new Error($t("项目空间字段 {0} 损坏", [k]))
   }
   if (!store.sessions || typeof store.sessions !== 'object') throw new Error('项目空间 sessions 损坏')
   return { ...emptySpaceStore(), ...store, schema_version: 1 }
@@ -263,7 +264,7 @@ export async function spaceApply(store, op, payload, assets) {
     result = resolveRefs(next, payload.project_id, assets || [])
   } else if (op === 'search') {
     result = searchSpace(next, payload.items || [], payload.query || '', payload.project_id || null)
-  } else throw new Error(`未知项目空间操作：${op}`)
+  } else throw new Error($t("未知项目空间操作：{0}", [op]))
   await saveSpaceStore(next)
   return { store: next, result }
 }
@@ -354,9 +355,9 @@ const STATUS_LABEL = {
 }
 export function exportCheckMarkdown(report, diff) {
   const lines = [
-    `# 巡检报告 ${report.id}`, '',
-    `- 项目：${report.project_id}`, `- 环境：${report.env || '-'}`,
-    `- 触发：${report.trigger === 'scheduled' ? '计划巡检' : '手动巡检'}`, '',
+    $t("# 巡检报告 {0}", [report.id]), '',
+    $t("- 项目：{0}", [report.project_id]), $t("- 环境：{0}", [report.env || '-']),
+    $t("- 触发：{0}", [report.trigger === 'scheduled' ? '计划巡检' : '手动巡检']), '',
     '| 检查项 | 目标 | 实际值 | 阈值 | 状态 | 变化 | 详情 |',
     '|---|---|---|---|---|---|---|',
   ]
@@ -370,8 +371,8 @@ export function exportCheckMarkdown(report, diff) {
 export function abnormalSummary(report) {
   const problems = report.conclusions.filter(isProblem)
   const unknowns = report.conclusions.filter(isUnknown)
-  if (!problems.length && !unknowns.length) return `巡检正常：${report.conclusions.length} 项全部通过（项目 ${report.project_id} ${report.env}）`
-  return `巡检发现 ${problems.length} 个问题、${unknowns.length} 项未知（项目 ${report.project_id} ${report.env}）：\n`
+  if (!problems.length && !unknowns.length) return $t("巡检正常：{0} 项全部通过（项目 {1} {2}）", [report.conclusions.length, report.project_id, report.env])
+  return $t("巡检发现 {0} 个问题、{1} 项未知（项目 {2} {3}）：\n", [problems.length, unknowns.length, report.project_id, report.env])
     + [...problems, ...unknowns].map((c) => `- [${STATUS_LABEL[c.status]}] ${c.name}（${redactText(c.target_name)}）`).join('\n')
 }
 /** 有界并发采集（CHECK01）：单项超时只标该项，其余照常 */
@@ -386,7 +387,7 @@ export async function runChecks(items, maxConcurrency, timeoutMs, collector) {
           collector(item),
           new Promise((resolve) => setTimeout(() => resolve({
             item_id: item.id, sampled_at_ms: Date.now(), value: null, status: 'timeout',
-            detail: `采集超时（>${timeoutMs}ms），其余检查项不受影响`,
+            detail: $t("采集超时（>{0}ms），其余检查项不受影响", [timeoutMs]),
           }), timeoutMs)),
         ])
         results.set(item.id, obs)
@@ -407,20 +408,20 @@ export async function aiSqlInsight(input) {
   if (inTauriEnv()) return invoke('roadmap_ai_sql_insight', { input })
   const facts = []
   const inferences = []
-  const scope = [`SQL 文本 ${input.sql.length} 字符`]
-  if (input.schema?.trim()) { facts.push('已提供表结构材料'); scope.push(`表结构 ${input.schema.length} 字符`) }
+  const scope = [$t("SQL 文本 {0} 字符", [input.sql.length])]
+  if (input.schema?.trim()) { facts.push('已提供表结构材料'); scope.push($t("表结构 {0} 字符", [input.schema.length])) }
   if (input.plan?.trim()) {
-    facts.push('已提供执行计划材料'); scope.push(`执行计划 ${input.plan.length} 字符`)
+    facts.push('已提供执行计划材料'); scope.push($t("执行计划 {0} 字符", [input.plan.length]))
     if (/seq scan|type: all|full table/i.test(input.plan)) inferences.push('执行计划疑似全表扫描，待结合行数与选择性验证')
   }
-  if (input.slow_samples?.length) { facts.push(`慢查询样本 ${input.slow_samples.length} 条`); scope.push(`慢查询样本 ${input.slow_samples.length} 条`) }
+  if (input.slow_samples?.length) { facts.push($t("慢查询样本 {0} 条", [input.slow_samples.length])); scope.push($t("慢查询样本 {0} 条", [input.slow_samples.length])) }
   const indexed = new Set((input.existing_indexes || []).flatMap((ix) => (ix.split(':')[1] || '').split(',').map((c) => c.trim().toLowerCase())))
   for (const m of input.sql.matchAll(/\b(?:where|and|or|on)\s+(?:\w+\.)?(\w+)/gi)) {
-    if (!indexed.has(m[1].toLowerCase())) inferences.push(`过滤列 ${m[1]} 未见于已提供索引列清单，可能缺索引（待验证）`)
+    if (!indexed.has(m[1].toLowerCase())) inferences.push($t("过滤列 {0} 未见于已提供索引列清单，可能缺索引（待验证）", [m[1]]))
   }
   return {
     system_prompt: '你是数据库性能诊断助手。回答分已观测事实、待验证推断、建议三段，生成的 SQL 只供人工确认。',
-    user_prompt: redactText(`SQL：\n${input.sql}\n表结构：\n${input.schema || ''}\n执行计划：\n${input.plan || ''}`),
+    user_prompt: redactText($t("SQL：\n{0}\n表结构：\n{1}\n执行计划：\n{2}", [input.sql, input.schema || '', input.plan || ''])),
     facts, inferences, data_scope: scope,
   }
 }
@@ -432,14 +433,14 @@ export async function aiHealth(input, events, modelText) {
   const summary = modelText?.trim() ? {
     summary: modelText, model_fallback: false, raw_check_lines: raw,
   } : {
-    summary: `项目 ${input.project_name} 健康摘要（模型不可用，基于原始巡检结果）：问题 ${input.problem_count} 个、未知 ${input.unknown_count} 项。`
-      + (input.trend_lines?.length ? `\n变化趋势：${input.trend_lines.join('；')}` : '')
-      + (input.todo_items?.length ? `\n待处理：${input.todo_items.join('；')}` : ''),
+    summary: $t("项目 {0} 健康摘要（模型不可用，基于原始巡检结果）：问题 {1} 个、未知 {2} 项。", [input.project_name, input.problem_count, input.unknown_count])
+      + (input.trend_lines?.length ? $t("\n变化趋势：{0}", [input.trend_lines.join('；')]) : '')
+      + (input.todo_items?.length ? $t("\n待处理：{0}", [input.todo_items.join('；')]) : ''),
     model_fallback: true, raw_check_lines: raw,
   }
   summary.data_scope = [
-    `项目名：${input.project_name}`, `巡检结论 ${raw.length} 行（已脱敏）`,
-    `趋势 ${input.trend_lines?.length || 0} 行、待处理 ${input.todo_items?.length || 0} 项`,
+    $t("项目名：{0}", [input.project_name]), $t("巡检结论 {0} 行（已脱敏）", [raw.length]),
+    $t("趋势 {0} 行、待处理 {1} 项", [input.trend_lines?.length || 0, input.todo_items?.length || 0]),
     '不发送连接凭据、密码与令牌',
   ]
   summary.redacted_preview = redactText(raw.join('\n'))
@@ -462,8 +463,8 @@ export function correlateTimeline(events, windowMs) {
       window_from_ms: cluster[0].ts_ms, window_to_ms: cluster[cluster.length - 1].ts_ms,
       evidence_ids: cluster.map((e) => e.id), kinds,
       judgment: kinds.length >= 2
-        ? `${kinds.length} 类证据在时间窗内共现（${cluster.map((e) => e.title).join('；')}），疑似相关，需逐项确认因果`
-        : `仅 ${kinds.length} 类证据，证据不足以关联判断`,
+        ? $t("{0} 类证据在时间窗内共现（{1}），疑似相关，需逐项确认因果", [kinds.length, cluster.map((e) => e.title).join('；')])
+        : $t("仅 {0} 类证据，证据不足以关联判断", [kinds.length]),
       missing,
     }
   })
@@ -496,7 +497,7 @@ export async function aiDoc(kb, title) {
   let markdown = `# ${redactText(title)}\n\n`
   if (!selected.length) markdown += '（未选定任何材料，未生成内容）\n'
   for (const m of selected) {
-    markdown += `## ${redactText(m.title)}\n\n> 来源：${redactText(m.source)} · 类型：${m.kind}\n\n${redactText(m.content)}\n\n`
+    markdown += $t("## {0}\n\n> 来源：{1} · 类型：{2}\n\n{3}\n\n", [redactText(m.title), redactText(m.source), m.kind, redactText(m.content)])
   }
   if (selected.length) {
     markdown += '## 材料来源清单\n\n' + selected.map((m) => `- ${redactText(m.title)}（${redactText(m.source)}）`).join('\n')

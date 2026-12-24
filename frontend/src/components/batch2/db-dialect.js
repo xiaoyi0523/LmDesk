@@ -3,6 +3,7 @@
 // （db-dialect.test.mjs）锁定两边一致。写路径一律全限定名，
 // 缺坐标直接抛错，绝不拼裸表名。
 
+import { t as $t } from '../../locales/index.js'
 export function canonicalKind(kind) {
   const k = String(kind || '').toLowerCase().replace(/[\s_-]/g, '')
   const map = {
@@ -44,10 +45,10 @@ export function qualifiedTableName(coords) {
   const q = (s) => quoteIdent(s, kind)
   switch (kind) {
     case 'mysql': case 'doris': case 'starrocks': case 'clickhouse': case 'tdengine': case 'cassandra':
-      if (!database) throw new Error(`写操作缺库坐标（${kind} 需要 database），已取消，避免写错库`)
+      if (!database) throw new Error($t("写操作缺库坐标（{0} 需要 database），已取消，避免写错库", [kind]))
       return q(database) + '.' + q(table)
     case 'postgres': case 'duckdb':
-      if (!schema) throw new Error(`写操作缺 schema 坐标（${kind}），已取消`)
+      if (!schema) throw new Error($t("写操作缺 schema 坐标（{0}），已取消", [kind]))
       return q(schema) + '.' + q(table)
     case 'sql_server':
       if (!database || !schema) throw new Error('写操作缺库/schema 坐标（SQLServer），已取消')
@@ -55,7 +56,7 @@ export function qualifiedTableName(coords) {
     case 'sqlite':
       return q(schema || 'main') + '.' + q(table)
     default:
-      throw new Error(`${kind || '未知数据源'} 不走 SQL 网格写通道`)
+      throw new Error($t("{0} 不走 SQL 网格写通道", [kind || '未知数据源']))
   }
 }
 
@@ -63,7 +64,7 @@ function whereFromPk(coords, pk, row) {
   if (!pk?.length) throw new Error('缺主键信息，无法定位行（请先刷新表结构）')
   return pk.map((c) => {
     const v = row?.[c]
-    if (v === undefined) throw new Error(`主键列 ${c} 无值，无法定位行`)
+    if (v === undefined) throw new Error($t("主键列 {0} 无值，无法定位行", [c]))
     return v === null ? quoteIdent(c, coords.kind) + ' IS NULL'
       : quoteIdent(c, coords.kind) + ' = ' + sqlLiteral(v)
   }).join(' AND ')
@@ -144,7 +145,7 @@ export function optimizeTableSql(coords) {
     case 'mongo': return `db.runCommand({"compact": ${JSON.stringify(coords.table)}})`
     case 'elasticsearch': return `POST /${coords.table}/_forcemerge?max_num_segments=1`
     case 'redis': return 'MEMORY PURGE'
-    default: throw new Error(`${kind} 不支持优化表`)
+    default: throw new Error($t("{0} 不支持优化表", [kind]))
   }
 }
 

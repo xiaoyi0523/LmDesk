@@ -1,8 +1,8 @@
 <template>
   <div class="ans">
     <button v-for="a in actions" :key="a.key" class="lm-btn"
-            :disabled="!a.intent" :title="a.title" @click="go(a)">
-      <v-icon size="14">{{ a.icon }}</v-icon>{{ $t(a.label) }}</button>
+            :disabled="!a.intent" :title="$t(a.title || '')" @click="go(a)">
+      <v-icon size="14">{{ a.icon }}</v-icon>{{ $t(a.label || '') }}</button>
     <span v-if="basis" class="ans-basis">{{ $t(basis) }}</span>
     <template v-if="manage">
       <button v-if="incident.state === 'firing'" class="lm-btn ghost"

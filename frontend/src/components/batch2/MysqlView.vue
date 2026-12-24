@@ -243,7 +243,7 @@ import { getBinding, formatCombo, onBindingsChange, pickSqlToExecute, matchActio
 import { settingBool, onSettingsChange } from '../../api/app-settings.js'
 import { useSqlComplete, tableOptions, collectColumns } from '../../utils/sql-complete.js'
 import { rememberLastDb, restoreLastDb } from '../../utils/last-db.js'
-import { toggleObjPin, isObjPinned, sortObjsByPin, objPinsVersion } from '../../app-obj-pins.js'
+import { toggleObjPin, isObjPinned, objPinsVersion } from '../../app-obj-pins.js'
 
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { dbTestConnection, dbListDatabases, dbListTables, dbListColumns, dbTablePage, dbExecute, dbRealtimeInfo, dbUsers, dbIndexes } from '../../api/tauri.js'
@@ -257,7 +257,6 @@ import DesignerSavedNext from '../shared/DesignerSavedNext.vue'
 import SyncDialog from '../shared/SyncDialog.vue'
 import QueryHistory from '../shared/QueryHistory.vue'
 import { takePendingFill, takePendingDbNav, clearPendingDbNav } from '../../api/tools.js'
-import { hashConn, parseAppHash, setAppHash } from '../../app-route.js'
 import AiSqlDialog from '../shared/AiSqlDialog.vue'
 import AiCommentDialog from '../shared/AiCommentDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
@@ -265,18 +264,19 @@ import TableUiPanel from '../shared/TableUiPanel.vue'
 import { effectiveTableUi } from '../shared/table-ui.js'
 import DdlPopover from '../shared/DdlPopover.vue'
 import { askAiAboutError } from '../../api/ai.js'
-import { sampleRows, tableColumns } from '../../mock/data.js'
+import { sampleRows } from '../../mock/data.js'
 import { parseDirs, createDir, toggleDirCollapsed,
   groupRows, PAGE_SIZES } from '../../utils/db-features.js'
 import { t as $t } from '../../locales/index.js'
-import { buildMysqlMock } from './mysql-mock.js'
+import { buildMysqlMock, createMockColMeta, applyMockColMeta as applyMockColMetaTo } from './mysql-mock.js'
+import { useMysqlIntent } from './mysql-intent.js'
+import { useMysqlTree } from './mysql-tree.js'
 import { tableMetaCells } from '../../utils/table-meta.js'
 import { useMysqlDataWrite } from './mysql-data-write.js'
 import { rowIdsFor } from './table-draft.js'
 import { useMysqlMenus } from './mysql-menus.js'
 import { useMysqlDdl } from './mysql-ddl.js'
 import { useMysqlGrid } from './mysql-grid.js'
-import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
 const tabs = isReal(props.asset) ? [$t('表'),$t('查询'),$t('数据'),$t('实时信息'),$t('账号'),$t('索引'),$t('ER 图'),$t('查询历史')] : [$t('表'),$t('查询'),$t('数据'),$t('实时信息'),$t('账号'),$t('ER 图'),$t('查询历史')]
 const tab = ref(tabs[0]); const kw = ref(''); const sel = ref(null); const checked = ref(new Set())
@@ -430,20 +430,8 @@ const dataCols = ref([...resultCols.value])
 const dataRows = ref(sampleRows.map(r => resultCols.value.map(c => r[c])))
 const selData = ref(null), editing = ref(null), draft = ref(null), dataMsg = ref(''), dataSql = ref('')
 const dataColTypes = ref([]), dataColComments = ref([]), selCell = ref(null), pendingEdits = ref({}), pendingDelete = ref(new Set())
-const MOCK_COL_META = {
-  users: Object.fromEntries([
-    ['id', ['bigint', $t('主键')]], ['name', ['varchar(64)', $t('昵称')]], ['email', ['varchar(128)', $t('邮箱')]],
-    ['age', ['int', $t('年龄')]], ['level', ['varchar(16)', $t('会员等级')]], ['city', ['varchar(32)', $t('城市')]],
-    ['created_at', ['datetime', $t('创建时间')]],
-  ]),
-  orders: Object.fromEntries((tableColumns || []).map(c => [c.name, [c.type, c.comment || '']])),
-}
-function applyMockColMeta(names) {
-  const table = sel.value?.name || 'orders'
-  const map = MOCK_COL_META[table] || MOCK_COL_META.orders || {}
-  dataColTypes.value = names.map(n => map[n]?.[0] || '')
-  dataColComments.value = names.map(n => map[n]?.[1] || '')
-}
+const MOCK_COL_META = createMockColMeta()
+function applyMockColMeta(names) { applyMockColMetaTo(MOCK_COL_META, names, sel.value?.name || 'orders', dataColTypes, dataColComments) }
 async function loadColMetaFor(names) {
   if (!real || !sel.value?.name || !names?.length) return
   try {
@@ -607,51 +595,8 @@ const erFocus = ref(''), savedTable = ref(''), savedTick = ref(0)
 function openDataByName(name) {
   openData(rows.value.find(r => r.name === name) || { name })
 }
-// 场景链：open-designer 预填索引 / open-query 只填 SQL 不执行 /
-// open-table 打开数据 / open-er 切 ER 图定位（阶段 2）
-function applyDbIntent(intent) {
-  if (!intent) return false
-  const mine = !intent.target?.assetId
-    || String(intent.target.assetId) === String(props.asset?.raw?.id ?? props.asset?.id)
-  if (!mine) return false
-  if (intent.kind === 'open-designer') {
-    if (intent.target.db) db.value = intent.target.db
-    designer.value = { table: intent.target.table || '',
-      schema: intent.target.schema || intent.target.db || db.value || '',
-      prefill: intent.payload?.prefill || null }
-    return true
-  }
-  if (intent.kind === 'open-query') {
-    if (intent.payload?.sql)
-      fillSql(intent.payload.sql, $t('已预填 SQL，确认后点运行执行'))
-    else openQuery()
-    return true
-  }
-  if (intent.kind === 'open-table' && intent.target.table) {
-    if (intent.target.db && intent.target.db !== db.value)
-      pickDb(intent.target.db)
-    openDataByName(intent.target.table)
-    return true
-  }
-  if (intent.kind === 'open-er') {
-    if (intent.target.db && intent.target.db !== db.value)
-      pickDb(intent.target.db)
-    erFocus.value = intent.payload?.highlight || intent.target.table || ''
-    tab.value = $t('ER 图')
-    return true
-  }
-  return false
-}
-function onDbIntent(e) {
-  if (applyDbIntent(e.detail?.intent)) e.detail.ack?.()
-}
-onMounted(() => {
-  addEventListener('lmdesk:intent', onDbIntent)
-  const pending = takePendingIntent({ kinds: ['open-designer', 'open-query', 'open-table', 'open-er'],
-    assetId: props.asset?.raw?.id ?? props.asset?.id })
-  if (pending && markIntentConsumed(pending.id)) applyDbIntent(pending)
-})
-onUnmounted(() => removeEventListener('lmdesk:intent', onDbIntent))
+useMysqlIntent({ props, db, setDesigner: (v) => { designer.value = v }, fillSql, openQuery,
+  pickDb, openDataByName, erFocus, tab })
 async function pickDb(d) { db.value = d; rememberLastDb(props.asset, d); currentCat.value=''; tab.value=$t('表'); checked.value=new Set(); sel.value=null
   if (real) { try { await loadTablesFor(false) } catch (e) { connErr.value = errText(e) } if (sel.value) loadPage(1) }
   else rows.value = mysqlMock.tablesByDb[d] || mysqlMock.rowsData }
@@ -762,82 +707,8 @@ function onObjPin(e){
   emitState()
 }
 const { openCtx, openDataCtx, ctxAction } = useMysqlMenus({ asset: props.asset, sel, checked, dirState, hotkeyLabel, ctxMenu, columnView, highlighted, lockedCols, selectCell, pinned, pinRow, openData, openDesigner, openQuery, createDirPrompt, saveDirs, toast, real, db, execWrite, connectReal, refresh, copyText, fetchDdl, openTransfer, showSync, tab, rows, addRow, cloneRow, rollbackPending, delRow, refreshData, selCell, fillSql, dataCols, dataRows, selData, pendingEdits, sortDataBy, saveViewPrefs })
-// ---- 与主框架同步：面板库树 / 面包屑 / 页签标签（参考实现模型） ----
-function objectsForCat(label){
-  let list=[]
-  if(label===$t('表')) list=rows.value.filter(r=>r._kind!=='view'&&r.engine!=='VIEW')
-    .map(r=>({name:r.name,objKind:'table',icon:'mdi-table',color:'#3E9B8F'}))
-  else if(label===$t('视图')) list=rows.value.filter(r=>r._kind==='view'||r.engine==='VIEW')
-    .map(r=>({name:r.name,objKind:'view',icon:'mdi-view-dashboard-outline',color:'#7C5CD6'}))
-  else if(label===$t('序列')||label===$t('存储过程/函数'))
-    list=routineRows.value.map(r=>({name:r.name,objKind:'routine',icon:'mdi-function-variant',color:'#D9930D'}))
-  return sortObjsByPin(list, props.asset?.id, db.value, label)
-}
-// 某库的树分类：当前库走 rows/routineRows 现算；非当前库只用该库
-// 已加载的表（tablesCache/mock 按库表），序列/过程等未加载类留空，
-// 点开分类时再切换加载，绝不拿当前库对象冒充。
-function buildCatsForDb(dbName){
-  if(dbName===db.value) return cats.value.map(c=>{
-    const objects=objectsForCat(c.label)
-    const count=c.label===$t('表')?rows.value.filter(r=>r._kind!=='view'&&r.engine!=='VIEW').length
-      :c.label===$t('视图')?rows.value.filter(r=>r._kind==='view'||r.engine==='VIEW').length
-      :(typeof c.count==='number'?c.count:objects.length)
-    return {label:c.label,icon:c.icon,color:c.color,count,objects,expandable:objects.length>0
-      ||[$t('表'),$t('视图'),$t('序列'),$t('存储过程/函数')].includes(c.label)}
-  })
-  const tables = real ? (tablesCache.get(dbName)||[])
-    : (mysqlMock.tablesByDb[dbName]||[]).map(r=>({name:r.name,kind:r.engine==='VIEW'?'view':'table'}))
-  const objs = kind => sortObjsByPin(
-    tables.filter(t=>kind==='view'?t.kind==='view':t.kind!=='view')
-      .map(t=>({name:t.name,objKind:kind,icon:kind==='view'?'mdi-view-dashboard-outline':'mdi-table',color:kind==='view'?'#7C5CD6':'#3E9B8F'})),
-    props.asset?.id, dbName, kind==='view'?$t('视图'):$t('表'))
-  return cats.value.map(c=>{
-    const objects = c.label===$t('表') ? objs('table') : c.label===$t('视图') ? objs('view') : []
-    return {label:c.label,icon:c.icon,color:c.color,count:objects.length,objects,
-      expandable:objects.length>0||[$t('表'),$t('视图'),$t('序列'),$t('存储过程/函数')].includes(c.label)}
-  })
-}
-// 展开非当前库时后台加载该库表列表（不切换 db/rows/sel）
-async function loadTreeDb(dbName){
-  if(!dbName || treeLoadingDbs.has(dbName)) return
-  if(!real){ treeCatsByDb.value={...treeCatsByDb.value,[dbName]:buildCatsForDb(dbName)}; emitState(); return }
-  if(tablesCache.has(dbName)){ treeCatsByDb.value={...treeCatsByDb.value,[dbName]:buildCatsForDb(dbName)}; emitState(); return }
-  treeLoadingDbs.add(dbName)
-  try{
-    const nodes = await dbListTables(rawOf(props.asset), dbName, null, false) || []
-    tablesCache.set(dbName, nodes.map(n=>({name:n.name,db:dbName,schema:dbName,kind:n.kind,
-      children:n.children||[],column_count:n.column_count??null,comment:n.comment||'',stats:n.stats||null})))
-    treeCatsByDb.value={...treeCatsByDb.value,[dbName]:buildCatsForDb(dbName)}
-  }catch(e){
-    // 失败留空标记防反复重试，收起再展开可重试；不串用别的库
-    treeCatsByDb.value={...treeCatsByDb.value,[dbName]:[]}
-    toast($t('加载表列表失败：')+errText(e))
-  }finally{ treeLoadingDbs.delete(dbName); emitState() }
-}
-function emitState(){
-  if(!props.asset?.id) return
-  const assetName=$t(props.asset.name)
-  const isData=tab.value===$t('数据')&&sel.value
-  const label=isData? sel.value.name+' @'+db.value+'('+assetName+')'
-    : tab.value===$t('查询')? $t('查询 @')+db.value+'('+assetName+')'
-    : tab.value===$t('ER 图')? $t('ER 图 @')+db.value+'('+assetName+')'
-    : isListTab.value? null : tab.value+' @'+db.value+'('+assetName+')'
-  const connDetail = isData ? { view: 'data', db: db.value || null, schema: null, table: sel.value.name } : null
-  dispatchEvent(new CustomEvent('lmdesk:db-state',{detail:{
-    assetId:props.asset.id, dbs:dbs.value, db:db.value, cat:currentCat.value,
-    table: isData ? sel.value.name : null,
-    connDetail,
-    cats:buildCatsForDb(db.value),
-    catsByDb:{...treeCatsByDb.value,[db.value]:buildCatsForDb(db.value)},
-    breadcrumb:[{icon:'mdi-database-outline',label:assetName},{icon:'mdi-database',label:db.value},
-      ...(isData?[{icon:'mdi-table',label:sel.value.name}]:[])],
-    tabLabel:label, tabHidden:isListTab.value,
-  }}))
-  const hp = parseAppHash()
-  if (hp.kind !== 'conn' || String(hp.id) === String(props.asset.id))
-    setAppHash(hashConn(props.asset.id, connDetail))
-}
-watch([db,tab,sel,currentCat,dbs,rows,routineRows],emitState,{deep:true})
+const { emitState, loadTreeDb } = useMysqlTree({ props, db, rows, routineRows, cats, real,
+  tablesCache, mysqlMock, treeCatsByDb, treeLoadingDbs, toast, tab, sel, isListTab, dbs, currentCat })
 /* 全局搜索点表定位：切到命中库后打开表数据；元数据未连上时存 pending 待 connectReal 结束再定位 */
 let pendingSearchNav=null
 function openSearchTable(d){

@@ -102,8 +102,12 @@ pub(crate) async fn tcp_connect_via(
                 let mut req = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n");
                 if let Some(user) = p.username.as_deref().filter(|u| !u.is_empty()) {
                     let cred = format!("{user}:{}", p.password.clone().unwrap_or_default());
-                    req.push_str(&format!("Proxy-Authorization: Basic {}\r\n",
-                        lm_ssh::base64_encode_nopad(cred.as_bytes())));
+                    // Basic 认证用带填充的标准 base64（nopad 版部分代理会 407）
+                    let mut b64 = lm_ssh::base64_encode_nopad(cred.as_bytes());
+                    while b64.len() % 4 != 0 {
+                        b64.push('=');
+                    }
+                    req.push_str(&format!("Proxy-Authorization: Basic {b64}\r\n"));
                 }
                 req.push_str("\r\n");
                 s.write_all(req.as_bytes()).await?;
@@ -265,49 +269,22 @@ impl RawFtp {
         self.features.iter().any(|f| f.contains("MLST") || f.contains("MLSD"))
     }
 
-    async fn data_connect(&mut self) -> Result<BoxStream> {
-        let timeout = self.io_timeout();
-        let tcp = match self.params.mode {
-            FtpMode::Active => {
-                let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await?;
-                let addr = listener.local_addr()?;
-                // EPRT 优先，失败回退 PORT（IPv4）
-                let eprt = format!("EPRT |1|{}|{}|", addr.ip(), addr.port());
-                if self.cmd(eprt.as_bytes(), &[200], "EPRT").await.is_err() {
-                    let ip = match addr.ip() {
-                        std::net::IpAddr::V4(v4) => v4.octets(),
-                        _ => return Err(TransferError::Ftp("主动模式 PORT 仅支持 IPv4 本地地址".into())),
-                    };
-                    let port_cmd = format!(
-                        "PORT {},{},{},{},{},{}",
-                        ip[0], ip[1], ip[2], ip[3], addr.port() >> 8, addr.port() & 0xff
-                    );
-                    self.cmd(port_cmd.as_bytes(), &[200], "PORT").await?;
-                }
-                // 数据连接在传输命令发出后由服务器回连：把 listener 存入
-                // 一次性槽，open_data 在命令后 accept。此处先返回占位错误路径
-                // 不适用——改由 data_command 统一处理主动模式。
-                drop(listener);
-                return Err(TransferError::Ftp("内部错误：主动模式应走 data_command".into()));
+    /// 被动模式协商数据连接目标（EPSV 优先，失败回退 PASV），只协商不连接。
+    async fn negotiate_passive(&mut self) -> Result<(String, u16)> {
+        if let Ok((_, text)) = self.cmd(b"EPSV", &[229], "EPSV").await {
+            if let Some(port) = parse_epsv(&text) {
+                return Ok((self.params.host.clone(), port));
             }
-            _ => {
-                // EPSV 优先，失败回退 PASV
-                let mut target: Option<(String, u16)> = None;
-                if let Ok((_, text)) = self.cmd(b"EPSV", &[229], "EPSV").await {
-                    if let Some(port) = parse_epsv(&text) {
-                        target = Some((self.params.host.clone(), port));
-                    }
-                }
-                if target.is_none() {
-                    let (_, text) = self.cmd(b"PASV", &[227], "PASV").await?;
-                    target = Some(parse_pasv(&text).ok_or_else(|| {
-                        TransferError::Ftp(format!("PASV 响应无法解析: {text}"))
-                    })?);
-                }
-                let (host, port) = target.unwrap();
-                tcp_connect_via(self.params.proxy.as_ref(), &host, port, timeout).await?
-            }
-        };
+        }
+        let (_, text) = self.cmd(b"PASV", &[227], "PASV").await?;
+        parse_pasv(&text).ok_or_else(|| {
+            TransferError::Ftp(format!("PASV 响应无法解析: {text}"))
+        })
+    }
+
+    async fn connect_passive(&self, target: &(String, u16)) -> Result<BoxStream> {
+        let tcp = tcp_connect_via(
+            self.params.proxy.as_ref(), &target.0, target.1, self.io_timeout()).await?;
         self.wrap_data_tls(tcp).await
     }
 
@@ -324,12 +301,34 @@ impl RawFtp {
         Ok(Box::pin(tls))
     }
 
+    /// 主动模式监听地址：用 UDP 探路由选本地 IP 并绑定它，
+    /// EPRT/PORT 广播的必须是服务器能回连的真实地址，不能是 0.0.0.0。
+    async fn active_listener(&self) -> Result<tokio::net::TcpListener> {
+        let (host, port) = match &self.params.proxy {
+            Some(proxy) => (proxy.host.as_str(), proxy.port),
+            None => (self.params.host.as_str(), self.params.port),
+        };
+        // UDP connect 只选路由不发包；IPv4 探不到再试 IPv6
+        let probe = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|s| s.connect((host, port)).map(|_| s))
+            .or_else(|_| {
+                std::net::UdpSocket::bind("[::]:0")
+                    .and_then(|s| s.connect((host, port)).map(|_| s))
+            })
+            .map_err(|e| {
+                TransferError::Ftp(format!("主动模式探测本地地址失败（{host}:{port}）: {e}"))
+            })?;
+        let ip = probe.local_addr()?.ip();
+        Ok(tokio::net::TcpListener::bind((ip, 0)).await?)
+    }
+
     /// 发数据命令并返回数据流（处理主动模式 accept 时序）。
     async fn data_command(&mut self, bytes: &[u8], stage: &str) -> Result<BoxStream> {
         if self.params.mode == FtpMode::Active {
-            let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await?;
+            let listener = self.active_listener().await?;
             let addr = listener.local_addr()?;
-            let eprt = format!("EPRT |1|{}|{}|", addr.ip(), addr.port());
+            let proto = if addr.is_ipv6() { 2 } else { 1 };
+            let eprt = format!("EPRT |{proto}|{}|{}|", addr.ip(), addr.port());
             if self.cmd(eprt.as_bytes(), &[200], "EPRT").await.is_err() {
                 let ip = match addr.ip() {
                     std::net::IpAddr::V4(v4) => v4.octets(),
@@ -350,13 +349,26 @@ impl RawFtp {
                 .map_err(|e| TransferError::Ftp(format!("主动模式 accept 失败: {e}")))?;
             return self.wrap_data_tls(tcp).await;
         }
-        let data = self.data_connect().await?;
+        let target = self.negotiate_passive().await?;
+        if self.params.tls_mode == FtpTlsMode::None {
+            // 明文：先连数据连接再发传输命令（多数服务器的习惯时序）
+            let data = self.connect_passive(&target).await?;
+            let w = self.reader.get_mut();
+            w.write_all(bytes).await?;
+            w.write_all(b"\r\n").await?;
+            w.flush().await?;
+            self.read_response(&[150, 125], stage).await?;
+            return Ok(data);
+        }
+        // FTPS 数据连接要做 TLS 握手，服务器 accept 后才有 ServerHello：
+        // 必须先发传输命令、读到 150，再连数据连接握手，否则握手干等超时。
+        // 传输命令被拒（550 等）时数据连接还没建，不留半开连接。
         let w = self.reader.get_mut();
         w.write_all(bytes).await?;
         w.write_all(b"\r\n").await?;
         w.flush().await?;
         self.read_response(&[150, 125], stage).await?;
-        Ok(data)
+        self.connect_passive(&target).await
     }
 
     async fn finish_data(&mut self, data: BoxStream, stage: &str) -> Result<()> {

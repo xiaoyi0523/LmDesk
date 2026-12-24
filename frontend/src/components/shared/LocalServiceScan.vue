@@ -37,7 +37,7 @@
                 <span v-if="s.existing_asset_name" class="lm-tag">{{ $t('已导入：{0}', [s.existing_asset_name]) }}</span>
               </div>
               <div class="muted scan-meta mono">{{ s.host }}{{ s.port?':'+s.port:'' }}<template v-if="s.default_username"> {{ $t('· 用户 {0}', [s.default_username]) }}</template></div>
-              <div v-if="s.detail" class="muted scan-detail">{{ s.detail }}</div>
+              <div v-if="s.detail" class="muted scan-detail">{{ $t(s.detail || '') }}</div>
               <div class="scan-sources">
                 <span v-for="src in s.sources" :key="src" class="lm-tag">{{ src }}</span>
               </div>

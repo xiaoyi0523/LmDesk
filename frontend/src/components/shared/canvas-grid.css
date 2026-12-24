@@ -1,0 +1,11 @@
+/* CanvasGrid.vue scoped 样式（由 CanvasGrid.vue 内联 <style> 拆出，语义不变） */
+.cg-wrap{position:relative;height:100%;min-height:0;display:flex;flex-direction:column;background:var(--surface)}
+.cg-scroll{flex:1;min-height:0;overflow:auto;outline:none;position:relative;user-select:none;-webkit-user-select:none}
+.cg-scroll:focus-visible{outline:none;box-shadow:inset 0 0 0 1px var(--input-focus)}
+.cg-spacer{position:relative;min-width:100%}
+.cg-canvas{position:sticky;left:0;top:0;display:block}
+.cg-empty{position:absolute;left:0;right:0;padding:26px 0;text-align:center;color:var(--muted);font-size:12px;pointer-events:none}
+.cg-edit{position:absolute;z-index:5;border:none;border-bottom:1px solid var(--input-focus);border-radius:0;
+  padding:0 6px;background:var(--input-light-bg);color:var(--text);font-size:12px;outline:none}
+.cg-draft-input{border-bottom:1px solid var(--border-soft)}
+.cg-draft-input:focus{border-bottom:1px solid var(--input-focus)}

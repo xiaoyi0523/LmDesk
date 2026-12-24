@@ -136,6 +136,12 @@ impl HostKeyStore {
             else { skipped += 1; continue };
             if hosts.starts_with("|1|") { skipped += 1; continue; }
             let Some(blob) = base64_decode(b64) else { skipped += 1; continue };
+            // SSH 线格式校验：blob 须以长度前缀的算法名开头，与 algo 列一致，
+            // 否则任意三词文本（如 "not a host key"）会被当信任记录导入
+            let wire_ok = blob.len() >= 4 + algo.len()
+                && u32::from_be_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize == algo.len()
+                && &blob[4..4 + algo.len()] == algo.as_bytes();
+            if !wire_ok { skipped += 1; continue; }
             let fingerprint = format!("SHA256:{}", base64_encode_nopad(&sha256(&blob)));
             for h in hosts.split(',') {
                 let (host, port) = parse_known_host(h);

@@ -1,7 +1,7 @@
 <template>
   <div class="admin-panel">
     <div class="seg">
-      <button v-for="t in tabs" :key="t.key" :class="{ on: tab === t.key }" @click="tab = t.key">{{ t.label }}</button>
+      <button v-for="t in tabs" :key="t.key" :class="{ on: tab === t.key }" @click="tab = t.key">{{ $t(t.label || '') }}</button>
       <button class="lm-btn ghost" :title="$t('打开资源监控')"
         @click="dispatchSceneIntent(serverAdminMonitorIntent(props.asset))">
         <v-icon size="14">mdi-chart-line</v-icon>{{ $t('资源监控') }}</button>
@@ -184,7 +184,7 @@
       <input v-model="softwareKw" class="lm-input" :placeholder="$t('筛选软件')">
       <div class="log mono">
         <div v-for="item in filteredSoftware" :key="item.name + item.source">
-          {{ item.name }} <span class="muted">{{ item.version }}（{{ item.source }}）</span>
+          {{ item.name }} <span class="muted">{{ item.version }}（{{ $t(item.source || '') }}）</span>
         </div>
       </div>
       <div class="sec">{{ $t('DNS 解析 / 服务连通性（由指定服务器发起）') }}</div>
@@ -360,7 +360,7 @@ async function runScript() {
     batch_size: 1, stop_on_failure: stopOnFailure.value,
   }).catch(() => null)
   scriptResult.value = r
-    ? r.results.map(x => `${x.host} 退出码 ${x.exit_code ?? '—'} [${x.status}]\n${x.stdout}${x.stderr}`).join('\n')
+    ? r.results.map(x => $t("{0} 退出码 {1} [{2}]\n{3}{4}", [x.host, x.exit_code ?? '—', x.status, x.stdout, x.stderr])).join('\n')
     : ''
 }
 // SSH08

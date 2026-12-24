@@ -125,24 +125,16 @@ let page_keys: Vec<String> = keys
 .take(page_size as usize)
 .collect();
 
-// 本页键的 type + ttl 一次 pipeline 取回
+// 本页键的 type + ttl 批量取回（集群逐个发，pipeline 跨槽会 CrossSlot）
 let mut rows = Vec::with_capacity(page_keys.len());
-if!page_keys.is_empty() {
-let mut pipe = redis::pipe();
-for key in &page_keys {
-pipe.cmd("TYPE").arg(key).cmd("TTL").arg(key);
-}
-let replies: Vec<RedisValue> = pipe.query_async(&mut conn).await.map_err(query_err)?;
-for (i, key) in page_keys.iter().enumerate() {
-let ty = replies
-.get(i * 2)
-.map(redis_value_to_json)
-.unwrap_or(Value::Null);
-let ttl = replies
-.get(i * 2 + 1)
-.map(redis_value_to_json)
-.unwrap_or(Value::Null);
-rows.push(vec![Value::String(key.clone()), ty, ttl]);
+if !page_keys.is_empty() {
+let batch = type_ttl_batch(&mut conn, &page_keys).await?;
+for (key, (kind, ttl)) in page_keys.iter().zip(batch) {
+rows.push(vec![
+Value::String(key.clone()),
+Value::String(kind),
+json!(ttl),
+]);
 }
 }
 Ok(TablePage::new(

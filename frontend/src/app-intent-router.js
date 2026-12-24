@@ -40,7 +40,7 @@ export function installIntentRouter({
         entrypoint: 'scene', action: intent.kind,
         result: 'unknown', task_id: intent.target?.taskId || '',
         source: `${intent.source?.module || ''}:${intent.source?.label || ''}`,
-        detail: `confirm-execute 已派发（来源 ${intent.source?.label || intent.source?.module || ''}）`,
+        detail: $t("confirm-execute 已派发（来源 {0}）", [intent.source?.label || intent.source?.module || '']),
       }).catch(() => {})
     },
     openTarget: (intent) => {

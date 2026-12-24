@@ -1,7 +1,7 @@
 <template>
   <div class="metrics">
     <div v-for="m in items" :key="m.label" class="metric lm-card">
-      <div class="lb">{{ m.label }}</div>
+      <div class="lb">{{ $t(m.label || '') }}</div>
       <div class="val">{{ m.value }}<span v-if="m.unit" class="unit">{{ m.unit }}</span></div>
       <div v-if="m.percent!==undefined" class="bar"><i :style="{width:m.percent+'%',background:m.color||'var(--primary)'}"></i></div>
       <div v-if="m.sub" class="sub muted">{{ m.sub }}</div>

@@ -99,8 +99,8 @@
       <div class="rh-sec">
         <div class="rh-sec-h"><v-icon size="15">mdi-book-open-outline</v-icon>{{ $t('文档与本地知识库') }}</div>
         <div v-for="m in materials" :key="m.id" class="rh-kv">
-          <span class="k"><input v-model="m.selected" type="checkbox"> {{ m.title }}
-            <span class="rh-sub">（{{ m.source }}）</span></span>
+          <span class="k"><input v-model="m.selected" type="checkbox"> {{ $t(m.title || '') }}
+            <span class="rh-sub">（{{ $t(m.source || '') }}）</span></span>
           <span class="v"><button class="lm-btn danger" @click="removeMaterial(m.id)">{{ $t('移除材料') }}</button></span>
         </div>
         <div v-if="!materials.length" class="rh-empty">{{ $t('暂无材料；从结构/故障记录/巡检报告选定后生成') }}</div>
