@@ -139,7 +139,7 @@ import {
   wbTxAction, wbSessionClose, wbDraftsList, wbDraftSave, wbDraftDelete,
   wbSnippetsList, wbSnippetSave, wbTemplateParams, wbExplain,
 } from '../../api/db-workbench.js'
-import { maskCell, maskRowsForExit } from '../safety/safety.js'
+import { maskRowsForExit } from '../safety/safety.js'
 import { loadPrivacy } from '../safety/safety-runtime.js'
 
 const props = defineProps({
@@ -173,8 +173,8 @@ const fmtCell = (v, col) => {
   const text = (v && typeof v === 'object' && Object.keys(v).length === 1 && typeof v.$lm_bigint === 'string')
     ? v.$lm_bigint // DB-05 大整数标签显示十进制原文
     : typeof v === 'object' ? JSON.stringify(v) : String(v)
-  const policy = loadPrivacy()
-  return maskCell(col, text, 'screen', policy)
+  // 屏幕展示是用户看自己的数据，不脱敏；导出仍走 export 出口（见下方）
+  return text
 }
 const toast = (msg) => dispatchEvent(new CustomEvent('lmdesk:toast', { detail: msg }))
 // 事务语义按 kind 渲染（第 1 条）：真事务/实验事务/批处理/补偿批

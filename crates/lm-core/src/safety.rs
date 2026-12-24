@@ -235,12 +235,13 @@ pub fn confirm_spec(action: RiskAction, env: EnvKind, target: &str) -> ConfirmSp
 pub enum DataExit { Screen, Copy, Export, Ai }
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PrivacyPolicy {
-    #[serde(default = "yes")] pub screen: bool, #[serde(default = "yes")] pub copy: bool,
+    // 屏幕默认关：用户看自己的数据不脱敏；复制/导出/AI 默认开（与前端同口径）
+    #[serde(default)] pub screen: bool, #[serde(default = "yes")] pub copy: bool,
     #[serde(default = "yes")] pub export: bool, #[serde(default = "yes")] pub ai: bool,
 }
 fn yes() -> bool { true }
 impl Default for PrivacyPolicy {
-    fn default() -> Self { Self { screen: true, copy: true, export: true, ai: true } }
+    fn default() -> Self { Self { screen: false, copy: true, export: true, ai: true } }
 }
 impl PrivacyPolicy {
     pub fn masks(&self, exit: DataExit) -> bool {
@@ -248,12 +249,29 @@ impl PrivacyPolicy {
             DataExit::Export=>self.export, DataExit::Ai=>self.ai }
     }
 }
-const SENSITIVE_HINTS: &[&str] = &["phone","mobile","tel","email","id_card","idcard",
-    "身份证","手机","电话","邮箱","bank","card_no","银行卡","password","密码",
-    "token","secret","api_key","apikey"];
+// 敏感列名按分词匹配，不做子串匹配：hotel 不命中 tel、bank_balance（余额）
+// 不命中银行卡；bank_card / card_no / id_card / api_key 按词组命中（与前端同口径）。
+const SENSITIVE_TOKENS: &[&str] = &["phone","mobile","tel","telephone","email",
+    "idcard","password","passwd","token","secret","apikey"];
+const SENSITIVE_PHRASES: &[&[&str]] = &[&["id","card"],&["bank","card"],
+    &["bank","account"],&["card","no"],&["card","number"],&["credit","card"],
+    &["api","key"]];
+const SENSITIVE_CN: &[&str] = &["身份证","手机","电话","邮箱","银行卡","密码"];
 pub fn is_sensitive_field(field: &str) -> bool {
-    let f = field.to_ascii_lowercase();
-    SENSITIVE_HINTS.iter().any(|h| f.contains(h))
+    if SENSITIVE_CN.iter().any(|h| field.contains(h)) { return true; }
+    let mut spaced = String::with_capacity(field.len() + 4);
+    let mut prev_lower = false;
+    for c in field.chars() {
+        if c.is_ascii_uppercase() && prev_lower { spaced.push('_'); }
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        spaced.push(c);
+    }
+    let tokens: Vec<String> = spaced.to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty()).map(str::to_string).collect();
+    if tokens.iter().any(|t| SENSITIVE_TOKENS.contains(&t.as_str())) { return true; }
+    SENSITIVE_PHRASES.iter().any(|p| tokens.windows(p.len())
+        .any(|w| w.iter().map(String::as_str).collect::<Vec<_>>() == *p))
 }
 /// 脱敏单个值：手机号 138****5678、邮箱 a***@x.com、长数字保留首尾、其余中段星号。
 pub fn mask_value(field: &str, value: &str) -> String {

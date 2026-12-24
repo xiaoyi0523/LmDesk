@@ -14,20 +14,47 @@ const {
 const { buildTableBatch } = await import('../batch2/table-write-safety.js')
 
 test('SAFE05 文本脱敏：手机/邮箱/身份证/银行卡/令牌赋值', () => {
+  // 身份证/银行卡用校验位合法的样本（110101199001011237 校验码 7、
+  // 6222021234567890128 过 Luhn）；校验不合法的长数字按 ID 放行
   const out = maskText('手机13812345678 邮箱zhang@example.com '
-    + '身份证110101199001011234 卡6222021234567890123 password=abc123 token: xyz789')
+    + '身份证110101199001011237 卡6222021234567890128 password=abc123 token: xyz789')
   assert.ok(!out.includes('13812345678') && out.includes('***[手机号]'), out)
   assert.ok(!out.includes('zhang@example.com'), out)
   assert.ok(!out.includes('19900101'), out)
-  assert.ok(!out.includes('6222021234567890123'), out)
+  assert.ok(!out.includes('6222021234567890128'), out)
   assert.ok(!out.includes('abc123') && !out.includes('xyz789'), out)
+})
+
+test('SAFE05 长数字 ID 不误伤：雪花 ID/余额列/hotel 列', async () => {
+  const { isSensitiveField, maskCell } = await import('./safety.js')
+  const policy = defaultPrivacyPolicy()
+  // 18/19 位雪花 ID 出口文本扫描不掩码（校验位/出生日期不合法）
+  assert.equal(maskText('187654321098765432'), '187654321098765432')
+  assert.equal(maskText('1876543210987654321'), '1876543210987654321')
+  assert.equal(maskCell('id', '187654321098765432', 'export', policy),
+    '187654321098765432')
+  // 分词匹配：余额/酒店不敏感，手机号/银行卡/身份证列仍敏感
+  assert.equal(isSensitiveField('balance'), false)
+  assert.equal(isSensitiveField('bank_balance'), false)
+  assert.equal(isSensitiveField('hotel_name'), false)
+  assert.equal(isSensitiveField('phone'), true)
+  assert.equal(isSensitiveField('bank_card'), true)
+  assert.equal(isSensitiveField('id_card'), true)
+  assert.equal(maskCell('bank_balance', '12345.67', 'export', policy), '12345.67')
+  assert.equal(maskCell('phone', '13812345678', 'export', policy), '***')
+  // 表格屏幕展示不脱敏（cellSpec screen 出口），复制出口仍脱敏
+  const { cellSpec } = await import('../shared/canvas-grid-utils.js')
+  const row = { id: '187654321098765432', phone: '13812345678' }
+  assert.equal(cellSpec(row, { key: 'id', title: 'id' }, 0).text, '187654321098765432')
+  assert.equal(cellSpec(row, { key: 'phone', title: 'phone' }, 0).text, '13812345678')
+  assert.equal(cellSpec(row, { key: 'phone', title: 'phone' }, 0, 'copy').text, '***')
 })
 
 test('SAFE05 行集四出口分别消费开关，原数据不被改写', async () => {
   const cols = ['id', 'phone', 'note']
   const rows = [[1, '13812345678', '联系13812345678']]
   const policy = defaultPrivacyPolicy()
-  assert.equal(maskRowsForExit(cols, rows, 'screen', policy)[0][1], '***')
+  assert.equal(maskRowsForExit(cols, rows, 'screen', policy)[0][1], '13812345678')
   assert.equal(maskRowsForExit(cols, rows, 'copy', policy)[0][2], '联系***[手机号]')
   assert.equal(maskRowsForExit(cols, rows, 'ai', policy)[0][1], '***')
   assert.equal(maskRowsForExit(cols, rows, 'export', policy)[0][1], '***')

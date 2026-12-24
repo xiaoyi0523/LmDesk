@@ -41,7 +41,10 @@ test('SAFE03 各入口统一确认规格、默认不勾选', () => {
 
 test('SAFE05 四出口脱敏与保存拦截', () => {
   const policy = defaultPrivacyPolicy()
-  assert.equal(maskForExit('phone', '13812345678', 'screen', policy), '***')
+  // 屏幕默认关：用户看自己的数据不脱敏；显式开启才掩码
+  assert.equal(policy.screen, false)
+  assert.equal(maskForExit('phone', '13812345678', 'screen', policy), '13812345678')
+  assert.equal(maskForExit('phone', '13812345678', 'screen', { ...policy, screen: true }), '***')
   assert.equal(maskForExit('phone', '13812345678', 'copy', policy), '***')
   assert.equal(maskForExit('phone', '13812345678', 'ai', policy), '***')
   assert.equal(maskForExit('phone', '13812345678', 'export', policy), '***')

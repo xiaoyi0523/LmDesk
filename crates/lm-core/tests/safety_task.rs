@@ -97,9 +97,11 @@ fn safe04_audit_filter_and_redaction() {
 
 #[test]
 fn safe05_masking_per_exit_and_save_guard() {
-    let policy = PrivacyPolicy::default(); // 四出口默认全脱敏（审计34：导出默认开）
+    let policy = PrivacyPolicy::default(); // 屏幕默认关（看自己的数据不脱敏），复制/导出/AI 默认开
     let phone = "13812345678";
-    assert_eq!(mask_for_exit("phone", phone, DataExit::Screen, &policy), "138****5678");
+    assert_eq!(mask_for_exit("phone", phone, DataExit::Screen, &policy), phone);
+    let screen_on = PrivacyPolicy { screen: true, ..policy };
+    assert_eq!(mask_for_exit("phone", phone, DataExit::Screen, &screen_on), "138****5678");
     assert_eq!(mask_for_exit("phone", phone, DataExit::Copy, &policy), "138****5678");
     assert_eq!(mask_for_exit("phone", phone, DataExit::Ai, &policy), "138****5678");
     assert_eq!(mask_for_exit("phone", phone, DataExit::Export, &policy), "138****5678");

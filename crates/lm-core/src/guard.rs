@@ -35,6 +35,34 @@ const SECRET_KEYS: &[&str] = &["password","passwd","pwd","pass","token","access_
 
 fn mask_token(cat: &str) -> String { format!("***[{cat}]") }
 
+/// 身份证校验：出生日期合法 + GB11643 校验码，防 18 位雪花 ID 误伤。
+pub fn is_valid_id_card(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 18 || b[0] == b'0' || !b[..17].iter().all(|c| c.is_ascii_digit())
+        || !(b[17].is_ascii_digit() || b[17] == b'X' || b[17] == b'x') { return false; }
+    let num = |a: usize, z: usize| s[a..z].parse::<u32>().unwrap_or(0);
+    let (y, mo, d) = (num(6, 10), num(10, 12), num(12, 14));
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let dim = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if !(1900..=2099).contains(&y) || !(1..=12).contains(&mo)
+        || d == 0 || d > dim[(mo - 1) as usize] { return false; }
+    let w = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+    let sum: u32 = w.iter().zip(b).map(|(wi, c)| wi * u32::from(c - b'0')).sum();
+    "10X98765432".as_bytes()[(sum % 11) as usize] == b[17].to_ascii_uppercase()
+}
+/// 银行卡校验：Luhn，防 16~19 位雪花/订单 ID 误伤。
+pub fn is_valid_bank_card(s: &str) -> bool {
+    if !(16..=19).contains(&s.len()) || !s.bytes().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let sum: u32 = s.bytes().rev().enumerate().map(|(i, c)| {
+        let mut d = u32::from(c - b'0');
+        if i % 2 == 1 { d *= 2; if d > 9 { d -= 9; } }
+        d
+    }).sum();
+    sum % 10 == 0
+}
+
 /// 全量脱敏：返回 (掩码文本, [(类别,命中数)])。掩码不保留首尾字符。
 pub fn redact_full(input: &str, custom: &[CustomRedactRule]) -> (String, Vec<(String, usize)>) {
     let mut hits: BTreeMap<String, usize> = BTreeMap::new();
@@ -44,6 +72,15 @@ pub fn redact_full(input: &str, custom: &[CustomRedactRule]) -> (String, Vec<(St
         let n = re.find_iter(out).count();
         if n > 0 { *hits.entry(cat.into()).or_default() += n;
             *out = re.replace_all(out, repl).into_owned(); }
+    }
+    fn apply_validated(hits: &mut BTreeMap<String, usize>, out: &mut String,
+        cat: &str, re: &regex::Regex, valid: fn(&str) -> bool) {
+        let token = mask_token(cat);
+        let mut n = 0;
+        *out = re.replace_all(out, |c: &regex::Captures| {
+            if valid(&c[0]) { n += 1; token.clone() } else { c[0].to_string() }
+        }).into_owned();
+        if n > 0 { *hits.entry(cat.into()).or_default() += n; }
     }
     // PEM 私钥块全文
     apply(&mut hits, &mut out, "私钥", &regex::Regex::new(
@@ -104,13 +141,16 @@ pub fn redact_full(input: &str, custom: &[CustomRedactRule]) -> (String, Vec<(St
             }
         }
     }
-    // 个人信息形态（手机号/身份证/邮箱）：整段掩码不留首尾
+    // 个人信息形态（手机号/身份证/邮箱）：整段掩码不留首尾。
+    // 长数字不按长度一刀切：18 位雪花 ID 与身份证同形、16~19 位雪花/订单
+    // ID 与银行卡同形，必须过校验位（身份证 GB11643+出生日期、银行卡
+    // Luhn）才掩码，与前端 safety.js maskText 同口径。
     apply(&mut hits, &mut out, "手机号", &regex::Regex::new(r"\b1[3-9]\d{9}\b").unwrap(),
         &mask_token("手机号"));
-    apply(&mut hits, &mut out, "身份证", &regex::Regex::new(r"\b[1-9]\d{16}[\dXx]\b").unwrap(),
-        &mask_token("身份证"));
-    apply(&mut hits, &mut out, "银行卡", &regex::Regex::new(r"\b\d{16,19}\b").unwrap(),
-        &mask_token("银行卡"));
+    apply_validated(&mut hits, &mut out, "身份证",
+        &regex::Regex::new(r"\b[1-9]\d{16}[\dXx]\b").unwrap(), is_valid_id_card);
+    apply_validated(&mut hits, &mut out, "银行卡",
+        &regex::Regex::new(r"\b\d{16,19}\b").unwrap(), is_valid_bank_card);
     apply(&mut hits, &mut out, "邮箱", &regex::Regex::new(
         r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b").unwrap(), &mask_token("邮箱"));
     (out, hits.into_iter().collect())
@@ -375,6 +415,21 @@ mod tests {
         // 普通业务文本不误伤
         let (plain, _) = redact_full("订单 20261222 金额 199.00 状态 completed", &[]);
         assert_eq!(plain, "订单 20261222 金额 199.00 状态 completed");
+    }
+    #[test]
+    fn redact_long_numeric_id_not_masked() {
+        // 18/19 位雪花 ID 与身份证/银行卡同形但校验不合法，出口不误伤
+        for id in ["187654321098765432", "1876543210987654321"] {
+            assert_eq!(redact_str(&format!("id {id}")), format!("id {id}"));
+        }
+        // 校验合法的身份证/银行卡仍掩码
+        let out = redact_str("身份证 110101199001011237 卡 6222021234567890128");
+        assert!(!out.contains("110101199001011237"), "{out}");
+        assert!(!out.contains("6222021234567890128"), "{out}");
+        assert!(is_valid_id_card("110101199001011237"));
+        assert!(!is_valid_id_card("187654321098765432"));
+        assert!(is_valid_bank_card("6222021234567890128"));
+        assert!(!is_valid_bank_card("1876543210987654321"));
     }
     #[test]
     fn custom_rule_validate_and_apply() {

@@ -76,12 +76,11 @@ export function resolveColor(c) {
   return c
 }
 export function cellSpec(row, col, di, exit = 'screen') {
-  // SAFE05：屏幕展示默认脱敏，复制走 copy 出口；原值不被改写，
-  // 编辑入口读 rawVal 原值，脱敏值禁存由提交侧拦截
-  const mask = (text) => {
-    const policy = loadPrivacy()
-    return maskCell(col.title || col.key, text, exit, policy)
-  }
+  // SAFE05：表格是用户看自己的数据，屏幕展示不脱敏（雪花 ID/手机号/余额
+  // 曾被 screen 出口误伤）；只有复制等真正离开应用的出口才按策略脱敏。
+  // 原值不被改写，编辑入口读 rawVal 原值，脱敏值禁存由提交侧拦截。
+  const mask = (text) => exit === 'screen' ? text
+    : maskCell(col.title || col.key, text, exit, loadPrivacy())
   if (col.format) {
     const f = col.format(row, di)
     if (f && typeof f === 'object') return f.text ? { ...f, text: mask(String(f.text)) } : f

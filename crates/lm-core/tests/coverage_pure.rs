@@ -157,9 +157,13 @@ fn safety_preview_risk_privacy_recovery() {
     assert!(confirm_spec(RiskAction::Truncate, EnvKind::Unknown, "t").require_typed_confirm);
 
     let privacy = PrivacyPolicy::default();
-    for exit in [DataExit::Screen, DataExit::Copy, DataExit::Export, DataExit::Ai] {
+    assert!(!privacy.masks(DataExit::Screen)); // 屏幕默认关：看自己的数据不脱敏
+    for exit in [DataExit::Copy, DataExit::Export, DataExit::Ai] {
         assert!(privacy.masks(exit));
     }
+    assert!(!is_sensitive_field("bank_balance")); // 余额不误伤
+    assert!(!is_sensitive_field("hotel_name")); // 子串 tel 不误伤
+    assert!(is_sensitive_field("bank_card"));
     let open: PrivacyPolicy = serde_json::from_str(r#"{"screen":false}"#).unwrap();
     assert!(!open.masks(DataExit::Screen) && open.masks(DataExit::Ai));
     assert!(is_sensitive_field("user_phone"));
@@ -173,8 +177,9 @@ fn safety_preview_risk_privacy_recovery() {
     assert_eq!(mask_value("x", "abc"), "a*c");
     assert_eq!(mask_value("x", "  "), "  ");
     assert_eq!(mask_value("x", "a@b"), "a*b"); // 非邮箱形态
-    assert_eq!(mask_for_exit("phone", "13800138000", DataExit::Screen, &privacy), "138****8000");
-    assert_eq!(mask_for_exit("note", "13800138000", DataExit::Screen, &privacy), "138****8000");
+    assert_eq!(mask_for_exit("phone", "13800138000", DataExit::Screen, &privacy), "13800138000");
+    assert_eq!(mask_for_exit("phone", "13800138000", DataExit::Copy, &privacy), "138****8000");
+    assert_eq!(mask_for_exit("note", "13800138000", DataExit::Copy, &privacy), "138****8000");
     assert_eq!(mask_for_exit("note", "hello", DataExit::Screen, &privacy), "hello");
     assert_eq!(mask_for_exit("phone", "13800138000", DataExit::Screen, &open), "13800138000");
     assert!(is_masked_value("13800138000", "138****8000"));
@@ -788,11 +793,11 @@ fn guard_redact_and_changeset() {
     assert!(!out.contains("EMP-42"));
     assert!(hits.iter().any(|(c, _)| c == "自定义"));
     // 各种形态
-    let s = "id 110101199001011234 card 6222021234567890 ghp_abcdefgh12345678 \
+    let s = "id 110101199001011237 card 6222021234567894 ghp_abcdefgh12345678 \
              xoxb-12345678-abcd glpat-abcdefgh1234 ASIA1234567890AB \
              DB_PASSWORD=hunter2 {\"TAURI_SIGNING_PRIVATE_KEY\": \"abc\"} Basic dXNlcjpwYXNz";
     let out = redact_str(s);
-    for leak in ["110101199001011234", "6222021234567890", "ghp_abcdefgh12345678",
+    for leak in ["110101199001011237", "6222021234567894", "ghp_abcdefgh12345678",
                  "hunter2", "dXNlcjpwYXNz"] {
         assert!(!out.contains(leak), "残留 {leak}: {out}");
     }

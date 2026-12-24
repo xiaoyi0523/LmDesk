@@ -105,12 +105,27 @@ export function confirmSpec(action, env, target) {
   }
 }
 
-// SAFE05 脱敏：屏幕/复制/导出/AI 四出口分别控制
-export const defaultPrivacyPolicy = () => ({ screen: true, copy: true, export: true, ai: true })
-const SENSITIVE = ['phone', 'mobile', 'tel', 'email', 'id_card', 'idcard', '身份证', '手机',
-  '电话', '邮箱', 'bank', 'card_no', '银行卡', 'password', '密码', 'token', 'secret', 'api_key']
-export const isSensitiveField = (field) =>
-  SENSITIVE.some(h => String(field || '').toLowerCase().includes(h))
+// SAFE05 脱敏：屏幕/复制/导出/AI 四出口分别控制。
+// 屏幕默认关：用户在自己表格里看自己的数据不脱敏（表格渲染也不走 screen
+// 出口，见 canvas-grid-utils.cellSpec / DbWorkbench.fmtCell）；screen 开关只
+// 管审计日志、变更预览等非数据浏览界面的展示。复制/导出/AI 默认开。
+export const defaultPrivacyPolicy = () => ({ screen: false, copy: true, export: true, ai: true })
+// 敏感列名按分词匹配，不做子串匹配：hotel 不命中 tel、bank_balance（余额）
+// 不命中银行卡；bank_card / card_no / id_card / api_key 按词组命中。
+const SENSITIVE_TOKENS = new Set(['phone', 'mobile', 'tel', 'telephone', 'email',
+  'idcard', 'password', 'passwd', 'token', 'secret', 'apikey'])
+const SENSITIVE_PHRASES = [['id', 'card'], ['bank', 'card'], ['bank', 'account'],
+  ['card', 'no'], ['card', 'number'], ['credit', 'card'], ['api', 'key']]
+const SENSITIVE_CN = ['身份证', '手机', '电话', '邮箱', '银行卡', '密码']
+export const isSensitiveField = (field) => {
+  const raw = String(field || '')
+  if (SENSITIVE_CN.some(h => raw.includes(h))) return true
+  const tokens = raw.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean)
+  if (tokens.some(t => SENSITIVE_TOKENS.has(t))) return true
+  return SENSITIVE_PHRASES.some(p => tokens.some((_, i) =>
+    p.every((w, j) => tokens[i + j] === w)))
+}
 export function maskValue(value) {
   const v = String(value ?? '')
   if (!v.trim()) return v
@@ -152,6 +167,30 @@ export function recoveryPlan(support, snapshots, expectedAfter, current) {
 
 // SAFE05 文本级脱敏：任意文本（复制/导出/AI/审计/预览）扫描手机号、邮箱、
 // 身份证、银行卡与 password/token/secret/api_key 赋值；字段级走 maskForExit。
+/** 身份证校验：出生日期合法 + GB11643 校验码，防 18 位雪花 ID 误伤 */
+export function isValidIdCard(v) {
+  const s = String(v || '')
+  if (!/^[1-9]\d{16}[\dXx]$/.test(s)) return false
+  const y = +s.slice(6, 10), mo = +s.slice(10, 12), d = +s.slice(12, 14)
+  const dt = new Date(Date.UTC(y, mo - 1, d))
+  if (y < 1900 || y > 2099 || dt.getUTCFullYear() !== y
+    || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return false
+  const w = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2]
+  const sum = w.reduce((a, wi, i) => a + wi * (+s[i]), 0)
+  return '10X98765432'[sum % 11] === s[17].toUpperCase()
+}
+/** 银行卡校验：Luhn，防 16~19 位雪花/订单 ID 误伤 */
+export function isValidBankCard(v) {
+  const s = String(v || '')
+  if (!/^\d{16,19}$/.test(s)) return false
+  let sum = 0
+  for (let i = 0; i < s.length; i++) {
+    let d = +s[s.length - 1 - i]
+    if (i % 2 === 1) { d *= 2; if (d > 9) d -= 9 }
+    sum += d
+  }
+  return sum % 10 === 0
+}
 export function maskText(text, customRules = []) {
   let out = String(text ?? '')
   out = out.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
@@ -178,8 +217,13 @@ export function maskText(text, customRules = []) {
     }
   }
   out = out.replace(/\b1[3-9]\d{9}\b/g, '***[手机号]')
-  out = out.replace(/\b[1-9]\d{16}[\dXx]\b/g, '***[身份证]')
-  out = out.replace(/\b\d{16,19}\b/g, '***[银行卡]')
+  // 长数字不按长度一刀切：18 位雪花 ID 与身份证同形、16~19 位订单/雪花 ID
+  // 与银行卡同形，必须过校验位（身份证 GB11643 校验码+出生日期、银行卡
+  // Luhn）才掩码；字段级敏感列（id_card/bank_card）仍整值掩码不受此限。
+  out = out.replace(/\b[1-9]\d{16}[\dXx]\b/g,
+    (m) => isValidIdCard(m) ? '***[身份证]' : m)
+  out = out.replace(/\b\d{16,19}\b/g,
+    (m) => isValidBankCard(m) ? '***[银行卡]' : m)
   out = out.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '***[邮箱]')
   return out
 }
