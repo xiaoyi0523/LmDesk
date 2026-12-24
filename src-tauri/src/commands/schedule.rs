@@ -800,7 +800,11 @@ pub(crate) async fn send_channels<R: tauri::Runtime>(ctx: &Ctx<R>, channels: &[S
                 let _ = ctx.app.emit("schedule-toast", json!({ "title": title, "text": text, "level": level,
                     "schedule_id": ctx.schedule.id, "run_id": ctx.run_id })); Ok(()) }
             "webhook" => {
-                let url = s(cfg, "webhook_url");
+                // 任务自带地址优先；留空用设置页「Webhook 默认地址」，
+                // 再空回退告警面板的全局 webhook_config。
+                let url = { let u = s(cfg, "webhook_url");
+                    if u.is_empty() { global_setting_str(&ctx.state,
+                        "setting:general/Webhook/默认地址") } else { u } };
                 if url.is_empty() { webhook_notify(&ctx.state, &json!({ "event": "schedule_notify", "title": title,
                         "text": lm_core::guard::redact_str(text), "level": level, "schedule_id": ctx.schedule.id,
                         "at": now_secs() })).await.map(|_| ()) } else { post_webhook(&url, b(cfg, "allow_private"), &json!({
@@ -852,7 +856,12 @@ pub(crate) async fn send_channels<R: tauri::Runtime>(ctx: &Ctx<R>, channels: &[S
                             sound, target })
                 } }
             "email" => {
-                let email = cfg.get("email").cloned().unwrap_or_else(|| json!({})); smtp_send(&email, title, text).await }
+                // 统一配置：设置页全局 SMTP 为底，任务只覆盖收件人；
+                // 旧任务自带 host 等字段非空时回退用旧配置，不丢。
+                let email = cfg.get("email").cloned().unwrap_or_else(|| json!({}));
+                let resolved = resolve_mail_config(&email,
+                    &global_mail_config(&ctx.state));
+                smtp_send(&resolved, title, text).await }
             other => Err(format!("未知通知渠道：{other}")), };
         if let Err(e) = r { errors.push(format!("{ch}: {e}")); } }
     if errors.is_empty() { Ok(()) } else { Err(errors.join("；")) } }
@@ -867,43 +876,230 @@ async fn post_webhook(url: &str, allow_private: bool, payload: &Value)
     let resp = client.post(url).json(payload).send().await.map_err(friendly)?;
     if resp.status().is_success() { Ok(()) }
     else { Err(format!("Webhook HTTP {}", resp.status())) } }
-/// 最小 SMTP（明文 + AUTH LOGIN）。tls=true 如实报错，不假发。
-async fn smtp_send(cfg: &Value, subject: &str, body: &str) -> Result<(), String> {
-    if b(cfg, "tls") {
-        return Err("SMTP TLS 尚未接入，请用明文端口或 Webhook 渠道（未假装发送）".into()); }
-    let host = s(cfg, "host");
-    let to = s(cfg, "to");
-    if host.is_empty() || to.is_empty() {
-        return Err("邮件渠道须配置 email.host 与 email.to".into()); }
-    let port = cfg.get("port").and_then(|v| v.as_u64()).unwrap_or(25) as u16;
-    let from = { let f = s(cfg, "from");
-        if f.is_empty() { "lmdesk@localhost".into() } else { f } }; use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-    let stream = tokio::time::timeout(std::time::Duration::from_secs(15),
-        tokio::net::TcpStream::connect((host.as_str(), port))).await .map_err(|_| "SMTP 连接超时".to_string())?
-        .map_err(|e| format!("SMTP 连接失败：{e}"))?;
-    let (reader, mut writer) = stream.into_split();
+// ---------- 邮件通知统一配置 ----------
+// 设置页「邮件通知」为全局 SMTP：非密字段存 setting: 键，密码走
+// task_secrets 加密分离存储（secret_put，owner=global/mail_notify），
+// 绝不进 setting 明文/前端镜像。任务通知策略勾邮件时默认用全局，
+// 只可覆盖收件人；旧任务自带 host/port/from/username/password/
+// encryption 非空时按字段回退旧配置（兼容迁移，不丢已配任务）。
+pub(crate) fn global_setting_str(state: &AppState, key: &str) -> String {
+    read_global_setting(state, key).map(|raw| {
+        let raw = raw.trim();
+        serde_json::from_str::<Value>(raw).ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| raw.trim_matches('"').to_string())
+    }).unwrap_or_default().trim().to_string()
+}
+fn mail_password_ref() -> String {
+    lm_core::secret_refs::secret_ref_for("global", "mail_notify", "password")
+}
+fn global_mail_password(state: &AppState) -> String {
+    with_store_state(state, |st| st.secret_get_by_ref(&mail_password_ref())
+        .map_err(friendly)).ok().flatten()
+        .and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+}
+pub(crate) fn global_mail_config(state: &AppState) -> Value {
+    let g = |name: &str| global_setting_str(state,
+        &format!("setting:general/邮件通知/{name}"));
+    let port = g("SMTP 端口").parse::<u64>().unwrap_or(0);
+    json!({ "host": g("SMTP 服务器"), "port": port,
+        "encryption": g("加密方式"), "username": g("账号"),
+        "password": global_mail_password(state),
+        "from": g("发件人"), "to": g("默认收件人") })
+}
+/// 全局为底、任务覆盖：收件人恒可覆盖；SMTP 字段（host/port/from/
+/// username/password/encryption/tls）仅当任务自带 host 非空时才
+/// 覆盖（旧任务回退读取），否则用全局——防旧 emptySpec 默认
+/// port=25 之类占位值把全局 465 顶掉。
+pub(crate) fn resolve_mail_config(task: &Value, global: &Value) -> Value {
+    let mut out = if global.is_object() { global.clone() } else { json!({}) };
+    let task_has_host = !s(task, "host").is_empty();
+    if let (Some(dst), Some(src)) = (out.as_object_mut(), task.as_object()) {
+        for (k, v) in src {
+            if k != "to" && !task_has_host { continue; }
+            let nonempty = match v {
+                Value::String(x) => !x.trim().is_empty(),
+                Value::Number(n) => n.as_u64().map(|x| x > 0).unwrap_or(false),
+                Value::Bool(b) => *b,
+                _ => false,
+            };
+            if nonempty { dst.insert(k.clone(), v.clone()); }
+        }
+    }
+    out
+}
+#[tauri::command]
+pub(crate) fn mail_notify_status(state: State<AppState>) -> Result<Value, String> {
+    let cfg = global_mail_config(state.inner());
+    Ok(json!({ "has_password": !s(&cfg, "password").is_empty(),
+        "configured": !s(&cfg, "host").is_empty() }))
+}
+#[tauri::command]
+pub(crate) fn mail_notify_password_set(state: State<AppState>,
+    password: String) -> Result<(), String> {
+    if password.is_empty() { return Err("SMTP 密码不能为空".into()); }
+    with_store_state(state.inner(), |st| st.secret_put(
+        "global", "mail_notify", "password", &json!(password))
+        .map(|_| ()).map_err(friendly))?;
+    audit_event(state.inner(), "schedule", "mail_password_set",
+        lm_core::AuditResult::Completed, "", "SMTP 密码已加密保存（不回显）");
+    Ok(())
+}
+#[tauri::command]
+pub(crate) fn mail_notify_password_clear(state: State<AppState>)
+    -> Result<(), String> {
+    with_store_state(state.inner(), |st| st.secret_prune_owner(
+        "global", "mail_notify", &std::collections::HashSet::new())
+        .map(|_| ()).map_err(friendly))?;
+    audit_event(state.inner(), "schedule", "mail_password_clear",
+        lm_core::AuditResult::Completed, "", "SMTP 密码已清除");
+    Ok(())
+}
+#[tauri::command]
+pub(crate) async fn mail_notify_test(state: State<'_, AppState>,
+    to: Option<String>) -> Result<String, String> {
+    let mut cfg = global_mail_config(state.inner());
+    if let Some(t) = to.map(|x| x.trim().to_string()).filter(|x| !x.is_empty()) {
+        cfg["to"] = json!(t);
+    }
+    if s(&cfg, "host").is_empty() {
+        return Err("尚未配置 SMTP 服务器，请先在设置页「邮件通知」填写".into());
+    }
+    smtp_send(&cfg, "LmDesk 测试邮件",
+        "这是一封 LmDesk 邮件通知测试邮件，收到说明统一配置已通。").await?;
+    audit_event(state.inner(), "schedule", "mail_notify_test",
+        lm_core::AuditResult::Completed, "", "测试邮件已发送");
+    Ok(format!("测试邮件已发送到 {}", s(&cfg, "to")))
+}
+/// 加密方式归一：encryption=ssl/starttls/none；旧 tls=true 按端口
+/// 推断（587 STARTTLS，其余 SSL 直连）；未配时按端口推断
+/// （465 SSL、587 STARTTLS、其余明文）。
+pub(crate) fn mail_encryption(cfg: &Value, port: u16) -> &'static str {
+    match s(cfg, "encryption").to_ascii_lowercase().as_str() {
+        "ssl" | "tls" => "ssl",
+        "starttls" => "starttls",
+        "none" | "plain" => "none",
+        _ if b(cfg, "tls") => if port == 587 { "starttls" } else { "ssl" },
+        _ => match port { 465 => "ssl", 587 => "starttls", _ => "none" },
+    }
+}
+fn smtp_tls_connector() -> Result<tokio_rustls::TlsConnector, String> {
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("SMTP TLS 配置失败：{e}"))?
+        .with_root_certificates(roots).with_no_client_auth();
+    Ok(tokio_rustls::TlsConnector::from(std::sync::Arc::new(config)))
+}
+async fn smtp_tls_upgrade(stream: tokio::net::TcpStream, host: &str)
+    -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, String> {
+    let name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|_| format!("SMTP 服务器名无效：{host}"))?;
+    tokio::time::timeout(std::time::Duration::from_secs(15),
+        smtp_tls_connector()?.connect(name, stream)).await
+        .map_err(|_| "SMTP TLS 握手超时".to_string())?
+        .map_err(|e| format!("SMTP TLS 握手失败：{e}"))
+}
+/// SMTP 会话（AUTH LOGIN）：greeting 已读时 expect_greeting=false
+/// （STARTTLS 升级后服务端不再发 greeting）。
+async fn smtp_session<S>(stream: S, cfg: &Value, subject: &str, body: &str,
+    expect_greeting: bool) -> Result<(), String>
+where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let clean = |x: &str| x.replace(['\r', '\n'], " ").trim().to_string();
+    let to_list: Vec<String> = s(cfg, "to").split([',', ';'])
+        .map(|x| clean(x)).filter(|x| !x.is_empty()).collect();
+    let from = { let f = clean(&s(cfg, "from"));
+        if f.is_empty() { "lmdesk@localhost".into() } else { f } };
+    let (reader, mut writer) = tokio::io::split(stream);
     let mut lines = tokio::io::BufReader::new(reader).lines();
-    async fn expect(lines: &mut tokio::io::Lines<
-        tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>>, codes: &[&str]) -> Result<String, String> {
+    async fn expect<R: tokio::io::AsyncBufRead + Unpin>(
+        lines: &mut tokio::io::Lines<R>, codes: &[&str]) -> Result<String, String> {
         let mut last; loop {
-            let line = tokio::time::timeout(std::time::Duration::from_secs(15), lines.next_line()).await
-                .map_err(|_| "SMTP 响应超时".to_string())? .map_err(friendly)?.ok_or("SMTP 连接被关闭")?; last = line;
+            let line = tokio::time::timeout(std::time::Duration::from_secs(15),
+                lines.next_line()).await
+                .map_err(|_| "SMTP 响应超时".to_string())?
+                .map_err(friendly)?.ok_or("SMTP 连接被关闭")?; last = line;
             if last.len() >= 4 && last.as_bytes()[3] == b' ' { break; }
             if last.len() < 4 { break; } }
         if codes.iter().any(|c| last.starts_with(c)) { Ok(last) }
         else { Err(format!("SMTP 响应异常：{last}")) } }
-    macro_rules! send { ($cmd:expr) => {{ writer.write_all(format!("{}\r\n", $cmd).as_bytes()).await .map_err(friendly)?; }}; }
-    expect(&mut lines, &["220"]).await?; send!("EHLO lmdesk"); expect(&mut lines, &["250"]).await?;
+    macro_rules! send { ($cmd:expr) => {{
+        writer.write_all(format!("{}\r\n", $cmd).as_bytes()).await
+            .map_err(friendly)?; }}; }
+    if expect_greeting { expect(&mut lines, &["220"]).await?; }
+    send!("EHLO lmdesk"); expect(&mut lines, &["250"]).await?;
     let user = s(cfg, "username");
     if !user.is_empty() {
         let enc = |x: &str| b64_encode(x.as_bytes()); send!("AUTH LOGIN");
-        expect(&mut lines, &["334"]).await?; send!(enc(&user)); expect(&mut lines, &["334"]).await?;
+        expect(&mut lines, &["334"]).await?; send!(enc(&user));
+        expect(&mut lines, &["334"]).await?;
         send!(enc(&s(cfg, "password"))); expect(&mut lines, &["235"]).await?; }
-    send!(format!("MAIL FROM:<{from}>")); expect(&mut lines, &["250"]).await?; send!(format!("RCPT TO:<{to}>"));
-    expect(&mut lines, &["250", "251"]).await?; send!("DATA"); expect(&mut lines, &["354"]).await?;
-    send!(format!("From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\n\
-        Content-Type: text/plain; charset=utf-8\r\n\r\n{}\r\n.", body.replace('\n', "\r\n")));
-    expect(&mut lines, &["250"]).await?; send!("QUIT"); Ok(()) }
+    send!(format!("MAIL FROM:<{from}>")); expect(&mut lines, &["250"]).await?;
+    for to in &to_list {
+        send!(format!("RCPT TO:<{to}>"));
+        expect(&mut lines, &["250", "251"]).await?;
+    }
+    send!("DATA"); expect(&mut lines, &["354"]).await?;
+    // 正文点填充：行首 '.' 双写，避免提前结束 DATA
+    let stuffed = body.replace('\r', "").split('\n')
+        .map(|l| if l.starts_with('.') { format!(".{l}") } else { l.to_string() })
+        .collect::<Vec<_>>().join("\r\n");
+    send!(format!("From: {from}\r\nTo: {}\r\nSubject: {}\r\n\
+        Content-Type: text/plain; charset=utf-8\r\n\r\n{}\r\n.",
+        to_list.join(", "), clean(subject), stuffed));
+    expect(&mut lines, &["250"]).await?; send!("QUIT"); Ok(())
+}
+/// SMTP 发送：明文 / SSL 直连 / STARTTLS 三种加密，AUTH LOGIN。
+async fn smtp_send(cfg: &Value, subject: &str, body: &str) -> Result<(), String> {
+    let host = s(cfg, "host");
+    if host.is_empty() || s(cfg, "to").is_empty() {
+        return Err("邮件渠道未配置：请在设置页「邮件通知」填写 SMTP 服务器与默认收件人（任务可覆盖收件人）".into()); }
+    let port = cfg.get("port").and_then(|v| v.as_u64())
+        .filter(|p| *p > 0).unwrap_or(25) as u16;
+    let encryption = mail_encryption(cfg, port);
+    let stream = tokio::time::timeout(std::time::Duration::from_secs(15),
+        tokio::net::TcpStream::connect((host.as_str(), port))).await
+        .map_err(|_| "SMTP 连接超时".to_string())?
+        .map_err(|e| format!("SMTP 连接失败：{e}"))?;
+    match encryption {
+        "ssl" => {
+            let tls = smtp_tls_upgrade(stream, &host).await?;
+            smtp_session(tls, cfg, subject, body, true).await
+        }
+        "starttls" => {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+            let (reader, mut writer) = stream.into_split();
+            let mut lines = tokio::io::BufReader::new(reader).lines();
+            async fn expect(lines: &mut tokio::io::Lines<
+                tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>>,
+                codes: &[&str]) -> Result<(), String> {
+                let mut last; loop {
+                    let line = tokio::time::timeout(
+                        std::time::Duration::from_secs(15), lines.next_line()).await
+                        .map_err(|_| "SMTP 响应超时".to_string())?
+                        .map_err(friendly)?.ok_or("SMTP 连接被关闭")?; last = line;
+                    if last.len() >= 4 && last.as_bytes()[3] == b' ' { break; }
+                    if last.len() < 4 { break; } }
+                if codes.iter().any(|c| last.starts_with(c)) { Ok(()) }
+                else { Err(format!("SMTP 响应异常：{last}")) } }
+            expect(&mut lines, &["220"]).await?;
+            writer.write_all(b"EHLO lmdesk\r\n").await.map_err(friendly)?;
+            expect(&mut lines, &["250"]).await?;
+            writer.write_all(b"STARTTLS\r\n").await.map_err(friendly)?;
+            expect(&mut lines, &["220"]).await?;
+            let reader = lines.into_inner().into_inner();
+            let stream = reader.reunite(writer)
+                .map_err(|_| "SMTP 连接状态异常".to_string())?;
+            let tls = smtp_tls_upgrade(stream, &host).await?;
+            smtp_session(tls, cfg, subject, body, false).await
+        }
+        _ => smtp_session(stream, cfg, subject, body, true).await,
+    }
+}
 pub(crate) async fn notify_result<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState,
     schedule: &lm_core::Schedule, spec: &Value, task: &lm_core::TaskRecord) {
     let notify = spec.pointer("/policies/notify").cloned() .unwrap_or_else(|| json!({}));
@@ -1955,6 +2151,42 @@ fn b64_encode(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mail_config_global_default_and_task_override() {
+        let global = json!({ "host": "smtp.example.com", "port": 465,
+            "encryption": "ssl", "username": "ops@example.com",
+            "password": "global-pw", "from": "ops@example.com",
+            "to": "default@example.com" });
+        // 任务只覆盖收件人：其余全用全局（旧默认 port=25 不顶全局）
+        let r = resolve_mail_config(&json!({ "to": "task@example.com",
+            "host": "", "port": 25, "from": "" }), &global);
+        assert_eq!(s(&r, "host"), "smtp.example.com");
+        assert_eq!(r["port"], json!(465));
+        assert_eq!(s(&r, "to"), "task@example.com");
+        assert_eq!(s(&r, "password"), "global-pw");
+        // 旧任务自带 SMTP：字段非空回退旧配置，不被全局覆盖
+        let legacy = resolve_mail_config(&json!({ "host": "mail.old.com",
+            "port": 587, "to": "old@example.com", "username": "old",
+            "password": "old-pw", "tls": true }), &global);
+        assert_eq!(s(&legacy, "host"), "mail.old.com");
+        assert_eq!(legacy["port"], json!(587));
+        assert_eq!(s(&legacy, "password"), "old-pw");
+        // 全局未配 + 任务未配：host 为空，发送时明确报错引导设置页
+        let empty = resolve_mail_config(&json!({ "to": "a@b.c" }), &json!({}));
+        assert!(s(&empty, "host").is_empty());
+    }
+    #[test]
+    fn mail_encryption_inference() {
+        assert_eq!(mail_encryption(&json!({ "encryption": "ssl" }), 25), "ssl");
+        assert_eq!(mail_encryption(&json!({ "encryption": "starttls" }), 465),
+            "starttls");
+        assert_eq!(mail_encryption(&json!({ "encryption": "none" }), 465), "none");
+        assert_eq!(mail_encryption(&json!({ "tls": true }), 587), "starttls");
+        assert_eq!(mail_encryption(&json!({ "tls": true }), 465), "ssl");
+        assert_eq!(mail_encryption(&json!({}), 465), "ssl");
+        assert_eq!(mail_encryption(&json!({}), 587), "starttls");
+        assert_eq!(mail_encryption(&json!({}), 25), "none");
+    }
     #[test]
     fn b64_and_run_shape() {
         assert_eq!(b64_encode(b"user"), "dXNlcg==");

@@ -1,4 +1,7 @@
 /* 由 scripts/gen-mdi-subset.mjs 生成（第 2 片），勿手改。 */
+.mdi-format-list-bulleted::before {
+  content: "\F0279";
+}
 .mdi-format-list-bulleted-square::before {
   content: "\F0DD0";
 }
@@ -472,6 +475,9 @@
 }
 .mdi-weather-sunny::before {
   content: "\F0599";
+}
+.mdi-webhook::before {
+  content: "\F062F";
 }
 .mdi-window-close::before {
   content: "\F05AD";

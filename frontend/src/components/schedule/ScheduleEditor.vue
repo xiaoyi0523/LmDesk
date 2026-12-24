@@ -123,11 +123,14 @@
           </div>
         </LmField>
         <div class="sc-grid2">
-          <LmField v-if="spec.policies.notify.channels.includes('webhook')" :label="$t('Webhook 地址')">
-            <input v-model="spec.policies.notify.webhook_url" class="lm-input mono" placeholder="https://…"></LmField>
-          <LmField v-if="spec.policies.notify.channels.includes('email')" :label="$t('通知邮箱')">
-            <input v-model="spec.policies.notify.email.to" class="lm-input mono" placeholder="ops@example.com"></LmField>
-          <LmField v-if="spec.policies.notify.channels.includes('email')" :label="$t('SMTP 服务器')">
+          <LmField v-if="spec.policies.notify.channels.includes('webhook')" :label="$t('Webhook 地址')"
+            :hint="$t('留空用设置页的 Webhook 默认地址')">
+            <input v-model="spec.policies.notify.webhook_url" class="lm-input mono" :placeholder="$t('留空用全局默认地址')"></LmField>
+          <LmField v-if="spec.policies.notify.channels.includes('email')" :label="$t('通知邮箱')"
+            :hint="$t('SMTP 在设置页「邮件通知」统一配置，这里只覆盖收件人')">
+            <input v-model="spec.policies.notify.email.to" class="lm-input mono" :placeholder="$t('留空用默认收件人')"></LmField>
+          <LmField v-if="spec.policies.notify.channels.includes('email') && spec.policies.notify.email.host"
+            :label="$t('SMTP 服务器（旧任务自带）')" :hint="$t('清空后改用设置页统一配置')">
             <input v-model="spec.policies.notify.email.host" class="lm-input mono" placeholder="smtp.example.com"></LmField>
         </div>
         <div class="sc-section" style="margin-top:14px"><v-icon size="16">mdi-bell-outline</v-icon>{{ $t('系统通知') }}</div>

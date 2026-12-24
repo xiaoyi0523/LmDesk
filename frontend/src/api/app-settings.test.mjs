@@ -58,6 +58,17 @@ test('锁屏密码绝不进 localStorage 镜像', () => {
   delete appSettings['general/锁屏设置/锁屏密码']
 })
 
+test('SMTP 密码绝不进 localStorage 镜像，邮件统一配置默认齐全', () => {
+  assert.equal(SETTING_DEFAULTS['general/邮件通知/SMTP 端口'], '465')
+  assert.equal(SETTING_DEFAULTS['general/邮件通知/加密方式'], 'ssl')
+  assert.ok(!('general/邮件通知/SMTP 密码' in SETTING_DEFAULTS))
+  setAppSetting('general/邮件通知/SMTP 密码', 'smtp-secret', { persist: false })
+  const blob = JSON.parse(store.get('lmdesk-settings'))
+  assert.ok(!('setting:general/邮件通知/SMTP 密码' in blob))
+  assert.ok(!JSON.stringify(blob).includes('smtp-secret'))
+  delete appSettings['general/邮件通知/SMTP 密码']
+})
+
 test('loadAppSettings：镜像覆盖默认，未知键不灌入', async () => {
   store.set('lmdesk-settings', JSON.stringify({
     'setting:general/基本/语言': 'English',

@@ -205,6 +205,12 @@ test('S12 动作字段与后端执行器对齐', () => {
   const wire = toWireSchedule({ name: 'x', payload: { action: 'pipeline', spec: {
     policies: { notify: { email: 'ops@example.com', channels: ['email'] } } } } })
   assert.equal(wire.payload.spec.policies.notify.email.to, 'ops@example.com')
+  // 旧任务自带 SMTP 归一保留（后端回退读取），新任务只带收件人走全局
+  const legacy = toWireSchedule({ name: 'x', payload: { action: 'pipeline', spec: {
+    policies: { notify: { channels: ['email'],
+      email: { host: 'mail.old.com', port: 587, to: 'old@example.com' } } } } } })
+  assert.equal(legacy.payload.spec.policies.notify.email.host, 'mail.old.com')
+  assert.equal(legacy.payload.spec.policies.notify.email.port, 587)
   assert.equal(configToWire('cleanup_data', { table: 't', condition: 'id>1', batch: '500' }).where, 'id>1')
   assert.equal(configToWire('cleanup_data', { table: 't', batch: '500' }).batch_size, 500)
   assert.equal(configToWire('disk_analysis', { path: '/', threshold: '85' }).threshold_percent, 85)

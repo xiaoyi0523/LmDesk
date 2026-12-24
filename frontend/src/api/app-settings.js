@@ -119,6 +119,15 @@ export const SETTING_DEFAULTS = {
   'general/系统通知/连接': true,
   'general/系统通知/提示音': false,
   'general/系统通知/仅窗口不在前台时': true,
+  // 邮件通知统一配置：非密字段走设置键，SMTP 密码走后端加密密钥表
+  // （绝不进本表/镜像，见 Setting.vue 密码行特殊处理）
+  'general/邮件通知/SMTP 服务器': '',
+  'general/邮件通知/SMTP 端口': '465',
+  'general/邮件通知/加密方式': 'ssl',
+  'general/邮件通知/账号': '',
+  'general/邮件通知/发件人': '',
+  'general/邮件通知/默认收件人': '',
+  'general/Webhook/默认地址': '',
 }
 export const appSettings = reactive({ ...SETTING_DEFAULTS })
 const listeners = new Set()
@@ -136,10 +145,11 @@ export const settingNum = (key, fallback) => {
 function mirror() {
   try {
     const blob = JSON.parse(localStorage.getItem('lmdesk-settings') || '{}')
-    // 锁屏密码绝不进镜像（防御：旧版曾把密码行同步进设置中心）
+    // 锁屏密码/SMTP 密码绝不进镜像（防御：旧版曾把密码行同步进设置中心）
     delete blob['setting:general/锁屏设置/锁屏密码']
+    delete blob['setting:general/邮件通知/SMTP 密码']
     for (const [k, v] of Object.entries(appSettings)) {
-      if (k.includes('锁屏密码')) continue
+      if (k.includes('锁屏密码') || k.includes('SMTP 密码')) continue
       blob['setting:' + k] = v
     }
     localStorage.setItem('lmdesk-settings', JSON.stringify(blob))

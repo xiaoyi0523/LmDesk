@@ -93,8 +93,9 @@ export const ACTION_TYPES = [
     fields: [f('title', '标题'), f('text', '内容', 'area'),
       sel('level', '等级', [{ v: 'info', l: '普通' }, { v: 'warning', l: '警告' }, { v: 'critical', l: '要紧' }]),
       f('channels', '渠道（逗号分隔 feed/toast/webhook/email/system）'),
-      f('webhook_url', 'Webhook 地址'), f('email_host', 'SMTP 服务器'),
-      f('email_to', '通知邮箱'),
+      f('webhook_url', 'Webhook 地址（留空用全局默认）'),
+      f('email_host', 'SMTP 服务器（旧任务自带，留空用全局）'),
+      f('email_to', '通知邮箱（留空用默认收件人）'),
       f('system_sound', '系统通知提示音', 'check'),
       sel('system_target', '系统通知点击跳转', [
         { v: 'run', l: '本次运行日志' }, { v: 'schedule', l: '任务编辑' },

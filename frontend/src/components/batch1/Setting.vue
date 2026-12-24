@@ -280,7 +280,24 @@ function applyLockConfig(){
     catch(e){ note.value=$t('锁屏配置保存失败：')+e }
   },300)
 }
+let mailHasPassword = false
 function persistRow(row){
+  // SMTP 密码绝不走明文 setting: 键，后端加密密钥表存储；留空=不改，
+  // 清除走「清除 SMTP 密码」按钮，避免误清
+  if(row?.name==='SMTP 密码'){
+    clearTimeout(persistTimers.mailpwd)
+    if(!row.value) return
+    persistTimers.mailpwd=setTimeout(async()=>{
+      try{
+        if(realEnv) await invoke('mail_notify_password_set',{password:row.value})
+        mailHasPassword = true
+        row.value = ''
+        row.tip = $t('已设置（输入新密码修改，留空不改）')
+        note.value = realEnv ? $t('SMTP 密码已加密保存') : $t('SMTP 密码已保存（浏览器模拟，未真正保存）')
+      }catch(e){ note.value=$t('SMTP 密码保存失败：')+e }
+    },600)
+    return
+  }
   // 锁屏密码绝不走明文 setting: 键，后端哈希存储；清空输入框=清除密码（确认后禁用锁屏）
   if(row?.name==='锁屏密码'){
     clearTimeout(persistTimers.lockpwd)
@@ -415,7 +432,7 @@ const currentSections = computed(()=> pages[active.value] || [])
 function tagRows(page,sections){
   for(const sec of sections) for(const col of sec.cols) for(const row of col){
     if(['hotkey','retention','health-interval','close-behavior','theme-mode','theme-color'].includes(row.type)) continue // 快捷键/历史保留/巡检间隔/关闭行为/外观主题各存专用位置，不打 setting: 键
-    if(row.name==='锁屏密码') continue // 锁屏密码只存后端哈希，绝不打 setting: 键（否则「应用」会明文落库）
+    if(row.name==='锁屏密码' || row.name==='SMTP 密码') continue // 密码只存后端加密/哈希，绝不打 setting: 键（否则「应用」会明文落库）
     row._key = `${page}/${sec.title}/${row.name}`
     row._default = row.value
   }
@@ -444,6 +461,12 @@ async function loadSettings(){
       if(a) a.value = cfg.auto_minutes ? String(cfg.auto_minutes) : 'off'
       const p = findRow('general','锁屏密码')
       if(p) p.tip = lockHasPassword ? $t('已设置（输入新密码修改，清空输入框可清除）') : $t('设置后启动/自动锁屏时验证')
+    }).catch(()=>{})
+    // SMTP 密码只问有无，永不回填明文
+    invoke('mail_notify_status').then(st=>{
+      mailHasPassword = !!st?.has_password
+      const p = findRow('general','SMTP 密码')
+      if(p && mailHasPassword) p.tip = $t('已设置（输入新密码修改，留空不改）')
     }).catch(()=>{})
   }else{
     lockHasPassword = !!localStorage.getItem('lmdesk-lock-hash')
@@ -777,6 +800,26 @@ const SettingSections = defineComponent({
               target:{ kind:'setting' } })
             note.value = r.sent ? $t('测试通知已发送，没看到请检查系统设置里的 LmDesk 通知开关')
               : $t('测试通知未发送：')+r.reason
+            return
+          }
+          if(row.cmd==='mailTest'){
+            if(!realEnv){ note.value=$t('测试邮件（浏览器模拟，未真正发送）'); return }
+            // 先等设置落库再测，避免测到旧配置
+            await Promise.all(allRows().filter(r=>r._key?.startsWith('general/邮件通知/'))
+              .map(r=>persistKV('setting:'+r._key,r.value)))
+            try{ note.value = await invoke('mail_notify_test',{to:null}) }
+            catch(e){ note.value=$t('测试邮件发送失败：')+e }
+            return
+          }
+          if(row.cmd==='mailPasswordClear'){
+            if(!confirm($t('清除已保存的 SMTP 密码？清除后邮件通知将无法登录发送'))) return
+            try{
+              if(realEnv) await invoke('mail_notify_password_clear')
+              mailHasPassword = false
+              const p = findRow('general','SMTP 密码')
+              if(p){ p.value=''; p.tip=$t('加密保存，不回显') }
+              note.value=$t('SMTP 密码已清除')
+            }catch(e){ note.value=$t('清除 SMTP 密码失败：')+e }
             return
           }
           if(row.cmd==='testSearch'){

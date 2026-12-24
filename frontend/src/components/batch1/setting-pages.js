@@ -107,6 +107,21 @@ export function createSettingPages() {
          S('仅窗口不在前台时',true,$t('窗口在前台时只用应用内提示，要紧通知除外')),
          BTN('系统通知权限','申请权限并发送测试',$t('桌面端权限由系统设置管理，被关时请到系统设置里打开 LmDesk 通知'),{cmd:'systemNotifyTest'})],
       ]},
+      { title:'邮件通知', icon:'mdi-email-outline', cols:[
+        [INP('SMTP 服务器','',$t('自动化邮件渠道统一用这里的配置，任务里只需勾邮件')),
+         INP('SMTP 端口','465',$t('SSL 常用 465，STARTTLS 常用 587，不加密常用 25')),
+         SEL('加密方式','ssl',[{value:'ssl',label:'SSL/TLS（465）'},{value:'starttls',label:'STARTTLS（587）'},{value:'none',label:'不加密（25）'}],$t('与端口对应，选错会握手失败')),
+         INP('账号','',$t('SMTP 登录账号，留空则不登录直接发送'))],
+        [{name:'SMTP 密码',tip:$t('加密保存，不回显'),type:'password',value:''},
+         INP('发件人','',$t('留空用账号，账号也空时用 lmdesk@localhost')),
+         INP('默认收件人','',$t('多个用逗号分隔，任务里可覆盖收件人')),
+         BTN('测试邮件','发送测试邮件',$t('用上方配置发一封到默认收件人'),{cmd:'mailTest'}),
+         BTN('清除 SMTP 密码','清除',$t('删除已加密保存的 SMTP 密码'),{cmd:'mailPasswordClear'})],
+      ]},
+      { title:'Webhook', icon:'mdi-webhook', cols:[
+        [INP('默认地址','',$t('自动化任务未填 Webhook 地址时用这里，留空回退告警面板的全局配置'))],
+        [],
+      ]},
       { title:'连接健康检查', cols:[
         [{name:'定时巡检间隔',tip:$t('后端巡检，隐藏到托盘也继续'),type:'health-interval',value:''}],
         [BTN('一键检测全部','立即检测',$t('检测全部连接并刷新连接列表状态点'),{cmd:'healthCheckAll'})],

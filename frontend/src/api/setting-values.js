@@ -49,6 +49,11 @@ export const SETTING_ENUMS = {
     { value: 'feed', label: '智能动态首页', aliases: ['Smart feed home'] },
     { value: 'list', label: '连接列表', aliases: ['Connection list'] },
   ],
+  'general/邮件通知/加密方式': [
+    { value: 'ssl', label: 'SSL/TLS（465）', aliases: ['SSL'] },
+    { value: 'starttls', label: 'STARTTLS（587）', aliases: ['StartTLS'] },
+    { value: 'none', label: '不加密（25）', aliases: ['None', 'Plain'] },
+  ],
   'general/锁屏设置/自动锁屏': [
     { value: 'off', label: '关闭', aliases: ['Off', 'Disabled', '0'] },
     { value: '5', label: '5 分钟', aliases: ['5 minutes', '5 min'] },

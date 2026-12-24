@@ -4114,6 +4114,7 @@ dependencies = [
  "lm-transfer",
  "rand 0.8.8",
  "reqwest",
+ "rustls 0.23.49",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4125,7 +4126,9 @@ dependencies = [
  "tauri-plugin-shell",
  "tauri-plugin-updater",
  "tokio",
+ "tokio-rustls 0.26.6",
  "uuid",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
