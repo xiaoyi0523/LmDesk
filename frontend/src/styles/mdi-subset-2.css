@@ -1,7 +1,4 @@
 /* 由 scripts/gen-mdi-subset.mjs 生成（第 2 片），勿手改。 */
-.mdi-format-list-bulleted::before {
-  content: "\F0279";
-}
 .mdi-format-list-bulleted-square::before {
   content: "\F0DD0";
 }
@@ -143,6 +140,9 @@
 .mdi-magnify::before {
   content: "\F0349";
 }
+.mdi-magnify-close::before {
+  content: "\F0980";
+}
 .mdi-marker::before {
   content: "\F0652";
 }
@@ -187,6 +187,9 @@
 }
 .mdi-pause::before {
   content: "\F03E4";
+}
+.mdi-pause-circle-outline::before {
+  content: "\F03E6";
 }
 .mdi-pencil::before {
   content: "\F03EB";
@@ -236,6 +239,9 @@
 .mdi-radiobox-marked::before {
   content: "\F043E";
 }
+.mdi-redo-variant::before {
+  content: "\F044F";
+}
 .mdi-refresh::before {
   content: "\F0450";
 }
@@ -253,6 +259,9 @@
 }
 .mdi-restore::before {
   content: "\F099B";
+}
+.mdi-robot-outline::before {
+  content: "\F167A";
 }
 .mdi-script-text-outline::before {
   content: "\F0BC3";
@@ -275,6 +284,9 @@
 .mdi-server-network::before {
   content: "\F048D";
 }
+.mdi-server-outline::before {
+  content: "\F1C9A";
+}
 .mdi-shield-alert-outline::before {
   content: "\F0ECD";
 }
@@ -295,6 +307,9 @@
 }
 .mdi-sitemap-outline::before {
   content: "\F199C";
+}
+.mdi-skip-next-circle-outline::before {
+  content: "\F0662";
 }
 .mdi-slash-forward::before {
   content: "\F0FDF";

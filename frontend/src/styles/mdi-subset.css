@@ -1,4 +1,4 @@
-/* 由 scripts/gen-mdi-subset.mjs 生成，勿手改。图标 317 个（全量约 7000 个）。 */
+/* 由 scripts/gen-mdi-subset.mjs 生成，勿手改。图标 326 个（全量约 7000 个）。 */
 @font-face {
   font-family: "Material Design Icons";
   src: url("../../node_modules/@mdi/font/fonts/materialdesignicons-webfont.woff2") format("woff2");
@@ -88,6 +88,9 @@
 .mdi-book-open-outline::before {
   content: "\F0B63";
 }
+.mdi-brain::before {
+  content: "\F09D1";
+}
 .mdi-broadcast::before {
   content: "\F1720";
 }
@@ -102,6 +105,9 @@
 }
 .mdi-calendar::before {
   content: "\F00ED";
+}
+.mdi-calendar-clock::before {
+  content: "\F00F0";
 }
 .mdi-certificate-outline::before {
   content: "\F1188";
@@ -177,6 +183,9 @@
 }
 .mdi-clock-outline::before {
   content: "\F0150";
+}
+.mdi-clock-plus-outline::before {
+  content: "\F1862";
 }
 .mdi-close::before {
   content: "\F0156";
@@ -483,4 +492,7 @@
 }
 .mdi-format-font-size-increase::before {
   content: "\F09F4";
+}
+.mdi-format-list-bulleted::before {
+  content: "\F0279";
 }
