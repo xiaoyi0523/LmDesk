@@ -93,7 +93,7 @@ pub(crate) async fn fetch_schema_sqlserver(
             "SELECT t.name, c.name, ty.name, c.max_length, c.precision, c.scale, \
              c.is_nullable, dc.definition, c.is_identity, \
              CASE WHEN pk.column_id IS NOT NULL THEN 1 ELSE 0 END, \
-             CAST(ep.value AS NVARCHAR(4000)) \
+             CAST(ep.value AS NVARCHAR(4000)), CAST(tep.value AS NVARCHAR(4000)) \
              FROM sys.tables t \
              JOIN sys.schemas s ON s.schema_id = t.schema_id \
              JOIN sys.columns c ON c.object_id = t.object_id \
@@ -101,6 +101,8 @@ pub(crate) async fn fetch_schema_sqlserver(
              LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id \
              LEFT JOIN sys.extended_properties ep ON ep.major_id = t.object_id \
                AND ep.minor_id = c.column_id AND ep.name = 'MS_Description' \
+             LEFT JOIN sys.extended_properties tep ON tep.major_id = t.object_id \
+               AND tep.minor_id = 0 AND tep.name = 'MS_Description' \
              LEFT JOIN (SELECT ic.object_id, ic.column_id FROM sys.index_columns ic \
                JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id \
                WHERE i.is_primary_key = 1) pk \
@@ -143,7 +145,14 @@ pub(crate) async fn fetch_schema_sqlserver(
             row.get(10).and_then(cell_string),
         );
         column.auto_increment = cell_bool(row.get(8).unwrap_or(&Value::Null));
-        builder.table_mut(&table).columns.push(column);
+        let table_schema = builder.table_mut(&table);
+        if table_schema.comment.is_none() {
+            table_schema.comment = row
+                .get(11)
+                .and_then(cell_string)
+                .filter(|c| !c.is_empty());
+        }
+        table_schema.columns.push(column);
     }
     let indexes = query_one(
         driver,
@@ -268,6 +277,58 @@ pub(crate) async fn fetch_schema_duckdb(
             false,
             None,
         ));
+    }
+    // 表/列注释走 duckdb_tables()/duckdb_columns()，旧版本无此函数时跳过
+    if let Ok(comments) = query_one(
+        driver,
+        p,
+        &format!(
+            "SELECT table_name, comment FROM duckdb_tables() \
+             WHERE schema_name = {lit} AND comment IS NOT NULL"
+        ),
+    )
+    .await
+    {
+        for row in &comments.rows {
+            let (Some(table), Some(comment)) = (
+                row.first().and_then(cell_string),
+                row.get(1).and_then(cell_string).filter(|c| !c.is_empty()),
+            ) else {
+                continue;
+            };
+            if let Some(t) = builder.existing_mut(&table) {
+                t.comment = Some(comment);
+            }
+        }
+    }
+    if let Ok(comments) = query_one(
+        driver,
+        p,
+        &format!(
+            "SELECT table_name, column_name, comment FROM duckdb_columns() \
+             WHERE schema_name = {lit} AND comment IS NOT NULL"
+        ),
+    )
+    .await
+    {
+        for row in &comments.rows {
+            let (Some(table), Some(name), Some(comment)) = (
+                row.first().and_then(cell_string),
+                row.get(1).and_then(cell_string),
+                row.get(2).and_then(cell_string).filter(|c| !c.is_empty()),
+            ) else {
+                continue;
+            };
+            if let Some(t) = builder.existing_mut(&table) {
+                if let Some(c) = t
+                    .columns
+                    .iter_mut()
+                    .find(|c| c.name.eq_ignore_ascii_case(&name))
+                {
+                    c.comment = Some(comment);
+                }
+            }
+        }
     }
     // 主键/外键/唯一走 duckdb_constraints()
     if let Ok(constraints) = query_one(
@@ -502,12 +563,15 @@ pub(crate) async fn fetch_schema_mysql_compat(
         driver,
         p,
         &format!(
-            "SELECT CAST(TABLE_NAME AS CHAR), CAST(COLUMN_NAME AS CHAR), \
-             CAST(COLUMN_TYPE AS CHAR), CAST(IS_NULLABLE AS CHAR), \
-             CAST(COLUMN_DEFAULT AS CHAR), CAST(COLUMN_KEY AS CHAR), \
-             CAST(COLUMN_COMMENT AS CHAR) \
-             FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = {lit} \
-             ORDER BY TABLE_NAME, ORDINAL_POSITION"
+            "SELECT CAST(c.TABLE_NAME AS CHAR), CAST(c.COLUMN_NAME AS CHAR), \
+             CAST(c.COLUMN_TYPE AS CHAR), CAST(c.IS_NULLABLE AS CHAR), \
+             CAST(c.COLUMN_DEFAULT AS CHAR), CAST(c.COLUMN_KEY AS CHAR), \
+             CAST(c.COLUMN_COMMENT AS CHAR), CAST(t.TABLE_COMMENT AS CHAR) \
+             FROM information_schema.COLUMNS c \
+             LEFT JOIN information_schema.TABLES t \
+               ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME \
+             WHERE c.TABLE_SCHEMA = {lit} \
+             ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION"
         ),
     )
     .await?;
@@ -519,14 +583,22 @@ pub(crate) async fn fetch_schema_mysql_compat(
         ) else {
             continue;
         };
-        builder.table_mut(&table).columns.push(col(
+        let column = col(
             name,
             row.get(2).and_then(cell_string).unwrap_or_default(),
             row.get(3).and_then(cell_string).as_deref() != Some("NO"),
             row.get(4).and_then(cell_string),
             row.get(5).and_then(cell_string).as_deref() == Some("PRI"),
             row.get(6).and_then(cell_string),
-        ));
+        );
+        let table_schema = builder.table_mut(&table);
+        if table_schema.comment.is_none() {
+            table_schema.comment = row
+                .get(7)
+                .and_then(cell_string)
+                .filter(|c| !c.is_empty());
+        }
+        table_schema.columns.push(column);
     }
     // 模型与分区：逐表 SHOW CREATE TABLE 解析（表数受控，失败跳过该表模型）
     let names: Vec<String> = builder.tables.iter().map(|t| t.name.clone()).collect();

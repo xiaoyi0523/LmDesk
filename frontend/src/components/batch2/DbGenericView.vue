@@ -10,6 +10,7 @@
       <button v-if="!cat" class="tbtn green" :title="$t('新建查询')" @click="openQuery()"><v-icon size="15">mdi-table-search</v-icon>{{ $t('新建查询') }}</button>
       <button class="tbtn blue" :title="$t('新建')" @click="onNew"><v-icon size="15">mdi-table-plus</v-icon>{{ $t('新建') }}</button>
       <button class="tbtn teal" :title="$t('刷新')" @click="refresh"><v-icon size="15">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
+      <button v-if="!cat && aiCommentSupported(cfg.designerKind)" class="tbtn plain" :title="$t('AI 补全注释')" @click="showAiComment=true"><v-icon size="15">mdi-creation-outline</v-icon>{{ $t('AI 补全注释') }}</button>
       <span class="sp"></span>
       <span class="sel-info">{{ $t('已选择 {0} 项,共 {1} 项', [checked.size, filtered.length]) }}</span>
       <span class="sp"></span>
@@ -224,6 +225,7 @@
 <DbWorkbench v-if="showWorkbench" :asset="rawOf(props.asset)" :asset-name="props.asset?.name||''" :database="db" :schemas="dbs" @close="closeWorkbench" />
 <SyncDialog v-if="showSync" :source-asset="props.asset" :schema="schema||db" @close="closeSync" />
 <AiSqlDialog v-if="showAiSql" :asset="props.asset" :database="db" :dialect="props.asset?.type||''" :query-kind="cfg.queryKind||'sql'" @close="showAiSql=false" @fill="onFillSql($event,false)" />
+<AiCommentDialog v-if="showAiComment" :asset="props.asset" :scope="schema||db" :kind="cfg.designerKind" :dialect="props.asset?.type||''" @close="showAiComment=false" @done="refresh" />
 </template>
 <script setup>
 // 其他数据源参考实现形态共享视图（第4批）：面板树/工具栏/网格列/右键/详情页签/面包屑
@@ -252,6 +254,8 @@ import DdlPopover from '../shared/DdlPopover.vue'
 import { takePendingFill, takePendingDbNav, clearPendingDbNav } from '../../api/tools.js'
 import { hashConn, parseAppHash, setAppHash } from '../../app-route.js'
 import AiSqlDialog from '../shared/AiSqlDialog.vue'
+import AiCommentDialog from '../shared/AiCommentDialog.vue'
+import { aiCommentSupported } from '../shared/ai-comment.js'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import TableUiPanel from '../shared/TableUiPanel.vue'
 import { effectiveTableUi } from '../shared/table-ui.js'
@@ -445,7 +449,7 @@ function runSelected() {
 }
 const lines = computed(()=>sql.value.split('\n').length)
 const resultCols = ref([]), resultRows = ref([]), runMsg = ref(''), queryError = ref(''), limitSel = ref('无限制')
-const showAiSql = ref(false)
+const showAiSql = ref(false), showAiComment = ref(false)
 function openQuery(stmt){ if(stmt) sql.value=stmt; mode.value='query'; runMsg.value='' }
 function formatSql(){ try { sql.value = formatSqlText(sql.value) } catch(e){ toast($t('格式化失败：') + e.message) } }
 function compressSql(){ try { sql.value = formatSqlText(sql.value).replace(/\n\s*/g,' ') } catch(e){ toast($t('压缩失败：') + e.message) } }

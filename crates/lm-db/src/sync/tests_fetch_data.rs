@@ -66,16 +66,16 @@ fn fetch_schema_postgres_parsing() {
                 vec![
                     json!("users"), json!("id"), json!("integer"), json!(true),
                     json!("nextval('users_id_seq'::regclass)"), json!(""),
-                    Value::Null, json!(true),
+                    Value::Null, json!("用户表"), json!(true),
                 ],
                 vec![
                     json!("users"), json!("email"), json!("character varying(255)"),
                     json!(false), json!("'a'::character varying"), json!(""),
-                    json!("邮箱"), json!(false),
+                    json!("邮箱"), json!("用户表"), json!(false),
                 ],
                 vec![
                     json!("users"), json!("org_id"), json!("bigint"), json!(false),
-                    Value::Null, json!(""), Value::Null, json!(false),
+                    Value::Null, json!(""), Value::Null, json!("用户表"), json!(false),
                 ],
             ]),
             result(vec![vec![
@@ -101,6 +101,7 @@ fn fetch_schema_postgres_parsing() {
     assert!(users.columns[0].auto_increment, "nextval 默认值应识别为自增");
     assert!(!users.columns[0].nullable);
     assert_eq!(users.columns[1].comment.as_deref(), Some("邮箱"));
+    assert_eq!(users.comment.as_deref(), Some("用户表"));
     assert_eq!(users.indexes.len(), 1);
     assert!(!users.indexes[0].unique);
     assert_eq!(users.foreign_keys[0].on_delete.as_deref(), Some("CASCADE"));

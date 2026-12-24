@@ -230,7 +230,8 @@ pub(crate) async fn fetch_schema_mysql(
             "SELECT CAST(c.TABLE_NAME AS CHAR), CAST(c.COLUMN_NAME AS CHAR), \
              CAST(c.COLUMN_TYPE AS CHAR), CAST(c.IS_NULLABLE AS CHAR), \
              CAST(c.COLUMN_DEFAULT AS CHAR), CAST(c.COLUMN_KEY AS CHAR), \
-             CAST(c.EXTRA AS CHAR), CAST(c.COLUMN_COMMENT AS CHAR) \
+             CAST(c.EXTRA AS CHAR), CAST(c.COLUMN_COMMENT AS CHAR), \
+             CAST(t.TABLE_COMMENT AS CHAR) \
              FROM information_schema.COLUMNS c \
              JOIN information_schema.TABLES t \
                ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME \
@@ -264,7 +265,14 @@ pub(crate) async fn fetch_schema_mysql(
                 .filter(|c| !c.is_empty()),
             data_type,
         };
-        builder.table_mut(&table).columns.push(column);
+        let table_schema = builder.table_mut(&table);
+        if table_schema.comment.is_none() {
+            table_schema.comment = row
+                .get(8)
+                .and_then(cell_string)
+                .filter(|c| !c.is_empty());
+        }
+        table_schema.columns.push(column);
     }
 
     let indexes = query_one(
@@ -379,6 +387,7 @@ pub(crate) async fn fetch_schema_postgres(
             "SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod), \
              a.attnotnull, pg_get_expr(d.adbin, d.adrelid), a.attidentity, \
              col_description(c.oid, a.attnum), \
+             obj_description(c.oid, 'pg_class'), \
              EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid \
                      AND i.indisprimary AND a.attnum = ANY(i.indkey)) \
              FROM pg_class c \
@@ -407,11 +416,18 @@ pub(crate) async fn fetch_schema_postgres(
             data_type: row.get(2).and_then(cell_string).unwrap_or_default(),
             nullable: !cell_bool(row.get(3).unwrap_or(&Value::Null)),
             default,
-            primary_key: cell_bool(row.get(7).unwrap_or(&Value::Null)),
+            primary_key: cell_bool(row.get(8).unwrap_or(&Value::Null)),
             auto_increment,
             comment: row.get(6).and_then(cell_string).filter(|c| !c.is_empty()),
         };
-        builder.table_mut(&table).columns.push(column);
+        let table_schema = builder.table_mut(&table);
+        if table_schema.comment.is_none() {
+            table_schema.comment = row
+                .get(7)
+                .and_then(cell_string)
+                .filter(|c| !c.is_empty());
+        }
+        table_schema.columns.push(column);
     }
 
     // indkey 是 int2vector，转文本拆开保序；表达式列 attnum=0 会被

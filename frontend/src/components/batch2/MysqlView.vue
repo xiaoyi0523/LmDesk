@@ -11,6 +11,7 @@
       <button v-if="!currentCat" class="tbtn green" @click="openQuery"><v-icon size="15">mdi-table-search</v-icon>{{ $t('新建查询') }}</button>
       <button class="tbtn blue" @click="openDesigner('')"><v-icon size="15">mdi-table-plus</v-icon>{{ $t('新建') }}</button>
       <button class="tbtn teal" @click="refresh"><v-icon size="15">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
+      <button v-if="!currentCat" class="tbtn plain" :title="$t('AI 补全注释')" @click="showAiComment=true"><v-icon size="15">mdi-creation-outline</v-icon>{{ $t('AI 补全注释') }}</button>
       <span class="sp"></span>
       <span class="sel-info">{{ $t('已选择 {0} 项,共 {1} 项', [checked.size, filtered.length]) }}</span>
       <span class="sp"></span>
@@ -234,6 +235,7 @@
 <DbWorkbench v-if="showWorkbench" :asset="rawOf(props.asset)" :asset-name="props.asset?.name||''" :database="db" :schemas="dbs" @close="closeWorkbench" />
 <SyncDialog v-if="showSync" :source-asset="props.asset" :schema="db" @close="closeSync" />
 <AiSqlDialog v-if="showAiSql" :asset="props.asset" :database="db" dialect="MySQL" @close="showAiSql=false" @fill="onFillSql($event,false)" />
+<AiCommentDialog v-if="showAiComment" :asset="props.asset" :scope="db" kind="mysql" dialect="MySQL" @close="showAiComment=false" @done="refresh" />
 </template>
 <script setup>
 import { errText } from '../../utils/errors.js'
@@ -257,6 +259,7 @@ import QueryHistory from '../shared/QueryHistory.vue'
 import { takePendingFill, takePendingDbNav, clearPendingDbNav } from '../../api/tools.js'
 import { hashConn, parseAppHash, setAppHash } from '../../app-route.js'
 import AiSqlDialog from '../shared/AiSqlDialog.vue'
+import AiCommentDialog from '../shared/AiCommentDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import TableUiPanel from '../shared/TableUiPanel.vue'
 import { effectiveTableUi } from '../shared/table-ui.js'
@@ -883,7 +886,7 @@ function onDesignerDone() {
   savedTable.value = designer.value?.table || sel.value?.name || ''
   designer.value = null; refresh(); savedTick.value++
 }
-const showAiSql = ref(false), queryError = ref('')
+const showAiSql = ref(false), showAiComment = ref(false), queryError = ref('')
 function askAiErr() { askAiAboutError({ assetName: props.asset?.name || '', dialect: 'MySQL', sql: sql.value, error: queryError.value }) }
 function onFillSql(sqlText, runIt) { sql.value = sqlText; tab.value = $t('查询'); if (runIt) run() }
 function onFillEvent(e) {
