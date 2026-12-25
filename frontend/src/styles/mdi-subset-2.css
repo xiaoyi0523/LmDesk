@@ -1,4 +1,10 @@
 /* 由 scripts/gen-mdi-subset.mjs 生成（第 2 片），勿手改。 */
+.mdi-format-font-size-decrease::before {
+  content: "\F09F3";
+}
+.mdi-format-font-size-increase::before {
+  content: "\F09F4";
+}
 .mdi-format-list-bulleted::before {
   content: "\F0279";
 }

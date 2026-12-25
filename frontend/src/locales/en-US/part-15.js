@@ -573,4 +573,7 @@ export default {
   "订单表": "Orders table",
   "订单明细": "Order items",
   "支付流水": "Payments",
+  "事故": "Incident",
+  "部署": "Deploy",
+  "待处理": "Pending",
 }
