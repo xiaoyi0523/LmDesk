@@ -174,8 +174,13 @@ jobs:
           TARGET: ${{ matrix.target }}
           LABEL: ${{ matrix.label }}
         run: |
-          set -euo pipefail
-          node -v >/dev/null && rustc --version >/dev/null && cargo --version >/dev/null
+          # 证据步骤只记录不拦截：任一命令在某平台失败都不拖垮打包
+          set -uo pipefail
+          node -v >/dev/null 2>&1 || true
+          # Windows 上 GITHUB_STEP_SUMMARY 是反斜杠路径，Git Bash 重定向
+          # 需 cygpath 转 POSIX 路径；证据写入失败不拖垮打包
+          SUMMARY="$GITHUB_STEP_SUMMARY"
+          if command -v cygpath >/dev/null 2>&1; then SUMMARY=$(cygpath -u "$SUMMARY"); fi
           {
             echo "## 发版证据：${LABEL}"
             echo ""
@@ -189,7 +194,7 @@ jobs:
           for f in ['Cargo.lock', 'frontend/package-lock.json']:
               print(f'- 锁文件 `{f}` SHA-256：`{hashlib.sha256(open(f, "rb").read()).hexdigest()}`')
           PYEOF
-          } >> "$GITHUB_STEP_SUMMARY"
+          } >> "$SUMMARY" || true
 
       - name: 下载 DuckDB 动态库（${{ env.DUCKDB_VERSION }}）
         shell: bash
@@ -224,7 +229,9 @@ jobs:
               raise SystemExit(f'::error::DuckDB 摘要不匹配，期望 {sys.argv[1]}')
           print('DuckDB 摘要核对通过')
           PYEOF
-          echo "- DuckDB ${DUCKDB_VERSION} \`$DUCKDB_ASSET\` SHA-256：\`$expected\`（核对通过）" >> "$GITHUB_STEP_SUMMARY"
+          SUMMARY="$GITHUB_STEP_SUMMARY"
+          if command -v cygpath >/dev/null 2>&1; then SUMMARY=$(cygpath -u "$SUMMARY"); fi
+          echo "- DuckDB ${DUCKDB_VERSION} \`$DUCKDB_ASSET\` SHA-256：\`$expected\`（核对通过）" >> "$SUMMARY" || true
           tar -xzf duckdb-download.tar.gz -C "$DUCKDB_DIR"
           ls -la "$DUCKDB_DIR"
 
@@ -241,24 +248,26 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
         run: |
+          SUMMARY="$GITHUB_STEP_SUMMARY"
+          if command -v cygpath >/dev/null 2>&1; then SUMMARY=$(cygpath -u "$SUMMARY"); fi
           if [ "$RUNNER_OS" = "macOS" ]; then
             if [ -n "$APPLE_CERTIFICATE" ]; then
               echo "macOS: Developer ID 签名+公证已启用"
-              echo "- 签名/公证：macOS Developer ID 签名+公证已启用" >> "$GITHUB_STEP_SUMMARY"
+              echo "- 签名/公证：macOS Developer ID 签名+公证已启用" >> "$SUMMARY" || true
             else
               echo "::warning::macOS 产物为 ad-hoc 临时签名、未公证（无 Developer ID 证书，见 docs/签名与公证.md）"
-              echo "- 签名/公证：macOS ad-hoc 临时签名、未公证（无 Developer ID 证书）" >> "$GITHUB_STEP_SUMMARY"
+              echo "- 签名/公证：macOS ad-hoc 临时签名、未公证（无 Developer ID 证书）" >> "$SUMMARY" || true
             fi
           elif [ "$RUNNER_OS" = "Windows" ]; then
             if [ -n "$WINDOWS_CERTIFICATE" ]; then
               echo "Windows: 代码签名已启用"
-              echo "- 签名/公证：Windows 代码签名已启用" >> "$GITHUB_STEP_SUMMARY"
+              echo "- 签名/公证：Windows 代码签名已启用" >> "$SUMMARY" || true
             else
               echo "::warning::Windows 产物未签名（无代码签名证书，见 docs/签名与公证.md）"
-              echo "- 签名/公证：Windows 未签名（无代码签名证书）" >> "$GITHUB_STEP_SUMMARY"
+              echo "- 签名/公证：Windows 未签名（无代码签名证书）" >> "$SUMMARY" || true
             fi
           else
-            echo "- 签名/公证：Linux 无平台代码签名，靠 updater minisign 验签" >> "$GITHUB_STEP_SUMMARY"
+            echo "- 签名/公证：Linux 无平台代码签名，靠 updater minisign 验签" >> "$SUMMARY" || true
           fi
 
       # 从 icon.png 生成各平台图标；AppImage 要求 bundle.icon 含至少一张正方 PNG
@@ -316,8 +325,10 @@ jobs:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
+          ENVFILE="$GITHUB_ENV"
+          if command -v cygpath >/dev/null 2>&1; then ENVFILE=$(cygpath -u "$ENVFILE"); fi
           for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID WINDOWS_CERTIFICATE WINDOWS_CERTIFICATE_PASSWORD; do
-            if [ -n "${!v}" ]; then echo "$v=${!v}" >> "$GITHUB_ENV"; fi
+            if [ -n "${!v}" ]; then echo "$v=${!v}" >> "$ENVFILE"; fi
           done
 
       # 无人值守 Worker sidecar：先构建 lm-worker 并按 Tauri externalBin
@@ -337,9 +348,11 @@ jobs:
           LD_LIBRARY_PATH: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
         run: |
           set -euo pipefail
+          OUTFILE="$GITHUB_OUTPUT"
+          if command -v cygpath >/dev/null 2>&1; then OUTFILE=$(cygpath -u "$OUTFILE"); fi
           if [ ! -f crates/lm-worker/Cargo.toml ]; then
             echo "::warning::crates/lm-worker 不存在，跳过 lm-worker sidecar，本次只发 GUI 四端包"
-            echo "built=false" >> "$GITHUB_OUTPUT"
+            echo "built=false" >> "$OUTFILE"
             exit 0
           fi
           if grep -q 'crates/lm-worker' Cargo.toml; then
@@ -373,7 +386,7 @@ jobs:
           print('bundle.externalBin 已注入:', conf['bundle']['externalBin'])
           PY
           ls -la src-tauri/binaries "target/$TARGET/release/bundle/worker"
-          echo "built=true" >> "$GITHUB_OUTPUT"
+          echo "built=true" >> "$OUTFILE"
 
       - name: 打包（Tauri 2）
         uses: tauri-apps/tauri-action@v0
