@@ -26,7 +26,9 @@ const pos = ref({})
 let lastPlan = ''
 
 function sync() {
-  const el = props.getEditor()
+  let el = props.getEditor()
+  if (el && !(el instanceof Element) && el.value instanceof Element) el = el.value
+  if (!(el instanceof Element) && document.activeElement?.tagName === 'TEXTAREA') el = document.activeElement
   if (!el || document.activeElement !== el) { sel.value = ''; return }
   const text = el.value.slice(el.selectionStart, el.selectionEnd).trim()
   sel.value = text
@@ -35,8 +37,8 @@ function sync() {
     pos.value = { left: Math.max(8, r.left + 12) + 'px', top: Math.max(8, r.top - 38) + 'px' }
   }
 }
-onMounted(() => document.addEventListener('selectionchange', sync))
-onUnmounted(() => document.removeEventListener('selectionchange', sync))
+onMounted(() => { document.addEventListener('selectionchange', sync); document.addEventListener('keyup', sync); document.addEventListener('mouseup', sync) })
+onUnmounted(() => { document.removeEventListener('selectionchange', sync); document.removeEventListener('keyup', sync); document.removeEventListener('mouseup', sync) })
 
 function go(id) {
   const text = sel.value || props.getSql()
