@@ -152,6 +152,14 @@
   border-right: 2px solid currentColor;
   border-bottom: 2px solid currentColor;
   transform: rotate(45deg) translateY(-2px);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.lm-nav__item.is-open .lm-nav__chevron {
+  transform: rotate(225deg) translateY(-1px);
+}
+.lm-nav__item.is-open .lm-nav__trigger {
+  color: var(--lm-text);
+  background: var(--lm-surface);
 }
 .lm-nav__cta {
   display: inline-flex;
@@ -188,6 +196,27 @@
   border-radius: 14px;
   box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5);
   z-index: 60;
+  /* 展开/收起动画：默认收起态，.is-open 时淡入 + 下滑 + 微缩放；
+     visibility 延迟切换保证收起动画播完才真正隐藏（且隐藏时链接不可聚焦） */
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(-8px) scale(0.98);
+  transform-origin: top right;
+  transition:
+    opacity 0.18s ease,
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0.22s;
+}
+.lm-nav__item.is-open .lm-nav__dropdown {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity 0.18s ease,
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s;
 }
 .lm-nav__group-title {
   margin: 8px 0 4px;
@@ -263,6 +292,26 @@
   border-radius: 16px;
   padding: 16px 20px calc(20px + env(safe-area-inset-bottom, 0px));
   color: #e8eef7;
+}
+/* 手机菜单展开/收起动画（Vue Transition lm-mobile）：遮罩淡入，面板上浮微缩放 */
+.lm-mobile-enter-active,
+.lm-mobile-leave-active {
+  transition: opacity 0.22s ease;
+}
+.lm-mobile-enter-active .lm-mobile-menu__panel,
+.lm-mobile-leave-active .lm-mobile-menu__panel {
+  transition:
+    opacity 0.22s ease,
+    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.lm-mobile-enter-from,
+.lm-mobile-leave-to {
+  opacity: 0;
+}
+.lm-mobile-enter-from .lm-mobile-menu__panel,
+.lm-mobile-leave-to .lm-mobile-menu__panel {
+  opacity: 0;
+  transform: translateY(-14px) scale(0.98);
 }
 .lm-mobile-menu :focus-visible {
   outline: 2px solid #8dbcff;
@@ -862,7 +911,11 @@
 @media (prefers-reduced-motion: reduce) {
   .home *,
   .home *::before,
-  .home *::after {
+  .home *::after,
+  .lm-mobile-menu,
+  .lm-mobile-menu *,
+  .lm-mobile-menu *::before,
+  .lm-mobile-menu *::after {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;

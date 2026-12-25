@@ -246,14 +246,32 @@
 }
 
 @media (max-width: 640px) {
-  .glow-cta-button__link {
-    min-width: 200px;
-    min-height: 52px;
-    padding: 0 28px;
-  }
+  /* 手机端按钮与「首次安装指南」文字链等宽对齐：同一列宽、文字居中，
+     不再各自按内容宽度居中导致左右边缘对不齐 */
   .hero-cta-stack {
     flex-direction: column;
-    gap: 14px;
+    align-items: stretch;
+    gap: 10px;
+    width: min(100%, 340px);
+    margin-inline: auto;
+  }
+  .glow-cta-button {
+    display: block;
+  }
+  .home a.glow-cta-button__link {
+    width: 100%;
+    min-width: 0;
+    min-height: 52px;
+    padding: 0 28px;
+    box-sizing: border-box;
+  }
+  .home a.hero-ghost-link {
+    justify-content: center;
+    padding: 0;
+  }
+  /* 装饰线会把文字顶偏，手机端去掉保证与按钮文字同轴居中 */
+  .hero-ghost-link::before {
+    display: none;
   }
 }
 

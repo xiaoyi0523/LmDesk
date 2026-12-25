@@ -152,7 +152,8 @@ onUnmounted(() => {
           使用教程
           <span class="lm-nav__chevron" aria-hidden="true" />
         </button>
-        <div v-show="openMenu" id="lm-guide-menu" class="lm-nav__dropdown">
+        <!-- 显隐靠 .is-open 类 + CSS 过渡（opacity/位移/缩放），不用 v-show 硬切，展开收起都有动画 -->
+        <div id="lm-guide-menu" class="lm-nav__dropdown">
           <div v-for="group in GUIDE_GROUPS" :key="group.title" class="lm-nav__group">
             <p class="lm-nav__group-title">{{ group.title }}</p>
             <a
@@ -184,6 +185,7 @@ onUnmounted(() => {
     </button>
 
     <Teleport to="body">
+      <Transition name="lm-mobile">
       <div
         v-if="mobileOpen"
         id="lm-mobile-menu"
@@ -231,6 +233,7 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
+      </Transition>
     </Teleport>
   </nav>
 </template>
