@@ -17,19 +17,23 @@ export const inspector = reactive({
 let lastPointer = null
 if (typeof document !== 'undefined') {
   document.addEventListener('pointerdown', e => {
-    lastPointer = { left: e.clientX, top: e.clientY, bottom: e.clientY }
+    lastPointer = { left: e.clientX, top: e.clientY, right: e.clientX, bottom: e.clientY }
   }, true)
 }
 function captureAnchor(explicit) {
   if (explicit?.clientX != null)
-    return { left: explicit.clientX, top: explicit.clientY, bottom: explicit.clientY }
-  if (explicit?.left != null) return explicit
+    return { left: explicit.clientX, top: explicit.clientY,
+      right: explicit.clientX, bottom: explicit.clientY }
+  if (explicit?.left != null)
+    return { right: explicit.left, bottom: explicit.top, ...explicit }
   const sel = typeof getSelection !== 'undefined' ? getSelection() : null
   if (sel && !sel.isCollapsed && sel.rangeCount) {
     const r = sel.getRangeAt(0).getBoundingClientRect()
-    if (r.width || r.height) return { left: r.left, top: r.top, bottom: r.bottom }
+    if (r.width || r.height)
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
   }
-  return lastPointer || { left: innerWidth / 2 - 190, top: 80, bottom: 80 }
+  return lastPointer || { left: innerWidth / 2 - 190, top: 80,
+    right: innerWidth / 2 + 190, bottom: 80 }
 }
 
 export function closeInspector() { inspector.open = false }

@@ -23,29 +23,68 @@ const props = defineProps({
 })
 const sel = ref('')
 const pos = ref({})
+const selRect = ref(null)
 let lastPlan = ''
+
+// textarea 选区矩形：镜像 div 复刻字体/内边距量选区位置，弹窗锚定原文不遮挡
+function selectionRect(el) {
+  const cs = getComputedStyle(el)
+  const mirror = document.createElement('div')
+  for (const k of ['fontFamily','fontSize','fontWeight','fontStyle','lineHeight',
+    'letterSpacing','textTransform','textIndent','tabSize','paddingTop',
+    'paddingRight','paddingBottom','paddingLeft','borderTopWidth',
+    'borderRightWidth','borderBottomWidth','borderLeftWidth'])
+    mirror.style[k] = cs[k]
+  Object.assign(mirror.style, { position: 'absolute', visibility: 'hidden',
+    top: '0', left: '0', boxSizing: 'border-box', overflow: 'hidden',
+    whiteSpace: 'pre-wrap', wordWrap: 'break-word',
+    width: el.clientWidth + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth) + 'px' })
+  mirror.textContent = el.value.slice(0, el.selectionStart)
+  const span = document.createElement('span')
+  span.textContent = el.value.slice(el.selectionStart, el.selectionEnd) || ' '
+  mirror.append(span, document.createTextNode(el.value.slice(el.selectionEnd)))
+  document.body.append(mirror)
+  const sr = span.getBoundingClientRect(), mr = mirror.getBoundingClientRect()
+  const er = el.getBoundingClientRect()
+  mirror.remove()
+  const rect = {
+    left: er.left + sr.left - mr.left - el.scrollLeft,
+    top: er.top + sr.top - mr.top - el.scrollTop,
+    right: er.left + sr.right - mr.left - el.scrollLeft,
+    bottom: er.top + sr.bottom - mr.top - el.scrollTop,
+  }
+  // 选区滚出可视区时夹回编辑器范围
+  rect.left = Math.max(er.left, Math.min(rect.left, er.right))
+  rect.right = Math.max(rect.left, Math.min(rect.right, er.right))
+  rect.top = Math.max(er.top, Math.min(rect.top, er.bottom))
+  rect.bottom = Math.max(rect.top + 1, Math.min(rect.bottom, er.bottom))
+  return rect
+}
 
 function sync() {
   let el = props.getEditor()
   if (el && !(el instanceof Element) && el.value instanceof Element) el = el.value
   if (!(el instanceof Element) && document.activeElement?.tagName === 'TEXTAREA') el = document.activeElement
-  if (!el || document.activeElement !== el) { sel.value = ''; return }
+  if (!el || document.activeElement !== el) { sel.value = ''; selRect.value = null; return }
   const text = el.value.slice(el.selectionStart, el.selectionEnd).trim()
   sel.value = text
   if (text) {
-    const r = el.getBoundingClientRect()
-    pos.value = { left: Math.max(8, r.left + 12) + 'px', top: Math.max(8, r.top - 38) + 'px' }
-  }
+    const r = selectionRect(el)
+    selRect.value = r
+    // 浮条贴选区上方，上方不够放选区下方
+    const top = r.top - 38 >= 8 ? r.top - 38 : r.bottom + 8
+    pos.value = { left: Math.max(8, Math.min(r.left, innerWidth - 320)) + 'px',
+      top: top + 'px' }
+  } else selRect.value = null
 }
 onMounted(() => { document.addEventListener('selectionchange', sync); document.addEventListener('keyup', sync); document.addEventListener('mouseup', sync) })
 onUnmounted(() => { document.removeEventListener('selectionchange', sync); document.removeEventListener('keyup', sync); document.removeEventListener('mouseup', sync) })
 
 function go(id) {
   const text = sel.value || props.getSql()
-  const barTop = parseFloat(pos.value.top) || 80
   const base = { text, asset: props.asset, objectName: props.objectName,
     selection: text, error: props.getError(),
-    anchor: { left: parseFloat(pos.value.left) || 8, top: barTop, bottom: barTop + 34 } }
+    anchor: selRect.value || undefined }
   if (id === 'sql.plan-compare') return comparePlan(base)
   const draft = id === 'sql.fix' || id === 'sql.optimize'
   runAiAction(id, { ...base,
