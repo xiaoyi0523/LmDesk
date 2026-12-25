@@ -1,10 +1,9 @@
 <template>
   <div class="rh-panel">
     <div class="rh-sec">
-      <div class="rh-sec-h"><v-icon size="15">mdi-creation-outline</v-icon>{{ $t('AI SQL 诊断') }}
+      <div class="rh-sec-h" :title="$t('事实与推断分开；生成的 SQL 只填入不自动执行')"><v-icon size="15">mdi-creation-outline</v-icon>{{ $t('AI SQL 诊断') }}
         <span class="sp"></span>
-        <span class="rh-sub">{{ $t('事实与推断分开；生成的 SQL 只填入不自动执行') }}</span>
-        <span class="rh-sub">{{ $t('已接入慢查询 {0} 条 · 已有索引 {1} 条', [slowSamples.length, existingIndexes.length]) }}</span>
+        <span class="rh-tag">{{ $t('已接入慢查询 {0} 条 · 已有索引 {1} 条', [slowSamples.length, existingIndexes.length]) }}</span>
       </div>
       <textarea v-model="sql" class="lm-input" rows="3" style="width:100%"
                 :placeholder="$t('粘贴要解释/优化的 SQL')"></textarea>
@@ -88,8 +87,7 @@
         </table>
       </div>
       <div class="rh-row" style="margin-top:8px">
-        <button class="lm-btn" :disabled="!steps.length" @click="approveAll">{{ $t('批准当前计划（绑定目标指纹）') }}</button>
-        <span class="rh-sub">{{ $t('更换目标/动作/范围后原审批自动失效') }}</span>
+        <button class="lm-btn" :disabled="!steps.length" :title="$t('更换目标/动作/范围后原审批自动失效')" @click="approveAll">{{ $t('批准当前计划（绑定目标指纹）') }}</button>
       </div>
       <div v-if="planResult?.remaining?.length" class="rh-sub" style="margin-top:6px">
         {{ $t('取消后剩余任务') }}：{{ planResult.remaining.map((s) => `${s.target} ${s.action}`).join('；') }}

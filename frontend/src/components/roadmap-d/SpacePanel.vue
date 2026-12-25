@@ -1,10 +1,7 @@
 <template>
   <div class="rh-panel">
     <div class="rh-sec">
-      <div class="rh-sec-h"><v-icon size="15">mdi-folder-multiple-outline</v-icon>{{ $t('项目工作空间') }}
-        <span class="sp"></span>
-        <span class="rh-sub">{{ $t('连接以引用方式加入多项目，不复制凭据；删项目不删连接') }}</span>
-      </div>
+      <div class="rh-sec-h" :title="$t('连接以引用方式加入多项目，不复制凭据；删项目不删连接')"><v-icon size="15">mdi-folder-multiple-outline</v-icon>{{ $t('项目工作空间') }}</div>
       <div class="rh-toolbar">
         <input v-model="newProjectName" class="lm-input mid" :placeholder="$t('新项目名')" style="width:160px">
         <button class="lm-btn primary" @click="addProject">{{ $t('新建项目') }}</button>
@@ -53,9 +50,7 @@
 
       <div class="rh-grid">
         <div class="rh-sec">
-          <div class="rh-sec-h"><v-icon size="15">mdi-restore</v-icon>{{ $t('会话恢复') }}
-            <span class="sp"></span><span class="rh-sub">{{ $t('恢复不自动重跑命令') }}</span>
-          </div>
+          <div class="rh-sec-h" :title="$t('恢复不自动重跑命令')"><v-icon size="15">mdi-restore</v-icon>{{ $t('会话恢复') }}</div>
           <div class="rh-row">
             <button class="lm-btn" @click="saveSession">{{ $t('保存当前标签/草稿/布局') }}</button>
             <button class="lm-btn primary" @click="restore">{{ $t('恢复上次会话') }}</button>
@@ -106,9 +101,7 @@
       </div>
 
       <div class="rh-sec">
-        <div class="rh-sec-h"><v-icon size="15">mdi-magnify</v-icon>{{ $t('项目内搜索') }}
-          <span class="sp"></span><span class="rh-sub">{{ $t('连接/表/脚本/文档/任务，结果带项目与环境') }}</span>
-        </div>
+        <div class="rh-sec-h"><v-icon size="15">mdi-magnify</v-icon>{{ $t('项目内搜索') }}</div>
         <div class="rh-toolbar">
           <input v-model="query" class="lm-input wide" :placeholder="$t('搜索关键词')" @input="search">
           <label class="rh-label"><input v-model="onlyCurrent" type="checkbox" @change="search"> {{ $t('仅当前项目') }}</label>

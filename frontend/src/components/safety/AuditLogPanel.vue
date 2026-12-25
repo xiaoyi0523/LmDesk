@@ -1,61 +1,75 @@
 <template>
   <!-- SAFE04 操作审计 + SAFE05 隐私出口设置 + SAFE06 变更快照恢复 -->
   <div class="rh-panel">
+    <div class="rh-stats">
+      <div class="rh-stat"><div class="n">{{ total }}</div><div class="l">{{ $t('审计记录') }}</div></div>
+      <div class="rh-stat"><div class="n">{{ snapshots.length }}</div><div class="l">{{ $t('变更前快照') }}</div></div>
+      <div class="rh-stat"><div class="n">{{ usage ? Math.round(usage.bytes / 1024) : '—' }}<span v-if="usage" class="rh-sub"> KB</span></div><div class="l">{{ $t('快照占用') }}</div></div>
+      <div class="rh-stat"><div class="n">{{ customRules.length }}</div><div class="l">{{ $t('自定义脱敏规则') }}</div></div>
+    </div>
     <div class="rh-toolbar">
-      <input v-model="filter.target" class="lm-input mid" :placeholder="$t('目标/连接')">
+      <input v-model="filter.target" class="lm-input wide" :placeholder="$t('目标/连接')">
+      <select v-model="filter.result" class="lm-input">
+        <option value="">{{ $t('全部结果') }}</option>
+        <option v-for="(label, k) in RESULTS" :key="k" :value="k">{{ $t(label) }}</option>
+      </select>
+      <button class="lm-btn primary" @click="page = 0; load()">{{ $t('查询') }}</button>
+      <button class="rh-fold" :class="{ open: showMore }" @click="showMore = !showMore">
+        {{ $t('更多筛选') }}<v-icon size="15">mdi-chevron-down</v-icon></button>
+      <span style="flex:1"></span>
+      <button class="lm-btn ghost" @click="exportAudit('json')">{{ $t('导出 JSON') }}</button>
+      <button class="lm-btn ghost" @click="exportAudit('csv')">{{ $t('导出 CSV') }}</button>
+    </div>
+    <div v-if="showMore" class="rh-toolbar">
       <input v-model="filter.project" class="lm-input mid" :placeholder="$t('项目')">
       <select v-model="filter.entrypoint" class="lm-input">
         <option value="">{{ $t('全部入口') }}</option>
         <option v-for="e in ENTRYPOINTS" :key="e" :value="e">{{ $t(e) }}</option>
-      </select>
-      <select v-model="filter.result" class="lm-input">
-        <option value="">{{ $t('全部结果') }}</option>
-        <option v-for="(label, k) in RESULTS" :key="k" :value="k">{{ $t(label) }}</option>
       </select>
       <input v-model="filter.task_id" class="lm-input mid" :placeholder="$t('任务 ID')">
       <input v-model="filter.asset_id" class="lm-input mid" :placeholder="$t('连接 ID')">
       <input v-model="filter.source" class="lm-input mid" :placeholder="$t('来源（场景链）')">
       <input v-model="fromDate" type="date" class="lm-input" :title="$t('开始日期')">
       <input v-model="toDate" type="date" class="lm-input" :title="$t('结束日期')">
-      <button class="lm-btn" @click="page = 0; load()">{{ $t('查询') }}</button>
-      <button class="lm-btn" @click="exportAudit('json')">{{ $t('导出 JSON') }}</button>
-      <button class="lm-btn" @click="exportAudit('csv')">{{ $t('导出 CSV') }}</button>
-      <button class="lm-btn" @click="verifyChain">{{ $t('校验审计链') }}</button>
-      <button class="lm-btn" @click="pruneAudit">{{ $t('清理 90 天前') }}</button>
-      <span class="rh-sub">{{ $t('共 {0} 条', [total]) }}</span>
+      <span style="flex:1"></span>
+      <button class="lm-btn ghost" @click="verifyChain">{{ $t('校验审计链') }}</button>
+      <button class="lm-btn ghost" @click="pruneAudit">{{ $t('清理 90 天前') }}</button>
     </div>
-    <div class="rh-row" style="margin-bottom:2px">
-      <span class="rh-sub">{{ $t('自定义脱敏规则') }}：</span>
-      <input v-model="ruleDraft.field" class="lm-input mid" :placeholder="$t('字段名')">
-      <input v-model="ruleDraft.pattern" class="lm-input wide" :placeholder="$t('正则（可选）')">
-      <input v-model="ruleSample" class="lm-input wide" :placeholder="$t('试跑样例')">
-      <button class="lm-btn" @click="previewRule">{{ $t('试跑') }}</button>
-      <button class="lm-btn" @click="addRule">{{ $t('添加规则') }}</button>
-      <span v-if="rulePreview" class="rh-sub">{{ rulePreview }}</span>
-    </div>
-    <div v-for="(r, i) in customRules" :key="i" class="rh-kv">
-      <span class="k">{{ r.field || '' }} {{ r.pattern || '' }}</span>
-      <span class="v"><button class="lm-btn ghost" @click="removeRule(i)">{{ $t('删除') }}</button></span>
-    </div>
-    <div class="rh-row" style="margin-bottom:2px">
-      <span class="rh-sub">{{ $t('隐私脱敏') }}：</span>
-      <label v-for="exit in EXITS" :key="exit.key" class="rh-label">
-        <input type="checkbox" v-model="privacy[exit.key]" @change="onPrivacyChange">
-        {{ $t(exit.label || '') }}
-      </label>
-      <span class="rh-sub">{{ $t('脱敏展示不会被当作真实值保存') }}</span>
+    <div class="rh-sec" style="padding:12px 16px">
+      <div class="rh-row">
+        <span class="au-sec-t" :title="$t('脱敏展示不会被当作真实值保存')">{{ $t('隐私脱敏') }}</span>
+        <label v-for="exit in EXITS" :key="exit.key" class="rh-label">
+          <input type="checkbox" v-model="privacy[exit.key]" @change="onPrivacyChange">
+          {{ $t(exit.label || '') }}
+        </label>
+        <span style="flex:1"></span>
+        <button class="rh-fold" :class="{ open: showRules }" @click="showRules = !showRules">
+          {{ $t('自定义脱敏规则') }}<v-icon size="15">mdi-chevron-down</v-icon></button>
+      </div>
+      <template v-if="showRules">
+        <div class="rh-toolbar" style="margin-top:12px">
+          <input v-model="ruleDraft.field" class="lm-input mid" :placeholder="$t('字段名')">
+          <input v-model="ruleDraft.pattern" class="lm-input wide" :placeholder="$t('正则（可选）')">
+          <input v-model="ruleSample" class="lm-input wide" :placeholder="$t('试跑样例')">
+          <button class="lm-btn" @click="previewRule">{{ $t('试跑') }}</button>
+          <button class="lm-btn primary" @click="addRule">{{ $t('添加规则') }}</button>
+        </div>
+        <div v-if="rulePreview" class="rh-note" style="margin-top:10px">{{ rulePreview }}</div>
+        <div v-for="(r, i) in customRules" :key="i" class="rh-kv">
+          <span class="k rh-mono">{{ r.field || '' }} {{ r.pattern || '' }}</span>
+          <span class="v"><button class="lm-icon-btn" :title="$t('删除')" @click="removeRule(i)">
+            <v-icon size="15">mdi-trash-can-outline</v-icon></button></span>
+        </div>
+      </template>
     </div>
     <div v-if="error" class="rh-warn">{{ error }}</div>
     <div v-if="notice" class="lm-snap-notice">{{ notice }}</div>
 
     <div class="lm-snap-head">
-      <b>{{ $t('变更前快照') }}</b>
-      <span class="rh-sub">{{ $t('写操作前自动保存，可预览后恢复；不可恢复的操作会标明原因') }}</span>
-      <span v-if="usage" class="rh-sub">
-        {{ usage.count }} {{ $t('个') }} · {{ Math.round(usage.bytes / 1024) }}KB
-        <template v-if="usage.near_limit">· {{ $t('接近上限，请清理旧快照') }}</template>
-      </span>
-      <button class="lm-btn" @click="refreshSnapshots">{{ $t('刷新') }}</button>
+      <b :title="$t('写操作前自动保存，可预览后恢复；不可恢复的操作会标明原因')">{{ $t('变更前快照') }}</b>
+      <span v-if="usage?.near_limit" class="rh-tag warn">{{ $t('接近上限，请清理旧快照') }}</span>
+      <span style="flex:1"></span>
+      <button class="lm-icon-btn" :title="$t('刷新')" @click="refreshSnapshots"><v-icon size="16">mdi-refresh</v-icon></button>
     </div>
     <div class="lm-snap-list">
       <div v-for="snap in snapshots" :key="snap.id" class="lm-snap-item">
@@ -81,7 +95,7 @@
           <button class="lm-btn" @click="removeSnapshot(snap.id)">{{ $t('删除快照') }}</button>
         </div>
       </div>
-      <div v-if="!snapshots.length" class="rh-sub">{{ $t('暂无快照，执行写操作后自动生成') }}</div>
+      <div v-if="!snapshots.length" class="rh-empty">{{ $t('暂无快照，执行写操作后自动生成') }}</div>
     </div>
 
     <div class="lm-grid-wrap rh-scroll">
@@ -105,10 +119,10 @@
         </tbody>
       </table>
     </div>
-    <div class="rh-row" style="margin-top:8px">
-      <button class="lm-btn" :disabled="page === 0" @click="page--; load()">{{ $t('上一页') }}</button>
-      <span class="rh-sub">{{ $t('第 {0} 页', [page + 1]) }}</span>
-      <button class="lm-btn" :disabled="(page + 1) * PAGE_SIZE >= total"
+    <div class="rh-row" style="justify-content:center">
+      <button class="lm-btn ghost" :disabled="page === 0" @click="page--; load()">{{ $t('上一页') }}</button>
+      <span class="rh-tag">{{ page + 1 }}</span>
+      <button class="lm-btn ghost" :disabled="(page + 1) * PAGE_SIZE >= total"
         @click="page++; load()">{{ $t('下一页') }}</button>
     </div>
   </div>
@@ -158,6 +172,7 @@ async function onPrivacyChange() {
 }
 const rows = ref([]); const error = ref(''); const notice = ref('')
 const locateId = ref('')
+const showMore = ref(false); const showRules = ref(false)
 const snapshots = ref([]); const restoring = ref('')
 const fmtTime = (s) => s ? new Date(s * 1000).toLocaleString() : ''
 const maskedText = (v) => maskForCurrentExit(v ?? '', 'screen')
@@ -451,13 +466,15 @@ onUnmounted(() => {
 })
 </script>
 <style scoped>
-.lm-snap-head{display:flex;align-items:center;gap:8px;margin:8px 0 6px}
-.lm-snap-list{display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto;margin-bottom:10px}
-.lm-snap-item{border:1px solid var(--border-soft,#e5e5e5);border-radius:6px;padding:8px 10px}
+.au-sec-t{font-size:13px;font-weight:600;color:var(--text)}
+.lm-snap-head{display:flex;align-items:center;gap:8px;font-size:13px}
+.lm-snap-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;max-height:280px;overflow:auto;scrollbar-width:none}
+.lm-snap-list::-webkit-scrollbar{display:none}
+.lm-snap-item{background:var(--surface);border:1px solid var(--border-soft);border-radius:12px;padding:14px 16px;min-width:0}
 .lm-snap-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.lm-snap-title{font-weight:600}
-.lm-snap-detail{margin-top:4px;word-break:break-all;color:var(--text-2)}
-.lm-snap-actions{display:flex;gap:8px;margin-top:6px}
-.lm-snap-notice{margin:6px 0;color:var(--success,#2e9e5b)}
+.lm-snap-title{font-weight:600;font-size:13px}
+.lm-snap-detail{margin-top:8px;word-break:break-all;color:var(--muted);font-size:11.5px;line-height:1.6}
+.lm-snap-actions{display:flex;gap:8px;margin-top:10px}
+.lm-snap-notice{font-size:12px;color:var(--success);background:color-mix(in srgb,var(--success) 8%,transparent);border-radius:8px;padding:9px 12px}
 .lm-locate-hit{outline:2px solid var(--accent,#3671e8);outline-offset:-2px}
 </style>
