@@ -58,6 +58,14 @@ lm-driver-doris = { path = "../crates/lm-driver-doris" }
 lm-driver-starrocks = { path = "../crates/lm-driver-starrocks" }
 lm-driver-tdengine = { path = "../crates/lm-driver-tdengine" }
 
+# macOS 通知授权状态原生读取（UNUserNotificationCenter）：插件桌面端
+# permission_state 恒 Granted 读不到系统开关；两 crate 已在依赖树内同版本。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-user-notifications = { version = "0.3", features = ["UNUserNotificationCenter", "UNNotificationSettings", "block2"] }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -105,7 +105,7 @@ export function createSettingPages() {
         [S('传输',true,$t('文件传输完成/失败')), S('更新',true,$t('发现新版本')),
          S('连接',true,$t('连接断开/恢复')), S('提示音',false,$t('系统通知带提示音')),
          S('仅窗口不在前台时',true,$t('窗口在前台时只用应用内提示，要紧通知除外')),
-         BTN('系统通知权限','申请权限并发送测试',$t('桌面端权限由系统设置管理，被关时请到系统设置里打开 LmDesk 通知'),{cmd:'systemNotifyTest'})],
+         BTN('系统通知权限','申请权限并发送测试',$t('没有通知权限时会自动打开系统通知设置页'),{cmd:'systemNotifyTest'})],
       ]},
       { title:'邮件通知', icon:'mdi-email-outline', cols:[
         [INP('SMTP 服务器','',$t('自动化邮件渠道统一用这里的配置，任务里只需勾邮件')),

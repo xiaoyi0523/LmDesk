@@ -124,17 +124,26 @@ export async function notifySystem({ category = 'automation', level = 'info',
   return { sent: true, reason: 'ok' }
 }
 
-/** 权限状态/申请（设置页用）。桌面端插件恒 granted，系统级开关
- *  读不到，设置页文案引导去系统设置核对；浏览器走 Notification。 */
+/** 权限结果归一：{permission, openedSettings}。旧形态字符串也收。 */
+export function normalizeNotifyPermission(r) {
+  if (typeof r === 'string') return { permission: r, openedSettings: false }
+  return { permission: r?.permission || 'unknown',
+    openedSettings: !!r?.openedSettings }
+}
+
+/** 权限状态/申请（设置页用）。Mac 原生读授权状态：未决定弹系统
+ *  授权框，已拒绝自动打开系统设置通知页（openedSettings=true）；
+ *  其余桌面端插件恒 granted；浏览器走 Notification。 */
 export async function systemNotifyPermission(request = false) {
   if (inTauriEnv()) {
     try {
-      const r = await invoke('system_notify_permission', { request })
-      return r?.permission || 'granted'
-    } catch { return 'unknown' }
+      return normalizeNotifyPermission(
+        await invoke('system_notify_permission', { request }))
+    } catch { return { permission: 'unknown', openedSettings: false } }
   }
-  if (typeof Notification === 'undefined') return 'unsupported'
+  if (typeof Notification === 'undefined')
+    return { permission: 'unsupported', openedSettings: false }
   if (request && Notification.permission === 'default')
-    return Notification.requestPermission()
-  return Notification.permission
+    return normalizeNotifyPermission(await Notification.requestPermission())
+  return normalizeNotifyPermission(Notification.permission)
 }

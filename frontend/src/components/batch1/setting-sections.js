@@ -233,12 +233,18 @@ export function createSettingSections({ accent, allRows, applied, applyCliSettin
             }
             if(row.cmd==='systemNotifyTest'){
               const perm = await systemNotifyPermission(true)
-              if(perm==='denied'){ note.value=$t('系统通知权限被拒绝，请到系统设置里打开 LmDesk 的通知权限'); return }
+              if(perm.permission!=='granted'){
+                // Mac 没权限时后端已自动打开系统设置通知页，不让用户自己找
+                note.value = perm.openedSettings
+                  ? $t('没有通知权限，已打开系统通知设置，打开 LmDesk 通知后回来再测')
+                  : $t('系统通知权限被拒绝，请到系统设置里打开 LmDesk 的通知权限')
+                return
+              }
               const r = await notifySystem({ category:'automation', level:'urgent',
                 title:$t('LmDesk 系统通知测试'),
                 body:$t('看到这条说明系统通知已通，点击可回到 LmDesk'),
                 target:{ kind:'setting' } })
-              note.value = r.sent ? $t('测试通知已发送，没看到请检查系统设置里的 LmDesk 通知开关')
+              note.value = r.sent ? $t('测试通知已发送')
                 : $t('测试通知未发送：')+r.reason
               return
             }

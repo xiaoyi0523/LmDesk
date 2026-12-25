@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { appSettings, SETTING_DEFAULTS } from './app-settings.js'
 import { notifyDecision, quietActive, _resetNotifyDedupe,
-  notifyProhibited, setNotifyProhibited } from './system-notify.js'
+  notifyProhibited, setNotifyProhibited,
+  normalizeNotifyPermission } from './system-notify.js'
 
 const reset = () => {
   Object.assign(appSettings, SETTING_DEFAULTS)
@@ -62,4 +63,14 @@ test('禁止系统通知：一键禁止全部、时长到期自动恢复', () =>
   assert.equal(notifyProhibited(at(23, 59)), true)
   setNotifyProhibited(false)
   assert.equal(notifyProhibited(at(12)), false)
+})
+
+test('权限结果归一：带 openedSettings 与旧字符串形态', () => {
+  assert.deepEqual(
+    normalizeNotifyPermission({ permission: 'denied', openedSettings: true }),
+    { permission: 'denied', openedSettings: true })
+  assert.deepEqual(normalizeNotifyPermission('granted'),
+    { permission: 'granted', openedSettings: false })
+  assert.deepEqual(normalizeNotifyPermission(null),
+    { permission: 'unknown', openedSettings: false })
 })
