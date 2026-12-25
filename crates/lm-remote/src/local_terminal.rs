@@ -610,12 +610,13 @@ mod tests {
         #[cfg(not(windows))]
         session.write(b"tput cols\r").unwrap();
 
-        let needle = if cfg!(windows) { "lm-echo-ok" } else { "123" };
+        // Windows 等 cd 输出的工作目录名（最后一条命令），确保前面的输出都已到达
+        let base = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let needle = if cfg!(windows) { base.as_str() } else { "123" };
         let out = read_until(&session, needle, Duration::from_secs(15));
         assert!(out.contains("lm-init-ok"), "初始命令应真执行，输出: {out:?}");
         assert!(out.contains("lm-echo-ok"), "echo 应有输出: {out:?}");
         // pwd 输出应含工作目录（macOS /tmp 可能解析为 /private/tmp，只比目录名）
-        let base = dir.file_name().unwrap().to_string_lossy().into_owned();
         assert!(out.contains(&base), "pwd 应在工作路径 {dir_str}，输出: {out:?}");
         #[cfg(not(windows))]
         assert!(out.contains("123"), "resize 后 tput cols 应为 123，输出: {out:?}");
