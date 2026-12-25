@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// 可版本化数据库模型：目录式模型文件读写（tables/views/routines +
+/// model.json 清单、diff、版本脚本），配合 Git 做版本管理。
+pub mod versioned;
+pub use versioned::*;
+
 /// lm-db 统一错误类型。
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
