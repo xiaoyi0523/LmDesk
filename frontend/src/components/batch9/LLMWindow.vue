@@ -211,6 +211,7 @@
                 <button v-else class="send-btn" :title="$t('发送（Enter）')" :disabled="!draft.trim()&&!attachments.length" @click="send"><v-icon size="16">mdi-arrow-up</v-icon></button>
               </div>
             </div>
+            <AgentSkillsBar @change="skillsPrompt = $event" />
           </div>
         </div>
       </section>
@@ -238,6 +239,7 @@ import { t as $t } from '../../locales/index.js'
 import AgentProcess from './agent/AgentProcess.vue'
 import AgentText from './agent/AgentText.vue'
 import AgentApprovalDialog from './agent/AgentApprovalDialog.vue'
+import AgentSkillsBar from './agent/AgentSkillsBar.vue'
 import UsageRing from './UsageRing.vue'
 import ChatSessionList from './ChatSessionList.vue'
 import { createAgentState, applyAgentEvent, resolveApproval } from './agent/agent-events.js'
@@ -250,6 +252,7 @@ const histCollapsed = ref(false), histOpen = ref(false), attachments = ref([])
 const findOpen = ref(false), findKw = ref(''), findCase = ref(false), findWord = ref(false), findRegex = ref(false), findIndex = ref(0), findInput = ref(null), fileInput = ref(null)
 const mentionOpen = ref(false), mentionKw = ref(''), mentionIndex = ref(0)
 const mentionAssets = ref([]) // [{asset,status,tables,context,error,promise}] 多选引用，可逐个/全部清除
+const skillsPrompt = ref('') // 已启用 Skills 指令（caveman 档位/自定义），发送时拼入上下文
 const pendingContext = ref(null) // 场景问 AI 的类型化信封，发送时拼入并清除
 const dropRefs = ref(loadDropRefs()) // 长按拖入的对象引用（库/表/容器/终端…），发送时带类型化上下文
 watch(dropRefs, (v) => saveDropRefs(v), { deep: true })
@@ -603,7 +606,7 @@ async function send() {
       scene: preset?.scene || 'general',
       presetId: presetId.value || null,
       messages: history,
-      context: [mentionContext,
+      context: [skillsPrompt.value, mentionContext,
         ...dropRefs.value.map(r => aiContextSummary(buildAiContext({
           scene: 'drag-ref', asset_id: r.asset_id, asset_name: r.asset_name,
           asset_kind: r.asset_type, selection: r.selection,
