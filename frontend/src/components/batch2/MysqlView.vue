@@ -249,6 +249,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { dbTestConnection, dbListDatabases, dbListTables, dbListColumns, dbTablePage, dbExecute, dbRealtimeInfo, dbUsers, dbIndexes } from '../../api/tauri.js'
 import { isReal, rawOf, quoteIdent, cloneCellText, fmtCell } from '../../api/real.js'
 import TransferDialog from '../shared/TransferDialog.vue'
+import { useActiveInterval } from '../shared/use-active-interval.js'
 import DbWorkbench from '../shared/DbWorkbench.vue'
 import ErDiagram from '../shared/ErDiagram.vue'
 import TableDesigner from '../shared/TableDesigner.vue'
@@ -750,9 +751,9 @@ function onViewKey(e){
 function onDocClick(){ ctxMenu.value=null }
 onMounted(()=>{ addEventListener('lmdesk:db-nav',onDbNav); addEventListener('lmdesk:obj-pin',onObjPin); addEventListener('keydown',onViewKey); addEventListener('click',onDocClick); syncPinnedFromStore(); emitState() })
 onUnmounted(()=>{ removeEventListener('lmdesk:db-nav',onDbNav); removeEventListener('lmdesk:obj-pin',onObjPin); removeEventListener('keydown',onViewKey); removeEventListener('click',onDocClick) })
-let autoTimer=null
-watch(autoRefresh,v=>{ clearInterval(autoTimer); if(v) autoTimer=setInterval(()=>{ if(tab.value===$t('数据')) refreshData() },10000) })
-onUnmounted(()=>clearInterval(autoTimer))
+/* P11：自动刷新只在页签激活且应用可见时跑，恢复时立即刷一次 */
+useActiveInterval(()=>{ if(tab.value===$t('数据')) refreshData() },10000,autoRefresh,
+  { onResume:()=>{ if(tab.value===$t('数据')) refreshData() } })
 function onDesignerDone() {
   savedTable.value = designer.value?.table || sel.value?.name || ''
   designer.value = null; refresh(); savedTick.value++

@@ -108,3 +108,89 @@ test('阶段0 db-state 适配层：MySQL cats 合成 treeRows 三层', () => {
   assert.deepEqual(rows.filter(r => r.kind === 'tnode').map(r => r.label),
     ['db1', '表', 'a1', 'a2', 'db2'])
 })
+
+/* ---------- P08：窗口定位与分段 memo ---------- */
+import { createFlatRowsCache, treeWindowRange, treeWindowRangeRows } from './tree-rows.js'
+
+function bruteWindow(rows, scrollTop, viewportH, buf = 240) {
+  // 独立参考：逐行累加底缘，按旧线性扫描语义直接判定
+  const bottoms = []; let acc = 0
+  for (const r of rows) { acc += r.h; bottoms.push(acc) }
+  let start = rows.length
+  for (let i = 0; i < rows.length; i++) if (bottoms[i] >= scrollTop - buf) { start = i; break }
+  let end = rows.length
+  for (let i = start; i < rows.length; i++) if (bottoms[i] > scrollTop + viewportH + buf) { end = i + 1; break }
+  return { start, end, offsetY: start ? bottoms[start - 1] : 0 }
+}
+
+test('P08 treeWindowRange O(1) 与旧线性扫描等价（随机深滚动）', () => {
+  let seed = 7
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+  for (let trial = 0; trial < 300; trial++) {
+    const count = Math.floor(rnd() * 5000)
+    const rowH = [30, 34, 40][Math.floor(rnd() * 3)]
+    const rows = Array.from({ length: count }, () => ({ h: rowH }))
+    const scrollTop = Math.floor(rnd() * (count * rowH + 2000))
+    const viewportH = 200 + Math.floor(rnd() * 1200)
+    assert.deepEqual(
+      treeWindowRange({ count, rowH, scrollTop, viewportH }),
+      bruteWindow(rows, scrollTop, viewportH),
+      `trial=${trial} count=${count} rowH=${rowH} st=${scrollTop} vh=${viewportH}`)
+  }
+  assert.deepEqual(treeWindowRange({ count: 0, rowH: 30, scrollTop: 0, viewportH: 600 }),
+    { start: 0, end: 0, offsetY: 0 })
+})
+
+test('P08 treeWindowRangeRows 前缀二分与线性扫描等价（混合行高）', () => {
+  let seed = 13
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+  for (let trial = 0; trial < 200; trial++) {
+    const count = Math.floor(rnd() * 800)
+    const rows = Array.from({ length: count }, () => ({ h: 20 + Math.floor(rnd() * 30) }))
+    const total = rows.reduce((n, r) => n + r.h, 0)
+    const scrollTop = Math.floor(rnd() * (total + 1000))
+    const viewportH = 200 + Math.floor(rnd() * 1000)
+    assert.deepEqual(treeWindowRangeRows(rows, scrollTop, viewportH),
+      bruteWindow(rows, scrollTop, viewportH), `trial=${trial}`)
+  }
+})
+
+test('P08 分段 memo：健康外壳更新同引用、单连接更新只重建该段、pin 只重建置顶段', () => {
+  const build = createFlatRowsCache()
+  const a1 = { id: 1, name: 'c1' }, a2 = { id: 2, name: 'c2' }
+  const tree1 = { expanded: true, db: 'd', dbs: ['d'], expandedDbs: ['d'],
+    expandedCats: ['d:表'], catsByDb: { d: [cat('表', ['t1'])] } }
+  const args = (over = {}) => ({
+    filteredGroups: [{ name: 'g', assets: [a1, a2] }], navMode: false, collapsed: {},
+    dbTrees: { 1: tree1 }, rowH, sortObjs, isPinned: () => false, pinsVersion: 0, ...over,
+  })
+  const first = build(args())
+  assert.deepEqual(first.map(r => r.kind), ['group', 'asset', 'db', 'cat', 'obj', 'asset'])
+  // 健康更新：filteredGroups/dbTrees 外壳全换、内部引用不变 → 同一 flat 引用
+  assert.equal(build(args()), first)
+  // pin 版本变化但 isPinned 结果段含 obj（置顶敏感）→ 重建，行对象换新
+  const pinned = build(args({ pinsVersion: 1, isPinned: () => true }))
+  assert.notEqual(pinned, first)
+  assert.equal(pinned.find(r => r.kind === 'obj').pinned, true)
+  // 无置顶段（a2 段）行对象在 pin 重建后仍复用
+  assert.equal(pinned[pinned.length - 1], first[first.length - 1])
+  // 单连接树更新（a1 收起）：a2 段与组头复用
+  const collapsedTree = build(args({ pinsVersion: 1, isPinned: () => true,
+    dbTrees: { 1: { ...tree1, expanded: false } } }))
+  assert.deepEqual(collapsedTree.map(r => r.kind), ['group', 'asset', 'asset'])
+  assert.equal(collapsedTree[0], pinned[0])
+  assert.equal(collapsedTree[2], pinned[pinned.length - 1])
+  // 组折叠：只剩组头；再展开恢复（段缓存仍在）
+  assert.deepEqual(build(args({ collapsed: { g: true } })).map(r => r.kind), ['group'])
+})
+
+test('P08 分段 memo 与 buildFlatRows 输出一致', () => {
+  const build = createFlatRowsCache()
+  const tree = { expanded: true, db: 'db1', cat: '表',
+    dbs: ['db1', 'db2'], expandedDbs: ['db1', 'db2'],
+    expandedCats: ['db1:表', 'db2:表'],
+    catsByDb: { db1: [cat('表', ['a1'])], db2: [cat('表', ['b1', 'b2'])] } }
+  const input = { filteredGroups: groups, navMode: false, collapsed: {},
+    dbTrees: { 1: tree }, rowH, sortObjs, isPinned }
+  assert.deepEqual(build({ ...input, pinsVersion: 0 }), buildFlatRows(input))
+})

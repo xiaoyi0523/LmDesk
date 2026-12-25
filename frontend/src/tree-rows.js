@@ -11,34 +11,126 @@ export function catsForDb(tree, db) {
   return db === tree.db ? (tree.cats || []) : []
 }
 
+/* 单个连接的展开行段（asset 行 + 其下 tnode/db/cat/obj）。
+ * hasPinnable 标记段内是否有置顶敏感行，供分段缓存判断 pin 变化是否需重建。 */
+function assetRows(asset, tree, rowH, sortObjs, isPinned) {
+  const rows = [{ kind: 'asset', key: 'a:' + asset.id, asset, h: rowH.asset }]
+  let hasPinnable = false
+  const canExpand = !!(tree && ((tree.treeRows && tree.treeRows.length) || (tree.dbs && tree.dbs.length)))
+  if (canExpand && tree?.expanded && tree.treeRows?.length) for (const n of tree.treeRows) {
+    if (n.pinnable) hasPinnable = true
+    rows.push({ kind: 'tnode', key: 'tn:' + asset.id + ':' + n.key, assetId: asset.id, h: rowH.asset, ...n,
+      pinned: n.pinnable ? isPinned(asset.id, n.db, n.catLabel, n.name) : false })
+  }
+  else if (canExpand && tree?.expanded) for (const db of tree.dbs || []) {
+    const dbExpanded = (tree.expandedDbs || []).includes(db)
+    rows.push({ kind: 'db', key: 'db:' + asset.id + ':' + db, assetId: asset.id, db, current: tree.db === db, catCurrent: tree.db === db && !!tree.cat, expanded: dbExpanded, h: rowH.asset })
+    if (dbExpanded) for (const cat of catsForDb(tree, db)) {
+      const catKey = db + ':' + cat.label
+      const catExpanded = (tree.expandedCats || []).includes(catKey)
+      // 选中互斥：打开具体表时只高亮 obj，分类列表态才高亮 cat
+      rows.push({ kind: 'cat', key: 'cat:' + asset.id + ':' + db + ':' + cat.label, assetId: asset.id, db, cat, current: tree.db === db && tree.cat === cat.label && !tree.table, expanded: catExpanded, expandable: !!cat.expandable || !!(cat.objects && cat.objects.length), h: rowH.asset })
+      if (catExpanded) {
+        hasPinnable = true
+        for (const obj of sortObjs(cat.objects || [], asset.id, db, cat.label))
+          rows.push({ kind: 'obj', key: 'obj:' + asset.id + ':' + db + ':' + cat.label + ':' + obj.name, assetId: asset.id, db, cat: cat.label, name: obj.name, icon: obj.icon || 'mdi-table', color: obj.color || '#3E9B8F', objKind: obj.objKind || 'table', current: tree.db === db && tree.table === obj.name, pinned: isPinned(asset.id, db, cat.label, obj.name), h: rowH.asset })
+      }
+    }
+  }
+  return { rows, hasPinnable }
+}
+
 export function buildFlatRows({ filteredGroups, navMode, collapsed, dbTrees, rowH, sortObjs, isPinned }) {
   const rows = []
   for (const g of filteredGroups) {
     rows.push({ kind: 'group', key: 'g:' + g.name, name: g.name, count: g.assets.length, h: rowH.group })
-    if (!navMode && !collapsed[g.name]) for (const asset of g.assets) {
-      rows.push({ kind: 'asset', key: 'a:' + asset.id, asset, h: rowH.asset })
-      const tree = dbTrees[asset.id]
-      const canExpand = !!(tree && ((tree.treeRows && tree.treeRows.length) || (tree.dbs && tree.dbs.length)))
-      if (canExpand && tree?.expanded && tree.treeRows?.length) for (const n of tree.treeRows)
-        rows.push({ kind: 'tnode', key: 'tn:' + asset.id + ':' + n.key, assetId: asset.id, h: rowH.asset, ...n,
-          pinned: n.pinnable ? isPinned(asset.id, n.db, n.catLabel, n.name) : false })
-      else if (canExpand && tree?.expanded) for (const db of tree.dbs || []) {
-        const dbExpanded = (tree.expandedDbs || []).includes(db)
-        rows.push({ kind: 'db', key: 'db:' + asset.id + ':' + db, assetId: asset.id, db, current: tree.db === db, catCurrent: tree.db === db && !!tree.cat, expanded: dbExpanded, h: rowH.asset })
-        if (dbExpanded) for (const cat of catsForDb(tree, db)) {
-          const catKey = db + ':' + cat.label
-          const catExpanded = (tree.expandedCats || []).includes(catKey)
-          // 选中互斥：打开具体表时只高亮 obj，分类列表态才高亮 cat
-          rows.push({ kind: 'cat', key: 'cat:' + asset.id + ':' + db + ':' + cat.label, assetId: asset.id, db, cat, current: tree.db === db && tree.cat === cat.label && !tree.table, expanded: catExpanded, expandable: !!cat.expandable || !!(cat.objects && cat.objects.length), h: rowH.asset })
-          if (catExpanded) {
-            for (const obj of sortObjs(cat.objects || [], asset.id, db, cat.label))
-              rows.push({ kind: 'obj', key: 'obj:' + asset.id + ':' + db + ':' + cat.label + ':' + obj.name, assetId: asset.id, db, cat: cat.label, name: obj.name, icon: obj.icon || 'mdi-table', color: obj.color || '#3E9B8F', objKind: obj.objKind || 'table', current: tree.db === db && tree.table === obj.name, pinned: isPinned(asset.id, db, cat.label, obj.name), h: rowH.asset })
-          }
-        }
-      }
-    }
+    if (!navMode && !collapsed[g.name]) for (const asset of g.assets)
+      rows.push(...assetRows(asset, dbTrees[asset.id], rowH, sortObjs, isPinned).rows)
   }
   return rows
+}
+
+/**
+ * P08 分段 memo 版 flatten：按连接分段缓存行数组，段有效性按输入引用判定
+ * （asset 对象、该连接的 dbTrees 条目、行高；pin 版本仅对含置顶行段生效）。
+ * - 健康更新只换 filteredGroups 外壳、asset/tree 引用不变 → 全段命中，
+ *   且段序列与上次全等时直接返回同一 flat 数组引用（下游 computed 不重算）；
+ * - 单连接展开/树数据更新只重建该连接段；pin 切换只重建含置顶行的段；
+ * - 缓存软上限修剪，避免连接增删后无界驻留。
+ * 前提：dbTrees 条目与 asset 以不可变方式更新（app-rail 均整条替换）。
+ */
+export function createFlatRowsCache() {
+  const assetSegs = new Map() // assetId -> {asset, tree, rowHAsset, pinsVersion, hasPinnable, rows}
+  const headerSegs = new Map() // groupName -> {count, rowHGroup, rows}
+  let prevSegList = null, prevFlat = null
+  return function buildFlatRowsCached({ filteredGroups, navMode, collapsed, dbTrees, rowH, sortObjs, isPinned, pinsVersion = 0 }) {
+    const segList = []
+    const seenAssets = new Set(), seenGroups = new Set()
+    for (const g of filteredGroups) {
+      seenGroups.add(g.name)
+      let header = headerSegs.get(g.name)
+      if (!header || header.count !== g.assets.length || header.rowHGroup !== rowH.group) {
+        header = { count: g.assets.length, rowHGroup: rowH.group,
+          rows: [{ kind: 'group', key: 'g:' + g.name, name: g.name, count: g.assets.length, h: rowH.group }] }
+        headerSegs.set(g.name, header)
+      }
+      segList.push(header.rows)
+      if (!navMode && !collapsed[g.name]) for (const asset of g.assets) {
+        seenAssets.add(asset.id)
+        const tree = dbTrees[asset.id]
+        let seg = assetSegs.get(asset.id)
+        if (!seg || seg.asset !== asset || seg.tree !== tree || seg.rowHAsset !== rowH.asset ||
+            (seg.hasPinnable && seg.pinsVersion !== pinsVersion)) {
+          const built = assetRows(asset, tree, rowH, sortObjs, isPinned)
+          seg = { asset, tree, rowHAsset: rowH.asset, pinsVersion,
+            hasPinnable: built.hasPinnable, rows: built.rows }
+          assetSegs.set(asset.id, seg)
+        } else if (seg.pinsVersion !== pinsVersion) seg.pinsVersion = pinsVersion
+        segList.push(seg.rows)
+      }
+    }
+    if (assetSegs.size > Math.max(512, seenAssets.size * 2))
+      for (const k of assetSegs.keys()) if (!seenAssets.has(k)) assetSegs.delete(k)
+    if (headerSegs.size > Math.max(128, seenGroups.size * 2))
+      for (const k of headerSegs.keys()) if (!seenGroups.has(k)) headerSegs.delete(k)
+    if (prevSegList && prevSegList.length === segList.length &&
+        segList.every((x, i) => x === prevSegList[i])) return prevFlat
+    const flat = []
+    for (const seg of segList) for (const r of seg) flat.push(r)
+    prevSegList = segList; prevFlat = flat
+    return flat
+  }
+}
+
+/**
+ * P08 虚拟窗口：行高一致时 floor(scrollTop/rowHeight) 直接定位 O(1)，
+ * 不再从头线性累加找深滚动位置。语义与旧线性扫描一致：
+ * start=首个底缘 >= scrollTop-buf 的行，end=首个底缘 > 视口底+buf 的行之后。
+ */
+export function treeWindowRange({ count, rowH, scrollTop, viewportH, buf = 240 }) {
+  if (!count || !(rowH > 0)) return { start: 0, end: 0, offsetY: 0 }
+  const start = Math.min(count, Math.max(0, Math.ceil((scrollTop - buf) / rowH) - 1))
+  const end = Math.min(count, Math.max(start, Math.floor((scrollTop + viewportH + buf) / rowH) + 1))
+  return { start, end, offsetY: start * rowH }
+}
+
+/* 行高不一致时的兜底：前缀和（按 rows 引用 WeakMap 缓存）+ 二分。 */
+const prefixCache = new WeakMap()
+export function treeWindowRangeRows(rows, scrollTop, viewportH, buf = 240) {
+  let prefix = prefixCache.get(rows)
+  if (!prefix) {
+    prefix = new Float64Array(rows.length + 1)
+    for (let i = 0; i < rows.length; i++) prefix[i + 1] = prefix[i] + rows[i].h
+    prefixCache.set(rows, prefix)
+  }
+  const top = scrollTop - buf, bottom = scrollTop + viewportH + buf
+  let lo = 0, hi = rows.length
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (prefix[mid + 1] >= top) hi = mid; else lo = mid + 1 }
+  const start = lo
+  lo = start; hi = rows.length
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (prefix[mid + 1] > bottom) hi = mid; else lo = mid + 1 }
+  const end = lo < rows.length ? lo + 1 : rows.length
+  return { start, end: Math.max(start, end), offsetY: prefix[start] || 0 }
 }
 
 /**

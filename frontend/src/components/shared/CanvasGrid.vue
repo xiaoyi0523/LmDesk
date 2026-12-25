@@ -54,9 +54,9 @@
  *   sort({key,dir,colIndex}) / header-action({action,colIndex,column,event}) /
  *   input-row-change(colIndex,value) / copy(text)
  */
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue'
 import { appSettings, settingBool, onSettingsChange } from '../../api/app-settings.js'
-import { cmpVal, rawVal, readTheme, glyph, ellipsize, resolveColor, cellSpec, drawCheckbox, wrapLines } from './canvas-grid-utils.js'
+import { cmpVal, rawVal, readTheme, glyph, ellipsize, resolveColor, cellSpec, drawCheckbox, wrapLines, visibleColRange, colIndexAt, measureCached } from './canvas-grid-utils.js'
 import { useCanvasGridEdit } from './canvas-grid-edit.js'
 import { headerSubText, resolveAlign } from './table-ui.js'
 import { t as $t } from '../../locales/index.js'
@@ -152,7 +152,12 @@ const display = computed(() => {
   const { key, dir } = internalSort.value
   if (!controlledSort.value && props.sortable && key !== undefined) {
     const col = props.columns.find(c => c.key === key)
-    if (col) list.sort((a, b) => cmpVal(rawVal(a.row, col), rawVal(b.row, col)) * dir)
+    // decorate-sort：排序键每行只取一次（col.value 可能不便宜），不进比较器反复算
+    if (col) {
+      const keyed = list.map(w => ({ w, k: rawVal(w.row, col) }))
+      keyed.sort((a, b) => cmpVal(a.k, b.k) * dir)
+      return keyed.map(x => x.w)
+    }
   }
   return list
 })
@@ -213,14 +218,27 @@ const fontOf = (weight = '', size = 12) => `${weight}${size}px ${theme.fontFamil
 let rafId = 0, drawCount = 0, drawMsTotal = 0, drawMsLast = 0, visibleRows = 0
 let headerZones = [] // {x,w,ci,action}
 const snapTop = v => props.roundRowScroll ? v - (v % effRowHeight.value) : v
-function scheduleDraw() { if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; draw() }) }
+/* P07 相同滚动位置不重绘：drawDirty 由一切非滚动变更（数据/主题/尺寸/
+ * hover/选中…）经 scheduleDraw() 置位；纯滚动事件只在吸附后位置真变了
+ * 或有脏标记时才排帧，scroll 事件连发同位置直接丢弃。 */
+let drawDirty = true, lastDrawnSt = null, lastDrawnSl = null
+function scheduleDraw() {
+  drawDirty = true
+  if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; draw() })
+}
+function scheduleScrollDraw() {
+  const el = scrollEl.value; if (!el) return
+  if (!drawDirty && snapTop(el.scrollTop) === lastDrawnSt && el.scrollLeft === lastDrawnSl) return
+  if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; draw() })
+}
 
 function draw() {
   const el = scrollEl.value, cv = canvasEl.value
   if (!el || !cv) return
   const t0 = performance.now()
   const w = el.clientWidth, h = el.clientHeight
-  if (!w || !h) return
+  if (!w || !h) return // 隐藏中：保留 drawDirty，激活/尺寸恢复时再绘
+  drawDirty = false
   if (viewportW.value !== w) viewportW.value = w
   if (viewportH.value !== h) viewportH.value = h
   const dpr = window.devicePixelRatio || 1
@@ -231,6 +249,11 @@ function draw() {
   const ctx = cv.getContext('2d')
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   const st = snapTop(el.scrollTop), sl = el.scrollLeft
+  lastDrawnSt = st; lastDrawnSl = sl
+  /* P07 二维裁剪：colX 前缀和二分可视列范围，行/表头只遍历可视列，
+   * 非可视列零遍历（旧版每可视行扫全部列再逐个判 x）。冻结列横滚后
+   * 由 paintLocked 单独画，主层范围已将其排除。 */
+  const colRange = visibleColRange(colX.value, colWidths.value, sl, w, gutterW.value, lockedCount.value)
   const hh = headerH.value, rh = effRowHeight.value
   const rows = display.value, sel = selectedSet.value, act = active.value
   ctx.fillStyle = theme.surface; ctx.fillRect(0, 0, w, h)
@@ -275,10 +298,9 @@ function draw() {
       ctx.fillStyle = theme.borderSoft; ctx.fillRect(gutterW.value - .5, y, .5, rh)
     }
 
-    for (let vi = 0; vi < visCols.value.length; vi++) {
+    for (let vi = colRange.start; vi < colRange.end; vi++) {
       const { col, ci } = visCols.value[vi]
       const x = colX.value[vi] - sl, cw = colWidths.value[vi]
-      if (x + cw < gutterW.value || x > w) continue
       const spec = cellSpec(row, col, di, 'screen', ui.value)
       const isActiveCell = props.cellSelect && act.r === di && act.c === ci
       if (isActiveCell) { ctx.fillStyle = theme.selBg; ctx.fillRect(x, y, cw, rh) }
@@ -312,7 +334,7 @@ function draw() {
       if (spec.chip) {
         const chipH = spec.chip.h || 20, chipPad = spec.chip.pad ?? 8
         ctx.font = '11px ' + (spec.chip.mono === false ? fontOf().slice(5) : theme.mono)
-        const tw = ctx.measureText(text).width
+        const tw = measureCached(ctx, text)
         const chipW = Math.min(tw + chipPad * 2, cw - pad * 2)
         ctx.fillStyle = resolveColor(spec.chip.bg)
         ctx.beginPath(); ctx.roundRect(tx, y + (rh - chipH) / 2, chipW, chipH, 4); ctx.fill()
@@ -328,14 +350,14 @@ function draw() {
         const shown = ellipsize(ctx, text, maxRight - tx)
         ctx.fillStyle = color
         let drawX = tx
-        if (align === 'right') drawX = maxRight - ctx.measureText(shown).width
-        else if (align === 'center') drawX = x + (cw - ctx.measureText(shown).width) / 2
+        if (align === 'right') drawX = maxRight - measureCached(ctx, shown)
+        else if (align === 'center') drawX = x + (cw - measureCached(ctx, shown)) / 2
         ctx.fillText(shown, drawX, y + rh / 2)
         if (spec.underline) {
-          const uw = ctx.measureText(shown).width
+          const uw = measureCached(ctx, shown)
           ctx.fillRect(drawX, y + rh / 2 + 8, uw, 1)
         }
-        if (deleted) ctx.fillRect(drawX, y + rh / 2, ctx.measureText(shown).width, 1)
+        if (deleted) ctx.fillRect(drawX, y + rh / 2, measureCached(ctx, shown), 1)
       }
       ctx.restore()
     }
@@ -354,10 +376,9 @@ function draw() {
     ctx.fillStyle = theme.borderSoft; ctx.fillRect(gutterW.value - .5, 0, .5, hh)
   }
   const { key: sk, dir: sd } = sortState.value
-  for (let vi = 0; vi < visCols.value.length; vi++) {
+  for (let vi = colRange.start; vi < colRange.end; vi++) {
     const { col, ci } = visCols.value[vi]
     const x = colX.value[vi] - sl, cw = colWidths.value[vi]
-    if (x + cw < gutterW.value || x > w) continue
     const isSorted = sk !== undefined && col.key === sk
     const pad = col.pad ?? props.cellPad
     const tools = typeof col.headerIcons === 'function' ? col.headerIcons(col) : (col.headerIcons || [])
@@ -384,7 +405,7 @@ function draw() {
         ctx.fillStyle = t.active ? theme.text : theme.muted
         ctx.fillText(g, ix, titleY)
       }
-      headerZones.push({ x: ix - 2 + (vi < lockedCount.value ? sl : 0), w: 20, ci, action: t.action, title: t.title })
+      headerZones.push({ x: ix - 2, w: 20, ci, action: t.action, title: t.title })
     })
     // 排序箭头：参考实现 right:8px、图标 14px；asc 上箭头 / desc 下箭头，未排序 unfold
     if (showSort) {
@@ -471,12 +492,12 @@ function paintLocked(ctx, w, h, st, hh, rh, rows, sel, act, start, end) {
         ctx.fillStyle = color
         const align = resolveAlign(col, spec, ui.value)
         const shown = ellipsize(ctx, text, x + cw - pad - tx)
-        const drawX = align === 'right' ? x + cw - pad - ctx.measureText(shown).width : tx
+        const drawX = align === 'right' ? x + cw - pad - measureCached(ctx, shown) : tx
         ctx.fillText(shown, drawX, y + rh / 2)
       } else if (text && spec.chip) {
         const chipH = spec.chip.h || 20, chipPad = spec.chip.pad ?? 8
         ctx.font = '11px ' + theme.mono
-        const chipW = Math.min(ctx.measureText(text).width + chipPad * 2, cw - pad * 2)
+        const chipW = Math.min(measureCached(ctx, text) + chipPad * 2, cw - pad * 2)
         ctx.fillStyle = resolveColor(spec.chip.bg)
         ctx.beginPath(); ctx.roundRect(tx, y + (rh - chipH) / 2, chipW, chipH, 4); ctx.fill()
         ctx.fillStyle = resolveColor(spec.chip.fg)
@@ -491,18 +512,31 @@ function paintLocked(ctx, w, h, st, hh, rh, rows, sel, act, start, end) {
     ctx.fillRect(gutterW.value, 0, edge - gutterW.value, hh)
     const { key: sk } = sortState.value
     for (let vi = 0; vi < lockedCount.value; vi++) {
-      const { col } = visCols.value[vi]
+      const { col, ci } = visCols.value[vi]
       const x = colX.value[vi], cw = colWidths.value[vi]
       const pad = col.pad ?? props.cellPad
+      const tools = typeof col.headerIcons === 'function' ? col.headerIcons(col) : (col.headerIcons || [])
       ctx.save(); ctx.beginPath(); ctx.rect(x, 0, cw, hh); ctx.clip()
       ctx.font = fontOf(sk !== undefined && col.key === sk ? '700 ' : props.headerBg === 'card' ? '600 ' : '400 ')
       ctx.fillStyle = theme.text2
       const subText = subTextOf(col)
-      ctx.fillText(ellipsize(ctx, String(col.title ?? ''), cw - pad * 2 - 22), x + pad, subText ? 13 : hh / 2)
+      const titleY = subText ? 13 : hh / 2
+      ctx.fillText(ellipsize(ctx, String(col.title ?? ''), cw - pad * 2 - Math.max(22, tools.length * 20)), x + pad, titleY)
       if (subText) {
         ctx.font = '10px ' + fontOf().slice(5); ctx.fillStyle = theme.muted
         ctx.fillText(ellipsize(ctx, subText, cw - pad * 2), x + pad, 29)
       }
+      // 冻结列表头工具：主层已跳过冻结列，图标与点击区在此承接（位置固定不随横滚）
+      tools.forEach((t, ti) => {
+        const ix = x + cw - 5 - (tools.length - ti) * 20 + 2
+        const g = glyph(t.icon)
+        if (g) {
+          ctx.font = '13px "Material Design Icons"'
+          ctx.fillStyle = t.active ? theme.text : theme.muted
+          ctx.fillText(g, ix, titleY)
+        }
+        headerZones.push({ x: ix - 2, w: 20, ci, action: t.action, title: t.title })
+      })
       ctx.restore()
     }
     ctx.fillStyle = theme.borderSoft; ctx.fillRect(gutterW.value, hh - .5, edge - gutterW.value, .5)
@@ -521,18 +555,21 @@ function hit(e) {
   const sl = scrollEl.value.scrollLeft, st = snapTop(scrollEl.value.scrollTop)
   const inHeader = y < headerH.value
   const di = inHeader ? -1 : Math.floor((y - headerH.value + st) / effRowHeight.value)
-  let ci = -1
   const cx = (lockedCount.value && x < lockEdge.value) ? x : x + sl
-  for (let vi = 0; vi < visCols.value.length; vi++)
-    if (cx >= colX.value[vi] && cx < colX.value[vi] + colWidths.value[vi]) { ci = visCols.value[vi].ci; break }
+  const vi = colIndexAt(colX.value, colWidths.value, cx)
+  const ci = vi >= 0 ? visCols.value[vi].ci : -1
   return { x, y, di, ci, inHeader, inGutter: x < gutterW.value, inCheck: props.selectable && x < checkW.value }
 }
 function resizeColAt(e) {
   const { x, y } = pos(e)
   if (y >= headerH.value) return -1
   const cx = (lockedCount.value && x < lockEdge.value) ? x : x + scrollEl.value.scrollLeft
-  for (let vi = 0; vi < visCols.value.length; vi++)
-    if (Math.abs(cx - (colX.value[vi] + colWidths.value[vi])) <= 4) return visCols.value[vi].ci // 9px 拖动区
+  // 只需查命中列与前一列的右缘（二分定位），9px 拖动区语义不变
+  let at = colIndexAt(colX.value, colWidths.value, cx)
+  if (at < 0 && colX.value.length && cx >= colX.value[colX.value.length - 1]) at = colX.value.length - 1
+  for (const vi of [at, at - 1, at + 1])
+    if (vi >= 0 && vi < visCols.value.length &&
+        Math.abs(cx - (colX.value[vi] + colWidths.value[vi])) <= 4) return visCols.value[vi].ci
   return -1
 }
 
@@ -562,7 +599,7 @@ function pick(di, ci, e) {
 function onScroll() {
   scrollTop.value = scrollEl.value.scrollTop
   scrollLeft.value = scrollEl.value.scrollLeft
-  scheduleDraw()
+  scheduleScrollDraw() // 同吸附位置且无脏标记时不重绘
 }
 function onClick(e) {
   if (dragMoved) { dragMoved = false; return }
@@ -654,8 +691,10 @@ function onMouseMove(e) {
     const bits = [col?.title, col?.subType || col?.sub, col?.subComment, col?.subSuffix].filter(Boolean)
     hoverTitle.value = bits.join('\n')
   } else if (!h.inHeader && h.di >= 0 && h.ci >= 0 && display.value[h.di]) {
-    const spec = cellSpec(display.value[h.di].row, props.columns[h.ci], h.di, 'copy')
-    hoverTitle.value = spec.text && spec.text.length > 24 ? spec.text : ''
+    if (hoverRow.value !== h.di || hoverCol.value !== h.ci) {
+      const spec = cellSpec(display.value[h.di].row, props.columns[h.ci], h.di, 'copy')
+      hoverTitle.value = spec.text && spec.text.length > 24 ? spec.text : ''
+    }
   } else hoverTitle.value = ''
   if (hoverRow.value !== h.di || hoverCol.value !== h.ci) {
     hoverRow.value = h.di; hoverCol.value = h.ci; scheduleDraw()
@@ -766,6 +805,15 @@ onMounted(() => {
   scheduleDraw()
 })
 onBeforeUnmount(() => { offSettings?.(); ro?.disconnect(); mo?.disconnect(); if (rafId) cancelAnimationFrame(rafId) })
+/* P11 KeepAlive 隐藏页释放：停用时取消待绘帧并清 canvas 后备存储
+ * （GPU/位图内存归还），行数据等轻量状态保留；激活时按当前滚动位置重绘。 */
+onDeactivated(() => {
+  if (rafId) { cancelAnimationFrame(rafId); rafId = 0 }
+  drawDirty = true; lastDrawnSt = null; lastDrawnSl = null
+  const cv = canvasEl.value
+  if (cv && (cv.width || cv.height)) { cv.width = 0; cv.height = 0 }
+})
+onActivated(() => scheduleDraw())
 watch(() => [props.rows, props.columns, props.selectedIndexes, props.activeIndex,
   props.activeCol, props.editedCells, props.deletedRows, props.inputRow?.values,
   props.highlightRows, props.lockedCols, props.hideHeader, props.tableUi, props.hiddenKeys],

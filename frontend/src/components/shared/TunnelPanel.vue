@@ -129,6 +129,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import LmDialog from './LmDialog.vue'
+import { useActiveInterval } from './use-active-interval.js'
 import LmField from './LmField.vue'
 import { inTauriEnv, tunnelList, tunnelCreate, tunnelUpdate, tunnelDelete, tunnelStart, tunnelStop, tunnelStatus } from '../../api/tauri.js'
 import { loadAssets, mockTunnels, fmtBytes } from '../../api/tools.js'
@@ -238,10 +239,11 @@ function openViaTunnel(t) {
     source: { module: 'tunnel', label: $t('隧道：{0}', [t.name]) },
     target: { assetId: f.focusAssetId }, payload: {} })
 }
-let timer = null, unlistenStatus = null
+let unlistenStatus = null
+/* P11：隧道状态轮询只在页签激活且应用可见时跑，恢复时立即刷一次 */
+useActiveInterval(refreshStatus, 3000, true, { onResume: () => refreshStatus() })
 onMounted(async () => {
   await load(); applyTunnelFocus()
-  timer = setInterval(refreshStatus, 3000)
   if (real) {
     const { onTunnelStatus } = await import('../../api/remote-ext.js')
     unlistenStatus = await onTunnelStatus((st) => {
@@ -249,7 +251,7 @@ onMounted(async () => {
     }).catch(() => null)
   }
 })
-onUnmounted(() => { clearInterval(timer); unlistenStatus?.() })
+onUnmounted(() => { unlistenStatus?.() })
 
 function openForm(t) {
   formErr.value = ''

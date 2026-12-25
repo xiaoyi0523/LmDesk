@@ -5,27 +5,30 @@ import { prefetchComponent } from './registry.js'
 import { inTauriEnv } from './api/tauri.js'
 import { t as $t } from './locales/index.js'
 import { objPinsVersion, isObjPinned, toggleObjPin, sortObjsByPin } from './app-obj-pins.js'
-import { buildFlatRows } from './tree-rows.js'
+import { createFlatRowsCache, treeWindowRange, treeWindowRangeRows } from './tree-rows.js'
 
 export function useAppTree({ density, filteredGroups, navMode, collapsed, dbTrees, healthTip, healthLabel, keyword, realGroups, loadRealAssets, groups }){
 const ROW_H = computed(()=> density.value==='loose' ? { group:40, asset:40 } : density.value==='comfortable' ? { group:34, asset:34 } : { group:30, asset:30 })
 const treeEl = ref(null); const treeScrollTop = ref(0); const treeViewportH = ref(600)
-const flatRows = computed(()=>{
-  void objPinsVersion.value
-  return buildFlatRows({
-    filteredGroups: filteredGroups.value, navMode: navMode.value, collapsed,
-    dbTrees: dbTrees.value, rowH: ROW_H.value,
-    sortObjs: sortObjsByPin, isPinned: isObjPinned,
-  })
-})
-const treeTotalH = computed(()=> flatRows.value.reduce((n,r)=>n+r.h,0))
+/* P08 分段 memo flatten：健康/pin/单连接树更新不全树重算（见 tree-rows.js） */
+const buildFlatRowsCached = createFlatRowsCache()
+const flatRows = computed(()=> buildFlatRowsCached({
+  filteredGroups: filteredGroups.value, navMode: navMode.value, collapsed,
+  dbTrees: dbTrees.value, rowH: ROW_H.value,
+  sortObjs: sortObjsByPin, isPinned: isObjPinned, pinsVersion: objPinsVersion.value,
+}))
+const uniformRowH = computed(()=> ROW_H.value.group===ROW_H.value.asset ? ROW_H.value.asset : 0)
+const treeTotalH = computed(()=> uniformRowH.value
+  ? flatRows.value.length*uniformRowH.value
+  : flatRows.value.reduce((n,r)=>n+r.h,0))
+/* P08 窗口 O(1)：行高一致直接 floor 定位；不一致走前缀和二分兜底 */
 const treeWindow = computed(()=>{
-  const rows=flatRows.value, top=treeScrollTop.value, bottom=top+treeViewportH.value, buf=240
-  let y=0, start=0, end=rows.length
-  for(let i=0;i<rows.length;i++){ if(y+rows[i].h>=top-buf){ start=i; break } y+=rows[i].h }
-  let acc=y
-  for(let i=start;i<rows.length;i++){ acc+=rows[i].h; if(acc>bottom+buf){ end=i+1; break } }
-  return { rows: rows.slice(start,end), offsetY: y }
+  const rows=flatRows.value
+  const { start, end, offsetY } = uniformRowH.value
+    ? treeWindowRange({ count: rows.length, rowH: uniformRowH.value,
+        scrollTop: treeScrollTop.value, viewportH: treeViewportH.value })
+    : treeWindowRangeRows(rows, treeScrollTop.value, treeViewportH.value)
+  return { rows: rows.slice(start,end), offsetY }
 })
 const visibleRows = computed(()=> treeWindow.value.rows)
 const treeOffsetY = computed(()=> treeWindow.value.offsetY)
@@ -47,7 +50,13 @@ function onTreeScroll(e){
     treeViewportH.value = el.clientHeight || 600
   })
 }
-watch(filteredGroups,()=>{ treeScrollTop.value=0; nextTick(()=>{ if(treeEl.value){ treeEl.value.scrollTop=0; syncTreeViewport() } }) })
+watch(filteredGroups,(next,prev)=>{
+  const sameShape = prev && prev.length===next.length && next.every((g,i)=>
+    g.name===prev[i].name && g.assets.length===prev[i].assets.length &&
+    g.assets.every((a,j)=>a.id===prev[i].assets[j].id))
+  if(sameShape) return // 健康状态等外壳更新：不回顶、不打断深滚动
+  treeScrollTop.value=0; nextTick(()=>{ if(treeEl.value){ treeEl.value.scrollTop=0; syncTreeViewport() } })
+})
 let treeRo = null
 watch(treeEl, (el, prev) => {
   if(treeRo){ treeRo.disconnect(); treeRo = null }

@@ -89,6 +89,7 @@ defineOptions({ name: 'FtpView' })
 import { friendlyError } from '../../utils/errors.js'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import FileBrowser from './FileBrowser.vue'
+import { useActiveInterval } from '../shared/use-active-interval.js'
 import { isReal, rawOf } from '../../api/real.js'
 import { sshSftpList, localListDir, localMkdir, localRemove, localRename, sshExec,
   ftpUpload, ftpDownload, ftpUploadDir, ftpDownloadDir, ftpMkdir, ftpRename, ftpRemove,
@@ -745,7 +746,7 @@ function onAction(a){
   }
   if(a.type==='download'||a.type==='upload') push(a.type,a.row)
 }
-let timer=null, unlistenProgress=null
+let unlistenProgress=null
 function emitState(){
   if(!props.asset?.id) return
   dispatchEvent(new CustomEvent('lmdesk:db-state',{detail:{
@@ -771,9 +772,10 @@ onMounted(async ()=>{
       if(!isNaN(done)) activeTransfer.speed = fmtSize(done) + (total > 0 ? ' / ' + fmtSize(total) : '')
     })
   }
-  timer=setInterval(()=>{ if(real.value) return; queue.value.forEach(t=>{ if(t.status==='running'){ t.progress=Math.min(100,t.progress+Math.ceil(Math.random()*7)); if(t.progress>=100)t.status='done' } }) },700)
 })
-onUnmounted(()=>{ offSettings?.(); clearInterval(timer); if(unlistenProgress) unlistenProgress(); removeEventListener('click', closeFavs) })
+/* P11：模拟传输进度只在页签激活且应用可见时推进（真传输走事件推送，不受影响） */
+useActiveInterval(()=>{ if(real.value) return; queue.value.forEach(t=>{ if(t.status==='running'){ t.progress=Math.min(100,t.progress+Math.ceil(Math.random()*7)); if(t.progress>=100)t.status='done' } }) },700)
+onUnmounted(()=>{ offSettings?.(); if(unlistenProgress) unlistenProgress(); removeEventListener('click', closeFavs) })
 function closeFavs(){ showFavs.value=false }
 </script>
 <style scoped src="./ftp.css"></style>

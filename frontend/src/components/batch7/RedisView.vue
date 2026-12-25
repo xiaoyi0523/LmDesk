@@ -300,6 +300,7 @@ import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from
 import LmDialog from '../shared/LmDialog.vue'
 import LmField from '../shared/LmField.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
+import { useActiveInterval } from '../shared/use-active-interval.js'
 import RedisBigKeys from './RedisBigKeys.vue'
 import ConnFailureNextSteps from '../shared/ConnFailureNextSteps.vue'
 import { crossModuleMenuItems, redisConsoleErrorIntent } from '../../scene-actions2.js'
@@ -750,18 +751,17 @@ onMounted(() => { addEventListener('lmdesk:db-nav', onDbNav); addEventListener('
     locateKey(pending.target.table, pending.target.db) })
 onUnmounted(() => { removeEventListener('lmdesk:db-nav', onDbNav); removeEventListener('lmdesk:intent', onIntent); removeEventListener('keydown', onViewKey); removeEventListener('click', onDocClick) })
 
-let timer = null
 function initReal() {
   db.value = initialDb(); keys.value = []; current.value = null
   consoleLines.value = [{ kind: 'sys', text: $t('已连接（真数据）· 输入 PING 测试') }]
   loadDbs(); loadKeys(true)
 }
 watch(() => props.asset?.raw?.id, (id, old) => { if (real.value && id !== old) initReal() })
-onMounted(() => {
-  if (real.value) initReal()
-  
-  let refreshTick = 0
-  timer = setInterval(() => {
+onMounted(() => { if (real.value) initReal() })
+/* P11：TTL 倒数/自动刷新只在页签激活且应用可见时跑；隐藏期间暂停，
+ * 恢复时按暂停时长补扣 TTL，避免过期键赖着不走、TTL 虚高。 */
+let refreshTick = 0
+useActiveInterval(() => {
     keys.value.forEach(k => { if (k.ttl > 0) k.ttl-- })
     // TTL 倒数到 0 即已过期：从列表移除，不留 TTL=0 的僵尸键（全功能测试问题 5）
     const expired = keys.value.filter(k => k.ttl === 0)
@@ -782,9 +782,10 @@ onMounted(() => {
         }).catch(() => {})
       }
     } else refreshTick = 0
-  }, 1000)
-})
-onUnmounted(() => clearInterval(timer))
+}, 1000, true, { onResume: (ms) => {
+  const secs = Math.floor(ms / 1000)
+  if (secs > 0) keys.value.forEach(k => { if (k.ttl > 0) k.ttl = Math.max(0, k.ttl - secs) })
+} })
 // ---- Canvas 键网格与详情小表（列定义见 redis-grid.js） ----
 const { keySelIdx, keyGridCols, kvH, hashCols, onHashEdit, memberCols, memberRows, onMemberEdit, streamCols, zsetCols, onZsetEdit, inspectCols, inspectRows } = useRedisGrid({ pageRows, checked, collapsedDirs, typeChip, expireAt, valuePreview, hashRows, current, members, zsetRows, inspect, fmtBytes })
 

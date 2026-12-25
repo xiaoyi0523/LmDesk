@@ -307,6 +307,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import LmDialog from '../shared/LmDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
+import { useActiveInterval } from '../shared/use-active-interval.js'
 import DockerAdvancedPanel from './DockerAdvancedPanel.vue'
 import { isReal, rawOf } from '../../api/real.js'
 import { dockerStats, dockerExecOpen, dockerExecWrite,
@@ -548,7 +549,7 @@ function runConsole() {
   consoleCmd.value = ''
 }
 
-let timer = null, tick = 0
+let tick = 0
 function initReal() {
   containerList.value = []; imageList.value = []; networks.value = []; volumes.value = []
   selected.value = null; selectedImage.value = null; checked.value = new Set(); logs.value = []
@@ -701,7 +702,9 @@ onMounted(() => {
   addEventListener('lmdesk:hotkey', onDockerHotkey)
   if (real.value) initReal()
   else selected.value = containerList.value[1] || containerList.value[0]
-  timer = setInterval(() => {
+})
+/* P11：日志自动拉取/模拟速率只在页签激活且应用可见时跑 */
+useActiveInterval(() => {
     tick++
     if (real.value) {
       if (logAuto.value && detailTab.value === 'log' && selected.value && tick % 3 === 0) loadLogs(selected.value)
@@ -709,9 +712,8 @@ onMounted(() => {
     }
     upPct.value = 15 + Math.round(Math.random() * 30); downPct.value = 35 + Math.round(Math.random() * 40)
     upRate.value = (upPct.value / 20).toFixed(1); downRate.value = (downPct.value / 14).toFixed(1)
-  }, 2000)
-})
-onUnmounted(() => { removeEventListener('lmdesk:hotkey', onDockerHotkey); clearInterval(timer); closeExec(); if (execUnlisten) execUnlisten(); execRo?.disconnect(); execTerm?.dispose() })
+}, 2000)
+onUnmounted(() => { removeEventListener('lmdesk:hotkey', onDockerHotkey); closeExec(); if (execUnlisten) execUnlisten(); execRo?.disconnect(); execTerm?.dispose() })
 // ---- 阶段 2 Docker 互跳 ----
 const containerSceneActions = computed(() => selected.value
   ? dockerContainerActions({ asset: props.asset, container: selected.value,

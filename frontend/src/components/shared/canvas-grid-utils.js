@@ -59,15 +59,111 @@ export function glyph(name) {
 }
 
 
-export function ellipsize(ctx, text, maxW) {
-  if (maxW <= 0) return ''
-  if (ctx.measureText(text).width <= maxW) return text
-  let lo = 0, hi = text.length
+/* ---------- P07：有界 LRU / 可视列二分 / 文本测量缓存 ---------- */
+
+/** 有界 LRU（Map 插入序即最近使用序）；超上限淘汰最旧，防长会话无界增长。 */
+export function createLruCache(max = 1024) {
+  const map = new Map()
+  return {
+    get(key) {
+      if (!map.has(key)) return undefined
+      const v = map.get(key)
+      map.delete(key); map.set(key, v)
+      return v
+    },
+    set(key, v) {
+      if (map.has(key)) map.delete(key)
+      map.set(key, v)
+      while (map.size > max) map.delete(map.keys().next().value)
+      return v
+    },
+    has: (key) => map.has(key),
+    clear: () => map.clear(),
+    get size() { return map.size },
+  }
+}
+
+/**
+ * 可视列范围（内容坐标二分，colX 为列左缘前缀和、单调不减）：
+ * 返回主绘制层应遍历的 [start, end) 列下标，非可视列零遍历。
+ * 冻结列（前 lockedCount 列）横滚后由冻结层单独绘制，主层跳过；
+ * 未横滚（scrollLeft=0）时冻结列就在原位，主层照常画。
+ * 可见判定与旧逐列逻辑一致：x+cw>gutterW 且 x<viewportW（x=colX-scrollLeft）。
+ */
+export function visibleColRange(colX, colWidths, scrollLeft, viewportW, gutterW, lockedCount = 0) {
+  const n = colX.length
+  if (!n || viewportW <= 0) return { start: 0, end: 0 }
+  const viewLeft = scrollLeft + gutterW // 内容坐标：左缘被 gutter 遮住的列不画
+  const viewRight = scrollLeft + viewportW
+  // start = 第一个右缘 > viewLeft 的列（右缘序列单调不减，二分下界）
+  let lo = 0, hi = n
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (colX[mid] + colWidths[mid] > viewLeft) hi = mid; else lo = mid + 1
+  }
+  let start = lo
+  // end = 第一个左缘 >= viewRight 的列（左缘二分下界）
+  lo = start; hi = n
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (colX[mid] >= viewRight) hi = mid; else lo = mid + 1
+  }
+  const end = lo
+  if (scrollLeft > 0 && lockedCount > 0) start = Math.max(start, Math.min(lockedCount, n))
+  return { start: Math.min(start, end), end }
+}
+
+/** 内容坐标 x 命中的列下标（二分），未命中 -1；替代命中测试逐列线性扫。 */
+export function colIndexAt(colX, colWidths, x) {
+  let lo = 0, hi = colX.length
+  while (lo < hi) { // 第一个左缘 > x 的列，其前一列即候选
+    const mid = (lo + hi) >> 1
+    if (colX[mid] > x) hi = mid; else lo = mid + 1
+  }
+  const vi = lo - 1
+  return vi >= 0 && x < colX[vi] + colWidths[vi] ? vi : -1
+}
+
+const measureCache = createLruCache(4096)
+/** measureText 缓存（键含 font+文本）；长文本不入缓存，避免大键驻留。 */
+export function measureCached(ctx, text) {
+  if (text.length > 512) return ctx.measureText(text).width
+  const key = ctx.font + '\0' + text
+  let w = measureCache.get(key)
+  if (w === undefined) w = measureCache.set(key, ctx.measureText(text).width)
+  return w
+}
+
+/* 最大 n 使 measure(text.slice(0,n)+suffix) <= maxW。
+ * 探针倍增先圈定上界：长字段只量到「装得下」附近，不整串测量。 */
+function fitCount(ctx, text, maxW, suffix = '') {
+  let lo = 0, probe = 16
+  while (probe < text.length && measureCached(ctx, text.slice(0, probe) + suffix) <= maxW) {
+    lo = probe; probe *= 2
+  }
+  let hi = Math.min(text.length, probe)
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2)
-    if (ctx.measureText(text.slice(0, mid) + '…').width <= maxW) lo = mid; else hi = mid - 1
+    if (measureCached(ctx, text.slice(0, mid) + suffix) <= maxW) lo = mid; else hi = mid - 1
   }
-  return lo ? text.slice(0, lo) + '…' : '…'
+  return lo
+}
+
+const ellipsizeCache = createLruCache(2048)
+export function ellipsize(ctx, text, maxW) {
+  if (maxW <= 0) return ''
+  text = String(text)
+  const cacheable = text.length <= 512
+  const key = cacheable ? ctx.font + '\0' + maxW + '\0' + text : null
+  if (key) { const hit = ellipsizeCache.get(key); if (hit !== undefined) return hit }
+  let out
+  if (fitCount(ctx, text, maxW) >= text.length) out = text
+  else {
+    const lo = fitCount(ctx, text, maxW, '…')
+    out = lo ? text.slice(0, lo) + '…' : '…'
+  }
+  if (key) ellipsizeCache.set(key, out)
+  return out
 }
 export function resolveColor(c) {
   if (typeof c === 'string' && c.startsWith('var(--')) {
@@ -76,6 +172,7 @@ export function resolveColor(c) {
   }
   return c
 }
+const objTextCache = new WeakMap() // row -> Map(col -> {raw, text})
 export function cellSpec(row, col, di, exit = 'screen', ui = null) {
   // SAFE05：表格是用户看自己的数据，屏幕展示不脱敏（雪花 ID/手机号/余额
   // 曾被 screen 出口误伤）；只有复制等真正离开应用的出口才按策略脱敏。
@@ -103,7 +200,21 @@ export function cellSpec(row, col, di, exit = 'screen', ui = null) {
     const t = screenUi ? formatDisplayValue(v, col, screenUi) : null
     return { text: t ?? String(v), bool: true, raw: v }
   }
-  if (typeof v === 'object') return { text: mask(JSON.stringify(v)) }
+  if (typeof v === 'object') {
+    // P07 长字段格式化移出 draw 热路径：screen 出口按 (row,col,原值引用)
+    // 缓存 JSON 文本，滚动重绘不再每帧 stringify；原值换引用即失效。
+    // 非 screen 出口走脱敏、结果随策略变，不缓存。row 释放后 WeakMap 自动回收。
+    if (exit === 'screen' && row && typeof row === 'object') {
+      let byCol = objTextCache.get(row)
+      if (!byCol) { byCol = new Map(); objTextCache.set(row, byCol) }
+      const hit = byCol.get(col)
+      if (hit && hit.raw === v) return { text: hit.text }
+      const text = JSON.stringify(v)
+      byCol.set(col, { raw: v, text })
+      return { text }
+    }
+    return { text: mask(JSON.stringify(v)) }
+  }
   if (screenUi) {
     const t = formatDisplayValue(v, col, screenUi)
     if (t !== null) return { text: t, num: typeof v === 'number', raw: v, muted: v === '' }
@@ -123,20 +234,39 @@ export function drawCheckbox(ctx, cx, cy, state, theme) { // state: 0 空 1 选�
   ctx.stroke()
 }
 
-/* 长文本换行：按字符折行（中英文混排），最多 3 行，末行省略 */
+/* 长文本换行：按字符折行（中英文混排），最多 3 行，末行省略。
+ * P07：每行用 fitCount 二分找最大可装前缀（旧版逐字 measureText(cur+ch)
+ * 是 O(n²) 测量），结果按 font/宽度/文本进有界 LRU，滚动重绘直接命中。 */
+const wrapCache = createLruCache(1024)
 export function wrapLines(ctx, text, maxW, maxLines = 3) {
-  const lines = []; let cur = ''
-  for (const ch of String(text)) {
-    if (ch === '\n') { lines.push(cur); cur = ''; if (lines.length >= maxLines) break; continue }
-    if (cur && ctx.measureText(cur + ch).width > maxW) {
-      lines.push(cur); cur = ch
-      if (lines.length >= maxLines) { cur = ''; break }
-    } else cur += ch
+  text = String(text)
+  const cacheable = text.length <= 1024
+  const key = cacheable ? ctx.font + '\0' + maxW + '\0' + maxLines + '\0' + text : null
+  if (key) { const hit = wrapCache.get(key); if (hit) return hit.slice() }
+  const lines = []
+  let rest = text
+  while (lines.length < maxLines && rest.length) {
+    const nl = rest.indexOf('\n')
+    const seg = nl >= 0 ? rest.slice(0, nl) : rest
+    if (!seg) { // 空行（连续换行）
+      lines.push(''); rest = rest.slice(1); continue
+    }
+    const fit = fitCount(ctx, seg, maxW)
+    if (fit >= seg.length) {
+      lines.push(seg)
+      rest = nl >= 0 ? rest.slice(nl + 1) : ''
+    } else {
+      const take = Math.max(1, fit) // 单字宽于列宽也独占一行（与旧逐字逻辑一致）
+      lines.push(seg.slice(0, take))
+      rest = seg.slice(take) + (nl >= 0 ? rest.slice(nl) : '')
+    }
   }
-  if (cur && lines.length < maxLines) lines.push(cur)
-  if (lines.length === maxLines && ctx.measureText(lines[maxLines - 1]).width > maxW)
+  if (!lines.length) lines.push('')
+  // 末行省略判定与旧版逐字一致（含换行符计入长度差的既有行为）
+  if (lines.length === maxLines && measureCached(ctx, lines[maxLines - 1]) > maxW)
     lines[maxLines - 1] = ellipsize(ctx, lines[maxLines - 1], maxW)
-  else if (lines.length === maxLines && String(text).length > lines.join('').length)
+  else if (lines.length === maxLines && text.length > lines.join('').length)
     lines[maxLines - 1] = ellipsize(ctx, lines[maxLines - 1] + '…', maxW)
-  return lines.length ? lines : ['']
+  if (key) wrapCache.set(key, lines.slice())
+  return lines
 }

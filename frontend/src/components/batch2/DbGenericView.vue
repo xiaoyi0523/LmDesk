@@ -243,6 +243,7 @@ import { dbTablePage, dbExecute, mongoQuery, mongoAggregate,
   esCreateIndex, esDeleteIndex, esRenameIndex } from '../../api/tauri.js'
 import { isReal, rawOf, cloneCellText, fmtCell } from '../../api/real.js'
 import TransferDialog from '../shared/TransferDialog.vue'
+import { useActiveInterval } from '../shared/use-active-interval.js'
 import DbWorkbench from '../shared/DbWorkbench.vue'
 import ErDiagram from '../shared/ErDiagram.vue'
 import TableDesigner from '../shared/TableDesigner.vue'
@@ -765,8 +766,9 @@ function onHotkeyAction(e){ const a=e.detail
   else if(a==='refreshTables') refresh()
   else if(a==='newQuery') openQuery()
 }
-let autoTimer=null
-watch(autoRefresh,v=>{ clearInterval(autoTimer); if(v) autoTimer=setInterval(()=>{ if(mode.value==='data') refreshData() },10000) })
+/* P11：自动刷新只在页签激活且应用可见时跑，恢复时立即刷一次 */
+useActiveInterval(()=>{ if(mode.value==='data') refreshData() },10000,autoRefresh,
+  { onResume:()=>{ if(mode.value==='data') refreshData() } })
 onMounted(()=>{ if(!real&&!cfg.topCats) restoreLastDb(props.asset, dbs.value, settingBool('database/连接/打开连接时自动选择上次库')).then(lastDb => { if(!lastDb) return; db.value = typeof lastDb === 'object' ? lastDb.db : lastDb; if(cfg.schemaLevel && typeof lastDb === 'object' && (schemasByDb.value[db.value]||[]).includes(lastDb.schema)) schema.value = lastDb.schema; expandedDbs.value = new Set([db.value]) }); connectReal()
   addEventListener('lmdesk:db-nav',onDbNav); addEventListener('lmdesk:obj-pin',onObjPin); addEventListener('keydown',onViewKey)
   addEventListener('click',onDocClick); addEventListener('lmdesk:hotkey',onHotkeyAction)
@@ -778,7 +780,7 @@ onMounted(()=>{ if(!real&&!cfg.topCats) restoreLastDb(props.asset, dbs.value, se
   syncPinnedFromStore(); emitState() })
 onUnmounted(()=>{ removeEventListener('lmdesk:db-nav',onDbNav); removeEventListener('lmdesk:obj-pin',onObjPin); removeEventListener('keydown',onViewKey)
   removeEventListener('click',onDocClick); removeEventListener('lmdesk:hotkey',onHotkeyAction)
-  removeEventListener('lmdesk:fill-sql',onFillEvent); clearInterval(autoTimer) })
+  removeEventListener('lmdesk:fill-sql',onFillEvent); })
 // ---- Canvas 网格适配（列定义/选中下标/编辑回写，工具栏与提交逻辑不变） ----
 const { listCols, listSelIdx, columnGridRows, columnGridCols, onColumnCellEdit, resultGridCols, dataGridCols, dataEditedCells, dataDeletedRows, dataActiveIdx, draftInputRow, dataGridRows, onDataHeaderAction, onDataCellEdit, onDataRowClick, setGridCols, setGridRows } = useDbGrid({ cfg, columns, groupedRows, checked, dataCols, dataColTypes, dataColComments, displayRows, page, pageSize, pendingEdits, editing, saveEdit, resultCols, colWidth, isPk, dataSort, pendingDelete, selData, draft, openFilter, sortDataBy, selectCell })
 

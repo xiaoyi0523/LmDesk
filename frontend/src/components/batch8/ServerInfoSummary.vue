@@ -29,11 +29,12 @@
 </template>
 <script setup>
 import { friendlyError } from '../../utils/errors.js'
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { serverMetrics } from '../../mock/data.js'
 import { isReal, rawOf } from '../../api/real.js'
 import { sshMetrics, sshExec, inTauriEnv } from '../../api/tauri.js'
 import { t as $t } from '../../locales/index.js'
+import { useActiveInterval } from '../shared/use-active-interval.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:Boolean })
 const m = serverMetrics
 const real = computed(()=>isReal(props.asset))
@@ -104,16 +105,14 @@ async function loadProcs(){
 }
 watch(expanded, v=>{ if(v) loadProcs() })
 watch(()=>props.asset?.raw?.id, ()=>{ prevMet=null; prevMetAt=0; netIn.value=real.value?'—':m.netIn; netOut.value=real.value?'—':m.netOut; met.value=null; cpuReady.value=false; realProcs.value=[]; if(real.value){ refreshReal(); if(expanded.value) loadProcs() } })
-let timer=null
-onMounted(()=>{
-  if(real.value) refreshReal()
-  timer=setInterval(()=>{ if(!realtime.value) return
-    if(real.value){ refreshReal(); return }
-    cpu.value=Math.max(6,Math.min(92,cpu.value+Math.round(Math.random()*14-7)))
-    mem.value=Math.max(40,Math.min(88,mem.value+Math.round(Math.random()*4-2)))
-    netIn.value=(6+Math.random()*16).toFixed(1)+' MB/s'; netOut.value=(3+Math.random()*11).toFixed(1)+' MB/s' }, real.value?3000:2000)
-})
-onUnmounted(()=>clearInterval(timer))
+onMounted(()=>{ if(real.value) refreshReal() })
+/* P11：SSH 实时指标只在页签激活且应用可见时轮询（网速差分按时间戳算，暂停不失真） */
+useActiveInterval(()=>{ if(!realtime.value) return
+  if(real.value){ refreshReal(); return }
+  cpu.value=Math.max(6,Math.min(92,cpu.value+Math.round(Math.random()*14-7)))
+  mem.value=Math.max(40,Math.min(88,mem.value+Math.round(Math.random()*4-2)))
+  netIn.value=(6+Math.random()*16).toFixed(1)+' MB/s'; netOut.value=(3+Math.random()*11).toFixed(1)+' MB/s' },
+  () => real.value?3000:2000)
 </script>
 <style scoped>
 .summary{padding:12px 14px}

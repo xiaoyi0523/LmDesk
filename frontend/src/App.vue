@@ -184,6 +184,9 @@
           </div>
           <div class="content-body" :class="{'claim-readonly': activeTab && claimOf(activeTab.assetId)}">
             <!-- A01: 按标签 assetId 强制隔离实例；KeepAlive 包在 template v-if 内，避免打断 v-else-if -->
+            <!-- P11 评估：max=12 保留（降上限会销毁编辑器/终端状态）；隐藏页成本
+                 改由停轮询（use-active-interval）+ CanvasGrid 停用释放后备存储治理，
+                 大数组随页签状态保留、以 12 实例为界，不做按字节淘汰（无可靠字节口径）。 -->
             <template v-if="activeTab && activeView">
               <KeepAlive :max="12">
                 <component :is="activeView" :key="'tab:'+activeTab.assetId" :asset="activeTab.asset" />
