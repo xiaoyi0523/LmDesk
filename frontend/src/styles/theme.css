@@ -326,3 +326,16 @@ html.null-italic .null-cell,html.null-italic [data-null="1"]{font-style:italic}
 @media (max-width:1100px){
   .lm-dialog{max-width:calc(100vw - 24px)}
 }
+/* SQL 编辑器叠层高亮：backdrop 与 textarea 同盒，文字透明只留光标与选区 */
+.sql-hl-backdrop{position:absolute;margin:0;border-style:solid;border-color:transparent;box-sizing:border-box;overflow:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;color:var(--text);background:transparent;z-index:0}
+.sql-hl-backdrop .tok-kw{color:var(--tok-keyword);font-weight:600}
+.sql-hl-backdrop .tok-type{color:var(--tok-type)}
+.sql-hl-backdrop .tok-str{color:var(--tok-string)}
+.sql-hl-backdrop .tok-num{color:var(--tok-number)}
+.sql-hl-backdrop .tok-def{color:var(--tok-def)}
+.sql-hl-backdrop .tok-fn{color:var(--tok-function)}
+.sql-hl-backdrop .tok-op{color:var(--tok-operator)}
+.sql-hl-backdrop .tok-meta{color:var(--tok-meta);font-style:italic}
+textarea.sql-hl-input{position:relative;z-index:1;color:transparent!important;background:transparent!important;caret-color:var(--text)}
+textarea.sql-hl-input::selection{color:transparent;background:rgba(98,151,224,.35)}
+textarea.sql-hl-input::placeholder{color:var(--muted)}

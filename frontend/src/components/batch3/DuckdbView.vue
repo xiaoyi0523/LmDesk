@@ -189,6 +189,7 @@ import { errText } from '../../utils/errors.js'
 import { getBinding, formatCombo, onBindingsChange, pickSqlToExecute } from '../../utils/hotkeys.js'
 import { settingBool, onSettingsChange } from '../../api/app-settings.js'
 import { useSqlComplete, tableOptions, collectColumns } from '../../utils/sql-complete.js'
+import { useSqlHighlight } from '../../utils/sql-highlight.js'
 import { rememberLastDb, restoreLastDb } from '../../utils/last-db.js'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { dbTestConnection, dbMetadata, dbTablePage, dbExecute, dbRealtimeInfo, dbUsers, dbIndexes } from '../../api/tauri.js'
@@ -224,6 +225,7 @@ const sql = ref("-- 直接扫描 Parquet 并与附加库联表\nSELECT i.region,
 
 // 快捷键提示随注册表绑定动态显示；executeSelected 只执行选区/光标所在语句，绝不误跑全量
 const sqlEditor = ref(null)
+useSqlHighlight(sqlEditor, () => sql.value)
 const hkVer = ref(0)
 const hotkeyLabel = id => { void hkVer.value; return formatCombo(getBinding(id)) }
 let offHkChange = null

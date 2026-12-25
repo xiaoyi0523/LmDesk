@@ -1,4 +1,5 @@
-/** SQL / DDL 只读高亮：返回 token 分段（配 theme --tok-*），模板 v-for 渲染文本节点，不走 v-html */
+/** SQL 高亮：sqlTokens 返回 token 分段（配 theme --tok-*）；useSqlHighlight 给查询编辑器 textarea 垫高亮层 */
+import { watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 
 const KW = new Set((
   'ADD ALTER AND AS ASC AUTO_INCREMENT BEGIN BETWEEN BY CASCADE CASE CHARSET CHECK ' +
@@ -89,6 +90,7 @@ export function sqlTokens(src) {
       const up = word.toUpperCase()
       if (KW.has(up)) push('tok-kw', word)
       else if (TYPE.has(up)) push('tok-type', word)
+      else if (/^\s*\(/.test(s.slice(j))) push('tok-fn', word)
       else push('', word)
       i = j
       continue
@@ -103,4 +105,68 @@ export function sqlTokens(src) {
     i++
   }
   return tokens
+}
+
+const escHtml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+/** 高亮层 HTML（token 文本全部转义后拼 span，末尾补换行对齐滚动高度） */
+export function highlightSqlHtml(src) {
+  return sqlTokens(src)
+    .map(t => t.cls ? `<span class="${t.cls}">${escHtml(t.text)}</span>` : escHtml(t.text))
+    .join('') + '\n'
+}
+
+/**
+ * useSqlHighlight(editorRef, getValue)：SQL textarea 叠层高亮。
+ * 原 textarea 保留不动（补全/AI 浮条/选区逻辑全依赖它），文字改透明，
+ * 背后垫一层同字体同内边距的 <pre> 渲染着色 token，滚动与尺寸同步。
+ */
+export function useSqlHighlight(editorRef, getValue) {
+  let el = null, pre = null, ro = null
+  const syncBox = () => {
+    if (!el || !pre) return
+    const cs = getComputedStyle(el)
+    pre.style.left = el.offsetLeft + 'px'
+    pre.style.top = el.offsetTop + 'px'
+    pre.style.width = el.offsetWidth + 'px'
+    pre.style.height = el.offsetHeight + 'px'
+    pre.style.fontFamily = cs.fontFamily
+    pre.style.fontSize = cs.fontSize
+    pre.style.lineHeight = cs.lineHeight
+    pre.style.letterSpacing = cs.letterSpacing
+    pre.style.tabSize = cs.tabSize
+    pre.style.padding = cs.padding
+    pre.style.borderWidth = cs.borderWidth
+    pre.scrollTop = el.scrollTop
+    pre.scrollLeft = el.scrollLeft
+  }
+  const render = () => { if (pre) { pre.innerHTML = highlightSqlHtml(getValue()); syncBox() } }
+  const onScroll = () => { if (pre && el) { pre.scrollTop = el.scrollTop; pre.scrollLeft = el.scrollLeft } }
+  const attach = () => {
+    if (pre && el && el !== editorRef.value) { pre.remove(); pre = null; ro?.disconnect() }
+    el = editorRef.value
+    if (!el || pre || !el.parentElement) return
+    if (getComputedStyle(el.parentElement).position === 'static') el.parentElement.style.position = 'relative'
+    pre = document.createElement('pre')
+    pre.className = 'sql-hl-backdrop'
+    pre.setAttribute('aria-hidden', 'true')
+    el.parentElement.insertBefore(pre, el)
+    el.classList.add('sql-hl-input')
+    el.addEventListener('scroll', onScroll)
+    el.addEventListener('input', render)
+    if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(syncBox); ro.observe(el) }
+    render()
+  }
+  // 查询页常是组件挂载后切 tab 才出现 textarea，必须监听 ref 本身
+  onMounted(() => nextTick(attach))
+  watch(editorRef, () => nextTick(attach))
+  watch(getValue, () => nextTick(render))
+  onBeforeUnmount(() => {
+    el?.removeEventListener('scroll', onScroll)
+    el?.removeEventListener('input', render)
+    ro?.disconnect()
+    pre?.remove()
+    pre = null
+  })
+  return { refresh: render }
 }

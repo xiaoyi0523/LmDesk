@@ -144,6 +144,7 @@ import DbWorkbenchFilter from './DbWorkbenchFilter.vue'
 import DbWorkbenchTools from './DbWorkbenchTools.vue'
 import { t as $t } from '../../locales/index.js'
 import { errText } from '../../utils/errors.js'
+import { useSqlHighlight } from '../../utils/sql-highlight.js'
 import {
   createQueryTab, tabToDraft, draftToTab, isTaskTerminal, TASK_STATE_LABELS,
   wbQueryStart, wbQueryStatus, wbQueryStop, wbQueryAbandon, wbQueryExportResult,
@@ -177,6 +178,7 @@ const pollers = new Map()
 let draftTimer = null
 
 const active = computed(() => tabs.value.find((t) => t.id === activeId.value) || tabs.value[0])
+useSqlHighlight(editor, () => active.value?.sql || '')
 const running = computed(() => active.value?.taskState && !isTaskTerminal(active.value.taskState))
 const currentOutcome = computed(() => active.value?.outcomes[active.value.activeOutcome] || null)
 const fmtCell = (v, _col) => {

@@ -239,6 +239,7 @@ import { jsonTokens } from '../../utils/json-highlight.js'
 import { getBinding, formatCombo, onBindingsChange, pickSqlToExecute, matchAction } from '../../utils/hotkeys.js'
 import { settingBool, onSettingsChange } from '../../api/app-settings.js'
 import { useSqlComplete, tableOptions, collectColumns } from '../../utils/sql-complete.js'
+import { useSqlHighlight } from '../../utils/sql-highlight.js'
 import { restoreLastDb } from '../../utils/last-db.js'
 import { toggleObjPin, isObjPinned, objPinsVersion } from '../../app-obj-pins.js'
 import { ref, shallowRef, markRaw, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
@@ -432,6 +433,7 @@ const sql = ref(cfg.queryKind==='mongo' ? 'db.users.find({ age: { $gte: 18 } }).
 // 原位 AI：Mongo/ES 查询解释，改写草稿只填回编辑器
 function aiDoc() { runAiAction('doc.query', { title: $t('查询解释'), asset: props.asset, objectName: db.value || '', queryKind: cfg.queryKind, text: sql.value, evidence: [{ label: $t('库'), value: db.value || '—' }], applyLabel: $t('应用草稿'), onApply: t => { if (t) sql.value = t } }) }
 const sqlEditor = ref(null)
+useSqlHighlight(sqlEditor, () => sql.value)
 const hkVer = ref(0)
 const hotkeyLabel = id => { void hkVer.value; return formatCombo(getBinding(id)) }
 let offHkChange = null
