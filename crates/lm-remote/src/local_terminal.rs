@@ -350,6 +350,9 @@ impl LocalTerminalSession {
                 if line.trim().is_empty() {
                     continue;
                 }
+                #[cfg(windows)]
+                session.write(format!("{line}\r\n").as_bytes())?;
+                #[cfg(not(windows))]
                 session.write(format!("{line}\r").as_bytes())?;
             }
         }
