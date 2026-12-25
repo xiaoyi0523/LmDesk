@@ -35,6 +35,7 @@ pub(crate) mod commands {
     pub(crate) mod mcp;
     pub(crate) mod ai_fusion;
     pub(crate) mod ai_fusion_collect;
+    pub(crate) mod ai_fusion_parse;
     pub(crate) mod ai_fusion_plan;
     pub(crate) mod mcp_client;
     pub(crate) mod mcp_tools;

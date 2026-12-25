@@ -7,6 +7,10 @@
 //! 只读步骤真执行，写步骤必须已确认且记审计。
 
 use crate::commands::ai_fusion_collect::{aggregate_incidents, collect_evidence, rule_diagnosis};
+use crate::commands::ai_fusion_parse::{
+    parse_model_diagnosis, DIAGNOSIS_MIN_OUTPUT_TOKENS, DIAGNOSIS_MIN_TIMEOUT_MS,
+    DIAGNOSIS_RETRY_OUTPUT_TOKENS,
+};
 use crate::*;
 use lm_ai::orchestrator::*;
 use serde_json::json;
@@ -317,47 +321,6 @@ pub(crate) fn ai_fusion_model_console(
     }))
 }
 
-fn parse_model_diagnosis(
-    text: &str,
-    ctx: &ContextEnvelope,
-    evidence: &[Evidence],
-    collected_missing: &[String],
-    model_id: &str,
-) -> Result<Diagnosis, String> {
-    let start = text.find('{').ok_or("模型未返回 JSON")?;
-    let end = text.rfind('}').ok_or("模型 JSON 不完整")?;
-    let value: serde_json::Value =
-        serde_json::from_str(&text[start..=end]).map_err(|e| format!("模型 JSON 解析失败：{e}"))?;
-    let facts: Vec<Fact> = serde_json::from_value(value["facts"].clone()).unwrap_or_default();
-    let hypotheses: Vec<Hypothesis> =
-        serde_json::from_value(value["hypotheses"].clone()).unwrap_or_default();
-    let mut recommendations: Vec<Recommendation> =
-        serde_json::from_value(value["recommendations"].clone()).unwrap_or_default();
-    for (i, rec) in recommendations.iter_mut().enumerate() {
-        if rec.id.trim().is_empty() {
-            rec.id = format!("rec-model-{}", i + 1);
-        }
-    }
-    let diag = Diagnosis {
-        id: new_local_id("diag"),
-        context_id: ctx.context_id.clone(),
-        summary: value["summary"].as_str().unwrap_or("").to_string(),
-        facts,
-        hypotheses,
-        recommendations,
-        missing_evidence: serde_json::from_value(value["missing_evidence"].clone())
-            .unwrap_or_default(),
-        severity: RiskLevel::parse(value["severity"].as_str().unwrap_or("low")),
-        generated_by: "model".to_string(),
-        model_id: model_id.to_string(),
-        created_at_ms: now_ms(),
-    };
-    // 清洗：假设编造引用剥离、事实只许 usable 证据、无引用建议丢弃、
-    // missing 与采集层合并防隐瞒、零事实纯 summary 判不可用降级规则
-    let (diag, _report) = clean_model_diagnosis(diag, evidence, collected_missing)?;
-    Ok(diag)
-}
-
 #[tauri::command]
 pub(crate) async fn ai_fusion_diagnose(
     state: State<'_, AppState>,
@@ -450,66 +413,119 @@ pub(crate) async fn ai_fusion_diagnose(
                 .map(|m| redact_outbound(m).0)
                 .collect::<Vec<_>>()
         );
-        let estimated = lm_ai::estimate_tokens_text(&prompt) + u64::from(routing.max_output_tokens);
+        let diag_output_tokens = routing.max_output_tokens.max(DIAGNOSIS_MIN_OUTPUT_TOKENS);
+        let estimated = lm_ai::estimate_tokens_text(&prompt) + u64::from(diag_output_tokens);
         let budget = budget_load(&state);
         if let Err(e) = budget.check(estimated) {
             fallback_reason = e;
             routing.tier = ModelTier::Rule;
         } else {
-            let mut config = model.clone();
-            config.stream = false;
-            config.max_tokens = Some(routing.max_output_tokens);
-            let messages = vec![
-                ChatMessage::new("system", "你是运维诊断助手。只输出 JSON：{\"summary\":\"\",\"severity\":\"low|medium|high|critical\",\"facts\":[{\"text\":\"\",\"evidence_ids\":[\"ev-...\"]}],\"hypotheses\":[{\"text\":\"\",\"evidence_ids\":[],\"verification\":\"\"}],\"recommendations\":[{\"title\":\"\",\"rationale\":\"\",\"evidence_ids\":[],\"risk\":\"low\",\"action_kind\":\"inspect\"}],\"missing_evidence\":[]}。每条事实必须引用给定 evidence_id；证据不足就写 missing_evidence，禁止编造；相关不等于因果。"),
-                ChatMessage::new("user", prompt),
-            ];
-            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let client = lm_ai::AiClient::new();
-            let call = client.chat_stream(&config, &messages, cancel, |_| {});
-            match tokio::time::timeout(
-                std::time::Duration::from_millis(routing.timeout_ms.max(1)),
-                call,
-            )
-            .await
-            {
-                Ok(Ok(outcome)) => {
-                    let (prompt_tokens, completion_tokens, total_tokens, estimated_flag) =
-                        match &outcome.usage {
-                            Some(u) => (u.prompt_tokens, u.completion_tokens, u.total_tokens, false),
-                            None => {
-                                let p = lm_ai::estimate_tokens_text(&preview.text);
-                                let c = lm_ai::estimate_tokens_text(&outcome.content);
-                                (p, c, p + c, true)
+            let system_prompt = "你是运维诊断助手。只输出 JSON：{\"summary\":\"\",\"severity\":\"low|medium|high|critical\",\"facts\":[{\"text\":\"\",\"evidence_ids\":[\"ev-...\"]}],\"hypotheses\":[{\"text\":\"\",\"evidence_ids\":[],\"verification\":\"\"}],\"recommendations\":[{\"title\":\"\",\"rationale\":\"\",\"evidence_ids\":[],\"risk\":\"low\",\"action_kind\":\"inspect\"}],\"missing_evidence\":[]}。每条事实必须引用给定 evidence_id；证据不足就写 missing_evidence，禁止编造；相关不等于因果。facts 最多 6 条、hypotheses 最多 3 条、recommendations 最多 4 条，每条一句话，不要展开长文。";
+            // 两次尝试：首次输出下限 4096；正文为空/截断/解析失败时
+            // 以 8192 + 精简指令重试一次（推理模型 reasoning 与正文
+            // 共用 max_tokens，1024 轻档实测正文会被推理吃光）
+            let mut spent_tokens: u64 = 0;
+            for attempt in 0..2 {
+                let output_tokens = if attempt == 0 {
+                    diag_output_tokens
+                } else {
+                    DIAGNOSIS_RETRY_OUTPUT_TOKENS
+                };
+                if attempt > 0
+                    && budget
+                        .check(spent_tokens + lm_ai::estimate_tokens_text(&prompt) + u64::from(output_tokens))
+                        .is_err()
+                {
+                    break;
+                }
+                let mut config = model.clone();
+                config.stream = false;
+                config.max_tokens = Some(output_tokens);
+                let user_prompt = if attempt == 0 {
+                    prompt.clone()
+                } else {
+                    format!(
+                        "{prompt}\n注意：上一次输出为空、被截断或不是合法 JSON。这次只输出一个完整闭合的 JSON 对象，不要代码围栏和解释文字，内容尽量精简。"
+                    )
+                };
+                let messages = vec![
+                    ChatMessage::new("system", system_prompt),
+                    ChatMessage::new("user", user_prompt),
+                ];
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let client = lm_ai::AiClient::new();
+                let call = client.chat_stream(&config, &messages, cancel, |_| {});
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(
+                        routing.timeout_ms.max(DIAGNOSIS_MIN_TIMEOUT_MS),
+                    ),
+                    call,
+                )
+                .await
+                {
+                    Ok(Ok(outcome)) => {
+                        let (prompt_tokens, completion_tokens, total_tokens, estimated_flag) =
+                            match &outcome.usage {
+                                Some(u) => {
+                                    (u.prompt_tokens, u.completion_tokens, u.total_tokens, false)
+                                }
+                                None => {
+                                    let p = lm_ai::estimate_tokens_text(&preview.text);
+                                    let c = lm_ai::estimate_tokens_text(&outcome.content)
+                                        + lm_ai::estimate_tokens_text(&outcome.reasoning_content);
+                                    (p, c, p + c, true)
+                                }
+                            };
+                        spent_tokens += total_tokens;
+                        let _ = ledger().append(UsageRecord {
+                            ts_ms: now_ms(),
+                            run_id: run.id.clone(),
+                            model_id: model.id.clone(),
+                            tier: routing.tier.as_str().to_string(),
+                            prompt_tokens,
+                            completion_tokens,
+                            total_tokens,
+                        });
+                        let prev = usage_value.clone();
+                        usage_value = json!({
+                            "prompt_tokens": prev["prompt_tokens"].as_u64().unwrap_or(0) + prompt_tokens,
+                            "completion_tokens": prev["completion_tokens"].as_u64().unwrap_or(0) + completion_tokens,
+                            "total_tokens": prev["total_tokens"].as_u64().unwrap_or(0) + total_tokens,
+                            "estimated": estimated_flag || prev["estimated"].as_bool().unwrap_or(false),
+                            "attempts": attempt + 1,
+                        });
+                        match parse_model_diagnosis(
+                            &outcome.content,
+                            &ctx,
+                            &collected.evidence,
+                            &collected.missing,
+                            &model.id,
+                        ) {
+                            Ok(diag) => {
+                                diagnosis = Some(diag);
+                                fallback_reason.clear();
+                                break;
                             }
-                        };
-                    let _ = ledger().append(UsageRecord {
-                        ts_ms: now_ms(),
-                        run_id: run.id.clone(),
-                        model_id: model.id.clone(),
-                        tier: routing.tier.as_str().to_string(),
-                        prompt_tokens,
-                        completion_tokens,
-                        total_tokens,
-                    });
-                    usage_value = json!({
-                        "prompt_tokens": prompt_tokens,
-                        "completion_tokens": completion_tokens,
-                        "total_tokens": total_tokens,
-                        "estimated": estimated_flag,
-                    });
-                    match parse_model_diagnosis(
-                        &outcome.content,
-                        &ctx,
-                        &collected.evidence,
-                        &collected.missing,
-                        &model.id,
-                    ) {
-                        Ok(diag) => diagnosis = Some(diag),
-                        Err(e) => fallback_reason = format!("模型结果不可用（{e}），规则兜底"),
+                            Err(e) => {
+                                let finish = outcome.finish_reason.as_deref().unwrap_or("未知");
+                                fallback_reason = format!(
+                                    "模型结果不可用（{e}；finish_reason={finish}，正文 {} 字、推理 {} 字，已重试 {} 次），规则兜底",
+                                    outcome.content.chars().count(),
+                                    outcome.reasoning_content.chars().count(),
+                                    attempt,
+                                );
+                            }
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        fallback_reason = format!("模型调用失败（{e}），规则兜底");
+                        break;
+                    }
+                    Err(_) => {
+                        fallback_reason = "模型调用超时，规则兜底".to_string();
+                        break;
                     }
                 }
-                Ok(Err(e)) => fallback_reason = format!("模型调用失败（{e}），规则兜底"),
-                Err(_) => fallback_reason = "模型调用超时，规则兜底".to_string(),
             }
         }
     } else {
@@ -855,6 +871,32 @@ mod tests {
         // 零事实纯 summary 畸形输出判不可用（调用方降级规则）
         let degenerate = r#"{"summary":"一切正常","facts":[],"hypotheses":[],"recommendations":[],"missing_evidence":[]}"#;
         assert!(parse_model_diagnosis(degenerate, &ctx, &evidence, &[], "m1").is_err());
+    }
+
+    #[test]
+    fn parse_model_diagnosis_tolerates_messy_output() {
+        let ctx = ContextEnvelope::default();
+        let mut offline = Evidence::new("e1", "health", "offline", "资产离线", "error=x", 1);
+        offline.asset_id = "a1".into();
+        let evidence = vec![offline];
+        // 代码围栏 + 前后散文（散文含花括号）+ 尾随逗号 + 字段别名
+        // + evidence_ids 单字符串 + severity 中文 + missing 对象条目
+        let messy = "好的，格式如 {示例} 所示：\n```json\n{\"conclusion\":\"a1 离线\",\"severity\":\"高\",\"facts\":[{\"fact\":\"离线\",\"evidence_id\":\"e1\",},],\"hypotheses\":[{\"text\":\"网络\",\"refs\":[\"e1\"],\"verify\":\"探测\"}],\"recommendations\":[{\"name\":\"排查\",\"reason\":\"先看网络\",\"sources\":\"e1\"}],\"missing_evidence\":[{\"text\":\"无健康记录\"}]}\n```\n以上。";
+        let diag = parse_model_diagnosis(messy, &ctx, &evidence, &[], "m1").unwrap();
+        assert_eq!(diag.summary, "a1 离线");
+        assert_eq!(diag.severity, RiskLevel::High);
+        assert_eq!(diag.facts.len(), 1);
+        assert_eq!(diag.hypotheses[0].verification, "探测");
+        assert_eq!(diag.recommendations[0].title, "排查");
+        assert_eq!(diag.recommendations[0].rationale, "先看网络");
+        assert!(diag.missing_evidence.iter().any(|m| m == "无健康记录"));
+        // 截断 JSON（max_tokens 切断）：已写完的 facts 救回
+        let truncated = "{\"summary\":\"a1 离线\",\"severity\":\"high\",\"facts\":[{\"text\":\"离线\",\"evidence_ids\":[\"e1\"]}],\"hypotheses\":[{\"text\":\"网";
+        let diag = parse_model_diagnosis(truncated, &ctx, &evidence, &[], "m1").unwrap();
+        assert_eq!(diag.facts.len(), 1);
+        // 正文为空（推理占满输出上限）与纯散文仍判不可用
+        assert!(parse_model_diagnosis("", &ctx, &evidence, &[], "m1").is_err());
+        assert!(parse_model_diagnosis("一切正常，没有问题。", &ctx, &evidence, &[], "m1").is_err());
     }
 
     #[test]
