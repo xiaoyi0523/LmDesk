@@ -31,6 +31,9 @@
 .asset-panel.ai-panel{width:551px;background:var(--bg);border-color:transparent}
 .asset-panel.monitor-panel{width:292px}
 .asset-panel{width:247px;flex:none;display:flex;flex-direction:column;overflow:hidden;background:var(--asset-bg);margin-right:5px;padding:4px 2px}
+/* 首页聊天列表槽位：与连接列表共用左侧面板位，撑满面板高度 */
+.home-chat-slot{flex:1;min-height:0;display:flex;flex-direction:column}
+.home-chat-slot .llm-history{width:100%;min-width:0;height:100%;margin:0;padding:10px 8px;background:transparent}
 .asset-head{display:flex;align-items:center;height:32px;flex:none;padding:0 5px 0 2px}
 .asset-title{font-weight:700;font-size:13px;line-height:20px;height:20px;white-space:nowrap;margin-right:auto;padding-left:6px;color:var(--text)}
 .asset-tools{display:flex}

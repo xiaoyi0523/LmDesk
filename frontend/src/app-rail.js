@@ -27,7 +27,7 @@ function railTitle(r){
   return r.title
 }
 const showAssets = ref(true)
-const panelMode = ref('assets') // assets 连接列表 / quick 快捷命令 / monitor 资源监控
+const panelMode = ref('assets') // assets 连接列表 / chat 首页聊天列表 / quick 快捷命令 / monitor 资源监控
 const category = ref('all') // all/favorite/console/db/docker：rail 分类过滤
 const dbKindTypes = ['MySQL','MariaDB','PostgreSQL','SQLite','Redis','DuckDB','SQLServer','MongoDB','ClickHouse','Elasticsearch','Cassandra','Doris','StarRocks','TDengine']
 const consoleTypes = ['SSH','SFTP','FTP','Telnet',$t('串口'),$t('本地终端')]
@@ -83,7 +83,7 @@ function railOn(r){
   if(r.key==='home') return !activeTab.value && railActive.value==='home'
   if(r.key==='tree') return showAssets.value
   if(!showAssets.value) return false
-  if(r.key==='ai') return panelMode.value==='ai'
+  if(r.key==='ai') return panelMode.value==='ai' || panelMode.value==='chat'
   if(r.key==='quick') return panelMode.value==='quick'
   if(r.key==='monitor') return panelMode.value==='monitor'
   if(r.key==='schedule') return panelMode.value==='schedule'

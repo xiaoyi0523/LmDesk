@@ -145,19 +145,17 @@
 .silent-row .lm-input.narrow{width:76px;flex:none}
 .silent-row .lm-input.mid{width:150px;flex:none}
 
-/* ---- 首页融合形态：无聊天只悬浮底部输入框；有聊天左列表+中间聊天 ---- */
+/* ---- 首页融合形态：无聊天只悬浮底部输入框；会话列表传送到左侧面板槽位，
+   标签页内不内嵌列表（未占面板位时直接隐藏，连接列表与聊天列表只显示一个） ---- */
 .llm-window.home{padding:0;background:transparent}
-.llm-window.home .llm-history{width:232px;min-width:232px;margin-right:0;padding:12px 10px;
-  border-right:1px solid var(--border-soft);border-radius:0;background:transparent}
+.llm-window.home .llm-history{display:none;width:100%;min-width:0;height:100%;margin-right:0;
+  padding:10px 8px;border-radius:0;background:transparent}
+.llm-window.home.panel-list .llm-history{display:flex}
 .llm-window.home .ll-session{padding-left:0}
 .llm-window.home .content-shell{border:none;background:transparent}
 .llm-window.home .content-card{padding:14px 28px}
 .llm-window.home .input-container{padding:0 18px 14px}
 .llm-window.home-empty{position:absolute;inset:0;pointer-events:none;background:transparent}
-.llm-window.home-empty .llm-history{display:none}
-.llm-window.home-empty.hist-open .llm-history{display:flex;position:absolute;left:16px;bottom:132px;z-index:8;
-  width:264px;min-width:264px;height:min(450px,62%);padding:12px 10px;pointer-events:auto;
-  background:var(--surface);border:1px solid var(--border-soft);border-radius:12px;box-shadow:var(--shadow)}
 .llm-window.home-empty .card-container,.llm-window.home-empty .no-model,
 .llm-window.home-empty .session-header{display:none}
 .llm-window.home-empty .session-panel{display:block;height:100%}

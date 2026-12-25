@@ -1,14 +1,17 @@
 <template>
   <!-- Agent 独立页面（参考实现 LLMWindow：左侧历史栏 220 + 右侧会话区，占主内容区，非弹窗） -->
-  <div class="llm-window" :class="{panel, home, 'home-empty': homeEmpty, 'hist-open': histOpen, 'hist-collapsed': panel && histCollapsed}">
+  <div class="llm-window" :class="{panel, home, 'home-empty': homeEmpty, 'hist-open': histOpen, 'panel-list': home && panelList, 'hist-collapsed': panel && histCollapsed}">
     <div class="llm-split">
-      <!-- 左：历史会话（参考实现 .llm-history 220px；面板态常显，收起用宽度过渡动画） -->
-      <aside class="llm-history" :class="{collapsed: panel && histCollapsed}">
-        <ChatSessionList v-model:kw="kw" :sessions="filteredSessions" :active-id="activeId"
-          :panel="panel" :loading="loading" :usage-total="usageTotal" :real="real"
-          :show-footer="!panel"
-          @new="newSession" @select="selectSession" @remove="removeSession" @rename="renameSession" />
-      </aside>
+      <!-- 历史会话：首页态传送到左侧面板槽位（与连接列表互斥，只显示一个），
+           不再内嵌在标签页里；面板/独立页保持原位 -->
+      <Teleport to="#home-chat-list-slot" :disabled="!home || !panelList">
+        <aside class="llm-history" :class="{collapsed: panel && histCollapsed}">
+          <ChatSessionList v-model:kw="kw" :sessions="filteredSessions" :active-id="activeId"
+            :panel="panel" :loading="loading" :usage-total="usageTotal" :real="real"
+            :show-footer="!panel"
+            @new="newSession" @select="selectSession" @remove="removeSession" @rename="renameSession" />
+        </aside>
+      </Teleport>
       <!-- 右：会话区（参考实现 .session-panel grid 1fr/auto + .content-shell radius 8） -->
       <section class="ll-session">
         <button v-if="panel" class="hist-toggle" :title="histCollapsed ? $t('展开对话列表') : $t('收起对话列表')"
@@ -129,7 +132,7 @@
                 <select v-else v-model="modelId" class="toolbar-pill model-sel" :title="$t('选择模型')" @change="onModelChange">
                   <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name || m.model }}</option>
                 </select>
-                <button v-if="homeEmpty" class="toolbar-icon" :class="{on:histOpen}" :title="$t('历史会话')" @click="histOpen=!histOpen"><v-icon size="15">mdi-history</v-icon></button>
+                <button v-if="home" class="toolbar-icon" :class="{on:panelList}" :title="$t('历史会话')" @click="histOpen=!panelList"><v-icon size="15">mdi-history</v-icon></button>
                 <button v-if="!panel && !home" class="toolbar-icon" :title="$t('刷新模型与会话')" @click="reloadAll"><v-icon size="15">mdi-refresh</v-icon></button>
                 <span class="silent-wrap">
                   <button ref="silentBtn" class="toolbar-icon" :class="{on:silentOpen||silentAnyOn}" :title="$t('静默权限')"
@@ -233,7 +236,7 @@ import { createAgentState, applyAgentEvent, resolveApproval } from './agent/agen
 import { fileToDataUrl, computeUsageTotal, computeUsageRing } from './llm-window-utils.js'
 import { takeAiAsk, aiContextSummary, buildAiContext } from '../../ai-context.js'
 
-const props = defineProps({ asset: { type: Object, default: null }, preview: Boolean, panel: Boolean, home: Boolean, assets: { type: Array, default: () => [] } })
+const props = defineProps({ asset: { type: Object, default: null }, preview: Boolean, panel: Boolean, home: Boolean, panelList: Boolean, assets: { type: Array, default: () => [] } })
 const histCollapsed = ref(false), histOpen = ref(false), attachments = ref([])
 const findOpen = ref(false), findKw = ref(''), findCase = ref(false), findWord = ref(false), findRegex = ref(false), findIndex = ref(0), findInput = ref(null), fileInput = ref(null)
 const mentionOpen = ref(false), mentionKw = ref(''), mentionIndex = ref(0)
@@ -443,11 +446,17 @@ async function stopAndWaitRun(timeoutMs = 3000) {
   if (activeRun === run) { activeRun = null; generating.value = false }
 }
 const activeSession = computed(() => sessions.value.find(s => s.id === activeId.value))
-// 首页融合：当前会话无消息=居中动态+悬浮输入框；有消息=三栏（左列表/中聊天/右动态）
+// 首页融合：当前会话无消息=居中动态+悬浮输入框；有消息=中间聊天+右动态，
+// 会话列表占左侧面板位（histOpen 驱动 App 切 panelMode='chat'，与连接列表互斥）
 const homeEmpty = computed(() => props.home && !messages.value.length && !generating.value)
-watch([() => messages.value.length, generating, activeId], () =>
-  emit('chat-state', { hasMessages: messages.value.length > 0 || generating.value, activeId: activeId.value }),
-  { immediate: true })
+let prevHasMessages = false
+watch([() => messages.value.length, generating, activeId, histOpen], () => {
+  const hasMessages = messages.value.length > 0 || generating.value
+  // 开始聊天自动亮出左侧会话列表；回到空会话自动收起（手动开关不被后续消息覆盖）
+  if (props.home && hasMessages !== prevHasMessages) histOpen.value = hasMessages
+  prevHasMessages = hasMessages
+  emit('chat-state', { hasMessages, histOpen: histOpen.value, activeId: activeId.value })
+}, { immediate: true })
 // 右侧动态卡联动：预填问题+类型化上下文（连接自动 @），不自动发送
 function askAbout(text, ctx = {}) {
   applyAsk(buildAiContext({ ...ctx, text }))

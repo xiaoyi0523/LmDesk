@@ -56,10 +56,13 @@
       </nav>
       <!-- 连接面板 -->
       <aside v-if="route==='home' && showAssets" class="asset-panel lm-card" :class="{'ai-panel':panelMode==='ai','monitor-panel':panelMode==='monitor'||panelMode==='schedule'}">
+        <!-- 首页聊天列表槽位：与连接列表共用左侧面板位，只显示一个；
+             列表本体由首页 LLMWindow 传送进来，不内嵌在标签页里 -->
+        <div v-show="panelMode==='chat'" id="home-chat-list-slot" class="home-chat-slot"></div>
         <component v-if="panelMode==='ai'" :is="aiPanelComp" panel :assets="allFlatAssets" />
         <MonitorPanel v-if="panelMode==='monitor'" :assets="allFlatAssets" @open="openMonitor" />
         <SchedulePanel v-if="panelMode==='schedule'" :assets="allFlatAssets" @open="openSchedule" @toast="showToast" />
-        <div v-if="panelMode!=='ai' && panelMode!=='monitor' && panelMode!=='schedule'" class="asset-head">
+        <div v-if="panelMode!=='ai' && panelMode!=='chat' && panelMode!=='monitor' && panelMode!=='schedule'" class="asset-head">
           <span class="asset-title">{{ $t(panelMode==='quick' ? $t('快捷命令') : $t('连接列表')) }}</span>
           <div class="asset-tools">
             <button class="tool-btn" :class="{on:searching}" :title="$t('搜索')" @click="toggleSearch"><v-icon size="16">mdi-magnify</v-icon></button>
@@ -70,7 +73,7 @@
             <button class="tool-btn" :title="panelMode==='quick'?$t('创建快捷命令'):$t('创建连接')" @click.stop="panelMode==='quick'?openQuickCmdForm():openCreateMenu($event)"><v-icon size="16">mdi-link-plus</v-icon></button>
           </div>
         </div>
-        <div v-if="searching && panelMode!=='ai' && panelMode!=='monitor' && panelMode!=='schedule'" class="asset-search"><v-icon size="15">mdi-magnify</v-icon><input ref="searchInput" v-model="keyword" :placeholder="panelMode==='quick'?$t('搜索快捷命令...'):$t('搜索连接...')" @keydown.esc="toggleSearch"></div>
+        <div v-if="searching && panelMode!=='ai' && panelMode!=='chat' && panelMode!=='monitor' && panelMode!=='schedule'" class="asset-search"><v-icon size="15">mdi-magnify</v-icon><input ref="searchInput" v-model="keyword" :placeholder="panelMode==='quick'?$t('搜索快捷命令...'):$t('搜索连接...')" @keydown.esc="toggleSearch"></div>
         <div v-if="panelMode==='assets' && (healthFilter!=='all'||onlyFavorite||activeTag||envFilter)" class="asset-filter">
           <button v-for="f in healthFilters" :key="f.key" class="filter-chip" :class="{on:healthFilter===f.key}"
                   :title="$t('按健康状态筛选：')+f.label" @click="healthFilter=f.key">
@@ -196,7 +199,7 @@
             </template>
             <div v-else-if="activeTab" class="placeholder">{{ $t('{0} 视图组件尚未还原', [activeTab.asset.name]) }}</div>
             <ScheduleView v-else-if="scheduleOpen" :assets="allFlatAssets" :initial-task-id="scheduleTaskId" :initial-draft="scheduleDraft" @toast="showToast" />
-            <HomeChat v-else-if="feedOpen && settingBool('general/基本/智能动态首页')" :assets="allFlatAssets" :panel-ai="panelMode==='ai'" @open="onFeedOpen" @quick="onFeedQuick" />
+            <HomeChat v-else-if="feedOpen && settingBool('general/基本/智能动态首页')" :assets="allFlatAssets" :panel-ai="panelMode==='ai'" :panel-list="panelMode==='chat'" @open="onFeedOpen" @quick="onFeedQuick" @chat-state="onHomeChatState" />
             <div v-else class="home-empty">
               <div class="shortcuts">
                 <div v-for="s in shortcuts" :key="s.label" class="sc-row"><span class="sc-label">{{ s.label }}</span>
@@ -627,6 +630,24 @@ async function onRequestGrant(){
 // 智能动态首页：无激活标签时按设置/路由显示；动作直达连接/监控/枢纽
 const feedOpen = ref(getAppSetting('general/基本/启动打开') !== 'list')
 function openFeed(){ activeTab.value=null; feedOpen.value=true; scheduleOpen.value=false; railActive.value='home'; setAppHash(hashHome()) }
+// 首页聊天列表占左侧面板位：histOpen 时 panelMode='chat' 顶掉连接列表（只显示一个），
+// 收起后延迟切回连接列表（切会话加载间隙消息暂空，避免面板来回闪）
+let chatPanelTimer = null
+function onHomeChatState(s){
+  if(s?.histOpen){
+    clearTimeout(chatPanelTimer)
+    if(panelMode.value!=='ai'){ panelMode.value='chat'; showAssets.value=true; railActive.value='ai' }
+  } else if(panelMode.value==='chat'){
+    clearTimeout(chatPanelTimer)
+    chatPanelTimer = setTimeout(()=>{ if(panelMode.value==='chat'){ panelMode.value='assets'; railActive.value='home' } }, 350)
+  }
+}
+// 离开首页聊天（开标签/自动化/关动态）时左侧面板不能留空槽位，切回连接列表
+watch([feedOpen, activeTab, scheduleOpen], ()=>{
+  if(panelMode.value==='chat' && !(feedOpen.value && !activeTab.value && !scheduleOpen.value)){
+    clearTimeout(chatPanelTimer); panelMode.value='assets'
+  }
+})
 async function onFeedOpen(it){
   const a = it?.action || {}
   if(a.kind==='conn' && a.target){
