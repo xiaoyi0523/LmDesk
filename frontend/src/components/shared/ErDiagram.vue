@@ -292,20 +292,43 @@ const renderNodes = computed(() => renderState.value.nodes)
 const renderEdges = computed(() => renderState.value.edges)
 const lod = computed(() => renderState.value.lod)
 
-let rafPending = false
-function scheduleViewTick() {
-  if (rafPending) return
-  rafPending = true
-  requestAnimationFrame(() => { rafPending = false; viewTick.value++ })
+// 裁剪重算调度：平移/缩放每帧只改 DOM transform（GPU 合成）。
+// 平移节流 90ms 重算裁剪；滚轮缩放防抖——停下 160ms 后才重算，
+// 缩放过程中不触发 Vue 整图重渲染（400 表实测每帧/每 90ms 重渲染
+// 都会掉帧）。缩放中已渲染的是超集（放大）或靠 0.6 屏外扩边距
+// 兜底（缩小）；缩小超过上次裁剪的 1.8 倍则立即重算防露白。
+let tickTimer = null, lastTickAt = 0
+let lastCull = { x: 20, y: 20, k: 1 }
+function doViewTick() {
+  lastTickAt = performance.now()
+  lastCull = { ...view }
+  viewTick.value++; updateGrid()
 }
-function applyView() {
+function scheduleViewTick(debounce = false) {
+  if (view.k < lastCull.k / 1.8) { clearTimeout(tickTimer); doViewTick(); return }
+  if (debounce) {
+    clearTimeout(tickTimer)
+    tickTimer = setTimeout(doViewTick, 160)
+    return
+  }
+  const wait = 90 - (performance.now() - lastTickAt)
+  if (wait <= 0) { requestAnimationFrame(doViewTick); return }
+  clearTimeout(tickTimer)
+  tickTimer = setTimeout(doViewTick, wait)
+}
+function applyView(withGrid = false) {
   worldEl.value?.setAttribute('transform', `translate(${view.x},${view.y}) scale(${view.k})`)
   if (zoomLabelEl.value) zoomLabelEl.value.textContent = Math.round(view.k * 100) + '%'
+  if (withGrid) updateGrid()
+}
+// 背景网格改 backgroundSize 会整画布重绘渐变，400 表实测是滚轮缩放
+// 掉帧主因（p95 33ms）；只在节流 tick 与定位/适应时同步，缩放过程
+// 中网格短暂不跟随、停下即对齐。
+function updateGrid() {
   const el = canvasEl.value
-  if (el) {
-    el.style.backgroundSize = `${24 * view.k}px ${24 * view.k}px`
-    el.style.backgroundPosition = `${view.x}px ${view.y}px`
-  }
+  if (!el) return
+  el.style.backgroundSize = `${24 * view.k}px ${24 * view.k}px`
+  el.style.backgroundPosition = `${view.x}px ${view.y}px`
 }
 
 async function load() {
@@ -406,14 +429,14 @@ function fit() {
   view.k = Math.min(1.1, Math.max(0.15, Math.min((w - 40) / Math.max(1, maxX - minX),
     (h - 40) / Math.max(1, maxY - minY))))
   view.x = 20 - minX * view.k; view.y = 20 - minY * view.k
-  applyView(); viewTick.value++
+  applyView(true); viewTick.value++
 }
 function zoomBy(f, cx, cy) {
   const el = canvasEl.value, w = el?.clientWidth || 800, h = el?.clientHeight || 500
   cx = cx ?? w / 2; cy = cy ?? h / 2
   const k2 = Math.min(2.5, Math.max(0.1, view.k * f))
   view.x = cx - (cx - view.x) * k2 / view.k; view.y = cy - (cy - view.y) * k2 / view.k; view.k = k2
-  applyView(); scheduleViewTick()
+  applyView(); scheduleViewTick(true)
 }
 function onWheel(e) {
   const r = canvasEl.value.getBoundingClientRect()
@@ -472,7 +495,7 @@ function locate() {
   if (!el || !pos[t.name]) return
   view.x = (el.clientWidth - (selTable.value ? 340 : 0)) / 2 - (pos[t.name].x + W / 2) * view.k
   view.y = el.clientHeight / 2 - (pos[t.name].y + (nodeVm.value.get(t.name)?.h || 0) / 2) * view.k
-  applyView(); viewTick.value++
+  applyView(true); viewTick.value++
 }
 function showMsg(m, ok) { msg.value = m; msgOk.value = ok; setTimeout(() => { if (msg.value === m) msg.value = '' }, 4000) }
 
@@ -542,7 +565,7 @@ function focusOn(name) {
   if (el) {
     view.x = (el.clientWidth - 340) / 2 - (pos[name].x + W / 2) * view.k
     view.y = el.clientHeight / 2 - (pos[name].y + (nodeVm.value.get(name)?.h || 0) / 2) * view.k
-    applyView(); viewTick.value++
+    applyView(true); viewTick.value++
   }
 }
 watch(() => props.focusTable, v => { if (v) focusOn(v) })
@@ -557,12 +580,12 @@ onMounted(async () => {
     resizeObs.observe(canvasEl.value)
   }
   await load()
-  await nextTick(); applyView()
+  await nextTick(); applyView(true)
   if (props.focusTable) focusOn(props.focusTable)
 })
 onBeforeUnmount(() => {
   resizeObs?.disconnect()
-  clearTimeout(kwTimer); clearTimeout(saveTimer)
+  clearTimeout(kwTimer); clearTimeout(saveTimer); clearTimeout(tickTimer)
 })
 </script>
 <style scoped>
