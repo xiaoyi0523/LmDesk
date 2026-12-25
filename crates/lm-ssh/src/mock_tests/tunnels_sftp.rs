@@ -237,7 +237,8 @@ pub(super) async fn socks5_raw(addr: std::net::SocketAddr, payload: &[u8]) -> Ve
 pub(super) async fn local_forward_unix_socket() {
     let root = temp_root("unixfwd");
     // 本机 unix echo
-    let sock_path = root.join("echo.sock");
+    let sock_path = std::path::PathBuf::from(format!("/tmp/lme-{}-{}.sock", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() % 1_000_000).unwrap_or(0)));
+    let _ = std::fs::remove_file(&sock_path);
     let listener = tokio::net::UnixListener::bind(&sock_path).unwrap();
     tokio::spawn(async move {
         while let Ok((mut s, _)) = listener.accept().await {

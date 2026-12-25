@@ -7,9 +7,13 @@ pub(super) async fn collect_metrics_real_and_canned() {
     let server = MockSsh::start(pw_config(&root)).await;
     let conn = connect_pw(&server).await;
     let m = conn.collect_metrics().await.unwrap();
-    assert!(m.mem_total_kb > 0);
-    assert!(m.cpu_cores >= 1);
-    assert!(m.uptime_secs > 0.0);
+    // 指标命令读 /proc，macOS 本机 mock 无 /proc，只在 Linux 断言真值
+    #[cfg(target_os = "linux")]
+    {
+        assert!(m.mem_total_kb > 0);
+        assert!(m.cpu_cores >= 1);
+        assert!(m.uptime_secs > 0.0);
+    }
     let gpu = conn.collect_gpu().await.unwrap();
     assert!(gpu.gpus.is_empty() || !gpu.gpus.is_empty());
     conn.disconnect().await.unwrap();

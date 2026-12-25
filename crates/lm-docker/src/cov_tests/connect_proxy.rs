@@ -447,6 +447,7 @@ pub(super) async fn cov_proxy_dial() {
     assert!(start_proxy_forward(proxy, "127.0.0.1".into(), echo, timeout).await.is_err());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 pub(super) async fn cov_compose_cli() {
     let _guard = crate::PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());

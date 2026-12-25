@@ -10,7 +10,9 @@ pub async fn start_mock_agent(
     keys: Vec<PrivateKey>,
     fail_sign: bool,
 ) -> PathBuf {
-    let sock = dir.join(format!("agent-{}.sock", std::process::id()));
+    let _ = dir;
+    // macOS unix socket 路径上限 104 字节，临时目录太长，用 /tmp 短路径
+    let sock = PathBuf::from(format!("/tmp/lma-{}-{}.sock", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() % 1_000_000).unwrap_or(0)));
     let _ = std::fs::remove_file(&sock);
     let listener = tokio::net::UnixListener::bind(&sock).unwrap();
     tokio::spawn(async move {
