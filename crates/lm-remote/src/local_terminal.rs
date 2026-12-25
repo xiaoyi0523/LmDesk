@@ -628,6 +628,9 @@ mod tests {
         assert!(session.pid().is_some());
 
         // 初始命令输出 + 手动 echo + pwd（Windows cmd 用 cd 显示当前目录）
+        // Windows ConPTY 就绪前打字会被吞，先等 cmd 起来
+        #[cfg(windows)]
+        std::thread::sleep(Duration::from_secs(2));
         #[cfg(windows)]
         session.write(b"echo lm-echo-ok\r\ncd\r\necho lm-done-ok\r\n").unwrap();
         #[cfg(not(windows))]
