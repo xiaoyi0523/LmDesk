@@ -1,6 +1,6 @@
 <template>
   <div class="qh-root">
-    <div class="lm-toolbar" style="padding-left:0;padding-right:0">
+    <div class="lm-toolbar qh-toolbar" style="padding-left:0;padding-right:0">
       <v-icon size="16">mdi-history</v-icon><b>{{ $t('查询历史') }}</b>
       <div class="qh-search"><v-icon size="15">mdi-magnify</v-icon>
         <input v-model="search" class="lm-input" :placeholder="$t('搜索 SQL')" @input="debouncedLoad"></div>
@@ -350,6 +350,8 @@ async function cleanupNow() {
 </script>
 <style scoped>
 .qh-root{height:100%;min-height:0;display:flex;flex-direction:column}
+/* 工具栏控件多会换行，全局 .lm-toolbar 固定 35px 高会让第二行溢出被列表压住 */
+.qh-toolbar{height:auto;min-height:35px;flex:none;padding-top:6px;padding-bottom:6px;row-gap:6px}
 .qh-search{position:relative;width:210px}.qh-search input{height:28px;padding-left:26px}
 .qh-search .v-icon{position:absolute;left:6px;top:6px;color:var(--muted)}
 .qh-check{display:inline-flex;align-items:center;gap:6px;cursor:pointer}

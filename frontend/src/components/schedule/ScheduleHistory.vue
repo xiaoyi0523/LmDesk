@@ -137,15 +137,16 @@ defineExpose({ refresh: load })
 </script>
 <style scoped>
 .sh{display:flex;flex-direction:column;height:100%;min-height:0;padding:12px}
-.sh-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.sh-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px;flex:none}
 .sp{flex:1}
-.sh-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:12px}
+.sh-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:12px;flex:none}
 .sh-stat{padding:12px 14px}
 .sh-stat-v{font-size:24px;font-weight:650;font-variant-numeric:tabular-nums}
 .sh-stat-l{color:var(--muted);font-size:11.5px;margin:2px 0 8px}
 .sh-stat-sub{color:var(--muted);font-size:12px}
-.sh-list{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-bottom:4px}
-.sh-run{overflow:hidden}
+.sh-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-bottom:4px}
+/* flex 列里 overflow:hidden 的子项 min-height 变 0，100 条会被压扁，必须禁止收缩 */
+.sh-run{overflow:hidden;flex:none}
 .sh-run-head{display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;font-size:12.5px}
 .sh-run-head:hover{background:var(--hover)}
 .sh-run-name{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
