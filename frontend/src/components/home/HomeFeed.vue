@@ -606,14 +606,14 @@ onUnmounted(() => {
 .side-card:focus-visible{box-shadow:inset 0 0 0 1.5px var(--primary)}
 .side-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
 .side-left{flex:1;min-width:0}
-.side-num{font-size:28px;font-weight:700;line-height:1;color:var(--text);
+.side-num{font-size:22px;font-weight:700;line-height:1.15;color:var(--text);
   font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .side-card.lv-critical .side-num{color:var(--danger)}
 .side-icon{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;
   background:color-mix(in srgb,var(--lv) 13%,var(--surface));color:var(--lv)}
-.side-card-title{margin-top:6px;font-size:13px;font-weight:700;line-height:1.45;color:var(--text);
+.side-card-title{margin-top:10px;font-size:13px;font-weight:700;line-height:1.45;color:var(--text);
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.side-sub{margin-top:3px;font-size:11px;line-height:1.5;color:var(--muted);
+.side-sub{margin-top:5px;font-size:11px;line-height:1.5;color:var(--muted);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .side-bar{height:6px;border-radius:100px;background:var(--surface-2);margin-top:12px;overflow:hidden}
 .side-bar i{display:block;height:100%;border-radius:100px;background:var(--lv)}
@@ -632,7 +632,7 @@ onUnmounted(() => {
 .side-skel{display:flex;flex-direction:column;gap:8px;padding:16px;border-radius:16px;
   border:1px solid var(--border-soft)}
 .side-skel i{display:block;border-radius:5px;background:var(--surface-2)}
-.side-skel .sk-num{width:72px;height:28px}
+.side-skel .sk-num{width:64px;height:22px}
 .side-skel .sk-title{width:62%;height:13px}
 .side-skel .sk-sub{width:44%;height:11px}
 .side-empty{display:flex;flex-direction:column;align-items:center;gap:9px;padding:40px 12px;
