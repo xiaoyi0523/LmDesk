@@ -629,7 +629,7 @@ mod tests {
 
         // 初始命令输出 + 手动 echo + pwd（Windows cmd 用 cd 显示当前目录）
         #[cfg(windows)]
-        session.write(b"echo lm-echo-ok\r\ncd\r\n").unwrap();
+        session.write(b"echo lm-echo-ok\r\ncd\r\necho lm-done-ok\r\n").unwrap();
         #[cfg(not(windows))]
         session.write(b"echo lm-echo-ok\rpwd\r").unwrap();
 
@@ -638,9 +638,10 @@ mod tests {
         #[cfg(not(windows))]
         session.write(b"tput cols\r").unwrap();
 
-        // Windows 等 cd 输出的工作目录名（最后一条命令），确保前面的输出都已到达
         let base = dir.file_name().unwrap().to_string_lossy().into_owned();
-        let needle = if cfg!(windows) { base.as_str() } else { "123" };
+        // Windows 等最后一条 echo 的输出，确保前面的输出都已到达
+        // （提示符本身含工作目录名，不能拿它当完成信号）
+        let needle = if cfg!(windows) { "lm-done-ok" } else { "123" };
         let out = read_until(&session, needle, Duration::from_secs(15));
         assert!(out.contains("lm-init-ok"), "初始命令应真执行，输出: {out:?}");
         assert!(out.contains("lm-echo-ok"), "echo 应有输出: {out:?}");
