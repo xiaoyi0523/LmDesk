@@ -154,16 +154,40 @@ pub(super) fn run_action<R: tauri::Runtime>(ctx_o: Ctx<R>, step_o: Value, target
                 include_data: cfg.get("include_data") .and_then(|x| x.as_bool()).unwrap_or(true), };
             let schema = { let sc = s(&cfg, "schema");
                 if sc.is_empty() { a.database.clone() } else { Some(sc) } };
-            let manifest = create_backup(&ctx.state, &a, schema.as_deref(), &scope, &dir_path.to_string_lossy()).await?;
+            // D02 隔离：定时备份带本任务 plan_id 且非手工，轮换只清同任务
+            // 同连接/同库/同范围的自动备份；手工与旧清单永不参加。
+            let plan_id = format!("schedule:{}", ctx.schedule.id);
+            let manifest = create_backup_with_origin(&ctx.state, &a, schema.as_deref(), &scope,
+                &dir_path.to_string_lossy(),
+                &BackupOrigin { plan_id: Some(plan_id.clone()), manual: false }).await?;
             let keep = u(&cfg, "keep", 0) as usize;
             let mut rotated = 0usize;
+            let mut rotate_errors: Vec<String> = Vec::new();
             if keep > 0 {
-                let mut all = list_manifests(&dir_path.to_string_lossy()); all.retain(|m| m.asset_name == a.name);
+                let mut all = list_manifests(&dir_path.to_string_lossy());
+                all.retain(|m| !m.manual
+                    && m.plan_id.as_deref() == Some(plan_id.as_str())
+                    && m.asset_id.as_deref() == Some(a.id.as_str())
+                    && m.schema == schema && m.scope == scope);
                 all.sort_by(|x, y| y.created_at.cmp(&x.created_at));
                 for old in all.iter().skip(keep) {
-                    let _ = std::fs::remove_file(dir_path.join(&old.file));
-                    let _ = std::fs::remove_file( dir_path.join(format!("{}.manifest.json", old.id))); rotated += 1; } }
-            done(format!("备份完成：{}（{} 字节，{} 张表），轮换清理 {rotated} 份",
+                    // 文件名防路径穿越：只允许同目录纯文件名
+                    let plain = |n: &str| !n.is_empty() && !n.contains(['/', '\\'])
+                        && n != "." && n != "..";
+                    if !plain(&old.file) || !plain(&old.id) {
+                        rotate_errors.push(format!("{}：清单文件名异常，未删除", old.id));
+                        continue; }
+                    match std::fs::remove_file(dir_path.join(&old.file)) {
+                        Ok(()) => { rotated += 1;
+                            if let Err(e) = std::fs::remove_file(
+                                dir_path.join(format!("{}.manifest.json", old.id))) {
+                                rotate_errors.push(format!("{}：清单删除失败 {e}", old.id)); } }
+                        Err(e) => rotate_errors.push(
+                            format!("{}：备份文件删除失败 {e}", old.file)), } } }
+            let rotate_note = if rotate_errors.is_empty() { String::new() }
+                else { format!("；轮换失败 {} 项：{}", rotate_errors.len(),
+                    rotate_errors.join("；")) };
+            done(format!("备份完成：{}（{} 字节，{} 张表），轮换清理 {rotated} 份{rotate_note}",
                 dir_path.join(&manifest.file).display(), manifest.bytes, manifest.table_rows.len())) }
         "backup" => {
             if asset.is_some() {
