@@ -10,7 +10,8 @@ export const AI_CONTEXT_VERSION = 1
 export const AI_ASK_TTL_MS = 5 * 60 * 1000
 
 const SELECTION_KEYS = ['db', 'schema', 'table', 'query_id', 'shell_id',
-  'path', 'scan_id', 'container_id', 'task_id', 'run_id', 'incident_id']
+  'path', 'scan_id', 'container_id', 'task_id', 'run_id', 'incident_id',
+  'redis_db', 'obj_kind']
 const str = (v, max = 512) => v == null ? '' : String(v).slice(0, max)
 const numOrNull = (v) => {
   const n = Number(v)

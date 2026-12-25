@@ -339,3 +339,13 @@ html.null-italic .null-cell,html.null-italic [data-null="1"]{font-style:italic}
 textarea.sql-hl-input{position:relative;z-index:1;color:transparent!important;background:transparent!important;caret-color:var(--text)}
 textarea.sql-hl-input::selection{color:transparent;background:rgba(98,151,224,.35)}
 textarea.sql-hl-input::placeholder{color:var(--muted)}
+/* 长按拖到 AI 输入框：幽灵 chip 跟随指针，落点输入框高亮 */
+.ai-drag-ghost{position:fixed;left:0;top:0;z-index:4000;pointer-events:none;display:flex;align-items:center;gap:8px;
+  max-width:300px;padding:8px 12px;border-radius:10px;background:var(--surface);color:var(--text);
+  border:1px solid var(--primary);box-shadow:var(--shadow-menu);font-size:13px;font-weight:600}
+.ai-drag-ghost .mdi{font-size:17px;line-height:1}
+.ai-drag-ghost-text{display:flex;flex-direction:column;min-width:0}
+.ai-drag-ghost-text>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ai-drag-ghost-sub{font-size:11px;font-weight:400;color:var(--muted)}
+body.ai-dragging,body.ai-dragging *{cursor:grabbing!important;user-select:none!important}
+[data-ai-drop].ai-drop-hot{outline:2px solid var(--primary);outline-offset:-2px;background:var(--primary-soft)}

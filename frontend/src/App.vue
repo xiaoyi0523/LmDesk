@@ -113,7 +113,7 @@
                   <v-icon size="18" color="#E8B93C">mdi-folder</v-icon><span class="asset-name">{{ $t(row.name) }}</span>
                 </div>
                 <div v-else-if="row.kind==='tnode'" class="tnode-row" :style="{height:row.h+'px',paddingLeft:(8+row.depth*20)+'px'}" :class="{on:row.current}"
-                     @click="dbNav(row.assetId,row.nav||{})" @dblclick="dbNav(row.assetId,{...(row.nav||{}),dbl:true})"
+                     @pointerdown="onTreePointerDown($event,row)" :title="$t('长按拖到 AI 输入框')" @click="dbNav(row.assetId,row.nav||{})" @dblclick="dbNav(row.assetId,{...(row.nav||{}),dbl:true})"
                      @contextmenu.prevent.stop="row.menu==='db'?openDbMenu($event,row):(row.menu==='cat'||row.pinnable)?openCatMenu($event,{assetId:row.assetId,db:row.db,cat:{label:row.catLabel}}):openTnodeMenu($event,row)">
                   <v-icon v-if="row.hasChildren" size="15" @click.stop="dbNav(row.assetId,{...(row.nav||{}),toggle:row.key})">{{ row.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
                   <span v-else class="tnode-sp"></span>
@@ -126,13 +126,13 @@
                   </button>
                 </div>
                 <div v-else-if="row.kind==='db'" class="db-row" :style="{height:row.h+'px'}" :class="{on:row.current,catcur:row.catCurrent}"
-                     @click="dbNav(row.assetId,{db:row.db})" @dblclick="dbNav(row.assetId,{db:row.db})"
+                     @pointerdown="onTreePointerDown($event,row)" :title="$t('长按拖到 AI 输入框')" @click="dbNav(row.assetId,{db:row.db})" @dblclick="dbNav(row.assetId,{db:row.db})"
                      @contextmenu.prevent.stop="openDbMenu($event,row)">
                   <v-icon size="15" @click.stop="toggleDbExpand(row)">{{ row.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
                   <v-icon size="18" color="#5B9E46">mdi-database</v-icon><span class="asset-name">{{ row.db }}</span>
                 </div>
                 <div v-else-if="row.kind==='cat'" class="cat-row" :style="{height:row.h+'px'}" :class="{on:row.current}"
-                     @click="dbNav(row.assetId,{db:row.db,cat:row.cat.label})"
+                     @pointerdown="onTreePointerDown($event,row)" :title="$t('长按拖到 AI 输入框')" @click="dbNav(row.assetId,{db:row.db,cat:row.cat.label})"
                      @contextmenu.prevent.stop="openCatMenu($event,row)">
                   <v-icon v-if="row.expandable" size="15" @click.stop="toggleCatExpand(row)">{{ row.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
                   <span v-else class="tnode-sp"></span>
@@ -140,7 +140,7 @@
                   <span class="cat-cnt" :class="{on:row.current}">{{ row.cat.count }}</span>
                 </div>
                 <div v-else-if="row.kind==='obj'" class="obj-row" :style="{height:row.h+'px'}" :class="{on:row.current,pinned:row.pinned}"
-                     @click="dbNav(row.assetId,{db:row.db,cat:row.cat,table:row.name,objKind:row.objKind})"
+                     @pointerdown="onTreePointerDown($event,row)" :title="$t('长按拖到 AI 输入框')" @click="dbNav(row.assetId,{db:row.db,cat:row.cat,table:row.name,objKind:row.objKind})"
                      @dblclick="dbNav(row.assetId,{db:row.db,cat:row.cat,table:row.name,objKind:row.objKind,dbl:true})"
                      @contextmenu.prevent.stop="openCatMenu($event,{assetId:row.assetId,db:row.db,cat:{label:row.cat}})">
                   <span class="tnode-sp"></span>
@@ -151,8 +151,8 @@
                   </button>
                 </div>
                 <div v-else class="asset-row" :style="{height:row.h+'px'}" :class="{on:activeTab?.assetId===row.asset.id && !(assetTreeExpandable(row.asset)&&dbTrees[row.asset.id]?.expanded),expanded:assetTreeExpandable(row.asset)&&!!dbTrees[row.asset.id]?.expanded,'has-chev':assetTreeExpandable(row.asset)}"
-                     @click="onAssetRowClick(row.asset)" @dblclick="openAsset(row.asset,true)"
-                     :title="rowTitle(row.asset)"
+                     @pointerdown="onTreePointerDown($event,row)" @click="onAssetRowClick(row.asset)" @dblclick="openAsset(row.asset,true)"
+                     :title="rowTitle(row.asset)+' · '+$t('长按拖到 AI 输入框')"
                      @mouseenter="prefetchView(row.asset)" @contextmenu.prevent.stop="openAssetMenu($event,row.asset)">
                   <v-icon v-if="assetTreeExpandable(row.asset)" size="15" class="asset-chev" @click.stop="toggleAssetExpand(row.asset)">{{ dbTrees[row.asset.id]?.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
                   <v-icon size="18" :color="typeColor[row.asset.type]||'#888'">{{ typeIcon[row.asset.type]||'mdi-database' }}</v-icon>
@@ -467,6 +467,7 @@ import { friendlyError } from './utils/errors.js'
 import { t as $t } from './locales/index.js'
 import { healthRecord, checkAssetHealth } from './api/health.js'
 import { installIntentRouter } from './app-intent-router.js'
+import { dragPayloadFromRow, startAiDrag, queueAiDrop } from './api/ai-drag.js'
 import { monitorState, syncSources } from './api/monitor-store.js'
 
 // 核心共享状态（各 composable 以依赖注入方式共用同一批 ref；
@@ -630,6 +631,19 @@ async function onRequestGrant(){
 // 智能动态首页：无激活标签时按设置/路由显示；动作直达连接/监控/枢纽
 const feedOpen = ref(getAppSetting('general/基本/启动打开') !== 'list')
 function openFeed(){ activeTab.value=null; feedOpen.value=true; scheduleOpen.value=false; railActive.value='home'; setAppHash(hashHome()) }
+// 长按连接树行拖到 AI 输入框：连接/库/表/Redis 库/容器/终端都带类型化上下文；
+// 当前页没有输入框（在连接标签页）时落空切回首页并排队引用，不丢
+function onTreePointerDown(event, row){
+  if(event.target.closest('button')) return
+  const asset = row.asset || allFlatAssets.value.find(a=>String(a.id)===String(row.assetId))
+  const payload = dragPayloadFromRow(row, asset,
+    { icon: row.icon || typeIcon[asset?.type], color: row.color || typeColor[asset?.type] })
+  startAiDrag(event, payload, { onMiss: (p)=>{
+    if(document.querySelector('[data-ai-drop]')) return
+    queueAiDrop(p); openFeed()
+    showToast($t('已引用 {0}，告诉 AI 要做什么', [p.label]))
+  } })
+}
 // 首页聊天列表占左侧面板位：histOpen 时 panelMode='chat' 顶掉连接列表（只显示一个），
 // 收起后延迟切回连接列表（切会话加载间隙消息暂空，避免面板来回闪）
 let chatPanelTimer = null

@@ -107,7 +107,15 @@
               </button>
               <div v-if="!mentionList.length" class="mention-empty">{{ $t('无匹配连接') }}</div>
             </div>
-            <div class="input-shell">
+            <div class="input-shell" data-ai-drop>
+              <div v-if="dropRefs.length" class="attach-row mention-row">
+                <span v-for="r in dropRefs" :key="r.key" class="attach-chip mention-chip" :title="r.sub">
+                  <v-icon size="13" :color="r.color||undefined">{{ r.icon }}</v-icon>
+                  {{ r.label }}
+                  <span class="mention-status">{{ dragKindLabel(r.kind) }}<template v-if="r.sub"> · {{ r.sub }}</template></span>
+                  <button :title="$t('移除引用')" @click="removeDropRef(r.key)"><v-icon size="13">mdi-close</v-icon></button>
+                </span>
+              </div>
               <div v-if="mentionAssets.length" class="attach-row mention-row">
                 <span v-for="e in mentionAssets" :key="e.asset.id" class="attach-chip mention-chip">
                   <v-icon size="13" :color="typeColor[e.asset.type]||'#888'">{{ typeIcon[e.asset.type]||'mdi-database' }}</v-icon>
@@ -124,7 +132,7 @@
                 </span>
               </div>
               <textarea ref="ta" v-model="draft" class="message-input" rows="2"
-                 :placeholder="panel?$t('向 LmDesk 任意提问，@ 引用连接或终端标签，可直接粘贴图片'):$t('向 LmDesk 任意提问，例如：帮我写一条统计近 7 天订单量的 SQL')"
+                 :placeholder="panel?$t('向 LmDesk 任意提问，@ 引用连接，或长按左侧连接拖进来'):$t('向 LmDesk 任意提问，@ 引用连接，或长按左侧连接拖进来')"
                 @keydown="onDraftKeydown" @input="onDraftInput" @paste="onPaste"></textarea>
               <div class="toolbar input-bar">
                 <button v-if="!models.length" class="toolbar-pill add-model" :title="$t('添加模型')" @click="goSettings">
@@ -235,6 +243,7 @@ import ChatSessionList from './ChatSessionList.vue'
 import { createAgentState, applyAgentEvent, resolveApproval } from './agent/agent-events.js'
 import { fileToDataUrl, computeUsageTotal, computeUsageRing } from './llm-window-utils.js'
 import { takeAiAsk, aiContextSummary, buildAiContext } from '../../ai-context.js'
+import { AI_DROP_EVENT, dragRefKey, dragKindLabel, takeQueuedAiDrops, loadDropRefs, saveDropRefs } from '../../api/ai-drag.js'
 
 const props = defineProps({ asset: { type: Object, default: null }, preview: Boolean, panel: Boolean, home: Boolean, panelList: Boolean, assets: { type: Array, default: () => [] } })
 const histCollapsed = ref(false), histOpen = ref(false), attachments = ref([])
@@ -242,6 +251,8 @@ const findOpen = ref(false), findKw = ref(''), findCase = ref(false), findWord =
 const mentionOpen = ref(false), mentionKw = ref(''), mentionIndex = ref(0)
 const mentionAssets = ref([]) // [{asset,status,tables,context,error,promise}] 多选引用，可逐个/全部清除
 const pendingContext = ref(null) // 场景问 AI 的类型化信封，发送时拼入并清除
+const dropRefs = ref(loadDropRefs()) // 长按拖入的对象引用（库/表/容器/终端…），发送时带类型化上下文
+watch(dropRefs, (v) => saveDropRefs(v), { deep: true })
 const mentionList = computed(() => (props.assets || [])
   .filter(a => !mentionKw.value || a.name.toLowerCase().includes(mentionKw.value.toLowerCase())).slice(0, 30))
 const findMatches = computed(() => {
@@ -277,16 +288,29 @@ function onDraftKeydown(e) {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
 }
 const DB_TYPES = ['MySQL','MariaDB','PostgreSQL','SQLite','DuckDB','SQLServer','ClickHouse','Doris','StarRocks','TDengine','Cassandra','Elasticsearch','MongoDB','Redis']
+function ensureMention(a) {
+  if (!a || mentionAssets.value.some(e => String(e.asset.id) === String(a.id))) return
+  const entry = { asset: a, status: 'note', tables: 0, context: '', error: '', promise: null }
+  mentionAssets.value.push(entry)
+  entry.promise = fetchMentionSchema(entry)
+}
 function pickMention(a) {
   draft.value = draft.value.replace(/@([^@\s]*)$/, `@${a.name} `)
   mentionOpen.value = false
-  if (!mentionAssets.value.some(e => e.asset.id === a.id)) {
-    const entry = { asset: a, status: 'note', tables: 0, context: '', error: '', promise: null }
-    mentionAssets.value.push(entry)
-    entry.promise = fetchMentionSchema(entry)
-  }
+  ensureMention(a)
   nextTick(() => ta.value?.focus())
 }
+// 长按拖入：对象变引用 chip，所属连接自动 @（拉表结构/连接信息），
+// 只预填不自动发送，用户补一句要 AI 干什么
+function onAiDrop(payload) {
+  if (!payload?.asset_id) return
+  const key = dragRefKey(payload)
+  if (!dropRefs.value.some(r => r.key === key)) dropRefs.value.push({ ...payload, key })
+  ensureMention((props.assets || []).find(a => String(a.raw?.id ?? a.id) === payload.asset_id))
+  nextTick(() => ta.value?.focus())
+}
+const onAiDropEvent = (e) => onAiDrop(e.detail)
+const removeDropRef = (key) => { dropRefs.value = dropRefs.value.filter(r => r.key !== key) }
 const removeMention = (id) => { mentionAssets.value = mentionAssets.value.filter(e => e.asset.id !== id) }
 const clearMentions = () => { mentionAssets.value = [] }
 // @ 引用真拉表结构：数据库连接走 db_schema，失败明确标注不假装带上；
@@ -579,10 +603,17 @@ async function send() {
       scene: preset?.scene || 'general',
       presetId: presetId.value || null,
       messages: history,
-      context: [mentionContext, aiContextSummary(pendingContext.value),
+      context: [mentionContext,
+        ...dropRefs.value.map(r => aiContextSummary(buildAiContext({
+          scene: 'drag-ref', asset_id: r.asset_id, asset_name: r.asset_name,
+          asset_kind: r.asset_type, selection: r.selection,
+          evidence: [{ kind: r.kind, title: r.label, detail: r.detail || r.sub || '' }],
+        }))),
+        aiContextSummary(pendingContext.value),
         !mentionContext && props.asset ? $t('当前连接：{0}（{1}）', [props.asset.name, props.asset.type || '']) : '']
         .filter(Boolean).join('\n\n') || null,
       mentionedAssetIds: [...new Set([...mentionAssets.value.map(e => String(e.asset?.id)),
+        ...dropRefs.value.map(r => r.asset_id),
         pendingContext.value?.asset_id].filter(Boolean))],
       maxSteps: agentSettings.value.max_steps || null,
       approvalTimeoutSecs: agentSettings.value.approval_timeout_secs || null,
@@ -743,12 +774,16 @@ onMounted(async () => {
   // asset_id 能对上连接时自动 @ 引用（按 id 精确匹配，不按名称猜）
   const ask = takeAiAsk()
   if (ask) applyAsk(ask)
+  // 连接标签页里拖拽落空切回首页时排队的引用，挂载即取走
+  takeQueuedAiDrops().forEach(onAiDrop)
+  document.addEventListener(AI_DROP_EVENT, onAiDropEvent)
   nextTick(() => ta.value?.focus())
   document.addEventListener('click', onSilentDocClick)
 })
 onUnmounted(() => {
   if (activeRun) { activeRun.cancelled = true; activeRun.handle?.cancel() }
   document.removeEventListener('click', onSilentDocClick)
+  document.removeEventListener(AI_DROP_EVENT, onAiDropEvent)
 })
 </script>
 <style scoped src="./llm-window.css"></style>
