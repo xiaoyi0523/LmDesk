@@ -1,27 +1,24 @@
 <template>
   <div class="pf">
-    <aside class="pf-devices mon-card">
+    <div class="pf-devices">
       <button v-for="d in devices" :key="d.key" class="pf-dev" :class="{on:active===d.key}"
-              @click="go(d.key)">
-        <v-icon size="17" :color="d.color">{{ d.icon }}</v-icon>
-        <span class="pf-dev-main">
-          <span class="pf-dev-name">{{ $t(d.label || '') }}</span>
-          <span class="pf-dev-sub">{{ d.sub }}</span>
-        </span>
+              :title="d.sub" @click="go(d.key)">
+        <span class="pf-dev-h"><v-icon size="16" :color="d.color">{{ d.icon }}</v-icon>
+          <span class="pf-dev-name">{{ $t(d.label || '') }}</span></span>
+        <span class="pf-dev-val">{{ d.value || '—' }}</span>
+        <span v-if="d.pct != null" class="mon-bar"><i :style="{width:Math.min(100,d.pct)+'%',background:d.color}"></i></span>
         <span class="pf-dev-spark"><MetricChart :series="[{data:d.series,color:d.color}]"
-          :height="28" :max="d.max" :grid="false" /></span>
-        <span class="pf-dev-val">{{ d.value }}</span>
+          :height="26" :max="d.max" :grid="false" /></span>
       </button>
-    </aside>
+    </div>
     <div ref="wall" class="pf-wall">
       <section class="mon-card pf-wide pf-bigcard">
-        <div class="mon-card-h"><span class="mon-mkdot" :style="{background:big.color}"></span>{{ $t(big.label || '') }}
-          <span class="mon-sub">{{ big.sub }}</span><span class="sp"></span>
-          <span class="pf-bigval">{{ big.value }}</span></div>
+        <div class="mon-sec"><span class="mon-mkdot" :style="{background:big.color}"></span>{{ $t(big.label || '') }}
+          <span class="sp"></span><span class="pf-bigval">{{ big.value }}</span></div>
         <MetricChart :series="big.series" :height="220" :max="big.max" axis
                      :scale-label="big.scale" :format="big.format" :labels="bigLabels" :stale="stale" />
-        <div class="pf-legend" style="margin-top:6px">
-          <span v-for="sr in big.series" :key="sr.label"><i :style="{background:sr.color}"></i>{{ $t(sr.label || '') }}</span>
+        <div v-if="big.series.length > 1" class="mon-legend" style="margin-top:8px">
+          <span v-for="sr in big.series" :key="sr.label"><i class="mon-mkdot" :style="{background:sr.color}"></i>{{ $t(sr.label || '') }}</span>
         </div>
         <div class="pf-params">
           <div v-for="r in big.params" :key="r[0]" class="pf-param">
@@ -31,14 +28,12 @@
       </section>
       <!-- CPU 详情：每核小曲线墙 -->
       <section :ref="el=>secs.cpu=el" class="mon-card">
-        <div class="mon-card-h"><v-icon size="15">mdi-cpu-64-bit</v-icon>CPU
-          <span class="mon-sub">{{ sample?.cpu.model }}</span><span class="sp"></span>
+        <div class="mon-sec"><span :title="sample?.cpu.model">CPU</span><span class="sp"></span>
           <span v-if="fmtTemp(sample?.cpu.tempC)" class="mon-chip" :class="tempCls(sample.cpu.tempC)">{{ fmtTemp(sample.cpu.tempC) }}</span>
           <span class="mon-big pf-big" :class="'mon-heat'+heat(sample?.cpu.usage)">{{ fmtPct(sample?.cpu.usage) }}</span>
         </div>
         <CoreWall v-if="sample?.cpu.cores.length" :cores="sample.cpu.cores" />
-        <div v-else class="mon-note"><v-icon size="14">mdi-information-outline</v-icon>
-          <span>{{ $t('每核占用未采集（远程扩展后可用），当前仅总占用') }}</span></div>
+        <div v-else class="mon-sub pf-none">{{ $t('每核占用未采集（远程扩展后可用），当前仅总占用') }}</div>
         <div class="pf-kvgrid">
           <div class="mon-kv"><span class="k">{{ $t('频率') }}</span><span class="v">{{ sample?.cpu.freqMhz ? (sample.cpu.freqMhz/1000).toFixed(2)+' GHz' : '—' }}</span></div>
           <div class="mon-kv"><span class="k">{{ $t('核心') }}</span><span class="v">{{ coreText }}</span></div>
@@ -48,7 +43,7 @@
       </section>
       <!-- 内存详情 -->
       <section :ref="el=>secs.mem=el" class="mon-card">
-        <div class="mon-card-h"><v-icon size="15">mdi-memory</v-icon>{{ $t('内存') }}<span class="sp"></span>
+        <div class="mon-sec">{{ $t('内存') }}<span class="sp"></span>
           <span class="mon-big pf-big" :class="'mon-heat'+heat(sample?.mem.usage)">{{ fmtPct(sample?.mem.usage) }}</span></div>
         <MetricChart :series="[{data:entry?.series.mem || [],color:metricColor('mem'),label:$t('内存')}]" :height="56" :max="100" scale-label="100%"
                      :format="v=>fmtPct(v)" :stale="stale" />
@@ -76,8 +71,8 @@
       </section>
       <!-- 磁盘组 + SMART -->
       <section :ref="el=>secs.disk=el" class="mon-card pf-wide">
-        <div class="mon-card-h"><v-icon size="15">mdi-harddisk</v-icon>{{ $t('磁盘') }}
-          <span class="mon-sub">{{ $t('{0} 个挂载点', [sample?.disks.length || 0]) }}</span></div>
+        <div class="mon-sec">{{ $t('磁盘') }}<span class="sp"></span>
+          <span class="mon-chip">{{ $t('{0} 个挂载点', [sample?.disks.length || 0]) }}</span></div>
         <div class="pf-disks">
           <div v-for="d in sample?.disks || []" :key="d.mount+d.name" class="pf-disk">
             <div class="pf-disk-h"><b class="mon-mono">{{ d.mount || d.name }}</b>
@@ -86,8 +81,8 @@
             <div class="mon-bar"><i :class="d.usage>=88?'heat2':d.usage>=70?'heat1':'c-disk'" :style="{width:(d.usage ?? 0)+'%'}"></i></div>
             <div class="mon-sub">{{ fmtBytes(d.used) }} / {{ fmtBytes(d.total) }} · {{ $t('可用') }} {{ fmtBytes(d.avail) }}</div>
             <div class="pf-disk-io">
-              <span>R <b>{{ fmtRate(d.readBps) }}</b></span>
-              <span>W <b>{{ fmtRate(d.writeBps) }}</b></span>
+              <span>{{ $t('读') }} <b>{{ fmtRate(d.readBps) }}</b></span>
+              <span>{{ $t('写') }} <b>{{ fmtRate(d.writeBps) }}</b></span>
               <span>{{ $t('活动时间') }} <b :class="'mon-heat'+heat(d.activePct)">{{ fmtPct(d.activePct) }}</b></span>
             </div>
             <div v-if="d.smart?.supported" class="pf-smart">
@@ -97,15 +92,14 @@
               <span v-if="fmtTemp(d.smart.tempC)" class="mon-chip">{{ fmtTemp(d.smart.tempC) }}</span>
               <span v-if="d.smart.powerOnHours!=null" class="mon-chip">{{ $t('通电 {0} 小时', [d.smart.powerOnHours]) }}</span>
             </div>
-            <div v-else class="mon-note pf-smart-note"><v-icon size="13">mdi-information-outline</v-icon>
-              <span>SMART：{{ $t(d.smart?.note || sample?.unsupported?.smart || '当前平台不支持 SMART 读取') }}</span></div>
+            <div v-else><span class="mon-chip" :title="$t(d.smart?.note || sample?.unsupported?.smart || '当前平台不支持 SMART 读取')">SMART —</span></div>
           </div>
           <div v-if="!sample?.disks.length" class="mon-empty">{{ $t('暂无磁盘数据') }}</div>
         </div>
       </section>
       <!-- 网络 -->
       <section :ref="el=>secs.net=el" class="mon-card pf-wide">
-        <div class="mon-card-h"><v-icon size="15">mdi-lan-connect</v-icon>{{ $t('网络') }}<span class="sp"></span>
+        <div class="mon-sec">{{ $t('网络') }}<span class="sp"></span>
           <span class="mon-sub">↓ <b>{{ fmtRate(sample?.net.rxBps) }}</b> · ↑ <b>{{ fmtRate(sample?.net.txBps) }}</b></span></div>
         <MetricChart :series="[{data:entry?.series.netRx || [],label:$t('下载'),color:metricColor('net')},
                                 {data:entry?.series.netTx || [],label:$t('上传'),color:metricColor('net')+'99'}]"
@@ -125,7 +119,7 @@
       </section>
       <!-- GPU -->
       <section :ref="el=>secs.gpu=el" class="mon-card">
-        <div class="mon-card-h"><v-icon size="15">mdi-expansion-card-variant</v-icon>GPU<span class="sp"></span>
+        <div class="mon-sec">GPU<span class="sp"></span>
           <span v-if="gpu0" class="mon-big pf-big" :class="'mon-heat'+heat(gpu0.usage)">{{ fmtPct(gpu0.usage) }}</span></div>
         <template v-if="sample?.gpu.devices.length">
           <div v-for="g in sample.gpu.devices" :key="g.name" class="pf-gpu">
@@ -141,12 +135,11 @@
               :style="{width:pctOf(g.memUsed,g.memTotal)+'%'}"></i></div>
           </div>
         </template>
-        <div v-else class="mon-note"><v-icon size="14">mdi-information-outline</v-icon>
-          <span>{{ $t(sample?.gpu.note || sample?.unsupported?.gpu || '当前平台不支持 GPU 指标') }}</span></div>
+        <div v-else class="mon-sub pf-none">{{ $t(sample?.gpu.note || sample?.unsupported?.gpu || '当前平台不支持 GPU 指标') }}</div>
       </section>
       <!-- 文件占用 -->
       <section :ref="el=>secs.file=el" class="mon-card">
-        <div class="mon-card-h"><v-icon size="15">mdi-file-search-outline</v-icon>{{ $t('文件占用') }}</div>
+        <div class="mon-sec">{{ $t('文件占用') }}</div>
         <div class="pf-file" :class="{drag:dragging}"
              @dragover.prevent="dragging=true" @dragleave="dragging=false" @drop.prevent="onDrop">
           <v-icon size="20">mdi-file-upload-outline</v-icon>
@@ -301,59 +294,55 @@ async function queryFile() {
 }
 </script>
 <style scoped>
-.pf{display:grid;grid-template-columns:218px 1fr;gap:10px;align-items:start}
-@media (max-width:900px){.pf{grid-template-columns:1fr}.pf-devices{display:flex;overflow-x:auto}}
-.pf-devices{padding:6px;position:sticky;top:0}
-.pf-dev{display:flex;align-items:center;gap:9px;width:100%;text-align:left;padding:8px 9px;
-  border-radius:5px;transition:background-color .15s}
-.pf-dev:hover{background:var(--hover)}
-.pf-dev.on{background:var(--primary-soft)}
-.pf-dev-main{flex:1;min-width:0;display:flex;flex-direction:column}
-.pf-dev-name{font-size:12.5px;font-weight:650;white-space:nowrap}
-.pf-dev-sub{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pf-dev-val{font-size:12.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
-.pf-wall{display:grid;grid-template-columns:1fr 1fr;gap:10px;min-width:0}
+.pf{display:flex;flex-direction:column;gap:14px}
+.pf-devices{display:grid;grid-template-columns:repeat(6,1fr);gap:14px}
+@media (max-width:1180px){.pf-devices{grid-template-columns:repeat(3,1fr)}}
+@media (max-width:640px){.pf-devices{grid-template-columns:repeat(2,1fr)}}
+.pf-dev{display:flex;flex-direction:column;gap:6px;text-align:left;padding:14px 16px 10px;
+  background:var(--surface);border:1px solid var(--border-soft);border-radius:12px;min-width:0;
+  transition:border-color .15s,box-shadow .15s}
+.pf-dev:hover{border-color:var(--border)}
+.pf-dev.on{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}
+.pf-dev-h{display:flex;align-items:center;gap:6px}
+.pf-dev-name{font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap}
+.pf-dev-val{font-size:24px;font-weight:300;line-height:1.15;font-variant-numeric:tabular-nums;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pf-dev-spark{margin:0 -16px -10px}
+.pf-wall{display:grid;grid-template-columns:1fr 1fr;gap:14px;min-width:0}
 @media (max-width:1180px){.pf-wall{grid-template-columns:1fr}}
 .pf-wide{grid-column:1/-1}
-.pf-big{font-size:18px}
-.pf-cores{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px}
-.pf-core{height:40px;display:flex;align-items:center;justify-content:space-between;gap:6px;
-  padding:0 9px;border-radius:5px;background:var(--surface-2);font-variant-numeric:tabular-nums}
-.pf-core.h1{background:var(--mon-heat-bg1)}.pf-core.h2{background:var(--mon-heat-bg2)}
-.pf-core.h3{background:var(--mon-heat-bg3)}
-.pf-core-id{font-size:11px;color:var(--muted)}
-.pf-core-id i{font-style:normal;margin-left:3px;padding:0 4px;border-radius:3px;background:var(--primary-soft);color:var(--primary)}
-.pf-core b{font-size:13px;font-weight:650}
-.pf-dev-spark{width:72px;flex:none}
-.pf-bigval{font-size:24px;font-weight:300;font-variant-numeric:tabular-nums}
-.pf-params{display:grid;grid-template-columns:repeat(3,1fr);gap:10px 22px;margin-top:12px;
-  padding-top:11px;border-top:1px solid var(--border-soft)}
-.pf-param{display:flex;flex-direction:column;gap:1px;min-width:0}
+.pf-big{font-size:20px}
+.pf-none{padding:6px 0}
+.pf-bigval{font-size:28px;font-weight:300;font-variant-numeric:tabular-nums}
+.pf-params{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:14px}
+@media (max-width:760px){.pf-params{grid-template-columns:repeat(2,1fr)}}
+.pf-param{display:flex;flex-direction:column;gap:2px;min-width:0;padding:12px 14px;
+  background:var(--surface-2);border-radius:10px}
 .pf-param-k{font-size:11px;color:var(--muted)}
-.pf-param-v{font-size:16px;font-weight:550;font-variant-numeric:tabular-nums;
+.pf-param-v{font-size:17px;font-weight:550;font-variant-numeric:tabular-nums;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pf-kvgrid{display:grid;grid-template-columns:1fr 1fr;gap:0 18px;margin-top:8px}
-.pf-membar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--surface-2);margin:8px 0 6px}
+.pf-kvgrid{display:grid;grid-template-columns:1fr 1fr;gap:0 20px;margin-top:10px}
+.pf-membar{display:flex;height:10px;border-radius:100px;overflow:hidden;background:var(--surface-2);margin:10px 0 8px}
 .pf-membar i{display:block;height:100%;transition:width .6s var(--ease)}
 .pf-membar .used,.pf-legend .used{background:var(--mon-mem)}
 .pf-membar .cached,.pf-legend .cached{background:var(--mon-mem);opacity:.45}
 .pf-membar .buffers,.pf-legend .buffers{background:var(--mon-disk);opacity:.8}
-.pf-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+.pf-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--muted)}
 .pf-legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px}
 .pf-legend .free{background:var(--surface-2);border:1px solid var(--border)}
-.pf-disks{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
-.pf-disk{display:flex;flex-direction:column;gap:5px}
+.pf-disks{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
+.pf-disk{display:flex;flex-direction:column;gap:7px;padding:14px;
+  background:var(--surface-2);border-radius:10px;min-width:0}
 .pf-disk-h{display:flex;align-items:center;gap:7px;font-size:12.5px}
 .pf-disk-io{display:flex;gap:16px;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .pf-disk-io b{color:var(--text-2)}
 .pf-smart{display:flex;gap:6px;flex-wrap:wrap}
-.pf-smart-note{padding:5px 8px}
-.pf-ifaces{margin-top:6px}
-.pf-file{display:flex;align-items:center;justify-content:center;gap:8px;padding:16px 10px;
-  border:1.5px dashed var(--border);border-radius:6px;color:var(--muted);font-size:12px;
+.pf-ifaces{margin-top:8px}
+.pf-file{display:flex;align-items:center;justify-content:center;gap:8px;padding:18px 10px;
+  border:1.5px dashed var(--border);border-radius:10px;color:var(--muted);font-size:12px;
   transition:border-color .15s,background-color .15s}
 .pf-file.drag{border-color:var(--primary);background:var(--primary-soft);color:var(--primary)}
-.pf-file-row{display:flex;gap:8px;margin-top:9px}
+.pf-file-row{display:flex;gap:8px;margin-top:10px}
 .pf-file-row .lm-input{flex:1}
 .pf-holders{margin-top:8px}
 </style>

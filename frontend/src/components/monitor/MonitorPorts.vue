@@ -1,13 +1,13 @@
 <template>
   <div class="po">
-    <div class="po-statbar">
-      <span v-for="c in statCards" :key="c.label" class="po-stat">
-        <span class="mon-mkdot" :style="{background:c.color}"></span>{{ $t(c.label || '') }} <b>{{ c.value }}</b>
-      </span>
+    <div class="po-stats">
+      <div v-for="c in statCards" :key="c.label" class="po-stat mon-card">
+        <span class="po-stat-h"><span class="mon-mkdot" :style="{background:c.color}"></span>{{ $t(c.label || '') }}</span>
+        <b>{{ c.value }}</b>
+      </div>
     </div>
     <div class="mon-card po-card">
       <div class="po-tools">
-        <span class="po-title"><v-icon size="15">mdi-lan-connect</v-icon>{{ $t('连接与端口') }}</span>
         <div class="mon-search"><v-icon size="14">mdi-magnify</v-icon>
           <input ref="searchEl" v-model="keyword" :placeholder="$t('按端口 / 进程 / 地址搜索…')"><kbd>Ctrl+F</kbd></div>
         <div class="mon-seg">
@@ -18,7 +18,7 @@
         <span class="mon-sub">{{ $t('显示 {0} / {1} 条', [rows.length, all.length]) }}</span>
       </div>
       <div class="po-scroll">
-        <CanvasGrid :columns="gridCols" :rows="rows" :row-height="32"
+        <CanvasGrid :columns="gridCols" :rows="rows" :row-height="38" stripe-mode="none" :header-height="34"
           :sort-key="sortKey" :sort-dir="sortDir" :empty-text="emptyText"
           @sort="onSort" @cell-click="onCellClick" />
       </div>
@@ -52,7 +52,7 @@ const statCards = computed(() => [
   { color: metricColor('net'), label: $t('全部连接'), value: all.value.length },
   { color: metricColor('cpu'), label: $t('监听端口'), value: all.value.filter(p => p.state === 'LISTEN').length },
   { color: metricColor('mem'), label: $t('已建立'), value: all.value.filter(p => p.state === 'ESTABLISHED').length },
-  { color: metricColor('disk'), label: 'TIME_WAIT', value: all.value.filter(p => p.state === 'TIME_WAIT').length },
+  { color: metricColor('disk'), label: $t('等待关闭'), value: all.value.filter(p => p.state === 'TIME_WAIT').length },
   { color: metricColor('gpu'), label: $t('占用进程'),
     value: new Set(all.value.map(p => p.pid).filter(Boolean)).size },
 ])
@@ -72,7 +72,7 @@ const gridCols = computed(() => [
   { key: 'remotePort', title: $t('远程端口'), width: 96, align: 'right', mono: true, bold: true,
     format: p => p.remotePort ?? '—' },
   { key: 'state', title: $t('状态'), width: 130, sortable: false, format: (p) => ({
-      text: p.state || '—',
+      text: $t(stateLabel(p.state)),
       icons: [{ name: 'mdi-circle', size: 8,
         color: stateCls(p.state) === 'ok' ? '#2ea36b'
           : stateCls(p.state) === 'warn' ? '#d98a1f' : '#999' }] }) },
@@ -90,7 +90,7 @@ function onCellClick(row, _i, _e, colIndex) {
   if (key === '_act' && row.pid) killHolder(row)
   else if (key === '_ai' && row) runAiAction('monitor.port',
     { title: $t('端口诊断'), objectName: `${row.localAddr || '*'}:${row.localPort}`,
-      port: row, evidence: [{ label: $t('状态'), value: row.state || '—' }] })
+      port: row, evidence: [{ label: $t('状态'), value: $t(stateLabel(row.state)) }] })
 }
 const rows = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
@@ -110,6 +110,12 @@ const rows = computed(() => {
     return r * sortDir.value
   })
 })
+const stateLabel = (st) => ({
+  LISTEN: '监听', ESTABLISHED: '已建立', TIME_WAIT: '等待关闭',
+  CLOSE_WAIT: '等待关闭', SYN_SENT: '连接中', SYN_RECV: '连接中',
+  FIN_WAIT1: '等待关闭', FIN_WAIT2: '等待关闭', LAST_ACK: '等待关闭',
+  CLOSING: '等待关闭', CLOSED: '已关闭', '': '未知',
+}[String(st || '').toUpperCase()] || st || '未知')
 const stateCls = (s) => s === 'LISTEN' ? 'ok' : s === 'ESTABLISHED' ? '' : s === 'TIME_WAIT' ? 'warn' : ''
 async function killHolder(p) {
   if (!confirm($t('确定结束占用端口 {0} 的进程 {1}（PID {2}）吗？', [p.localPort, p.process || '—', p.pid]))) return
@@ -130,21 +136,21 @@ onDeactivated(() => window.removeEventListener('keydown', onKey))
 onUnmounted(() => window.removeEventListener('keydown', onKey))
 </script>
 <style scoped>
-.po{display:flex;flex-direction:column;gap:10px}
-.po-statbar{display:flex;align-items:center;gap:22px;flex-wrap:wrap;height:36px;padding:0 16px;
-  background:var(--surface);border:1px solid var(--border-soft);border-radius:var(--radius);
-  font-size:12px;color:var(--muted)}
-.po-stat{display:inline-flex;align-items:center;gap:6px}
-.po-stat b{font-size:15px;font-weight:650;color:var(--text);font-variant-numeric:tabular-nums}
+.po{display:flex;flex-direction:column;gap:14px}
+.po-stats{display:grid;grid-template-columns:repeat(5,1fr);gap:14px}
+@media (max-width:900px){.po-stats{grid-template-columns:repeat(3,1fr)}}
+.po-stat{display:flex;flex-direction:column;gap:4px;padding:14px 16px}
+.po-stat-h{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);font-weight:600}
+.po-stat b{font-size:28px;font-weight:300;line-height:1.15;font-variant-numeric:tabular-nums}
 .po-v6{margin-left:4px;font-size:10px;padding:0 4px;border-radius:3px;
   background:var(--surface-2);border:1px solid var(--border-soft);color:var(--muted)}
 .po-scroll tbody tr .po-act .lm-btn{opacity:0;transition:opacity .15s}
 .po-scroll tbody tr:hover .po-act .lm-btn{opacity:1}
-.po-card{padding:0;overflow:hidden}
-.po-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;border-bottom:1px solid var(--border-soft)}
+.po-card{padding:0;overflow:hidden;border-radius:12px}
+.po-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--border-soft)}
 .po-title{display:flex;align-items:center;gap:6px;font-weight:650;font-size:12.5px}
 .po-cnt{opacity:.65;font-size:10.5px;margin-left:2px}
-.po-scroll{height:calc(100vh - 360px);min-height:240px}
+.po-scroll{height:calc(100vh - 380px);min-height:240px}
 .po-proc{max-width:200px;overflow:hidden;text-overflow:ellipsis;font-weight:550}
 .po-act{width:40px;text-align:right}
 .po-act .lm-btn{height:24px;min-width:0;padding:0 5px;color:var(--muted)}

@@ -1,12 +1,19 @@
 <template>
   <div class="mv">
     <div class="mv-head">
-      <span class="mv-title"><v-icon size="17">mdi-pulse</v-icon>{{ $t('资源监控') }}</span>
-      <span class="mv-cur"><span class="mon-dot" :class="entry?.status || 'idle'"></span>
-        <v-icon size="14" :color="kindColor[source.kind]">{{ kindIcon[source.kind] }}</v-icon>
-        <b>{{ source.name }}</b><span v-if="source.host" class="mon-sub">{{ source.host }}</span></span>
+      <nav class="mon-seg mv-seg">
+        <button v-for="t in tabs" :key="t.key" :class="{on:tab===t.key}" @click="setTab(t.key)">
+          <v-icon size="14">{{ t.icon }}</v-icon>{{ $t(t.label || '') }}</button>
+      </nav>
       <span style="flex:1"></span>
-      <span v-if="entry?.lastAt" class="mon-sub mv-updated">{{ $t('更新于 {0}', [fmtClock(entry.lastAt)]) }}</span>
+      <span class="mon-chip mv-src" :title="srcTitle">
+        <span class="mon-dot" :class="entry?.status || 'idle'"></span>
+        <v-icon size="13" :color="kindColor[source.kind]">{{ kindIcon[source.kind] }}</v-icon>
+        <b>{{ source.name }}</b>
+        <span v-if="sample?.mock" class="mv-mock">{{ $t('模拟数据') }}</span>
+        <span v-else-if="entry?.status==='stale'" class="mv-mock">{{ $t('读数已过期') }}</span>
+      </span>
+      <span v-if="entry?.lastAt" class="mon-sub mv-updated" :title="$t('更新于 {0}', [fmtClock(entry.lastAt)])">{{ fmtClock(entry.lastAt) }}</span>
       <select :value="state.intervalMs" class="lm-input mv-interval" :title="$t('采样间隔')"
               @change="setMonitorInterval(Number(($event.target).value))">
         <option :value="500">0.5s</option><option :value="1000">1s</option>
@@ -15,20 +22,12 @@
       <button class="lm-icon-btn" :title="state.paused ? $t('继续采样') : $t('暂停采样')"
               @click="setMonitorPaused(!state.paused)">
         <v-icon size="16">{{ state.paused ? 'mdi-play' : 'mdi-pause' }}</v-icon></button>
-      <button v-if="source.kind === 'ssh'" class="lm-btn"
+      <button v-if="source.kind === 'ssh'" class="lm-icon-btn"
         :title="$t('打开服务器管理')"
         @click="dispatchSceneIntent(monitorServerAdminIntent(source))">
-        <v-icon size="14">mdi-server</v-icon>{{ $t('服务器管理') }}</button>
+        <v-icon size="16">mdi-server</v-icon></button>
       <button class="lm-icon-btn" :title="$t('立即刷新')" @click="refreshSource(source,{force:true})">
         <v-icon size="16">mdi-refresh</v-icon></button>
-    </div>
-    <div class="mv-tabs">
-      <button v-for="t in tabs" :key="t.key" class="mv-tab" :class="{on:tab===t.key}" @click="setTab(t.key)">
-        <v-icon size="14">{{ t.icon }}</v-icon>{{ $t(t.label || '') }}</button>
-      <span style="flex:1"></span>
-      <span v-if="sample" class="mon-sub mv-sys">
-        {{ sample.source.hostname }} · {{ sample.source.os }} · {{ $t('运行') }} {{ fmtUptime(sample.source.uptimeSecs) }}
-      </span>
     </div>
     <div v-if="sourceIncidents.length" class="mv-alerts">
       <div v-for="inc in sourceIncidents" :key="inc.id" class="mv-alert">
@@ -66,11 +65,8 @@
       <span>{{ $t('进程') }} {{ sample?.cpu.processes ?? sample?.processes.length ?? '—' }}
         · {{ $t('线程') }} {{ sample?.cpu.threads ?? '—' }}</span>
       <span>{{ $t('监听端口') }} {{ sample?.ports.filter(p=>p.state==='LISTEN').length ?? '—' }}</span>
-      <span>{{ $t('已运行') }} {{ fmtUptime(sample?.source.uptimeSecs) }}</span>
-      <span>{{ $t('采样间隔') }} {{ state.intervalMs / 1000 }}s{{ state.paused ? ' · ' + $t('已暂停') : '' }}</span>
       <span style="flex:1"></span>
-      <span :class="{'mv-warn':sample?.mock || entry?.status==='stale'}">{{ sample?.mock
-        ? $t('模拟数据') : entry?.status==='stale' ? $t('读数已过期') : $t('真采集') }}</span>
+      <span v-if="state.paused" class="mv-warn">{{ $t('已暂停') }}</span>
     </div>
   </div>
 </template>
@@ -129,6 +125,10 @@ const sourceIncidents = computed(() => alertCenter.incidents
   .filter(i => i.state !== 'recovered' && i.source_id === source.value.id))
 const metricLabel = (m) => $t(METRIC_LABEL[m] || m)
 const entry = computed(() => entryOf(source.value.id))
+const srcTitle = computed(() => [source.value.host,
+  sample.value ? `${sample.value.source.hostname} · ${sample.value.source.os}` : '',
+  sample.value ? $t('运行') + ' ' + fmtUptime(sample.value.source.uptimeSecs) : '']
+  .filter(Boolean).join('\n'))
 const sample = computed(() => entry.value?.sample || null)
 function applyAssetSource() {
   const ms = props.asset?.monitorSource
@@ -182,30 +182,24 @@ onUnmounted(() => {
 </script>
 <style scoped>
 .mv{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--surface-2)}
-.mv-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px 6px}
-.mv-title{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700}
-.mv-title .v-icon{color:var(--primary)}
-.mv-cur{display:inline-flex;align-items:center;gap:6px;font-size:12.5px}
-.mv-status{flex:none;height:28px;display:flex;align-items:center;gap:20px;padding:0 12px;
+.mv-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 16px 12px}
+.mv-seg{flex-wrap:wrap}
+.mv-src{height:28px;padding:0 11px;font-size:12px;color:var(--text)}
+.mv-src b{font-weight:600}
+.mv-mock{color:var(--warning);font-weight:600}
+.mv-status{flex:none;height:30px;display:flex;align-items:center;gap:20px;padding:0 16px;
   border-top:1px solid var(--border-soft);background:var(--surface);
   font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
-.mv-status .mv-warn{color:#B57A08;font-weight:600}
+.mv-status .mv-warn{color:var(--warning);font-weight:600}
 .mv-interval{width:74px;height:28px}
 .mv-updated{font-variant-numeric:tabular-nums}
-.mv-tabs{display:flex;align-items:center;gap:2px;padding:0 12px;border-bottom:1px solid var(--border-soft);overflow-x:auto;scrollbar-width:none}
-.mv-tabs::-webkit-scrollbar{display:none}
-.mv-tab{display:inline-flex;align-items:center;gap:5px;padding:7px 13px;font-size:12.5px;flex:none;white-space:nowrap;
-  color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
-.mv-tab:hover{color:var(--text)}
-.mv-tab.on{color:var(--text);font-weight:650;border-bottom-color:var(--primary)}
-.mv-sys{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mv-body{flex:1;min-height:0;overflow:auto;padding:12px}
-.mv-alerts{display:flex;flex-direction:column;gap:6px;padding:8px 12px 0}
-.mv-alert{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;
-  border-radius:10px;background:rgba(214,69,69,.08);
-  border:1px solid rgba(214,69,69,.28);font-size:12.5px}
+.mv-body{flex:1;min-height:0;overflow:auto;padding:2px 16px 16px}
+.mv-alerts{display:flex;flex-direction:column;gap:8px;padding:0 16px 12px}
+.mv-alert{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;
+  border-radius:12px;background:color-mix(in srgb,var(--danger) 8%,transparent);
+  border:1px solid color-mix(in srgb,var(--danger) 28%,transparent);font-size:12.5px}
 .mv-alert-t{font-weight:600}
-.mv-error{display:flex;flex-direction:column;align-items:center;gap:9px;padding:44px 24px;text-align:center}
+.mv-error{display:flex;flex-direction:column;align-items:center;gap:10px;padding:48px 24px;text-align:center}
 .mv-error-t{font-size:15px;font-weight:650}
 .mv-error-m{max-width:640px;word-break:break-all}
 .mv-loading{display:flex;flex-direction:column;align-items:center;gap:12px;padding-top:90px}

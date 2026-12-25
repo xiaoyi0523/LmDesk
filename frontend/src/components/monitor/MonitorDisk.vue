@@ -1,18 +1,16 @@
 <template>
   <div class="dk">
-    <div class="mon-card dk-tools">
-      <span class="dk-title"><v-icon size="15">mdi-harddisk</v-icon>{{ $t('磁盘分析') }}
-        <span class="mon-chip">{{ source.kind === 'ssh' ? $t('SSH 服务器') : $t('本机') }}</span>
-        <span v-if="scan" class="mon-chip ok">{{ scan.engine }}</span>
-        <span v-if="mock" class="mon-chip warn">{{ $t('浏览器模拟') }}</span>
-        <span v-if="scan && scannedAt" class="mon-chip" :class="{ warn: stale }">
-          {{ $t('扫描于 {0}', [fmtClock(scannedAt)]) }}{{ stale ? ' · ' + $t('数据可能已过期') : '' }}</span></span>
+    <div class="dk-tools">
       <input v-model="path" class="lm-input dk-path" :placeholder="source.kind === 'ssh' ? '/' : $t('目录路径，如 /home 或 C:\\')"
              @keydown.enter="startScan()">
       <button v-if="!scanning" class="lm-btn primary" @click="startScan()">
         <v-icon size="14">mdi-magnify</v-icon>{{ scan ? $t('重新扫描') : $t('开始扫描') }}</button>
       <button v-else class="lm-btn" :disabled="st.cancelling" @click="cancelScan">
         <v-icon size="14">mdi-stop-circle-outline</v-icon>{{ st.cancelling ? $t('取消中…') : $t('取消') }}</button>
+      <span v-if="mock" class="mon-chip warn">{{ $t('浏览器模拟') }}</span>
+      <span v-else-if="scan && scannedAt" class="mon-chip" :class="{ warn: stale }"
+        :title="[source.kind === 'ssh' ? $t('SSH 服务器') : $t('本机'), scan.engine].filter(Boolean).join(' · ')">
+        {{ fmtClock(scannedAt) }}{{ stale ? ' · ' + $t('数据可能已过期') : '' }}</span>
       <span style="flex:1"></span>
       <button class="lm-btn" :disabled="!collector.length" @click="confirmOpen = true">
         <v-icon size="14">mdi-delete-outline</v-icon>
@@ -37,7 +35,7 @@
         <div class="mon-card dk-stat"><div class="mon-sub">{{ $t('未读目录') }}</div>
           <div class="mon-big" :class="{ 'mon-heat1': scan.unreadCount }">{{ scan.unreadCount }}</div>
           <div class="mon-sub">{{ scan.unreadCount ? $t('无权限，未计入合计') : $t('全部可读') }}</div></div>
-        <div v-if="scan.reconcile" class="mon-card dk-stat"><div class="mon-sub">df {{ $t('已用') }}</div>
+        <div v-if="scan.reconcile" class="mon-card dk-stat"><div class="mon-sub" title="df">{{ $t('已用') }}</div>
           <div class="mon-big">{{ fmtBytes(scan.reconcile.dfUsed) }}</div>
           <div class="mon-sub">{{ $t('差额') }} {{ fmtBytes(Math.max(0, scan.reconcile.dfUsed - scan.totalAllocated)) }}
             · inode {{ inodePct }}%</div></div>
@@ -60,17 +58,14 @@
 
       <div class="dk-main">
         <div class="mon-card dk-list">
-          <CanvasGrid :columns="cols" :rows="rows" selectable :row-height="32"
+          <CanvasGrid :columns="cols" :rows="rows" selectable :row-height="38" stripe-mode="none" :header-height="34"
             :selected-indexes="selectedIndexes" :active-index="activeIndex"
             :empty-text="$t('暂无数据')" @selection="onSelection" @row-click="onRowClick" @row-dblclick="onRowDbl" />
         </div>
-        <div class="mon-card dk-tree">
-          <div class="mon-card-h"><v-icon size="14">mdi-chart-tree</v-icon>{{ $t('矩形树图') }}
-            <span class="sp"></span><span class="mon-sub">{{ $t('单击看详情，双击下钻') }}</span></div>
+        <div class="mon-card dk-tree" :title="$t('单击看详情，双击下钻')">
           <DiskTreemap :items="viewData.children" :total="viewData.totalAllocated"
             :selected-path="detail?.path || ''" :nav-depth="crumbs.length"
             @select="onTreeSelect" @drill="onTreeDrill" />
-          <div class="mon-sub dk-hover">{{ $t('悬停查看，面积=实际占用') }}</div>
         </div>
       </div>
       <div v-if="detail" class="mon-card dk-detail" :key="detail.path">
@@ -100,7 +95,7 @@
         </div>
       </div>
       <div class="mon-card dk-compare">
-        <div class="mon-card-h"><v-icon size="14">mdi-chart-line</v-icon>{{ $t('与上次扫描对比') }}
+        <div class="mon-sec">{{ $t('与上次扫描对比') }}
           <span class="sp"></span>
           <span v-if="comparison" class="mon-sub">{{ fmtClock(comparison.prevAt) }} → {{ fmtClock(comparison.curAt) }}</span></div>
         <div v-if="!comparison" class="mon-sub">
@@ -122,7 +117,7 @@
             </div>
           </div>
           <div v-else class="mon-sub">{{ $t('没有子项增长') }}</div>
-          <div class="dk-cand-h">{{ $t('清理候选清单（只列候选，不自动删除；加入收集器后仍需人工确认）') }}</div>
+          <div class="dk-cand-h" :title="$t('清理候选清单（只列候选，不自动删除；加入收集器后仍需人工确认）')">{{ $t('清理候选') }}</div>
           <div v-if="!comparison.candidates.length" class="mon-sub">{{ $t('暂无清理候选（仅安全等级的大项/增长项入选）') }}</div>
           <div v-for="c in comparison.candidates.slice(0, 10)" :key="c.path" class="mon-kv">
             <span class="k dk-path-cell">{{ c.path }}
@@ -141,9 +136,7 @@
     <div v-else-if="!scanning" class="mon-empty dk-empty">
       <v-icon size="34">mdi-harddisk</v-icon>
       <div>{{ $t('选目录扫描，看空间被什么占了、哪些能清') }}</div>
-      <div class="mon-sub">{{ source.kind === 'ssh'
-        ? $t('服务器只读采集，不跨文件系统，删除需确认')
-        : $t('Windows 整卷走 MFT 直读，Mac/Linux 并行遍历') }}</div>
+      <div class="mon-sub">{{ source.kind === 'ssh' ? $t('SSH 服务器') : $t('本机') }}</div>
     </div>
 
     <div v-if="confirmOpen" class="dk-mask" @click.self="confirmOpen = false">
@@ -492,11 +485,11 @@ onDeactivated(stopNowTimer)
 onUnmounted(stopNowTimer)
 </script>
 <style scoped>
-.dk{display:flex;flex-direction:column;gap:10px;min-height:0}
-.dk-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dk{display:flex;flex-direction:column;gap:14px;min-height:0}
+.dk-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .dk-title{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700}
 .dk-title .v-icon{color:var(--primary)}
-.dk-path{width:300px;height:30px}
+.dk-path{width:min(420px,100%);height:32px;border-radius:8px}
 .dk-progress{display:flex;align-items:center;gap:10px;font-size:12px}
 .dk-bar{flex:1}.dk-bar i{animation:dk-pulse 1.2s var(--ease) infinite alternate}
 @keyframes dk-pulse{from{opacity:.45}to{opacity:1}}
@@ -504,10 +497,12 @@ onUnmounted(stopNowTimer)
   border-top-color:var(--primary);animation:dk-spin .8s linear infinite;flex:none}
 @keyframes dk-spin{to{transform:rotate(360deg)}}
 .dk-err{color:var(--danger)}
-.dk-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.dk-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}
+.dk-stat{display:flex;flex-direction:column;gap:2px}
+.dk-stat .mon-big{font-size:30px}
 .dk-stat{animation:dk-in .3s var(--ease)}
 @keyframes dk-in{from{opacity:0;transform:translateY(4px)}to{opacity:1}}
-.dk-crumbs{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.dk-crumbs{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .dk-crumb{display:inline-flex;align-items:center;gap:2px;font-size:12px;padding:3px 7px;
   border-radius:6px;color:var(--muted)}
 .dk-crumb:hover{background:var(--surface);color:var(--text)}
@@ -516,9 +511,9 @@ onUnmounted(stopNowTimer)
 .dk-dot{width:8px;height:8px;border-radius:2px;display:inline-block}
 /* 主区必须有明确高度上限：只有 min-height 时左表虚拟列表的占位高度
    会撑开 Grid，右图 Canvas 跟着变高，虚拟滚动也失效。 */
-.dk-main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:10px;
+.dk-main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:14px;
   height:clamp(420px,52vh,640px);min-height:0}
-.dk-list{padding:0;overflow:hidden;display:flex;flex-direction:column;min-height:0;min-width:0}
+.dk-list{padding:0;overflow:hidden;border-radius:12px;display:flex;flex-direction:column;min-height:0;min-width:0}
 .dk-list :deep(.cg-wrap){flex:1;height:auto;min-height:0;min-width:0}
 .dk-tree{display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
 @media (max-width:900px){
@@ -542,7 +537,8 @@ onUnmounted(stopNowTimer)
 .dk-detail-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dk-detail-name{font-size:14px;font-weight:700}
 .dk-detail-path{font-size:11px;color:var(--muted);margin:6px 0 10px;word-break:break-all}
-.dk-detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;font-size:12px;line-height:1.6}
+.dk-detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;font-size:12.5px;line-height:1.6}
+.dk-detail-grid>div{background:var(--surface-2);border-radius:10px;padding:12px 14px}
 .dk-level{font-size:11px;font-weight:700;padding:2px 9px;border-radius:100px;background:var(--surface-2)}
 .dk-level.safe{color:#2EA36B}.dk-level.caution{color:#D98A1F}
 .dk-level.forbidden{color:#D9534F}.dk-level.unknown{color:#8A94A6}

@@ -92,3 +92,24 @@ html[data-theme="dark"]{--mon-cpu:#5aa3dd;--mon-mem:#a58ae0;--mon-disk:#e8a94e;-
 .mon-state.bad i{background:var(--danger);opacity:1}
 .mon-search kbd{font-size:10px;color:var(--muted);border:1px solid var(--border-soft);
   border-radius:3px;padding:0 4px;font-family:inherit;flex:none}
+
+/* ---- 现代化（对齐 AI 融合中心）：布局自明，少标签少说明 ---- */
+.mon-card{border-radius:12px;padding:16px}
+.mon-card-h{font-size:13px;font-weight:650;margin-bottom:12px;gap:8px}
+.mon-chip{padding:2px 9px;border-radius:100px;font-size:11px}
+.mon-seg{gap:2px;padding:3px;border-radius:9px}
+.mon-seg button{height:27px;padding:0 12px;border-radius:6px;font-size:12.5px}
+.mon-seg button.on{font-weight:600;box-shadow:0 1px 4px rgba(20,30,50,.10)}
+.mon-search{height:32px;border-radius:8px;padding:0 10px}
+.mon-note{border:1px solid var(--border-soft);border-radius:10px;padding:10px 12px}
+.mon-table th{height:34px;padding:0 10px;font-size:11px;font-weight:500;letter-spacing:.02em}
+.mon-table td{height:38px;padding:0 10px;font-size:12.5px}
+.mon-kv{min-height:30px;font-size:12.5px}
+.mon-bar{height:5px;border-radius:100px}
+.mon-bar i{border-radius:100px}
+.mon-sec{font-size:13px;font-weight:650;color:var(--text);display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.mon-sec .sp{flex:1}
+.mon-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.mon-legend{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mon-legend>span{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:100px;
+  background:var(--surface-2);border:1px solid var(--border-soft);font-size:11px;color:var(--muted)}

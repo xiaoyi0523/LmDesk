@@ -1,10 +1,8 @@
 <template>
   <div class="pr">
-    <TopStrip :sample="sample" :entry="entry" />
     <div class="mon-card pr-card">
       <div class="pr-tools">
-        <span class="pr-title"><v-icon size="15">mdi-format-list-bulleted-square</v-icon>{{ $t('进程') }}
-          <span class="mon-sub">{{ $t('共 {0} 个', [rows.length]) }}</span></span>
+        <span class="mon-chip">{{ $t('共 {0} 个', [rows.length]) }}</span>
         <div class="mon-search"><v-icon size="14">mdi-magnify</v-icon>
           <input ref="searchEl" v-model="keyword" :placeholder="$t('搜索进程名 / PID / 用户…')"><kbd>Ctrl+F</kbd></div>
         <div class="mon-seg">
@@ -26,8 +24,8 @@
       </div>
       <div v-if="killErr" class="mon-note pr-err"><v-icon size="14">mdi-alert-circle-outline</v-icon><span>{{ killErr }}</span></div>
       <div class="pr-scroll">
-        <CanvasGrid :columns="gridCols" :rows="rows" selectable :row-height="32"
-          :header-height="52" :sort-key="sortKey" :sort-dir="sortDir"
+        <CanvasGrid :columns="gridCols" :rows="rows" selectable :row-height="38" stripe-mode="none"
+          :header-height="34" :sort-key="sortKey" :sort-dir="sortDir"
           :selected-indexes="selectedIndexes" :empty-text="emptyText"
           @sort="onSort" @selection="onSelection" @row-click="onRowClick" @cell-click="onCellClick"
           @row-contextmenu="onRowCtx" @row-dblclick="onRowDbl" />
@@ -38,7 +36,6 @@
 <script setup>
 // 进程页：顶部五曲线 + 进程表（搜索/排序/列表与树/多选结束/固定排序）。
 import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
-import TopStrip from './TopStrip.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import { fmtBytes, fmtRate, fmtPct, heatCellClass, killProcess } from '../../api/monitor.js'
 import { refreshSource } from '../../api/monitor-store.js'
@@ -54,8 +51,6 @@ const props = defineProps({
 })
 const keyword = ref(''), view = ref('list'), freezeOrder = ref(false), searchEl = ref(null)
 const collapsed = ref(new Set())
-const sumDiskRead = computed(() => (props.sample?.processes || []).reduce((a, p) => a + (p.diskReadBps || 0), 0))
-const sumDiskWrite = computed(() => (props.sample?.processes || []).reduce((a, p) => a + (p.diskWriteBps || 0), 0))
 function onKey(e) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); searchEl.value?.focus() }
 }
@@ -80,15 +75,15 @@ const gridCols = computed(() => [
         { name: 'mdi-application-outline', size: 15 }] }) },
   { key: 'pid', title: 'PID', width: 80, align: 'right', mono: true },
   { key: 'user', title: $t('用户'), width: 110, format: p => p.user || '—' },
-  { key: 'cpu', title: 'CPU', sub: fmtPct(props.sample?.cpu.usage), width: 96,
+  { key: 'cpu', title: 'CPU', width: 96,
     format: p => numCell(fmtPct(p.cpu, 1), p.cpu) },
-  { key: 'memBytes', title: $t('内存'), sub: fmtBytes(props.sample?.mem.used), width: 110,
+  { key: 'memBytes', title: $t('内存'), width: 110,
     format: p => numCell(fmtBytes(p.memBytes), p.memPct) },
-  { key: 'memPct', title: $t('内存占比'), sub: fmtPct(props.sample?.mem.usage), width: 96,
+  { key: 'memPct', title: $t('内存占比'), width: 96,
     format: p => numCell(fmtPct(p.memPct, 1), p.memPct) },
-  { key: 'diskReadBps', title: $t('磁盘读'), sub: fmtRate(sumDiskRead.value), width: 110,
+  { key: 'diskReadBps', title: $t('磁盘读'), width: 110,
     format: p => ({ text: p.diskReadBps ? fmtRate(p.diskReadBps) : '0', align: 'right', muted: !p.diskReadBps }) },
-  { key: 'diskWriteBps', title: $t('磁盘写'), sub: fmtRate(sumDiskWrite.value), width: 110,
+  { key: 'diskWriteBps', title: $t('磁盘写'), width: 110,
     format: p => ({ text: p.diskWriteBps ? fmtRate(p.diskWriteBps) : '0', align: 'right', muted: !p.diskWriteBps }) },
   { key: '_ai', title: '', width: 36, sortable: false, format: () => ({ text: '',
       icons: [{ name: 'mdi-creation-outline', size: 15, hoverOnly: true, color: 'var(--muted)' }] }) },
@@ -231,14 +226,14 @@ onMounted(() => {
 onUnmounted(() => removeEventListener('lmdesk:intent', onIntent))
 </script>
 <style scoped>
-.pr{display:flex;flex-direction:column;gap:10px}
-.pr-card{padding:0;overflow:hidden}
-.pr-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;
+.pr{display:flex;flex-direction:column;gap:14px}
+.pr-card{padding:0;overflow:hidden;border-radius:12px}
+.pr-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 16px;
   border-bottom:1px solid var(--border-soft)}
 .pr-title{display:flex;align-items:center;gap:6px;font-weight:650;font-size:12.5px}
-.pr-check{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);cursor:pointer}
+.pr-check{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer;padding:4px 10px;border-radius:100px;background:var(--surface-2);border:1px solid var(--border-soft)}
 .pr-err{margin:9px 12px 0}
-.pr-scroll{height:calc(100vh - 430px);min-height:220px}
+.pr-scroll{height:calc(100vh - 260px);min-height:220px}
 .pr-cb{width:32px;text-align:center}
 .pr-name{max-width:340px;overflow:hidden;text-overflow:ellipsis}
 .pr-name-t{font-weight:550}

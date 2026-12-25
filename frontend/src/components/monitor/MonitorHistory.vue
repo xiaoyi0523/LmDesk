@@ -2,7 +2,6 @@
   <div class="hi">
     <div class="mon-card">
       <div class="hi-tools">
-        <span class="hi-title"><v-icon size="15">mdi-chart-timeline-variant</v-icon>{{ $t('历史回溯') }}</span>
         <div class="mon-seg">
           <button v-for="r in ranges" :key="r.hours" :class="{on:hours===r.hours}"
                   @click="hours=r.hours">{{ $t(r.label || '') }}</button>
@@ -15,16 +14,18 @@
         <span style="flex:1"></span>
         <button v-if="viewRange" class="lm-btn ghost" @click="aiRange">
           <v-icon size="13">mdi-creation-outline</v-icon>{{ $t('时间段诊断') }}</button>
+        <button class="lm-icon-btn" :class="{on:showRetention}" :title="$t('历史保留天数（0=永久保留）')"
+                @click="showRetention=!showRetention"><v-icon size="16">mdi-cog-outline</v-icon></button>
         <span v-if="loading" class="mon-sub">{{ $t('加载历史…') }}</span>
         <span v-else-if="note" class="mon-chip warn">{{ note }}</span>
       </div>
       <MetricChart :series="pctSeries" :height="220" :max="100" :labels="viewLabels" axis
                    :format="v=>fmtPct(v)" @pick="pick" />
-      <div class="hi-brush" @pointerdown="brushStart" @pointermove="brushMove" @pointerup="brushEnd">
+      <div class="hi-brush" :title="$t('拖动下方缩略图刷选时间段，点击曲线任意时刻查看当时最忙进程')" @pointerdown="brushStart" @pointermove="brushMove" @pointerup="brushEnd">
         <MetricChart :series="brushSeries" :height="36" :max="100" :grid="false" />
         <div class="hi-brush-sel" :style="brushStyle"></div>
       </div>
-      <div class="hi-tools" style="margin-top:8px">
+      <div v-if="showRetention" class="hi-tools hi-retention">
         <label class="mon-sub">{{ $t('历史保留天数（0=永久保留）') }}
           <input v-model.number="retentionDays" type="number" min="0" max="3650"
             class="lm-input narrow" style="width:80px"></label>
@@ -34,29 +35,29 @@
         <span v-if="retentionNote" class="mon-sub">{{ retentionNote }}</span>
         <span v-if="retentionDays === 0" class="mon-chip warn">{{ $t('永久保留会持续占用磁盘') }}</span>
       </div>
-      <div class="hi-axis mon-sub"><span>{{ labels[0] || '' }}</span><span>{{ $t('拖动下方缩略图刷选时间段，点击曲线任意时刻查看当时最忙进程') }}</span><span>{{ labels[labels.length-1] || '' }}</span></div>
+      <div class="hi-axis mon-sub"><span>{{ labels[0] || '' }}</span><span>{{ labels[labels.length-1] || '' }}</span></div>
       <div class="hi-stats">
         <div v-for="m in statRows" :key="m.key" class="hi-stat">
           <span class="hi-stat-lb"><i :style="{background:m.color}"></i>{{ $t(m.label || '') }}</span>
-          <span>{{ $t('平均') }} <b>{{ m.avg }}</b></span>
-          <span>{{ $t('峰值') }} <b :class="'mon-heat'+heat(m.maxRaw)">{{ m.max }}</b></span>
-          <span>P95 <b>{{ m.p95 }}</b></span>
+          <span class="hi-stat-nums">
+            <span><small>{{ $t('平均') }}</small><b>{{ m.avg }}</b></span>
+            <span><small>{{ $t('峰值') }}</small><b :class="'mon-heat'+heat(m.maxRaw)">{{ m.max }}</b></span>
+            <span><small>P95</small><b>{{ m.p95 }}</b></span>
+          </span>
         </div>
       </div>
-      <div class="mon-card-h" style="margin-top:12px"><v-icon size="15">mdi-swap-vertical</v-icon>
-        {{ $t('网络与磁盘速率') }}</div>
+      <div class="hi-rate-h"></div>
       <MetricChart :series="rateSeries" :height="110" :labels="viewLabels" axis
                    :format="v=>fmtRate(v)" @pick="pick" />
-      <div class="hi-legend">
-        <span v-for="sr in rateSeries" :key="sr.label"><i :style="{background:sr.color}"></i>{{ $t(sr.label || '') }}</span>
+      <div class="mon-legend" style="margin-top:8px">
+        <span v-for="sr in rateSeries" :key="sr.label"><i class="mon-mkdot" :style="{background:sr.color}"></i>{{ $t(sr.label || '') }}</span>
       </div>
     </div>
     <div class="hi-cols">
       <div class="mon-card">
-        <div class="mon-card-h"><v-icon size="15">mdi-crosshairs-gps</v-icon>
-          {{ picked ? $t('{0} 时刻最忙进程', [fmtTime(picked.ts)]) : $t('时刻详情') }}</div>
+        <div class="mon-sec">{{ picked ? $t('{0} 时刻最忙进程', [fmtTime(picked.ts)]) : $t('时刻详情') }}</div>
         <template v-if="picked">
-          <div class="hi-moment">
+          <div class="hi-moment mon-legend">
             <span>CPU <b :class="'mon-heat'+heat(picked.cpu)">{{ fmtPct(picked.cpu,1) }}</b></span>
             <span>{{ $t('内存') }} <b :class="'mon-heat'+heat(picked.mem)">{{ fmtPct(picked.mem,1) }}</b></span>
             <span v-if="picked.gpu!=null">GPU <b>{{ fmtPct(picked.gpu,1) }}</b></span>
@@ -78,7 +79,7 @@
         <div v-else class="mon-empty">{{ $t('点击上方曲线任意位置，这里列出当时占用最高的进程') }}</div>
       </div>
       <div class="mon-card">
-        <div class="mon-card-h"><v-icon size="15">mdi-alert-outline</v-icon>{{ $t('高占用事件') }}
+        <div class="mon-sec">{{ $t('高占用事件') }}
           <span class="sp"></span><span class="mon-sub">{{ $t('{0} 条', [events.length]) }}</span></div>
         <div class="hi-events">
           <button v-for="(e,i) in events" :key="i" class="hi-event" @click="jumpTo(e.ts)">
@@ -113,7 +114,7 @@ const ranges = computed(() => [
   { hours: 720, label: $t('30 天') },
 ])
 const hours = ref(24), loading = ref(false), note = ref('')
-const retentionDays = ref(7), retentionNote = ref('')
+const retentionDays = ref(7), retentionNote = ref(''), showRetention = ref(false)
 onMounted(async () => {
   const cfg = await historyConfig().catch(() => null)
   if (cfg?.retention_days != null) retentionDays.value = cfg.retention_days
@@ -251,35 +252,37 @@ watch([() => props.source.id, hours], load)
 onMounted(load)
 </script>
 <style scoped>
-.hi{display:flex;flex-direction:column;gap:10px}
-.hi-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
-.hi-title{display:flex;align-items:center;gap:6px;font-weight:650;font-size:12.5px}
-.hi-metrics{display:flex;gap:12px}
-.hi-tag{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:4px;
-  border:1px solid var(--border-soft);background:var(--surface);font-size:12px;color:var(--text-2)}
-.hi-tag i{width:10px;height:10px;border-radius:2px;display:inline-block}
-.hi-tag b{font-variant-numeric:tabular-nums}
+.hi{display:flex;flex-direction:column;gap:14px}
+.hi-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.hi-retention{margin:12px 0 0;padding:12px 14px;background:var(--surface-2);border-radius:10px}
+.hi-metrics{display:flex;gap:6px;flex-wrap:wrap}
+.hi-tag{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:100px;
+  border:1px solid var(--border-soft);background:var(--surface-2);font-size:12px;color:var(--muted)}
+.hi-tag i{width:8px;height:8px;border-radius:50%;display:inline-block}
+.hi-tag b{color:var(--text);font-variant-numeric:tabular-nums}
 .hi-tag.off{opacity:.45}
-.hi-brush{position:relative;margin-top:6px;cursor:crosshair;touch-action:none}
-.hi-brush-sel{position:absolute;top:0;bottom:0;border:1px solid var(--primary);
+.hi-brush{position:relative;margin-top:8px;cursor:crosshair;touch-action:none}
+.hi-brush-sel{position:absolute;top:0;bottom:0;border:1px solid var(--primary);border-radius:6px;
   background:color-mix(in srgb,var(--primary) 10%,transparent);pointer-events:none}
-.hi-legend{display:flex;gap:16px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin-top:5px}
-.hi-legend span{display:inline-flex;align-items:center;gap:4px}
-.hi-legend i{width:10px;height:10px;border-radius:2px;display:inline-block}
-.hi-axis{display:flex;justify-content:space-between;margin-top:3px}
-.hi-stats{display:flex;gap:22px;flex-wrap:wrap;margin-top:10px;padding-top:9px;
-  border-top:1px solid var(--border-soft);font-size:11.5px;color:var(--muted)}
-.hi-stat{display:flex;gap:12px;align-items:center}
-.hi-stat-lb{display:inline-flex;align-items:center;gap:5px;color:var(--text-2);font-weight:600}
-.hi-stat-lb i{width:14px;height:3px;border-radius:2px;display:inline-block}
-.hi-cols{display:grid;grid-template-columns:1.25fr 1fr;gap:12px;align-items:stretch}
+.hi-axis{display:flex;justify-content:space-between;margin-top:6px}
+.hi-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:16px}
+@media (max-width:760px){.hi-stats{grid-template-columns:1fr}}
+.hi-stat{display:flex;flex-direction:column;gap:8px;padding:14px 16px;
+  background:var(--surface-2);border-radius:10px}
+.hi-stat-lb{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);font-weight:600}
+.hi-stat-lb i{width:8px;height:8px;border-radius:50%;display:inline-block}
+.hi-stat-nums{display:flex;gap:22px}
+.hi-stat-nums span{display:flex;flex-direction:column;gap:1px}
+.hi-stat-nums small{font-size:11px;color:var(--muted)}
+.hi-stat-nums b{font-size:18px;font-weight:550;font-variant-numeric:tabular-nums}
+.hi-rate-h{margin-top:18px;padding-top:14px;border-top:1px solid var(--border-soft)}
+.hi-cols{display:grid;grid-template-columns:1.25fr 1fr;gap:14px;align-items:stretch}
 @media (max-width:900px){.hi-cols{grid-template-columns:1fr}}
-.hi-moment{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--muted);
-  padding-bottom:8px;margin-bottom:4px;border-bottom:1px solid var(--border-soft)}
+.hi-moment{padding-bottom:12px;margin-bottom:6px}
 .hi-moment b{color:var(--text)}
-.hi-events{display:flex;flex-direction:column;max-height:300px;overflow:auto}
-.hi-event{display:flex;align-items:center;gap:9px;text-align:left;height:32px;padding:0 6px;
-  border-bottom:1px solid var(--border-soft);border-radius:4px}
+.hi-events{display:flex;flex-direction:column;max-height:320px;overflow:auto}
+.hi-event{display:flex;align-items:center;gap:9px;text-align:left;min-height:38px;padding:0 8px;
+  border-bottom:1px solid var(--border-soft);border-radius:6px}
 .hi-event:hover{background:var(--hover)}
-.hi-event-msg{flex:1;font-size:12px}
+.hi-event-msg{flex:1;font-size:12.5px}
 </style>
