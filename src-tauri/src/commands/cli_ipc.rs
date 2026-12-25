@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex as StdMutex;
 
+mod diagnose;
 mod poller;
 pub(crate) use poller::spawn_cli_request_poller;
 #[cfg(test)]
@@ -471,8 +472,22 @@ pub(crate) fn handle_cli_request<R: tauri::Runtime>(
             ),
         }));
     }
-    if !matches!(cmd, "list" | "open" | "claim" | "release" | "send") {
+    if !matches!(cmd, "list" | "open" | "claim" | "release" | "send" | "diagnose") {
         return resp_err(rid, format!("未知 CLI 请求：{cmd}"));
+    }
+    // diagnose 只读组装结构化计划：锁定/CLI 禁用时仍拒绝（要读连接库），
+    // 但不要求前端就绪、不发事件、不执行任何动作。
+    if cmd == "diagnose" {
+        if settings_backend::app_locked() {
+            return resp_err(rid, "LmDesk 已锁定，CLI 操作暂停；请先在应用中解锁");
+        }
+        if !cfg.enabled {
+            return resp_err(rid, "CLI 已在 LmDesk 设置中禁用，请先在设置里启用 CLI");
+        }
+        return match diagnose::diagnose_data(state, req.asset_id.as_deref(), req.arg.as_deref()) {
+            Ok(data) => resp_ok(rid, "delivered", data),
+            Err(e) => resp_err(rid, e),
+        };
     }
 
     // release 是清理动作：claim 功能关闭、CLI 禁用、应用锁定都不挡（C04），

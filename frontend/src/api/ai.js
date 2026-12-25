@@ -6,6 +6,7 @@ import { inTauriEnv, invoke, onEvent} from './tauri.js'
 import { getSetting, setSetting, setPendingFill} from './tools.js'
 import { t as $t } from '../locales/index.js'
 import { maskForCurrentExit } from '../components/safety/safety-runtime.js'
+import { buildAiContext, storeAiAsk } from '../ai-context.js'
 
 export const aiReal = () => inTauriEnv()
 const uid = (p) => p + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
@@ -207,6 +208,31 @@ export async function aiMcpTokenReset() {
 if (aiReal()) return invoke('ai_mcp_token_reset')
 mockMcp.token = 'mock-' + uid('token')
 return mockMcp.token
+}
+
+/* ---------------- 外部 MCP client（只读限权） ---------------- */
+// 配置含请求头/环境变量值时后端加密保存、前端永不回读值；
+// 浏览器预览只存不含值的配置形状，连接/调用明确报错不模拟。
+export async function aiMcpClientConfigGet() {
+if (aiReal()) return (await invoke('ai_mcp_client_config_get')) || []
+return lsGet('lmdesk-mcp-client-config', [])
+}
+export async function aiMcpClientConfigSave(servers) {
+if (aiReal()) return invoke('ai_mcp_client_config_save', { servers })
+const view = (servers || []).map(s => ({ id: s.id || uid('mcp-client'),
+name: s.name, transport: s.transport, url: s.url || '', command: s.command || '',
+args: s.args || [], header_names: (s.headers || []).map(h => h.name).filter(Boolean),
+env_names: (s.env || []).map(h => h.name).filter(Boolean), enabled: s.enabled !== false }))
+lsSet('lmdesk-mcp-client-config', view)
+return view
+}
+export async function aiMcpClientTools(serverId) {
+if (aiReal()) return invoke('ai_mcp_client_tools', { serverId })
+throw new Error($t('浏览器预览不能连接外部 MCP 服务，请在桌面端使用'))
+}
+export async function aiMcpClientCall(serverId, tool, args) {
+if (aiReal()) return invoke('ai_mcp_client_call', { serverId, tool, args: args || {} })
+throw new Error($t('浏览器预览不能调用外部 MCP 工具，请在桌面端使用'))
 }
 
 /* ---------------- 流式对话 ---------------- */
@@ -681,16 +707,18 @@ parts.push(line)
 }
 return parts.join('\n')
 }
-// 查询报错「问 AI」：预填内容存 localStorage，打开 LLMWindow 读取（不自动发送）
-export function askAi({ text, scene = 'general', assetName = ''} = {}) {
-try { localStorage.setItem('lmdesk-ai-ask', JSON.stringify({ text, scene, assetName, at: Date.now()}))} catch {}
+// 查询报错「问 AI」：类型化上下文信封存预填通道，打开 LLMWindow 读取
+// （不自动发送）；旧调用只给 text/assetName 仍兼容，asset_id 如实为空
+export function askAi(input = {}) {
+storeAiAsk(buildAiContext({ scene: 'general', ...input }))
 dispatchEvent(new CustomEvent('lmdesk:open-dialog', { detail: 'LLMWindow'}))
 }
-export function askAiAboutError({ assetName = '', dialect = '', sql = '', error = '', queryKind = 'sql'} = {}) {
+export function askAiAboutError({ assetName = '', assetId = '', asset = null, dialect = '', sql = '', error = '', queryKind = 'sql', selection = null, evidence = null} = {}) {
 const what = queryKind === 'mongo' ? 'MongoDB 查询（mongosh 语法）'
   : queryKind === 'es' ? 'Elasticsearch DSL（JSON）' : 'SQL'
 askAi({
-scene: 'general', assetName,
+scene: 'general', assetName, assetId, asset, selection,
+evidence: evidence || [{ id: 'query-error', kind: 'log', title: $t('查询报错'), detail: String(error || '').slice(0, 500), source_ref: assetId ? String(assetId) : '' }],
 text: $t('我在{0}{1}执行下面这条 {4} 时报错了，请帮我分析原因并给出修正后的 {4}（只给查询，不要替我执行）：\n\n```\n{2}\n```\n\n报错信息：{3}', [assetName? `「${assetName}」`: '', dialect? `（${dialect}）`: '', sql, error, what]),
 })
 }

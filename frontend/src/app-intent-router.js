@@ -9,11 +9,12 @@ import { monitorState, syncSources } from './api/monitor-store.js'
 import { auditAppend } from './api/safety-tasks.js'
 import { recordSceneUsage } from './scene-actions2.js'
 import { t as $t } from './locales/index.js'
+import { contextFromIntent, storeAiAsk } from './ai-context.js'
 
 export function installIntentRouter({
   groups, allFlatAssets, activeTab, feedOpen, scheduleOpen,
   showToast, openAsset, openMonitor, openSchedule, openAiPanel,
-  tunnelOpen, transferPanelOpen, openAssetForm,
+  tunnelOpen, transferPanelOpen, openAssetForm, openAiFusion,
 }) {
   const findAsset = (id) => id == null ? null
     : groups.value.flatMap(g => g.assets)
@@ -64,55 +65,10 @@ export function installIntentRouter({
           openSchedule(t.taskId || null)
           break
         case 'ask-ai': {
-          const text = intent.payload?.text || intent.payload?.question || ''
-          if (text) {
-            try { localStorage.setItem('lmdesk-ai-ask', JSON.stringify(
-              { text, scene: intent.source?.module || 'intent',
-                assetName: asset?.name || '', at: Date.now() })) } catch {}
-          }
-          openAiPanel()
-          break }
-        case 'open-tunnel': {
-          // 隧道定位：面板挂载后读 focus（高亮绑定/目标隧道，
-          // 经隧道打开时预填新建表单）
-          try { localStorage.setItem('lmdesk-tunnel-focus', JSON.stringify({
-            ...(intent.payload || {}), assetId: t.assetId || '',
-            at: Date.now() })) } catch {}
-          tunnelOpen.value = true
-          break }
-        case 'open-transfer': {
-          try { localStorage.setItem('lmdesk-transfer-focus',
-            JSON.stringify({ ...(intent.payload || {}), at: Date.now() })) }
-          catch {}
-          transferPanelOpen.open = true
-          break }
-        case 'open-settings': {
-          try {
-            localStorage.setItem('lmdesk-setting-page',
-              t.settingPage || 'general')
-            if (t.settingRow) localStorage.setItem('lmdesk-setting-row',
-              t.settingRow)
-            else localStorage.removeItem('lmdesk-setting-row')
-          } catch {}
-          feedOpen.value = false; scheduleOpen.value = false
-          setAppHash(hashSetting(t.settingPage, t.settingRow))
-          break }
-        case 'edit-conn': {
-          if (asset && openAssetForm) openAssetForm(asset)
-          else if (!asset) showToast($t('连接已不存在，无法编辑'))
-          else showToast($t('编辑连接入口未就绪'))
-          break }
-        default:
-          if (asset) {
-            scheduleOpen.value = false; feedOpen.value = false
-            openAsset(asset, t.table
-              ? { connDetail: { view: 'data', db: t.db || null,
-                  schema: t.schema || null, table: t.table } }
-              : {})
-          }
-      }
-    },
-  })
-  registerIntentRouter(router)
-  return router
-}
+          // 类型化信封落预填通道：asset_id/选中对象/时间范围/证据
+          // 快照/权限一并保留，不再只剩文本+资产名
+          const ctx = (intent.context || intent.payload?.context)
+            ? { ...(intent.context || intent.payload.context), asset_name: asset?.name || (intent.context || intent.payload.context).asset_name,
+                asset_kind: asset?.type || asset?.kind || (intent.context || intent.payload.context).asset_kind }
+            : contextFromIntent(intent, asset)
+          if (ctx.text || ctx.asset_id || ctx.evidence.length) storeAiAsk(ctx)

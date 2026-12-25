@@ -14,12 +14,14 @@
     <div class="rh-body">
       <TaskCenterPanel v-if="tab === 'tasks'" :assets="assets" />
       <AuditLogPanel v-else-if="tab === 'audit'" />
-      <component v-else-if="panelComp" :is="panelComp" v-bind="panelProps"
+      <div v-if="tab === 'ai' && aiDataNote" class="rh-sub" style="margin-bottom:8px">{{ aiDataNote }}</div>
+      <component v-if="panelComp" :is="panelComp" v-bind="panelProps"
         @evaluated="onEvaluated" @incident-changed="onIncident"
         @finished="onCheckFinished" @open-detail="onOpenDetail"
         @reconnect="onReconnect" @jump="onJump" @restored="onRestored"
         @collected="onCollected" @killed="onKilled"
-        @send-to-model="onSendToModel" @open-evidence="onOpenEvidence" />
+        @send-to-model="onSendToModel" @open-evidence="onOpenEvidence"
+        @health-model-text="onHealthModelText" />
     </div>
   </div>
 </template>
@@ -29,6 +31,12 @@ import { t as $t } from '../../locales/index.js'
 import { asyncComponent } from '../../registry.js'
 import { invoke, inTauriEnv } from '../../api/invoke.js'
 import { guardGet } from '../../api/guard-state.js'
+import { diagCollect } from '../../api/roadmap-d.js'
+import { slowSamplesFromDiag, indexesFromResults,
+  stepsFromCheckAndRuns, materialsFromData } from '../../api/roadmap-ai-data.js'
+import { dbIndexes } from '../../api/tauri.js'
+import { auditList } from '../../api/safety-tasks.js'
+import { scheduleList } from '../../api/schedule.js'
 import '../roadmap-d/roadmap-d.css'
 
 const TaskCenterPanel = defineAsyncComponent(
@@ -63,6 +71,12 @@ const overview = ref(null)
 const historyPoints = ref([])
 const checkHistory = ref([])
 const diagFindings = ref([])
+const aiSlowSamples = ref([])
+const aiIndexes = ref([])
+const aiAudit = ref([])
+const aiSchedules = ref([])
+const aiModelText = ref('')
+const aiNotes = ref([])
 
 const assetRaw = (a) => a?.raw || a
 const envOf = (a) => a?.raw?.extra?.config?.env || a?.extra?.config?.env || ''
@@ -80,6 +94,7 @@ async function collect() {
     }
     const check = await guardGet('check_state', null).catch(() => null)
     checkHistory.value = check?.history || []
+    if (tab.value === 'ai') await collectAiData()
   } catch (e) {
     collectError.value = String(e?.message || e)
   } finally { collecting.value = false }
@@ -87,6 +102,42 @@ async function collect() {
 onMounted(collect)
 watch(tab, (t) => { if (['alert', 'check', 'ai', 'diag'].includes(t)) collect() })
 
+// AI 面板真实数据链：慢查询/索引只对当前 MySQL/PostgreSQL 连接采集，
+// 审计与待审批运行走既有本地数据；拿不到如实空态并在 aiNotes 说明。
+async function collectAiData() {
+  const notes = []
+  const raw = assetRaw(props.asset)
+  const kind = String(raw?.kind || props.asset?.type || '').toLowerCase()
+  aiSlowSamples.value = []; aiIndexes.value = []
+  if (!inTauriEnv()) {
+    notes.push($t('浏览器预览不采集真实慢查询/索引'))
+  } else if (!raw) {
+    notes.push($t('未选中连接，慢查询/索引无数据源'))
+  } else if (!['mysql', 'mariadb', 'postgres', 'postgresql'].includes(kind)) {
+    notes.push($t('当前连接类型 {0} 不支持慢查询/索引采集', [kind || $t('未知')]))
+  } else {
+    const diag = await diagCollect(raw, 'slow').catch((e) => {
+      notes.push($t('慢查询采集失败：{0}', [String(e?.message || e)])); return null })
+    if (diag) {
+      const mapped = slowSamplesFromDiag(diag)
+      aiSlowSamples.value = mapped.samples
+      if (mapped.note) notes.push(mapped.note)
+    }
+    const schema = raw.database || null
+    aiIndexes.value = await dbIndexes(raw, schema, null)
+      .then(indexesFromResults)
+      .catch((e) => { notes.push($t('索引清单采集失败：{0}',
+        [String(e?.message || e)])); return [] })
+    if (!aiIndexes.value.length && !notes.some((n) => n.includes($t('索引'))))
+      notes.push($t('索引清单为空（该库暂无索引或无权限）'))
+  }
+  aiAudit.value = await auditList({ limit: 50 }).catch(() => [])
+  // 浏览器预览的 scheduleList 是模拟数据，不冒充真实待审批
+  aiSchedules.value = inTauriEnv()
+    ? await scheduleList().catch(() => []) : []
+  if (!checkHistory.value.length) notes.push($t('暂无巡检历史，步骤/健康摘要为空态'))
+  aiNotes.value = notes
+}
 const entries = computed(() => overview.value?.entries || [])
 const samples = computed(() => {
   const out = []
@@ -184,6 +235,17 @@ const searchItems = computed(() => props.assets.map((a) => ({
   asset_id: String(a.id), keywords: `${a.type || ''} ${a.host || ''}`,
 })))
 
+const aiSteps = computed(() =>
+  stepsFromCheckAndRuns(checkHistory.value, aiSchedules.value))
+const aiMaterials = computed(() => materialsFromData({
+  checkHistory: checkHistory.value, slowSamples: aiSlowSamples.value,
+  indexes: aiIndexes.value, evidence: evidence.value,
+  auditEntries: aiAudit.value, assetName: props.asset?.name || '' }))
+const aiDataNote = computed(() => [
+  $t('数据链：慢查询 {0} 条 · 索引 {1} 条 · 步骤 {2} 个 · 材料 {3} 份',
+    [aiSlowSamples.value.length, aiIndexes.value.length,
+      aiSteps.value.steps.length, aiMaterials.value.length]),
+  ...aiNotes.value].join('；'))
 const panelProps = computed(() => {
   if (tab.value === 'diag') return { asset: assetRaw(props.asset),
     metricPoints: metricPoints.value, findings: diagFindings.value }
@@ -191,9 +253,12 @@ const panelProps = computed(() => {
     observations: observations.value, certs: certs.value,
     diskHistory: diskHistory.value, dashboards: [] }
   if (tab.value === 'check') return { items: checkItems.value, collector }
-  if (tab.value === 'ai') return { slowSamples: [], existingIndexes: [],
-    initialSteps: [], initialMaterials: [], completedIds: [],
-    healthInput: healthInput.value, evidence: evidence.value, modelText: '' }
+  if (tab.value === 'ai') return { slowSamples: aiSlowSamples.value,
+    existingIndexes: aiIndexes.value, initialSteps: aiSteps.value.steps,
+    initialMaterials: aiMaterials.value,
+    completedIds: aiSteps.value.completedIds,
+    healthInput: healthInput.value, evidence: evidence.value,
+    modelText: aiModelText.value }
   if (tab.value === 'space') return {
     assets: props.assets.map(a => ({ id: String(a.id), name: a.name,
       kind: a.type, host: a.host, port: a.port,
@@ -234,6 +299,7 @@ const onCollected = (r) => {
 }
 const onKilled = (msg) => toast(String(msg || $t('会话已终止')))
 const onSendToModel = () => {}
+const onHealthModelText = (text) => { aiModelText.value = String(text || '') }
 const onOpenEvidence = (id) => toast(String(id))
 </script>
 <style scoped>

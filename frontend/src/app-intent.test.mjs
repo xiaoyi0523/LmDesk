@@ -24,7 +24,7 @@ const base = (over = {}) => ({
 })
 
 test('意图协议：16 种 kind、三级 mode、AI 不自授权', () => {
-  assert.equal(INTENT_KINDS.length, 16)
+  assert.equal(INTENT_KINDS.length, 17)
   assert.deepEqual(INTENT_MODES, ['prefill', 'execute', 'confirm-execute'])
   for (const kind of INTENT_KINDS)
     assert.equal(createIntent({ kind }).kind, kind)

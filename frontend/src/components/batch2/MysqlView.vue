@@ -765,7 +765,7 @@ function onDesignerDone() {
   designer.value = null; refresh(); savedTick.value++
 }
 const showAiSql = ref(false), showAiComment = ref(false), queryError = ref('')
-function askAiErr() { askAiAboutError({ assetName: props.asset?.name || '', dialect: 'MySQL', sql: sql.value, error: queryError.value }) }
+function askAiErr() { askAiAboutError({ asset: props.asset, assetId: props.asset?.raw?.id ?? props.asset?.id ?? '', assetName: props.asset?.name || '', dialect: 'MySQL', sql: sql.value, error: queryError.value }) }
 function onFillSql(sqlText, runIt) { sql.value = sqlText; tab.value = $t('查询'); if (runIt) run() }
 function onFillEvent(e) {
   const d = e.detail

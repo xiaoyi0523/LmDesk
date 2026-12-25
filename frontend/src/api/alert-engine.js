@@ -463,8 +463,18 @@ export function alertAskAiIntent(incident) {
     lines.push($t("最耗资源进程：{0}（PID {1}，CPU {2}%，内存 {3}%）", [s.top_process.name, s.top_process.pid, s.top_process.cpu, s.top_process.mem_pct]))
   return { kind: 'ask-ai', mode: 'prefill', source: sourceOf(incident),
     target: incident?.ssh_asset_id ? { assetId: incident.ssh_asset_id } : {},
-    payload: { text: lines.join('\n')
-      + tracePromptSuffix(traceFromIncident(incident)) } }
+    payload: { context: { asset_id: incident?.ssh_asset_id || '',
+        asset_name: incident?.source_name || '',
+        selection: { incident_id: incident?.id || '' },
+        time_range: incident?.first_at ? { from_ms: incident.first_at * 1000,
+          to_ms: (incident.last_at || incident.first_at) * 1000 } : null,
+        evidence: [{ id: `incident-${incident?.id || 'unknown'}`, kind: 'host',
+          title: $t('{0}告警', [METRIC_LABEL[incident?.metric] || incident?.metric || '']),
+          detail: lines.slice(1).join('；').slice(0, 500),
+          source_ref: incident?.source_id || '' }],
+        consent: { scope: 'read_only' } },
+      text: lines.join('\n')
+        + tracePromptSuffix(traceFromIncident(incident)) } }
 }
 /** 告警 -> 首页 feed 卡（与后端 feed item 同形状，action 带意图）。 */
 export function alertFeedItems(incidents = activeIncidents()) {

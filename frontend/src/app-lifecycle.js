@@ -126,6 +126,13 @@ onMounted(async ()=>{
     for(const name of ['schedule-feed','schedule-toast','task-failed','schedule-remind','backup-finished','system-notify-click'])
       onEvent(name,(p)=>dispatchEvent(
         new CustomEvent('lmdesk:'+name,{ detail:p }))).catch(()=>{})
+    // 托盘事故/审批摘要点击跳转（事件 + 窗口重建后 pending 取走）
+    const onTrayNav = (target)=>{
+      if(target==='approvals'){ if(feedOpen) feedOpen.value=false; openSchedule?.() }
+      else { activeTab.value=null; if(feedOpen) feedOpen.value=true; setAppHash(hashHome()) }
+    }
+    onEvent('tray-navigate',(p)=>onTrayNav(p?.target)).catch(()=>{})
+    invoke('tray_take_pending_nav').then((t)=>{ if(t) onTrayNav(t) }).catch(()=>{})
   }
   // 场景链阶段 1：常驻低频采样（与自动化指标触发器同生命周期）
   startResidentAlertSampling(()=>allFlatAssets?.value

@@ -502,6 +502,15 @@ pub fn tray_labels(lang: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// 托盘事故/审批摘要文案：(事故前缀, 审批前缀, 连接库未解锁)。
+pub fn tray_summary_labels(lang: &str) -> (&'static str, &'static str, &'static str) {
+    if lang.starts_with("en") {
+        ("Incidents (24h)", "Approvals waiting", "vault locked")
+    } else {
+        ("事故（近24小时）", "等待审批", "连接库未解锁")
+    }
+}
+
 
 /* ---------- 安装 ID 与托盘语言（审计四-31/25） ---------- */
 /// 本地匿名安装 ID：首次生成后持久化，重启不变；不含个人信息，
