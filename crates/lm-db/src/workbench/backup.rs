@@ -5,8 +5,10 @@
 
 use super::*;
 
-/// 备份范围。
+/// 备份范围。未知字段直接拒绝（D01）：前端误传 structure/data 等
+/// 旧字段名时宁可报错，也不能静默按默认 true 扩大导出范围。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BackupScope {
     /// 指定表（空 = 整库全部表）。
     #[serde(default)]
@@ -65,10 +67,23 @@ pub struct BackupManifest {
     #[serde(default)]
     pub trigger_count: u64,
     pub created_at: i64,
+    /// D02 清理隔离：产生该备份的计划 id。手工/计划外备份为 None，
+    /// 永不参加任何计划的自动清理；旧清单无此字段同样受保护。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
+    /// D02：连接 id（同名连接靠它区分，不靠 asset_name）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    /// D02：是否手工创建（true = 永不自动清理）。
+    /// 旧清单缺字段默认 true（默认保护，不猜测来源）。
+    #[serde(default = "default_true_backup")]
+    pub manual: bool,
 }
 
 /// 备份计划（计划任务 + 保留策略；命令层落盘并在到期时执行）。
+/// 未知字段拒绝（D01：retain 等误传字段不能静默失效）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BackupPlan {
     pub id: String,
     pub asset_id: String,
@@ -89,6 +104,10 @@ pub struct BackupPlan {
     pub last_run_at: Option<i64>,
     #[serde(default = "default_true_backup")]
     pub enabled: bool,
+    /// D02 乐观并发版本：每次保存/更新 last_run_at 递增，
+    /// 写回时版本对不上说明计划已被别处编辑，拒绝覆盖。
+    #[serde(default)]
+    pub version: u64,
 }
 
 /// 计划是否到期（启用、间隔>0、距上次运行达到间隔）。
@@ -102,14 +121,44 @@ pub fn backup_plan_due(plan: &BackupPlan, now: i64) -> bool {
     }
 }
 
-/// 保留策略：给定同计划备份清单（任意顺序），返回应删除的旧备份 id。
-pub fn backups_to_prune(manifests: &[BackupManifest], keep: usize) -> Vec<String> {
-    if keep == 0 || manifests.len() <= keep {
+/// D02 清理隔离：清单是否属于指定计划的自动备份。
+/// 只有 plan_id 精确匹配、非手工、且 asset_id/schema/scope 与计划
+/// 一致的清单才可参加该计划清理；旧清单（无 plan_id）默认保护。
+pub fn manifest_belongs_to_plan(manifest: &BackupManifest, plan: &BackupPlan) -> bool {
+    !manifest.manual
+        && manifest.plan_id.as_deref() == Some(plan.id.as_str())
+        && manifest.asset_id.as_deref() == Some(plan.asset_id.as_str())
+        && manifest.schema == plan.schema
+        && manifest.scope == plan.scope
+}
+
+/// 保留策略（D02）：只在同计划自动备份内按保留份数淘汰，
+/// 同名连接、异库、异范围、手工与旧清单一律不碰。
+/// 同秒创建时按 id 倒序稳定排序，避免淘汰刚生成的备份。
+pub fn backups_to_prune_for_plan(
+    manifests: &[BackupManifest], plan: &BackupPlan,
+) -> Vec<String> {
+    if plan.keep == 0 {
         return Vec::new();
     }
-    let mut sorted: Vec<&BackupManifest> = manifests.iter().collect();
-    sorted.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-    sorted[keep..].iter().map(|m| m.id.clone()).collect()
+    let mut mine: Vec<&BackupManifest> = manifests
+        .iter()
+        .filter(|m| manifest_belongs_to_plan(m, plan))
+        .collect();
+    if mine.len() <= plan.keep {
+        return Vec::new();
+    }
+    mine.sort_by(|a, b| {
+        b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id))
+    });
+    mine[plan.keep..].iter().map(|m| m.id.clone()).collect()
+}
+
+/// 旧入口保留给既有调用方：无计划上下文时不做任何清理（D02），
+/// 防止按 asset_name 等弱标识误删。计划清理走
+/// [`backups_to_prune_for_plan`]。
+pub fn backups_to_prune(_manifests: &[BackupManifest], _keep: usize) -> Vec<String> {
+    Vec::new()
 }
 
 /// 流式校验入口（P05）：调用方分块读文件算出大小/FNV/SHA 后比对，

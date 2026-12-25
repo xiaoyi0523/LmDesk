@@ -759,8 +759,9 @@ fn parse_sheet(
 // 导入映射
 // ---------------------------------------------------------------------------
 
-/// 导入列映射。
+/// 导入列映射。未知字段拒绝（D03：旧字段名误传不能静默错位）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct XlsxColumnMapping {
     /// 源列下标（0 起）或源表头名（二选一，表头名优先）。
     #[serde(default, skip_serializing_if = "Option::is_none")]

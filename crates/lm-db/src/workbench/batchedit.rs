@@ -30,13 +30,10 @@ fn default_pending() -> String {
 }
 
 impl RowChange {
-    /// 行定位键字符串（内部索引，值序列化保证类型区分）。
+    /// 行定位键字符串（内部索引）：(列名, 值) 元组整体 JSON 编码，
+    /// 值内控制字符/等号不会跨列移位碰撞（D07 同类问题）。
     pub fn key(&self) -> String {
-        self.pk
-            .iter()
-            .map(|(k, v)| format!("{k}={}", serde_json::to_string(v).unwrap_or_default()))
-            .collect::<Vec<_>>()
-            .join("\u{1f}")
+        serde_json::to_string(&self.pk).unwrap_or_default()
     }
 }
 

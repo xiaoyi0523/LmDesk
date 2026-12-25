@@ -163,16 +163,16 @@ fn sql_literal_and_insert_edges() {
     assert_eq!(sql_value_literal("mysql", &json!(1.5)), "1.5");
     assert!(sql_value_literal("mysql", &json!("a\\b'c")).contains("\\\\"));
     assert!(sql_value_literal("postgres", &json!({"a": 1})).contains("a"));
-    // base64 blob 还原各方言
-    assert!(sql_value_literal("postgres", &json!("base64:aGk=")).contains("\\x"));
-    assert!(sql_value_literal("sql_server", &json!("base64:aGk=")).starts_with("0x"));
-    assert!(sql_value_literal("mysql", &json!("base64:aGk=")).starts_with("X'"));
-    assert!(sql_value_literal("mysql", &json!("base64:")).starts_with("X'"));
-    assert!(sql_value_literal("mysql", &json!("base64:aGk")).starts_with("'")); // 长度非法当普通串
-    assert!(sql_value_literal("mysql", &json!("base64:####")).starts_with("'"));
-    assert!(sql_value_literal("mysql", &json!("base64:YQ==YQ==")).starts_with("X'") || sql_value_literal("mysql", &json!("base64:YQ==YQ==")).starts_with("'"));
-    assert!(sql_value_literal("mysql", &json!("base64:Y====")).starts_with("'"));
-    assert!(sql_value_literal("mysql", &json!("base64: YQ== ")).starts_with("X'"));
+    // D06 带标记二进制还原各方言；普通 base64: 文本不改类型
+    assert!(sql_value_literal("postgres", &crate::blob_value("aGk=")).contains("\\x"));
+    assert!(sql_value_literal("sql_server", &crate::blob_value("aGk=")).starts_with("0x"));
+    assert!(sql_value_literal("mysql", &crate::blob_value("aGk=")).starts_with("X'"));
+    assert!(sql_value_literal("mysql", &crate::blob_value("")).starts_with("X'"));
+    for text in ["base64:aGk=", "base64:", "base64:aGk", "base64:####",
+                 "base64:YQ==YQ==", "base64:Y====", "base64: YQ== "] {
+        assert!(sql_value_literal("mysql", &json!(text)).starts_with("'"),
+            "文本不得改类型: {text}");
+    }
     // build_insert
     assert_eq!(build_insert("mysql", None, "t", &["a".into()], &[]), "");
     let sql = build_insert("mysql", Some("db"), "t", &[], &[vec![json!(1), json!("x")]]);

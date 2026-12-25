@@ -92,6 +92,76 @@ pub fn bigint_text(value: &serde_json::Value) -> Option<&str> {
     Some(text)
 }
 
+/// 二进制标签键（D06）：已确认为 BLOB/bytea 的值以
+/// `{"$lm_blob":"<base64>"}` 携带类型标记。驱动展示串 `base64:...`
+/// 与普通 TEXT 同形、不可区分，导出层只对带标记（或经列类型确认
+/// 后打标记）的值解码为二进制字面量，普通文本永不被改类型。
+pub const BLOB_TAG: &str = "$lm_blob";
+
+/// 构造二进制标签值（`base64` 须为规范 base64，可为空串=空 BLOB）。
+pub fn blob_value(base64: impl Into<String>) -> serde_json::Value {
+    serde_json::json!({ BLOB_TAG: base64.into() })
+}
+
+/// 若值是二进制标签且内容为规范 base64，返回其 base64 文本；
+/// 否则 None（按普通对象处理，不冒充二进制）。
+pub fn blob_base64(value: &serde_json::Value) -> Option<&str> {
+    let obj = value.as_object()?;
+    if obj.len() != 1 {
+        return None;
+    }
+    let text = obj.get(BLOB_TAG)?.as_str()?;
+    if !is_canonical_base64(text) {
+        return None;
+    }
+    Some(text)
+}
+
+/// 规范 base64 校验：长度为 4 的倍数、字符集合法、填充只在末尾
+/// 且至多 2 个；空串合法（空 BLOB）。
+pub fn is_canonical_base64(text: &str) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    if text.len() % 4 != 0 {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let pad = bytes.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad > 2 {
+        return false;
+    }
+    bytes[..bytes.len() - pad].iter().all(|&b| {
+        b.is_ascii_alphanumeric() || b == b'+' || b == b'/'
+    })
+}
+
+/// 列类型是否二进制（BLOB/bytea/binary/varbinary/image 等）。
+/// 用于在已知列类型处把驱动 `base64:` 展示串打上类型标记。
+pub fn is_binary_type(data_type: &str) -> bool {
+    let ty = data_type.trim().to_ascii_lowercase();
+    let base = ty.split('(').next().unwrap_or("").trim();
+    matches!(base,
+        "blob" | "tinyblob" | "mediumblob" | "longblob" | "bytea"
+        | "binary" | "varbinary" | "image" | "raw" | "long raw")
+}
+
+/// 已知列类型时把驱动展示值归一为带类型标记的值（D06）：
+/// 二进制列的 `base64:` 展示串 -> `$lm_blob` 标签；其余原样，
+/// 文本列里形似 `base64:...` 的内容保持文本。
+pub fn tag_binary_value(data_type: &str, value: serde_json::Value) -> serde_json::Value {
+    if !is_binary_type(data_type) {
+        return value;
+    }
+    match &value {
+        serde_json::Value::String(s) => match s.strip_prefix("base64:") {
+            Some(b64) if is_canonical_base64(b64) => blob_value(b64.to_string()),
+            _ => value,
+        },
+        _ => value,
+    }
+}
+
 /// 递归归一化：整数 Number 超出 JS 安全范围改大整数标签；
 /// 安全范围内整数、浮点、字符串等原样保留。嵌套数组/对象
 /// （PG int8[]、JSON 列、Mongo 文档）一并处理。

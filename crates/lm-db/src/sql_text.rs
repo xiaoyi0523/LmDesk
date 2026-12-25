@@ -400,24 +400,54 @@ pub const MAX_RESULT_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CELL_PREVIEW_BYTES: usize = 64 * 1024;
 const CELL_TRUNCATED_MARKER: &str = "\n…[已截断：字段超过 64KiB，仅预览，不可当原值更新]";
 
-/// 估算一个 JSON 值的字节占用（字符串按 UTF-8 长度，容器递归求和），
-/// 超过 cap 即提前停，避免为估算再遍历/序列化整个大值。
+/// JSON 字符串序列化字节数（含引号与转义），不实际序列化。
+fn json_string_bytes(text: &str) -> usize {
+    let mut total = 2usize;
+    for ch in text.chars() {
+        total = total.saturating_add(match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if (c as u32) < 0x20 => 6, // \u00XX
+            c => c.len_utf8(),
+        });
+    }
+    total
+}
+
+/// 估算一个 JSON 值的序列化字节占用（D09）：对象键、冒号、逗号、
+/// 字符串转义全部计入，计数饱和防溢出；超过 cap 即提前停，
+/// 避免为估算再遍历/序列化整个大值。返回值不小于真实序列化长度。
 pub fn value_approx_bytes(value: &serde_json::Value, cap: usize) -> usize {
     use serde_json::Value;
     let mut total = 0usize;
     let mut stack: Vec<&Value> = vec![value];
     while let Some(v) = stack.pop() {
-        total = total.saturating_add(match v {
-            Value::Null | Value::Bool(_) => 4,
+        let charge = match v {
+            Value::Null => 4,
+            Value::Bool(b) => if *b { 4 } else { 5 },
             Value::Number(n) => n.to_string().len(),
-            Value::String(s) => s.len() + 2,
-            Value::Array(a) => { stack.extend(a.iter()); 2 }
-            Value::Object(o) => {
-                total = total.saturating_add(o.keys().map(|k| k.len() + 3).sum::<usize>());
-                stack.extend(o.values());
-                2
+            Value::String(s) => json_string_bytes(s),
+            Value::Array(a) => {
+                stack.extend(a.iter());
+                // [] + 元素间逗号
+                2usize.saturating_add(a.len().saturating_sub(1))
             }
-        });
+            Value::Object(o) => {
+                stack.extend(o.values());
+                // {} + 键（引号/转义）+ 冒号 + 键值对间逗号；
+                // 键长必须进返回值，不能被外层赋值覆盖（D09 原 bug）
+                let mut charge = 2usize.saturating_add(o.len().saturating_sub(1));
+                for key in o.keys() {
+                    charge = charge
+                        .saturating_add(json_string_bytes(key))
+                        .saturating_add(1);
+                    if charge > cap {
+                        return total.saturating_add(charge);
+                    }
+                }
+                charge
+            }
+        };
+        total = total.saturating_add(charge);
         if total > cap { return total; }
     }
     total
@@ -467,8 +497,9 @@ impl ResultBudget {
 
     /// 计入列名占用（每结果集一次）。
     pub fn charge_columns(&mut self, columns: &[String]) {
-        self.used = self.used.saturating_add(
-            columns.iter().map(|c| c.len() + 3).sum::<usize>());
+        self.used = columns.iter().fold(self.used, |acc, c| {
+            acc.saturating_add(json_string_bytes(c)).saturating_add(1)
+        });
     }
 
     /// 逐行准入：先截单字段，再看整行是否装得进剩余预算。
@@ -479,8 +510,9 @@ impl ResultBudget {
         for cell in row.iter_mut() {
             if truncate_cell(cell, self.cell_limit) { *truncated_cells += 1; }
         }
-        let mut row_bytes: usize = row.iter()
-            .map(|c| value_approx_bytes(c, self.total)).sum();
+        let mut row_bytes: usize = row.iter().fold(0usize, |acc, c| {
+            acc.saturating_add(value_approx_bytes(c, self.total))
+        });
         if row_bytes > self.remaining() {
             if !is_first_row || self.remaining() == 0 { return false; }
             // 首行超宽：逐个把最长字符串字段对半缩，直到装得下或只剩标记。
@@ -494,8 +526,9 @@ impl ResultBudget {
                 if truncate_cell(&mut row[idx], target) {
                     // 已计过截断的不重复计
                 }
-                row_bytes = row.iter()
-                    .map(|c| value_approx_bytes(c, self.total)).sum();
+                row_bytes = row.iter().fold(0usize, |acc, c| {
+                    acc.saturating_add(value_approx_bytes(c, self.total))
+                });
                 if row_bytes <= self.remaining() { break; }
             }
             if row_bytes > self.remaining() { return false; }
@@ -810,6 +843,43 @@ mod tx_state_tests {
         let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert!(parsed[0]["rows"].as_array().unwrap().len() < 500);
         assert_eq!(parsed[0]["truncated"], json!(true));
+    }
+
+    #[test]
+    fn d09_budget_counts_json_keys_escapes_and_containers() {
+        // 长键对象：计费不得小于真实序列化长度（原 bug 计费为 3）
+        let long_key = "k".repeat(100_000);
+        let value = json!({ long_key: 1 });
+        let serialized = serde_json::to_string(&value).unwrap().len();
+        assert!(value_approx_bytes(&value, usize::MAX) >= serialized);
+        // 16KiB 预算 / 8KiB 单元格：长键单元格必须截断标注，
+        // 不能像原 bug 那样计费 3、无截断全量准入
+        let mut budget = ResultBudget::new(16 * 1024, 8 * 1024);
+        let mut row = vec![value];
+        let mut truncated = 0usize;
+        assert!(budget.admit_row(&mut row, &mut truncated, true));
+        assert_eq!(truncated, 1);
+        assert!(budget.used() <= 16 * 1024);
+        // 嵌套数组/对象、中英文混排、转义：计费 >= 序列化
+        for v in [
+            json!({"a": [1, 2, {"b": "中文\"x\\y\n"}]}),
+            json!([{"键": "值"}, [true, false, null], 1.5]),
+            json!("tab\tctrl\u{1}"),
+            json!({"": {}}),
+        ] {
+            let real = serde_json::to_string(&v).unwrap().len();
+            assert!(value_approx_bytes(&v, usize::MAX) >= real, "{v}");
+        }
+        // 跨语句累计：第二语句因键长超预算被截
+        let key = "k".repeat(6000);
+        let mut results = vec![
+            QueryResult::new(vec!["a".into()], vec![vec![json!({key.clone(): 1})]]),
+            QueryResult::new(vec!["b".into()], vec![vec![json!({key: 2})]]),
+        ];
+        let mut budget = ResultBudget::new(10 * 1024, 64 * 1024);
+        budget.apply_all(&mut results);
+        assert_eq!(results[0].rows.len(), 1);
+        assert!(results[1].byte_truncated && results[1].rows.is_empty());
     }
 
     #[test]

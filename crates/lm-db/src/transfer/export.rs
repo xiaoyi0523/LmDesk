@@ -18,13 +18,22 @@ pub fn ident_quote_style(kind: &str) -> IdentQuote {
 
 /// 一个单元格值 → SQL 字面量（按种类选转义规则）：
 /// NULL / 数字原样 / 布尔（SQLServer 无布尔字面量，用 1/0）/
-/// 驱动展示的 `base64:` 二进制还原为方言二进制字面量（B08）/
+/// 带 `$lm_blob` 类型标记的二进制还原为方言二进制字面量（D06）/
 /// 字符串单引号转义（MySQL 系与 ClickHouse 另双写反斜杠）/
 /// 对象与数组转 JSON 字符串。
+/// 普通字符串即使形似 `base64:...` 也按 TEXT 写出，永不改类型；
+/// 二进制须先经列类型确认打标记（见 `crate::tag_binary_value`）。
 pub fn sql_value_literal(kind: &str, value: &Value) -> String {
     // DB-05：大整数标签写回为裸十进制字面量（不加引号、不丢位）
     if let Some(text) = crate::bigint_text(value) {
         return text.to_string();
+    }
+    // D06：只有带类型标记的二进制才解码
+    if let Some(b64) = crate::blob_base64(value) {
+        let canonical = canonical_kind(kind).unwrap_or_default();
+        if let Some(bytes) = base64_decode(b64) {
+            return binary_sql_literal(canonical, &bytes);
+        }
     }
     let canonical = canonical_kind(kind).unwrap_or_default();
     match value {
@@ -37,20 +46,9 @@ pub fn sql_value_literal(kind: &str, value: &Value) -> String {
             }
         }
         Value::Number(n) => n.to_string(),
-        Value::String(s) => {
-            if let Some(bytes) = decode_blob_display(s) {
-                return binary_sql_literal(canonical, &bytes);
-            }
-            string_literal(canonical, s)
-        }
+        Value::String(s) => string_literal(canonical, s),
         Value::Array(_) | Value::Object(_) => string_literal(canonical, &value.to_string()),
     }
-}
-
-/// 驱动把 BLOB/bytea 展示为 `base64:...`；仅当前缀匹配且可解码时还原。
-fn decode_blob_display(s: &str) -> Option<Vec<u8>> {
-    let b64 = s.strip_prefix("base64:")?;
-    base64_decode(b64)
 }
 
 fn base64_decode(input: &str) -> Option<Vec<u8>> {
@@ -169,6 +167,11 @@ pub(crate) struct ExportWriter<'a, W: Write> {
     pub(crate) schema: Option<String>,
     pub(crate) table: String,
     pub(crate) columns: Vec<String>,
+    /// D06：列类型（与 columns 对齐，空 = 未知）；SQL 导出时
+    /// 二进制列的驱动展示串在此打类型标记后才解码。
+    pub(crate) column_types: Vec<String>,
+    /// column_types 对应的列名（begin 时按扫描列序重排）。
+    pub(crate) column_type_names: Vec<String>,
     pub(crate) json_first: bool,
     pub(crate) sql_pending: Vec<Vec<Value>>,
 }
@@ -188,6 +191,8 @@ impl<'a, W: Write> ExportWriter<'a, W> {
             schema: schema.map(str::to_string),
             table: table.to_string(),
             columns: Vec::new(),
+            column_types: Vec::new(),
+            column_type_names: Vec::new(),
             json_first: true,
             sql_pending: Vec::new(),
         }
@@ -199,6 +204,15 @@ impl<'a, W: Write> ExportWriter<'a, W> {
 
     /// 列名确定后调用一次：CSV 写表头，JSON 开数组，SQL 只记列名。
     pub(crate) fn begin(&mut self, columns: Vec<String>) -> Result<()> {
+        if !self.column_type_names.is_empty() {
+            self.column_types = columns.iter().map(|name| {
+                self.column_type_names.iter()
+                    .position(|n| n.eq_ignore_ascii_case(name))
+                    .and_then(|i| self.column_types.get(i).cloned())
+                    .unwrap_or_default()
+            }).collect();
+            self.column_type_names.clear();
+        }
         self.columns = columns;
         match self.format {
             ExportFormat::Csv => write_csv_header(self.writer, &self.columns),
@@ -233,7 +247,19 @@ impl<'a, W: Write> ExportWriter<'a, W> {
                 Ok(())
             }
             ExportFormat::Sql => {
-                self.sql_pending.extend(rows.iter().cloned());
+                if self.column_types.is_empty() {
+                    self.sql_pending.extend(rows.iter().cloned());
+                } else {
+                    // D06：按列类型打二进制标记，文本列原样
+                    self.sql_pending.extend(rows.iter().map(|row| {
+                        row.iter().enumerate().map(|(i, v)| {
+                            match self.column_types.get(i) {
+                                Some(ty) => crate::tag_binary_value(ty, v.clone()),
+                                None => v.clone(),
+                            }
+                        }).collect::<Vec<Value>>()
+                    }));
+                }
                 while self.sql_pending.len() >= SQL_INSERT_BATCH {
                     let batch: Vec<Vec<Value>> =
                         self.sql_pending.drain(..SQL_INSERT_BATCH).collect();
@@ -307,6 +333,19 @@ pub async fn export_table_with_progress<W: Write + Send>(
     mut on_progress: impl FnMut(u64) + Send,
 ) -> Result<u64> {
     let mut sink = ExportWriter::new(writer, format, driver.kind(), schema, table);
+    // D06：SQL 导出先取列类型确认二进制列；取不到（不支持结构
+    // 拉取的种类）则不打标记，值按文本写出而不是猜测改类型。
+    if matches!(format, ExportFormat::Sql) {
+        if let Ok(info) = crate::sync::fetch_schema(driver, params, driver.kind(), schema).await {
+            if let Some(t) = info.tables.iter()
+                .find(|t| t.name.eq_ignore_ascii_case(table)) {
+                sink.column_types = t.columns.iter().map(|c| c.data_type.clone()).collect();
+                // 类型与扫描列序可能不同：begin 时按列名重排（见下）
+                sink.column_type_names =
+                    t.columns.iter().map(|c| c.name.clone()).collect();
+            }
+        }
+    }
     let mut exported: u64 = 0;
     let mut cursor: Option<String> = None;
     let mut batch_no: u64 = 0;

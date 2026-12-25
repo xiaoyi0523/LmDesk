@@ -164,11 +164,34 @@ pub(crate) fn canonical_json(value: &Value) -> String {
 }
 
 pub(crate) fn display_value(value: &Value) -> String {
+    if let Some(b64) = crate::blob_base64(value) {
+        return format!("base64:{b64}");
+    }
     match value {
         Value::Null => "NULL".to_string(),
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
+}
+
+/// D06：按共有列类型给二进制列值打类型标记（SQL 种类），
+/// 文本列形似 base64: 的内容保持文本；NoSQL 种类不打标记。
+fn tag_aligned_rows(
+    kind: &str,
+    sync_columns: &[&ColumnSchema],
+    rows: Vec<Vec<Value>>,
+) -> Vec<Vec<Value>> {
+    if matches!(kind, "mongo" | "elasticsearch" | "redis") {
+        return rows;
+    }
+    rows.into_iter().map(|row| {
+        row.into_iter().enumerate().map(|(i, v)| {
+            match sync_columns.get(i) {
+                Some(col) => crate::tag_binary_value(&col.data_type, v),
+                None => v,
+            }
+        }).collect()
+    }).collect()
 }
 
 /// 按主键对齐对比源/目标数据，生成把目标对齐到源的行级同步项。
@@ -364,7 +387,8 @@ pub(crate) async fn compare_table_data(
         }
         let (page_columns, src_rows) =
             fetch_all_rows(src_driver, src, src_schema_name, table_name).await?;
-        let src_aligned = align_rows(&page_columns, &src_rows, &sync_names, table_name, "源")?;
+        let src_aligned = tag_aligned_rows(kind, &sync_columns,
+            align_rows(&page_columns, &src_rows, &sync_names, table_name, "源")?);
         // A05: 同一连接事务内 DELETE + INSERT，失败则驱动回滚（单次 execute 共用连接）
         // A04: DELETE/INSERT 带目标 schema 限定名
         if matches!(kind, "mongo" | "elasticsearch" | "redis") {
@@ -438,8 +462,10 @@ pub(crate) async fn compare_table_data(
         fetch_all_rows(src_driver, src, src_schema_name, table_name).await?;
     let (tgt_page_columns, tgt_rows) =
         fetch_all_rows(tgt_driver, tgt, tgt_schema_name, table_name).await?;
-    let src_aligned = align_rows(&src_page_columns, &src_rows, &sync_names, table_name, "源")?;
-    let tgt_aligned = align_rows(&tgt_page_columns, &tgt_rows, &sync_names, table_name, "目标")?;
+    let src_aligned = tag_aligned_rows(kind, &sync_columns,
+        align_rows(&src_page_columns, &src_rows, &sync_names, table_name, "源")?);
+    let tgt_aligned = tag_aligned_rows(kind, &sync_columns,
+        align_rows(&tgt_page_columns, &tgt_rows, &sync_names, table_name, "目标")?);
 
     let pk_indices: Vec<usize> = primary_key
         .iter()
@@ -459,7 +485,10 @@ pub(crate) async fn compare_table_data(
             }
             parts.push(value_key(value, &sync_columns[idx].data_type));
         }
-        Some(parts.join("\u{1f}"))
+        // D07：类型化元组编码作内部键。旧 \u{1f} 拼接会被值内
+        // 控制字符跨列移位碰撞（("a\u{1f}str:b","c") 与
+        // ("a","b\u{1f}str:c") 同键），JSON 数组编码无歧义。
+        Some(serde_json::to_string(&parts).unwrap_or_default())
     };
     let pk_display = |row: &[Value]| -> String {
         primary_key
@@ -489,7 +518,7 @@ pub(crate) async fn compare_table_data(
             .join(" AND ")
     };
 
-    // B06: 用类型化对齐键（value_key + \u{1f}）作条目 ID，不用展示串
+    // B06/D07: 用类型化元组键（value_key 数组编码）作条目 ID，不用展示串
     let index_rows = |rows: &[Vec<Value>], side: &str, warnings: &mut Vec<String>| {
         let mut map: HashMap<String, Vec<Value>> = HashMap::new();
         let mut null_pk = 0usize;

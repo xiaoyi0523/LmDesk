@@ -416,6 +416,30 @@ fn compare_data_insert_update_delete_with_escaping() {
 }
 
 #[test]
+fn d07_composite_pk_control_char_no_collision() {
+    // 报告原例：源 ("a\u{1f}str:b","c") 目标 ("a","b\u{1f}str:c")
+    // 旧拼接同键误生成 UPDATE；元组键应生成 delete + insert。
+    let schema = || table("kv", vec![
+        pk_col("a", "varchar(64)"), pk_col("b", "varchar(64)"), col("v", "int"),
+    ]);
+    let mut schemas = HashMap::new();
+    schemas.insert("srcdb".to_string(), vec![schema()]);
+    schemas.insert("tgtdb".to_string(), vec![schema()]);
+    let columns = vec!["a".to_string(), "b".to_string(), "v".to_string()];
+    let mut data = HashMap::new();
+    data.insert(("srcdb".to_string(), "kv".to_string()),
+        (columns.clone(), vec![vec![json!("a\u{1f}str:b"), json!("c"), json!(1)]]));
+    data.insert(("tgtdb".to_string(), "kv".to_string()),
+        (columns, vec![vec![json!("a"), json!("b\u{1f}str:c"), json!(2)]]));
+    let driver = MockDriver { schemas, data };
+    let diffs = block_on(compare_data(
+        &driver, &params("srcdb"), &driver, &params("tgtdb"),
+        "mysql", None, None, &["kv".to_string()], false)).unwrap();
+    assert_eq!(categories(&diffs[0].items), vec!["delete_row", "insert_row"],
+        "{:?}", diffs[0].items.iter().map(|i| &i.sql).collect::<Vec<_>>());
+}
+
+#[test]
 fn compare_data_no_pk_warning_and_full_replace() {
     let logs = || table("logs", vec![col("msg", "varchar(64)"), col("n", "int")]);
     let mut schemas = HashMap::new();

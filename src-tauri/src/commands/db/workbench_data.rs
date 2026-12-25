@@ -70,7 +70,7 @@ pub(crate) fn wb_xlsx_preview(path: String) -> Result<WbXlsxPreview, String> {
                 preview_rows: sheet
                     .rows
                     .iter()
-                    .take(5)
+                    .take(50)
                     .map(|row| row.iter().map(|c| c.value.clone()).collect())
                     .collect(),
             })
@@ -211,16 +211,38 @@ pub(crate) async fn wb_migrate_plan(
     .map_err(friendly)
 }
 
+
+/// D05 暂存表清理（失败路径 best-effort，旧表不受影响）。
+async fn drop_staging_table(
+    driver: &dyn DbDriver,
+    params: &ConnectionParams,
+    schema: Option<&str>,
+    name: &str,
+    style: lm_db::IdentQuote,
+) {
+    let sql = format!("DROP TABLE IF EXISTS {}",
+        lm_db::qualified_name(schema, name, style));
+    let _ = driver.execute(params, &sql).await;
+}
+
 #[derive(Serialize)]
 pub(crate) struct WbMigrateResult {
     pub plan: wb::MigrationPlan,
     pub copied_rows: u64,
     pub verify: wb::MigrationVerify,
+    /// D05：暂存表名（核对不一致/切换失败时保留供排查，成功切换后为 None）。
+    pub staging_table: Option<String>,
+    /// D05：旧表保留的回滚表名（覆盖且切换成功时有值）。
+    pub rollback_table: Option<String>,
+    /// D05：是否已切换转正（false = 旧表未动）。
+    pub switched: bool,
 }
 
-/// 执行迁移：建表 -> 分页拷贝转换 -> 读回核对。
-/// replace=true 时先删目标表（重试路径）；计划有待决定项且
-/// confirm_decisions=false 时拒绝执行。
+/// 执行迁移（D05 暂存切换）：建暂存表 -> 分页拷贝转换写入暂存 ->
+/// 回读暂存核对 -> 验证通过才 rename 切换，旧表改名保留可回滚。
+/// 任一步失败旧表内容保持可用；绝不先 DROP 旧表。
+/// replace=false 且目标表已存在时在写暂存前拒绝；
+/// 计划有待决定项且 confirm_decisions=false 时拒绝执行。
 #[tauri::command]
 pub(crate) async fn wb_migrate_execute(
     state: State<'_, AppState>,
@@ -250,131 +272,196 @@ pub(crate) async fn wb_migrate_execute(
     let source_params = resolve_db_params(state.inner(), &source).await?;
     let target_driver = driver_for(target.kind)?;
     let target_params = resolve_db_params(state.inner(), &target).await?;
+    let style = match target.kind {
+        AssetKind::Mysql => lm_db::IdentQuote::Backtick,
+        _ => lm_db::IdentQuote::DoubleQuote,
+    };
+    let qualified = |name: &str| {
+        lm_db::qualified_name(target_schema.as_deref(), name, style)
+    };
 
-    if replace {
-        let style = match target.kind {
-            AssetKind::Mysql => lm_db::IdentQuote::Backtick,
-            _ => lm_db::IdentQuote::DoubleQuote,
-        };
-        let qualified =
-            lm_db::qualified_name(target_schema.as_deref(), &table, style);
-        target_driver
-            .execute(&target_params, &format!("DROP TABLE IF EXISTS {qualified}"))
-            .await
-            .map_err(friendly)?;
+    // 目标表是否存在（结构拉取失败按未知处理，切换时 rename 兜底）
+    let old_exists = match lm_db::sync::fetch_schema(
+        target_driver.as_ref(), &target_params,
+        target.kind.as_str(), target_schema.as_deref()).await {
+        Ok(info) => info.tables.iter().any(|t| t.name.eq_ignore_ascii_case(&table)),
+        Err(_) => false,
+    };
+    if old_exists && !replace {
+        return Err(format!(
+            "目标表 {table} 已存在；如需覆盖请勾选覆盖（先写暂存表验证再切换，旧表保留可回滚）"));
     }
-    target_driver
-        .execute(&target_params, &plan.create_sql)
-        .await
-        .map_err(|e| format!("目标建表失败（表可能已存在，可勾选覆盖重试）: {}", friendly(e)))?;
 
-    // 扫描拷贝（P02：table_scan 无 COUNT、keyset 续读）
-    let mut converted_rows: Vec<Vec<serde_json::Value>> = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let result = source_driver
-            .table_scan(&source_params, schema.as_deref(), &table, cursor.as_deref(), 1000)
-            .await
-            .map_err(friendly)?;
-        if result.rows.is_empty() {
-            break;
-        }
-        // 按计划列序对齐源列
-        let indexes: Vec<Option<usize>> = plan
-            .columns
-            .iter()
-            .map(|c| result.columns.iter().position(|name| name == &c.name))
-            .collect();
-        for row in &result.rows {
-            let converted: Vec<serde_json::Value> = plan
-                .columns
-                .iter()
-                .zip(&indexes)
-                .map(|(col, idx)| {
-                    let value = idx
-                        .and_then(|i| row.get(i).cloned())
+    let suffix = format!("{}_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos()).unwrap_or(0),
+        std::process::id());
+    let base: String = table.chars().take(32).collect();
+    let staging = format!("{base}__lm_staging_{suffix}");
+    let rollback = format!("{base}__lm_rollback_{suffix}");
+
+    // 建暂存表（唯一名，先清同名残留）
+    let create_staging = async {
+        target_driver.execute(&target_params,
+            &format!("DROP TABLE IF EXISTS {}", qualified(&staging)))
+            .await.map_err(friendly)?;
+        target_driver.execute(&target_params,
+            &wb::migration_create_sql(&plan, target_schema.as_deref(), &staging))
+            .await.map_err(|e| format!("暂存表建表失败（旧表未改动）: {}", friendly(e)))?;
+        Ok::<(), String>(())
+    }.await;
+    if let Err(e) = create_staging {
+        drop_staging_table(target_driver.as_ref(), &target_params,
+            target_schema.as_deref(), &staging, style).await;
+        return Err(e);
+    }
+
+    // 流式拷贝：逐批转换写入暂存，只留行指纹核对（不驻留全表）
+    let columns: Vec<String> = plan.columns.iter().map(|c| c.name.clone()).collect();
+    let copy_result = async {
+        let mut source_hashes: Vec<String> = Vec::new();
+        let mut copied = 0u64;
+        let mut cursor: Option<String> = None;
+        loop {
+            let result = source_driver
+                .table_scan(&source_params, schema.as_deref(), &table, cursor.as_deref(), 1000)
+                .await
+                .map_err(|e| format!("读源表失败（旧表未改动）: {}", friendly(e)))?;
+            if result.rows.is_empty() {
+                break;
+            }
+            let indexes: Vec<Option<usize>> = plan.columns.iter()
+                .map(|c| result.columns.iter().position(|name| name == &c.name))
+                .collect();
+            let converted: Vec<Vec<serde_json::Value>> = result.rows.iter().map(|row| {
+                plan.columns.iter().zip(&indexes).map(|(col, idx)| {
+                    let value = idx.and_then(|i| row.get(i).cloned())
                         .unwrap_or(serde_json::Value::Null);
                     wb::convert_migrate_value(
-                        source.kind.as_str(),
-                        target.kind.as_str(),
-                        col,
-                        &value,
-                    )
-                })
-                .collect();
-            converted_rows.push(converted);
+                        source.kind.as_str(), target.kind.as_str(), col, &value)
+                }).collect()
+            }).collect();
+            for row in &converted {
+                source_hashes.push(wb::row_fingerprint(row));
+            }
+            for chunk in converted.chunks(200) {
+                let sql = lm_db::transfer::build_insert(
+                    target.kind.as_str(), target_schema.as_deref(),
+                    &staging, &columns, chunk);
+                if sql.is_empty() {
+                    continue;
+                }
+                let results = target_driver.execute(&target_params, &sql).await
+                    .map_err(|e| format!(
+                        "写入暂存表失败（旧表未改动，已写 {copied} 行）: {}",
+                        friendly(e)))?;
+                copied += results.iter().map(|r| r.affected).sum::<u64>();
+            }
+            match result.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
         }
-        match result.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
+        Ok::<_, String>((source_hashes, copied))
+    }.await;
+    let (source_hashes, copied) = match copy_result {
+        Ok(v) => v,
+        Err(e) => {
+            drop_staging_table(target_driver.as_ref(), &target_params,
+            target_schema.as_deref(), &staging, style).await;
+            return Err(e);
         }
-    }
-    let columns: Vec<String> = plan.columns.iter().map(|c| c.name.clone()).collect();
-    let mut copied = 0u64;
-    for chunk in converted_rows.chunks(200) {
-        let sql = lm_db::transfer::build_insert(
-            target.kind.as_str(),
-            target_schema.as_deref(),
-            &table,
-            &columns,
-            chunk,
-        );
-        if sql.is_empty() {
-            continue;
-        }
-        let results = target_driver
-            .execute(&target_params, &sql)
-            .await
-            .map_err(friendly)?;
-        copied += results.iter().map(|r| r.affected).sum::<u64>();
-    }
-    // 读回核对（行数 + 内容校验和；排序按主键/首列稳定）
-    let mut target_rows: Vec<Vec<serde_json::Value>> = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let result = target_driver
-            .table_scan(&target_params, target_schema.as_deref(), &table, cursor.as_deref(), 1000)
-            .await
-            .map_err(friendly)?;
-        if result.rows.is_empty() {
-            break;
-        }
-        let indexes: Vec<Option<usize>> = columns
-            .iter()
-            .map(|c| result.columns.iter().position(|name| name == c))
-            .collect();
-        for row in &result.rows {
-            target_rows.push(
-                indexes
-                    .iter()
-                    .map(|idx| {
-                        idx.and_then(|i| row.get(i).cloned())
-                            .unwrap_or(serde_json::Value::Null)
-                    })
-                    .collect(),
-            );
-        }
-        match result.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
-    // 校验和与行序相关：两边按首列字符串排序后对比
-    let sort_rows = |rows: &mut Vec<Vec<serde_json::Value>>| {
-        rows.sort_by(|a, b| {
-            serde_json::to_string(a)
-                .unwrap_or_default()
-                .cmp(&serde_json::to_string(b).unwrap_or_default())
-        });
     };
-    let mut source_sorted = converted_rows.clone();
-    sort_rows(&mut source_sorted);
-    sort_rows(&mut target_rows);
-    let verify = wb::verify_migration(&source_sorted, &target_rows);
+
+    // 回读暂存核对（行指纹，行序无关；二进制列打标记与源同口径）
+    let readback = async {
+        let mut target_hashes: Vec<String> = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let result = target_driver
+                .table_scan(&target_params, target_schema.as_deref(),
+                    &staging, cursor.as_deref(), 1000)
+                .await
+                .map_err(|e| format!("回读暂存表失败（旧表未改动）: {}", friendly(e)))?;
+            if result.rows.is_empty() {
+                break;
+            }
+            let indexes: Vec<Option<usize>> = columns.iter()
+                .map(|c| result.columns.iter().position(|name| name == c))
+                .collect();
+            for row in &result.rows {
+                let aligned: Vec<serde_json::Value> = indexes.iter().enumerate()
+                    .map(|(i, idx)| {
+                        let value = idx.and_then(|j| row.get(j).cloned())
+                            .unwrap_or(serde_json::Value::Null);
+                        lm_db::tag_binary_value(&plan.columns[i].target_type, value)
+                    }).collect();
+                target_hashes.push(wb::row_fingerprint(&aligned));
+            }
+            match result.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        Ok::<_, String>(target_hashes)
+    }.await;
+    let target_hashes = match readback {
+        Ok(v) => v,
+        Err(e) => {
+            drop_staging_table(target_driver.as_ref(), &target_params,
+            target_schema.as_deref(), &staging, style).await;
+            return Err(e);
+        }
+    };
+    let verify = wb::verify_migration_fingerprints(&source_hashes, &target_hashes);
+    if !verify.matched {
+        // 核对不一致不切换：旧表原样，暂存保留供排查
+        return Ok(WbMigrateResult {
+            plan,
+            copied_rows: copied,
+            verify,
+            staging_table: Some(staging),
+            rollback_table: None,
+            switched: false,
+        });
+    }
+
+    // 切换：旧表改名保留、暂存转正；第二步失败补偿改回
+    let switch_sql = wb::migration_switch_sql(
+        target.kind.as_str(), target_schema.as_deref(),
+        &table, &staging, &rollback, old_exists);
+    let mut renamed_old = false;
+    for (i, sql) in switch_sql.iter().enumerate() {
+        if let Err(e) = target_driver.execute(&target_params, sql).await {
+            if renamed_old {
+                let back = wb::migration_rollback_sql(
+                    target.kind.as_str(), target_schema.as_deref(), &table, &rollback);
+                match target_driver.execute(&target_params, &back).await {
+                    Ok(_) => return Err(format!(
+                        "切换失败已把旧表改回原名（暂存表 {staging} 保留可重试）: {}",
+                        friendly(e))),
+                    Err(re) => return Err(format!(
+                        "切换失败且旧表改回失败：旧表在 {rollback}、新数据在 {staging}，\
+                         请人工改名恢复。切换错误: {}；改回错误: {}",
+                        friendly(e), friendly(re))),
+                }
+            }
+            return Err(format!(
+                "切换失败（旧表未改动，暂存表 {staging} 保留可重试）: {}",
+                friendly(e)));
+        }
+        if old_exists && i == 0 && switch_sql.len() > 1 {
+            renamed_old = true;
+        }
+    }
     Ok(WbMigrateResult {
         plan,
         copied_rows: copied,
         verify,
+        staging_table: None,
+        rollback_table: if old_exists { Some(rollback) } else { None },
+        switched: true,
     })
 }
 
