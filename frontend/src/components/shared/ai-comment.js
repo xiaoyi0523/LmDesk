@@ -421,6 +421,43 @@ export function parseMysqlCreateTableColumns(createSql) {
   return out
 }
 
+// 从 db_execute 结果里提取 SHOW CREATE TABLE 的 DDL 文本。
+// 不能只认 res[0].rows[0][1]：隔离级别前置 SET 的结果剔除口径、
+// 驱动把文本列按字节返回（base64: 前缀）、行以对象形态回来时，
+// 固定下标都会拿到空，导致全部字段被误判「未取得完整列定义」。
+// 这里扫全部结果集/行/单元格，认第一条 CREATE TABLE 文本。
+export function extractCreateTableDdl(res) {
+  const decode = (v) => {
+    if (typeof v !== 'string') return ''
+    if (v.startsWith('base64:')) {
+      try {
+        const bin = atob(v.slice(7))
+        const bytes = Uint8Array.from(bin, c => c.charCodeAt(0))
+        return new TextDecoder().decode(bytes)
+      } catch { return '' }
+    }
+    return v
+  }
+  const isDdl = (s) => /^\s*CREATE\s+(?:TEMPORARY\s+)?TABLE\b/i.test(s)
+  const scanCell = (cell) => {
+    const s = decode(cell)
+    return isDdl(s) ? s : ''
+  }
+  const results = Array.isArray(res) ? res : (res ? [res] : [])
+  for (const r of results) {
+    const rows = Array.isArray(r?.rows) ? r.rows : []
+    for (const row of rows) {
+      const cells = Array.isArray(row) ? row : Object.values(row || {})
+      // 优先第二列（Create Table），再扫整行
+      for (const cell of [cells[1], ...cells]) {
+        const ddl = scanCell(cell)
+        if (ddl) return ddl
+      }
+    }
+  }
+  return ''
+}
+
 // MySQL 字段可写性：只有拿到原样完整定义才可写；
 // 扫描元数据里出现 ON UPDATE/生成列/不可见/字符集等而无原样定义时明确拒绝。
 export function assessMysqlColumnWrite(col, definition) {

@@ -33,7 +33,7 @@
           <label class="chk"><input type="checkbox" :checked="allChecked" @change="toggleAll($event.target.checked)">{{ $t('全选') }}</label>
           <span class="muted hint">{{ $t('已勾选 {0} / {1} 条，逐条可改，确认后才写回数据库', [checkedDraftCount, drafts.length]) }}</span>
           <span v-if="isMock" class="lm-tag mock">{{ $t('模拟') }}</span>
-          <span v-if="loadingDefs" class="muted hint">{{ $t('正在读取完整列定义…') }}</span>
+          <span v-if="loadingDefs" class="muted hint">{{ $t('正在读取完整列定义… {0}/{1} 张表', [defsProgress.done, defsProgress.total]) }}</span>
         </div>
         <div class="draft-list">
           <div v-for="d in drafts" :key="d.key" class="draft-row" :class="{ off: !d.checked }">
@@ -46,7 +46,7 @@
         <div v-if="kind === 'mysql' && drafts.some(d => d.checked && d.column)" class="lm-msg warn">
           {{ $t('MySQL 字段注释用 SHOW CREATE TABLE 原样列定义只换 COMMENT；拿不到完整定义的字段拒绝写入，只写表注释') }}
         </div>
-        <div v-if="preview.rejected.length" class="lm-msg warn">
+        <div v-if="preview.rejected.length && !loadingDefs" class="lm-msg warn">
           <div>{{ $t('不可写 {0} 条（不会执行）', [preview.rejected.length]) }}</div>
           <div v-for="r in preview.rejected" :key="r.key" class="mono sub">
             {{ r.column ? `${r.table}.${r.column}` : r.table }}：{{ $t(r.reason || '') }}
@@ -90,7 +90,8 @@ import { errText } from '../../utils/errors.js'
 import {
   scanMissingComments, planAiCommentBatches, parseAiCommentResponse,
   mockCommentDrafts, buildCommentStatements, normalizeCommentTarget,
-  parseMysqlCreateTableColumns, recheckCommentDrafts, dedupCommentDrafts,
+  parseMysqlCreateTableColumns, extractCreateTableDdl,
+  recheckCommentDrafts, dedupCommentDrafts,
 } from './ai-comment.js'
 import { t as $t } from '../../locales/index.js'
 
@@ -106,6 +107,7 @@ const emit = defineEmits(['close', 'done'])
 const dlg = ref(null)
 const models = ref([]), modelId = ref('')
 const loading = ref(true), generating = ref(false), applying = ref(false), loadingDefs = ref(false)
+const defsProgress = ref({ done: 0, total: 0 })
 const error = ref(''), validationNote = ref(''), batchNote = ref('')
 const isMock = ref(false), copied = ref(false)
 const includeColumns = ref(true)
@@ -248,31 +250,58 @@ async function generate() {
 }
 function stop() { cancelled = true; handle?.cancel() }
 
-// MySQL 字段写回前取 SHOW CREATE TABLE 原样列定义（R05）；
-// 取不到的表留空定义，相关字段在预览里被拒绝，只写表注释。
-async function fetchDefinitions(list) {
-  if (target.value?.kind !== 'mysql') return
-  const tables = [...new Set(list.filter(d => d.column).map(d => d.table))]
-    .filter(t => !definitions.value[t])
-  if (!tables.length) return
-  if (!isReal(props.asset)) return
-  loadingDefs.value = true
-  const qi = (s) => `\`${String(s).replace(/`/g, '``')}\``
-  try {
-    for (const t of tables) {
-      try {
-        const res = await dbExecute(rawOf(props.asset),
-          `SHOW CREATE TABLE ${qi(target.value.database)}.${qi(t)}`,
-          { databaseLock: databaseLock() })
-        const ddl = res?.[0]?.rows?.[0]?.[1]
-        definitions.value = {
-          ...definitions.value,
-          [t]: typeof ddl === 'string' ? parseMysqlCreateTableColumns(ddl) : {},
-        }
-      } catch (e) {
-        definitions.value = { ...definitions.value, [t]: {} }
-        error.value = $t('完整列定义读取失败，相关字段将拒绝写入：{0}', [errText(e)])
+// MySQL 字段写回前取 SHOW CREATE TABLE 原样列定义（R05）。
+// 取法要稳：结果形态用 extractCreateTableDdl 全扫提取，不认固定下标；
+// 锁定库取不到时依次退到不限定连接、库内不限定表名重试；
+// 空结果不缓存（下次可重取），失败原因带表名回显，不静默吞掉。
+// 多表并发限流，避免逐表串行时预览长时间全是「不可写」。
+async function fetchTableDefinitions(tables) {
+  const qi = (v) => `\`${String(v).replace(/`/g, '``')}\``
+  const out = {}
+  const failures = []
+  let cursor = 0
+  defsProgress.value = { done: 0, total: tables.length }
+  const worker = async () => {
+    while (cursor < tables.length) {
+      const t = tables[cursor++]
+      const attempts = [
+        { sql: `SHOW CREATE TABLE ${qi(target.value.database)}.${qi(t)}`,
+          opts: { databaseLock: databaseLock() } },
+        { sql: `SHOW CREATE TABLE ${qi(target.value.database)}.${qi(t)}`, opts: {} },
+        { sql: `SHOW CREATE TABLE ${qi(t)}`,
+          opts: { databaseLock: databaseLock() } },
+      ]
+      let lastErr = ''
+      for (const a of attempts) {
+        try {
+          const res = await dbExecute(rawOf(props.asset), a.sql, a.opts)
+          const ddl = extractCreateTableDdl(res)
+          const cols = ddl ? parseMysqlCreateTableColumns(ddl) : {}
+          if (Object.keys(cols).length) { out[t] = cols; lastErr = ''; break }
+          lastErr = $t('SHOW CREATE TABLE 未返回可解析的列定义')
+        } catch (e) { lastErr = errText(e) }
       }
+      if (!out[t]) failures.push(`${t}：${lastErr}`)
+      defsProgress.value = { done: defsProgress.value.done + 1, total: tables.length }
+    }
+  }
+  await Promise.all(Array.from(
+    { length: Math.min(6, tables.length) }, () => worker()))
+  return { definitions: out, failures }
+}
+
+async function fetchDefinitions(list) {
+  if (target.value?.kind !== 'mysql' || !isReal(props.asset)) return
+  const tables = [...new Set(list.filter(d => d.column).map(d => d.table))]
+    .filter(t => !Object.keys(definitions.value[t] || {}).length)
+  if (!tables.length) return
+  loadingDefs.value = true
+  try {
+    const { definitions: got, failures } = await fetchTableDefinitions(tables)
+    definitions.value = { ...definitions.value, ...got }
+    if (failures.length) {
+      error.value = $t('完整列定义读取失败，相关字段将拒绝写入：{0}',
+        [failures.slice(0, 3).join('；')])
     }
   } finally { loadingDefs.value = false }
 }
@@ -303,17 +332,14 @@ async function apply() {
   try {
     // 写入前重新扫描确认原注释仍为空 + MySQL 定义指纹未变（R06）
     const fresh = await fetchSchemaLocked()
-    const freshDefs = {}
+    let freshDefs = {}
     if (target.value.kind === 'mysql') {
-      const qi = (s) => `\`${String(s).replace(/`/g, '``')}\``
-      for (const t of [...new Set(checked.filter(d => d.column).map(d => d.table))]) {
-        try {
-          const res = await dbExecute(rawOf(props.asset),
-            `SHOW CREATE TABLE ${qi(target.value.database)}.${qi(t)}`,
-            { databaseLock: databaseLock() })
-          const ddl = res?.[0]?.rows?.[0]?.[1]
-          freshDefs[t] = typeof ddl === 'string' ? parseMysqlCreateTableColumns(ddl) : {}
-        } catch { freshDefs[t] = {} }
+      const tables = [...new Set(checked.filter(d => d.column).map(d => d.table))]
+      const got = await fetchTableDefinitions(tables)
+      freshDefs = got.definitions
+      if (got.failures.length) {
+        error.value = $t('完整列定义读取失败，相关字段将拒绝写入：{0}',
+          [got.failures.slice(0, 3).join('；')])
       }
     }
     const { ready, conflicts } = recheckCommentDrafts(checked, fresh, {

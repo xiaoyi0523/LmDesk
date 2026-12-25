@@ -4,7 +4,7 @@ import {
   aiCommentSupported, scanMissingComments, buildAiCommentPrompt,
   parseAiCommentDrafts, parseAiCommentResponse, mockCommentDrafts,
   buildCommentStatements, normalizeCommentTarget, planAiCommentBatches,
-  parseMysqlCreateTableColumns, assessMysqlColumnWrite, recheckCommentDrafts,
+  parseMysqlCreateTableColumns, extractCreateTableDdl, assessMysqlColumnWrite, recheckCommentDrafts,
   sqlStringLiteral, dedupCommentDrafts,
 } from './ai-comment.js'
 
@@ -290,4 +290,31 @@ test('不支持的方言与空注释不生成语句', () => {
   ], scan)
   assert.deepEqual(r.statements, [])
   assert.equal(r.rejected.length, 2)
+})
+
+test('extractCreateTableDdl 全扫结果形态，不认固定下标', () => {
+  const ddl = "CREATE TABLE `feature_flags` (`id` bigint NOT NULL AUTO_INCREMENT, " +
+    "`flag_key` varchar(128) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB"
+  // 标准形态
+  assert.equal(extractCreateTableDdl(
+    [{ columns: ['Table', 'Create Table'], rows: [['feature_flags', ddl]] }]), ddl)
+  // 前置 SET 结果未剔除时第二结果集才是 DDL
+  assert.equal(extractCreateTableDdl(
+    [{ columns: [], rows: [], affected: 0 },
+     { columns: ['Table', 'Create Table'], rows: [['feature_flags', ddl]] }]), ddl)
+  // 行以对象形态回来
+  assert.equal(extractCreateTableDdl(
+    [{ rows: [{ Table: 'feature_flags', 'Create Table': ddl }] }]), ddl)
+  // 文本列按字节返回（base64: 前缀）
+  const b64 = 'base64:' + Buffer.from(ddl, 'utf8').toString('base64')
+  assert.equal(extractCreateTableDdl([{ rows: [['feature_flags', b64]] }]), ddl)
+  // 空/无关结果返回空串，调用方据此重试并回显原因
+  assert.equal(extractCreateTableDdl([]), '')
+  assert.equal(extractCreateTableDdl([{ rows: [['feature_flags', '']] }]), '')
+  assert.equal(extractCreateTableDdl(null), '')
+  // 提取后能解析出列定义，字段注释可写（93 条被拒回归）
+  const cols = parseMysqlCreateTableColumns(extractCreateTableDdl(
+    [{ rows: [], affected: 0 }, { rows: [['feature_flags', ddl]] }]))
+  assert.equal(assessMysqlColumnWrite({ name: 'id' }, cols.id).writable, true)
+  assert.equal(assessMysqlColumnWrite({ name: 'flag_key' }, cols.flag_key).writable, true)
 })

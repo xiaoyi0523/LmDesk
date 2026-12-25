@@ -236,6 +236,8 @@ export default {
   "共 {0} 批，已生成 {1} 条草稿": "{0} batches, {1} drafts generated",
   "生成结果校验未通过 {0} 项（已丢弃不合规/重复/编造项）": "{0} generated items failed validation (invalid/duplicate/fabricated items dropped)",
   "正在读取完整列定义…": "Reading full column definitions…",
+  "正在读取完整列定义… {0}/{1} 张表": "Reading full column definitions… {0}/{1} tables",
+  "SHOW CREATE TABLE 未返回可解析的列定义": "SHOW CREATE TABLE returned no parseable column definitions",
   "MySQL 字段注释用 SHOW CREATE TABLE 原样列定义只换 COMMENT；拿不到完整定义的字段拒绝写入，只写表注释": "MySQL column comments reuse the verbatim SHOW CREATE TABLE definition and only replace COMMENT; columns without a full definition are refused, only table comments are written",
   "不可写 {0} 条（不会执行）": "{0} items cannot be written (will not run)",
   "完整差异 SQL 预览（{0} 条）": "Full diff SQL preview ({0} statements)",
