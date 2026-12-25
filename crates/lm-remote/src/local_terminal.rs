@@ -305,7 +305,7 @@ impl LocalTerminalSession {
                     let base = Path::new(&prog).file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
                     if base.starts_with("cmd") {
                         parts.push("/K".to_string());
-                        parts.push(lines.join(" & "));
+                        parts.push(format!("\"{}\"", lines.join(" & ")));
                         init_via_args = true;
                     } else if base.starts_with("powershell") || base.starts_with("pwsh") {
                         parts.push("-NoExit".to_string());
