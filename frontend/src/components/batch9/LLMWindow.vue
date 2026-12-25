@@ -4,27 +4,10 @@
     <div class="llm-split">
       <!-- 左：历史会话（参考实现 .llm-history 220px；面板态常显，收起用宽度过渡动画） -->
       <aside class="llm-history" :class="{collapsed: panel && histCollapsed}">
-        <div class="history-toolbar">
-          <input v-model="kw" class="agents-filter-input" :placeholder="panel ? $t('搜索 Agent...') : $t('搜索会话...')">
-          <button class="lm-btn primary new-session-btn" @click="newSession">
-            <v-icon size="15">mdi-plus</v-icon>{{ panel ? $t('新建 Agent') : $t('新建会话') }}
-          </button>
-        </div>
-        <div class="history-list">
-          <button v-for="s in filteredSessions" :key="s.id" class="history-item" :class="{active:s.id===activeId}" @click="selectSession(s)">
-            <span class="item-title">{{ $t(s.title || '未命名会话') }}</span>
-            <span class="item-time">{{ fmtTime(s.updated_at || s.created_at) }}</span>
-            <v-icon size="14" class="delete-btn" :title="$t('删除会话')" @click.stop="removeSession(s)">mdi-close</v-icon>
-          </button>
-          <div v-if="!filteredSessions.length" class="history-state">
-            {{ loading ? $t('加载中…') : (panel ? $t('暂无持久化会话') : $t('暂无会话，点上方新建')) }}
-          </div>
-        </div>
-        <div v-if="!panel && usageTotal" class="token">
-          <div>{{ $t('本会话真实用量累计') }}</div>
-          <div>{{ $t('输入 {0} · 输出 {1} · 共 {2} tokens', [usageTotal.prompt, usageTotal.completion, usageTotal.total]) }}</div>
-        </div>
-        <div v-else-if="!panel && !real" class="token">{{ $t('浏览器本地保存会话') }}</div>
+        <ChatSessionList v-model:kw="kw" :sessions="filteredSessions" :active-id="activeId"
+          :panel="panel" :loading="loading" :usage-total="usageTotal" :real="real"
+          :show-footer="!panel"
+          @new="newSession" @select="selectSession" @remove="removeSession" @rename="renameSession" />
       </aside>
       <!-- 右：会话区（参考实现 .session-panel grid 1fr/auto + .content-shell radius 8） -->
       <section class="ll-session">
@@ -235,7 +218,7 @@ import { aiReal, aiModelsList, aiPresetsList, pickModel, aiSessionsList, aiSessi
 import { getSilentPerms, setSilentPerm, warmSilentPerms, SILENT_PERM_ITEMS } from '../../api/ai-silent.js'
 import { listAlwaysRules, removeAlwaysRule } from '../../api/ai.js'
 import { guardGet, guardSet } from '../../api/guard-state.js'
-import { fmtTime, mockSchema } from '../../api/tools.js'
+import { mockSchema } from '../../api/tools.js'
 import { dbSchema } from '../../api/tauri.js'
 import { isReal, rawOf } from '../../api/real.js'
 import { typeIcon, typeColor } from '../../mock/data.js'
@@ -245,6 +228,7 @@ import AgentProcess from './agent/AgentProcess.vue'
 import AgentText from './agent/AgentText.vue'
 import AgentApprovalDialog from './agent/AgentApprovalDialog.vue'
 import UsageRing from './UsageRing.vue'
+import ChatSessionList from './ChatSessionList.vue'
 import { createAgentState, applyAgentEvent, resolveApproval } from './agent/agent-events.js'
 import { fileToDataUrl, computeUsageTotal, computeUsageRing } from './llm-window-utils.js'
 import { takeAiAsk, aiContextSummary, buildAiContext } from '../../ai-context.js'
@@ -530,6 +514,13 @@ async function removeSession(s) {
       await loadMessages(activeId.value)
     }
   } catch (e) { error.value = $t('删除会话失败：') + errText(e) }
+}
+
+async function renameSession(s, title) {
+  const prev = s.title
+  s.title = title
+  try { await aiSessionUpdate(s.id, { title }) }
+  catch (e) { s.title = prev; error.value = $t('重命名会话失败：') + errText(e) }
 }
 
 async function send() {

@@ -10,7 +10,7 @@
 .llm-window.panel .content-card{padding:12px 14px}
 .llm-window.panel .empty-tip{font-size:13px}
 .llm-window.panel .input-container{margin-top:8px}
-.llm-window.panel .llm-history{width:200px;min-width:200px;margin-right:0;padding:8px 6px;background:var(--bg);border-radius:0;
+.llm-window.panel .llm-history{width:224px;min-width:224px;margin-right:0;padding:10px 8px;background:var(--bg);border-radius:0;
   transition:width .22s var(--ease,ease),min-width .22s var(--ease,ease),padding .22s var(--ease,ease),opacity .18s var(--ease,ease)}
 .llm-window.panel .llm-history.collapsed{width:0;min-width:0;padding-left:0;padding-right:0;opacity:0;pointer-events:none}
 .panel-tools{display:flex;align-items:center;gap:2px;height:32px;flex:none;padding:0 4px}
@@ -23,25 +23,8 @@
 .hist-toggle .hist-chev.flipped{transform:rotate(180deg)}
 .llm-history.overlay{position:absolute;z-index:5;height:calc(100% - 8px);background:var(--surface);box-shadow:var(--shadow)}
 .llm-split{height:100%;display:flex;position:relative}
-.llm-history{width:220px;min-width:220px;flex:none;display:flex;flex-direction:column;margin-right:6px;
-  border-radius:8px;overflow:hidden;padding:6px}
-.history-toolbar{padding-bottom:10px}
-.agents-filter-input{width:100%;height:30px;padding:0 10px;background:var(--input-bg);border-radius:8px;
-  border:2px solid var(--input-border);margin-bottom:6px;font-size:12px;outline:none;color:var(--text)}
-.agents-filter-input:focus{border-color:var(--input-focus)}
-.new-session-btn{width:100%;height:28px;border-radius:6px;font-size:12px;justify-content:center}
-.history-list{flex:1;min-height:0;overflow-y:auto}
-.history-item{width:100%;height:28px;display:flex;align-items:center;gap:6px;padding:4px 8px 4px 12px;
-  margin-bottom:2px;border:0;border-radius:8px;font-size:12px;text-align:left;cursor:pointer;color:var(--text-2);
-  transition:background-color .2s var(--ease)}
-.history-item:hover,.history-item.active{background:var(--active)}
-.item-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.item-time{flex:none;font-size:11px;color:var(--muted)}
-.delete-btn{display:none;flex:none}
-.history-item:hover .delete-btn{display:block}
-.history-item:hover .item-time{display:none}
-.history-state{padding:14px 12px;font-size:12px;color:var(--muted)}
-.token{font-size:11px;line-height:1.7;color:var(--muted);padding:8px 6px 2px}
+.llm-history{width:236px;min-width:236px;flex:none;display:flex;flex-direction:column;margin-right:6px;
+  border-radius:8px;overflow:hidden;padding:8px}
 .ll-session{flex:1;min-width:0;display:flex;height:100%;min-height:0;padding-left:1px}
 .session-panel{flex:1;min-width:0;display:grid;grid-template-rows:minmax(0,1fr) auto;background:transparent;overflow:hidden}
 .card-container{position:relative;display:flex;min-height:0;overflow:hidden;padding-bottom:10px;background:transparent}
@@ -164,7 +147,7 @@
 
 /* ---- 首页融合形态：无聊天只悬浮底部输入框；有聊天左列表+中间聊天 ---- */
 .llm-window.home{padding:0;background:transparent}
-.llm-window.home .llm-history{width:208px;min-width:208px;margin-right:0;padding:10px 8px;
+.llm-window.home .llm-history{width:232px;min-width:232px;margin-right:0;padding:12px 10px;
   border-right:1px solid var(--border-soft);border-radius:0;background:transparent}
 .llm-window.home .ll-session{padding-left:0}
 .llm-window.home .content-shell{border:none;background:transparent}
@@ -173,7 +156,7 @@
 .llm-window.home-empty{position:absolute;inset:0;pointer-events:none;background:transparent}
 .llm-window.home-empty .llm-history{display:none}
 .llm-window.home-empty.hist-open .llm-history{display:flex;position:absolute;left:16px;bottom:132px;z-index:8;
-  width:248px;min-width:248px;height:min(430px,62%);padding:10px 8px;pointer-events:auto;
+  width:264px;min-width:264px;height:min(450px,62%);padding:12px 10px;pointer-events:auto;
   background:var(--surface);border:1px solid var(--border-soft);border-radius:12px;box-shadow:var(--shadow)}
 .llm-window.home-empty .card-container,.llm-window.home-empty .no-model,
 .llm-window.home-empty .session-header{display:none}
