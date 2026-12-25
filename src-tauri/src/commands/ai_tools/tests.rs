@@ -162,6 +162,43 @@ fn approval_actual_target_handle_and_local() {
 }
 
 #[test]
+fn smart_review_and_full_trust_modes() {
+    let (executor, dir) = executor_with_store(vec![
+        asset("s1", AssetKind::Ssh, false),
+    ]);
+    // AI 智能分析：未 @ 引用的只读命令放行，写命令仍审批
+    set_guard(&executor, "ai_silent_perms", serde_json::json!({
+        "aiSmartReview": true,
+    }));
+    assert_eq!(
+        executor.approval("bash",
+            &serde_json::json!({"asset_id": "s1", "command": "ls -la /tmp"})),
+        ApprovalDecision::Direct
+    );
+    assert!(matches!(
+        executor.approval("bash",
+            &serde_json::json!({"asset_id": "s1", "command": "rm /tmp/x"})),
+        ApprovalDecision::Approve(_)
+    ));
+    // 完全信任：写 SQL 放行，危险 SQL（硬敏感）仍审批
+    set_guard(&executor, "ai_silent_perms", serde_json::json!({
+        "fullTrust": true,
+    }));
+    assert_eq!(
+        executor.approval("execute_sql",
+            &serde_json::json!({"asset_id": "s1",
+                "sql": "UPDATE t SET a = 1 WHERE id = 2"})),
+        ApprovalDecision::Direct
+    );
+    assert!(matches!(
+        executor.approval("execute_sql",
+            &serde_json::json!({"asset_id": "s1", "sql": "DROP TABLE t"})),
+        ApprovalDecision::Approve(_)
+    ));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn always_rule_full_scope_matching() {
     let mut docker = asset("d1", AssetKind::Docker, false);
     // 未标记环境写操作属硬敏感、always 永不生效（既有口径），标测试环境

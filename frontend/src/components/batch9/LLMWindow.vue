@@ -160,7 +160,9 @@
                           <div v-if="it.sep" class="silent-sep"></div>
                           <label v-else class="silent-row">
                             <v-icon size="18" class="silent-ico">{{ it.icon }}</v-icon>
-                            <span class="silent-label">{{ $t(it.label) }}</span>
+                            <span class="silent-label">{{ $t(it.label) }}
+                              <span v-if="it.desc" class="silent-desc">{{ $t(it.desc) }}</span>
+                            </span>
                             <span class="switch" @click.stop>
                               <input type="checkbox" :checked="silentPerms[it.key]" @change="onSilentToggle(it.key, $event.target.checked)">
                               <span class="track"></span>
@@ -181,12 +183,12 @@
                         <div class="silent-sep"></div>
                         <div class="silent-title">{{ $t('已记住的总是允许') }}
                           <button class="lm-btn ghost" @click="clearAlways">{{ $t('全部撤销') }}</button></div>
-                        <div v-for="r in alwaysRules" :key="r.id" class="silent-row">
-                          <span class="silent-label">{{ r.tool }}
-                            <template v-if="r.path_prefix">· {{ r.path_prefix }}</template>
-                            <template v-if="r.command_prefix">· {{ r.command_prefix }}</template>
-                            <template v-if="r.asset_id">· {{ r.asset_id }}</template></span>
-                          <button class="lm-btn ghost" @click="removeAlways(r.id)">{{ $t('撤销') }}</button>
+                        <div v-for="r in alwaysRules" :key="r.id" class="silent-row silent-rule-row">
+                          <span class="silent-label silent-rule-label"
+                            :class="{expanded: expandedRules.has(r.id)}"
+                            :title="ruleText(r)"
+                            @click="toggleRuleExpand(r.id)">{{ ruleText(r) }}</span>
+                          <button class="lm-btn ghost silent-rule-revoke" @click="removeAlways(r.id)">{{ $t('撤销') }}</button>
                         </div>
                         <div v-if="!alwaysRules.length" class="silent-note">{{ $t('暂无规则') }}</div>
                         <div class="silent-sep"></div>
@@ -382,7 +384,7 @@ let silentIgnoreDoc = false
 // 开启写文件/命令/拦截/禁本地时高亮盾牌，表示有收紧或放宽的风险项
 const silentAnyOn = computed(() => {
   const p = silentPerms.value
-  return !!(p.silentWrite || p.silentCommand || p.blockUnmentioned || p.forbidLocal)
+  return !!(p.fullTrust || p.aiSmartReview || p.silentWrite || p.silentCommand || p.blockUnmentioned || p.forbidLocal)
 })
 function placeSilentPanel() {
   const el = silentBtn.value
@@ -411,6 +413,16 @@ async function onSilentToggle(key, on) {
 const agentSettings = ref({ max_steps: 50, approval_timeout_secs: 120, enabled_tools: null })
 const disabledToolsText = ref('')
 const alwaysRules = ref([])
+const expandedRules = ref(new Set())
+function ruleText(r) {
+  return [r.tool, r.path_prefix, r.command_prefix, r.asset_id]
+    .filter(Boolean).join(' · ')
+}
+function toggleRuleExpand(id) {
+  const set = new Set(expandedRules.value)
+  if (set.has(id)) set.delete(id); else set.add(id)
+  expandedRules.value = set
+}
 const rawExempt = ref([])
 async function loadAgentPanel() {
   silentPerms.value = await warmSilentPerms().catch(() => getSilentPerms())

@@ -849,6 +849,22 @@ impl ToolExecutor for AiToolExecutor {
                 reason = format!("{reason}（{note}）");
             }
         }
+        // 权限模式（真硬敏感=危险命令/SQL、敏感路径时仍弹窗；
+        // 生产环境敏感只约束静默/always，不挡用户显式开启的两种模式）
+        if !category.hard_sensitive {
+            if flag("fullTrust", false) {
+                audit_event(&self.state, "ai", "ai_full_trust_allow",
+                    lm_core::AuditResult::Completed, name,
+                    &format!("完全信任模式放行 {name}"));
+                return ApprovalDecision::Direct;
+            }
+            if flag("aiSmartReview", false) && self.smart_review_allows(name, args, &category) {
+                audit_event(&self.state, "ai", "ai_smart_review_allow",
+                    lm_core::AuditResult::Completed, name,
+                    &format!("AI 智能分析判定低风险放行 {name}"));
+                return ApprovalDecision::Direct;
+            }
+        }
         if !hard {
             if let Some(rule) = self.match_always_rule(name, args, &asset_id) {
                 audit_event(&self.state, "ai", "ai_always_allow",
@@ -873,6 +889,17 @@ impl AiToolExecutor {
         with_store_state(&self.state, |s| s.guard_state_get(key).map_err(friendly))
             .ok().flatten().map(|g| g.value)
             .unwrap_or(serde_json::json!({}))
+    }
+    /// AI 智能分析低风险判定：只读类与只读命令（文本复核非写）放行；
+    /// 写文件/写 SQL/写命令/隧道启停等一律不放行，留给弹窗。
+    fn smart_review_allows(&self, name: &str, args: &serde_json::Value,
+        category: &ToolCategory) -> bool {
+        match category.kind {
+            "read" | "sql_read" => !category.write,
+            "command" => matches!(name, "bash" | "docker_exec")
+                && !lm_core::ai_policy::shell_text_is_write(ai_arg_str(args, "command")),
+            _ => false,
+        }
     }
     fn silent_allows(&self, category: &ToolCategory,
         flag: &dyn Fn(&str, bool) -> bool) -> bool {

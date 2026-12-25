@@ -4,6 +4,8 @@
 import { guardGet, guardSet, guardCached } from './guard-state.js'
 
 export const SILENT_DEFAULTS = {
+  aiSmartReview: false,
+  fullTrust: false,
   silentRead: true,
   silentWrite: false,
   silentSqlReadonly: true,
@@ -91,6 +93,20 @@ export function resolveSilentDecision(approval, mentionedAssetIds = []) {
   if (perms.forbidLocal && isLocalOp(tool, assetId)) return 'deny'
   if (perms.blockUnmentioned && assetId && !mentioned.has(assetId)) return 'deny'
 
+  // 完全信任：除硬敏感（危险命令/写 SQL、敏感路径）外全部放行；
+  // 与后端 approval() 同口径，硬敏感判定在后端为准，这里只做粗筛
+  const cmdText = String(approvalArgs(approval).command || approvalArgs(approval).sql || '')
+  const hardLike = /\brm\s+-rf\b|\bDROP\s+(TABLE|DATABASE)\b|\bTRUNCATE\b/i.test(cmdText)
+  if (perms.fullTrust && !hardLike) return 'allow'
+  // AI 智能分析：低风险（只读工具/只读 SQL/只读命令）自动放行，
+  // 不要求 @ 引用；写操作与高风险仍弹窗
+  if (perms.aiSmartReview && !hardLike) {
+    if (READ_TOOLS.test(tool)) return 'allow'
+    if (SQL_TOOLS.test(tool) && !looksLikeWriteSql(approval)) return 'allow'
+    if (CMD_TOOLS.test(tool) && !looksLikeWriteSql(approval)
+      && !/\b(rm|mv|cp|mkdir|touch|chmod|chown|kill|systemctl|service|docker\s+(rm|stop|kill|restart))\b|>>?\s*\S/.test(cmdText)) return 'allow'
+  }
+
   // 静默放行仅对已 @ 引用资产生效；无 asset_id 的本机操作不因静默开关自动放行
   if (!assetId || !mentioned.has(assetId)) return null
 
@@ -102,6 +118,11 @@ export function resolveSilentDecision(approval, mentionedAssetIds = []) {
 }
 
 export const SILENT_PERM_ITEMS = [
+  { key: 'aiSmartReview', icon: 'mdi-brain', label: 'AI 智能分析权限',
+    desc: '自动分析风险：低风险只读操作直接放行，写操作与高风险仍询问' },
+  { key: 'fullTrust', icon: 'mdi-shield-check-outline', label: '完全信任模式',
+    desc: '除危险命令、敏感路径等硬敏感外全部直接放行，不再询问' },
+  { sep: true },
   { key: 'silentRead', icon: 'mdi-file-eye-outline', label: '静默读取文件' },
   { key: 'silentWrite', icon: 'mdi-file-document-edit-outline', label: '静默修改文件' },
   { key: 'silentSqlReadonly', icon: 'mdi-database-search', label: '静默执行只读 SQL' },

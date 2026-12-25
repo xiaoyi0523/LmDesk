@@ -164,3 +164,12 @@
 .reasoning summary{cursor:pointer;font-size:12px;color:var(--muted)}
 .reasoning-body{white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--text-2);margin-top:6px;line-height:1.6}
 .send-btn:disabled{background:#D8D8DA;color:#fff}
+.silent-desc{display:block;font-size:11px;line-height:1.45;color:var(--muted);margin-top:1px}
+.silent-panel{max-height:min(78vh,720px);overflow-y:auto}
+.silent-rule-row{align-items:flex-start;cursor:default}
+.silent-rule-label{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;font-size:12px;line-height:1.5;padding-top:2px}
+.silent-rule-label.expanded{white-space:pre-wrap;word-break:break-all;max-height:120px;overflow-y:auto}
+.silent-rule-revoke{flex:none}
+.silent-panel>*{flex:none}
+.silent-row .lm-input.narrow{width:76px;flex:none}
+.silent-row .lm-input.mid{width:150px;flex:none}
