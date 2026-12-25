@@ -1,3 +1,8 @@
+---
+name: lmdesk-backend-dev
+description: LmDesk 后端开发规范：Rust workspace 的 crate 分层、依赖规则、Tauri command 接口与错误处理约定。新增或修改 LmDesk Rust 后端、crate、命令层时先读本 skill。
+---
+
 # LmDesk 后端开发规范
 
 > 本规范从现有代码与文档实测提取（扫描时点：2026-12-20 工程现状），每节标注出处文件。代码与本文不一致时，以代码为准并同步修订本文；不要凭本文臆测未实现的功能。

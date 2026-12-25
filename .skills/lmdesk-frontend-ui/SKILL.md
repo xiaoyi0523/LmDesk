@@ -1,3 +1,8 @@
+---
+name: lmdesk-frontend-ui
+description: LmDesk 前端 UI 规范：Vue 3 + Vite + Tauri 2 自写 CSS 的配色变量、共享类、组件与弹窗约定。新增或修改 LmDesk 前端页面、组件、样式时先读本 skill，复用现有类与组件，不要自创一套。
+---
+
 # LmDesk 前端 UI 规范
 
 > 本文档从现有代码实测提取，不是设计稿。扫描范围：`frontend/src/` 下 `styles/theme.css`、`styles/mdi-subset.css`、`App.vue`、`main.js`、`registry.js`、`components/shared/`（12 个）、`components/batch1`–`batch10`（共 188 个 `.vue`）、`api/`、`utils/`、`mock/`，合计 201 个 Vue 文件（含 `App.vue`）。
