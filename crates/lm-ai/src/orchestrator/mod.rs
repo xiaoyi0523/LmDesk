@@ -21,8 +21,8 @@ pub mod tools_catalog;
 pub mod types;
 
 pub use diagnosis::{
-    canonical_problem_key, classify_step, clean_model_diagnosis, dedup_evidence,
-    epoch_in_window_ms, evidence_outbound_text, final_run_status, normalize_epoch_ms,
+    canonical_problem_key, classify_step, classify_time_kind, clean_model_diagnosis, dedup_evidence,
+    epoch_in_window_ms, evidence_outbound_text, ms_in_window, final_run_status, normalize_epoch_ms,
     proposal_from_diagnosis, secs_to_ms, step_requires_approval, verify_against, CleanReport,
     StepGate, StepOutcome,
 };
@@ -40,5 +40,6 @@ pub use tools_catalog::{
 pub use types::{
     canonical_json, fingerprint_hex, Consent, ContextEnvelope, Diagnosis, Evidence, Fact,
     Hypothesis, PlanStep, Proposal, Recommendation, RiskLevel, RunEvent, RunRecord, RunStatus,
-    RunSummary, Selection, TimeRange, Verification, VerificationResult,
+    RunSummary, Selection, SourceCoverage, SourceRef, TimeRange, Verification,
+    VerificationResult,
 };

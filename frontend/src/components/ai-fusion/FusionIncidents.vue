@@ -52,6 +52,26 @@
             <span>{{ $t('更新') }}: {{ fmtTime(current.updatedAtMs) }}</span>
             <span v-if="current.count">{{ $t('出现 {0} 次', [current.count]) }}</span>
           </div>
+          <!-- A03：可见的资产/时区/起止范围，诊断实际发送与预览一致 -->
+          <div class="af-row" style="margin-top:12px;flex-wrap:wrap;gap:8px">
+            <span class="muted">{{ $t('诊断范围') }}:
+              {{ current.assetId ? (current.assetName || current.assetId)
+                : $t('未指定资产（全局范围）') }}</span>
+            <span class="muted">{{ $t('时区') }}: {{ timeZone }}</span>
+            <label class="muted">{{ $t('开始') }}
+              <input type="datetime-local" class="lm-input" v-model="rangeFrom"></label>
+            <label class="muted">{{ $t('结束') }}
+              <input type="datetime-local" class="lm-input" v-model="rangeTo"></label>
+            <button class="lm-btn ghost" @click="presetRange(24)">{{ $t('近 24 小时') }}</button>
+            <button class="lm-btn ghost" @click="presetRange(24 * 7)">{{ $t('近 7 天') }}</button>
+            <label class="muted"><input type="checkbox" v-model="allowModel">
+              {{ $t('允许发送模型（脱敏后）') }}</label>
+          </div>
+          <div class="muted" style="margin-top:4px">
+            {{ $t('将发送：资产 {0}，历史窗 {1} 至 {2}（{3}），证据按历史事件/当前快照/时间未知分区，当前快照不计入历史结论',
+              [current.assetId || $t('全局'), fmtTime(rangeFromMs),
+               rangeToMs ? fmtTime(rangeToMs) : $t('当前'), timeZone]) }}
+          </div>
           <h4 class="af-sec-t" style="margin-top:16px">{{ $t('证据') }}</h4>
           <div v-if="!current.evidence.length" class="muted">
             {{ $t('暂无证据引用') }}</div>
@@ -135,12 +155,22 @@
               </div>
               <div v-if="planError" class="af-err" role="alert">{{ planError }}</div>
             </template>
+            <div v-if="diagnosis.coverage?.length" class="muted" style="margin-top:10px">
+              {{ $t('采集覆盖') }}:
+              <span v-for="c in diagnosis.coverage" :key="c.source">
+                {{ c.source }} {{ c.returned }}/{{ c.total }}{{ c.truncated
+                  ? `（${$t('已截断')}）` : '' }}{{ c.error
+                  ? `（${$t('出错')}: ${c.error}）` : '' }}；</span>
+            </div>
             <h4 class="af-sec-t" style="margin-top:14px">
               {{ $t('证据') }}（{{ diagnosis.evidence.length }}）</h4>
             <div v-if="!diagnosis.evidence.length" class="muted">
               {{ $t('暂无证据引用') }}</div>
-            <div v-else style="display:flex;flex-direction:column;gap:6px">
-              <div v-for="e in diagnosis.evidence" :key="e.id" class="af-item"
+            <template v-for="part in evidencePartitions" :key="part.key">
+            <b v-if="part.items.length" style="display:block;margin-top:10px">
+              {{ $t(part.label) }}（{{ part.items.length }}）</b>
+            <div v-if="part.items.length" style="display:flex;flex-direction:column;gap:6px">
+              <div v-for="e in part.items" :key="e.id" class="af-item"
                 style="cursor:default">
                 <span class="t"><b>{{ e.title || e.id }}</b>
                   <span v-if="e.status" class="af-sev"
@@ -153,9 +183,14 @@
                     <v-icon size="13">mdi-arrow-right</v-icon>{{ $t('跳转') }}</button>
                 </span>
                 <span v-if="e.detail" class="d">{{ e.detail }}</span>
-                <span v-if="e.collectedAtMs || e.redactionLevel" class="d muted">{{ fmtTime(e.collectedAtMs) }}<template v-if="e.redactionLevel"> · {{ e.redactionLevel }}</template></span>
+                <span class="d muted">
+                  <template v-if="e.eventAtMs">{{ $t('事件') }} {{ fmtTime(e.eventAtMs) }} · </template>
+                  <template v-if="e.sampledAtMs">{{ $t('采样') }} {{ fmtTime(e.sampledAtMs) }} · </template>
+                  {{ $t('采集') }} {{ fmtTime(e.collectedAtMs) }}<template v-if="e.redactionLevel"> · {{ e.redactionLevel }}</template>
+                </span>
               </div>
             </div>
+            </template>
             <div v-if="diagnosis.routing || diagnosis.usage"
               class="af-row muted" style="margin-top:10px">
               <span v-if="diagnosis.routing">{{ $t('模型路由') }}:
@@ -187,10 +222,10 @@
   </section>
 </template>
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { t as $t } from '../../locales/index.js'
 import { fusionIncidentList, fusionDiagnose, fusionRunCreate, fusionPlanExecute,
-  buildContext, errText, fmtTime } from '../../api/ai-fusion.js'
+  buildContext, errText, fmtTime, requestSourceLocate } from '../../api/ai-fusion.js'
 
 const props = defineProps({
   assets: { type: Array, default: () => [] },
@@ -204,43 +239,96 @@ const diagnosing = ref(false); const diagnosis = ref(null); const diagError = re
 const creatingRun = ref(false)
 const confirmedSteps = ref([]); const executing = ref(false)
 const planResult = ref(null); const planError = ref('')
+// A03 可见范围：默认近 24 小时至当前，时区为本机时区
+const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local'
+const allowModel = ref(true)
+const toLocalInput = (ms) => {
+  const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000)
+  return d.toISOString().slice(0, 16)
+}
+const rangeFrom = ref(toLocalInput(Date.now() - 24 * 3600 * 1000))
+const rangeTo = ref('')
+const rangeFromMs = computed(() => rangeFrom.value
+  ? new Date(rangeFrom.value).getTime() : 0)
+const rangeToMs = computed(() => rangeTo.value
+  ? new Date(rangeTo.value).getTime() : 0)
+function presetRange(hours) {
+  rangeFrom.value = toLocalInput(Date.now() - hours * 3600 * 1000)
+  rangeTo.value = ''
+}
+// A01 证据分区：历史事件 / 当前快照 / 时间未知
+const evidencePartitions = computed(() => {
+  const list = diagnosis.value?.evidence || []
+  return [
+    { key: 'historical', label: '历史事件（计入历史结论）',
+      items: list.filter(e => e.timeKind === 'historical') },
+    { key: 'current_snapshot', label: '当前快照（不计入历史结论）',
+      items: list.filter(e => e.timeKind === 'current_snapshot') },
+    { key: 'unknown', label: '时间未知',
+      items: list.filter(e => !['historical', 'current_snapshot']
+        .includes(e.timeKind)) },
+  ]
+})
+// A04 请求代号：切换事故/刷新后旧结果丢弃，不落新对象
+let requestGen = 0
 async function load() {
+  const gen = ++requestGen
   loading.value = true; error.value = ''
   try {
     const res = await fusionIncidentList()
+    if (gen !== requestGen) return
     items.value = res.items; notes.value = res.availabilityNotes
-    if (items.value.length && !items.value.some(i => i.id === current.value?.id))
-      current.value = items.value[0]
-  } catch (e) { error.value = errText(e); items.value = [] }
-  finally { loading.value = false }
+    if (!items.value.some(i => i.id === current.value?.id)) {
+      // 刷新后原事故消失：切到首项并清掉旧诊断/计划勾选
+      current.value = items.value[0] || null
+      diagnosis.value = null; planResult.value = null
+      confirmedSteps.value = []
+    }
+  } catch (e) {
+    if (gen === requestGen) { error.value = errText(e); items.value = [] }
+  } finally { if (gen === requestGen) loading.value = false }
 }
 onMounted(load)
-function select(it) { current.value = it; diagnosis.value = null; diagError.value = ''; planResult.value = null; planError.value = ''; confirmedSteps.value = [] }
+function select(it) { requestGen++; diagnosing.value = false; executing.value = false; current.value = it; diagnosis.value = null; diagError.value = ''; planResult.value = null; planError.value = ''; confirmedSteps.value = [] }
 function assetOf(id) {
   return props.assets.find(a => String(a.id) === String(id)) || null
 }
 function contextOf(it) {
+  // A03：实际发送的范围与页面预览一致（资产+起止+模型同意）
   return buildContext({ scene: it.scene || 'incident',
     asset: assetOf(it.assetId),
     assetIds: it.assetId ? [it.assetId] : [],
-    incidentId: it.id, evidenceRefs: it.evidenceRefs })
+    incidentId: it.id, evidenceRefs: it.evidenceRefs,
+    timeRange: { fromMs: rangeFromMs.value, toMs: rangeToMs.value },
+    allowModel: allowModel.value })
 }
 async function diagnose() {
+  const gen = ++requestGen
+  const incidentId = current.value.id
   diagnosing.value = true; diagError.value = ''; diagnosis.value = null
+  confirmedSteps.value = []; planResult.value = null; planError.value = ''
   try {
-    diagnosis.value = await fusionDiagnose(
-      { incidentId: current.value.id, context: contextOf(current.value) })
-  } catch (e) { diagError.value = errText(e) }
-  finally { diagnosing.value = false }
+    const res = await fusionDiagnose(
+      { incidentId, context: contextOf(current.value) })
+    if (gen !== requestGen || current.value?.id !== incidentId) return
+    diagnosis.value = res
+  } catch (e) {
+    if (gen === requestGen) diagError.value = errText(e)
+  } finally { if (gen === requestGen) diagnosing.value = false }
 }
 async function executePlan() {
+  const gen = requestGen
+  const incidentId = current.value?.id
   executing.value = true; planError.value = ''
   try {
-    planResult.value = await fusionPlanExecute(diagnosis.value.runId,
+    const res = await fusionPlanExecute(diagnosis.value.runId,
       diagnosis.value.proposal, confirmedSteps.value)
+    if (gen !== requestGen || current.value?.id !== incidentId) return
+    planResult.value = res
     props.toast($t('计划已执行，结果见下方'))
-  } catch (e) { planError.value = errText(e) }
-  finally { executing.value = false }
+  } catch (e) {
+    if (gen === requestGen) planError.value = errText(e)
+  } finally { if (gen === requestGen) executing.value = false }
 }
 async function createRun() {
   creatingRun.value = true
@@ -253,15 +341,23 @@ async function createRun() {
   } catch (e) { props.toast($t('创建运行记录失败：{0}', [errText(e)])) }
   finally { creatingRun.value = false }
 }
-/** jump_ref 跳转：资产证据开连接页，审计/任务证据开枢纽对应页签。 */
+/** A04 类型化源引用跳转：审计/任务带行 ID 到目标页定位高亮，
+ * 资产/健康证据开连接页；源记录已清理时目标页如实说明过期。 */
 function canJump(e) {
-  return !!assetOf(e.jumpRef || e.assetId)
-    || e.source === 'audit' || e.source === 'task'
+  return !!assetOf(e.sourceRef?.assetId || e.assetId)
+    || ['audit', 'task'].includes(e.sourceRef?.source || e.source)
 }
 function jumpEvidence(e) {
-  const asset = assetOf(e.jumpRef || e.assetId)
+  const ref = e.sourceRef?.id ? e.sourceRef
+    : { source: e.source, id: e.jumpRef, assetId: e.assetId,
+        atMs: e.eventAtMs || 0 }
+  if (ref.source === 'audit' || ref.source === 'task') {
+    requestSourceLocate(ref)
+    props.action(ref.source === 'audit' ? 'hub:audit' : 'hub:tasks')
+    return
+  }
+  const asset = assetOf(ref.assetId || e.assetId)
   if (asset && props.jump) props.jump({ kind: 'open-conn' }, asset, 'incident')
-  else if (e.source === 'audit') props.action('hub:audit')
-  else if (e.source === 'task') props.action('hub:tasks')
+  else props.toast($t('源记录已不存在或资产已删除，无法定位'))
 }
 </script>

@@ -47,15 +47,44 @@ const REF_KEYS = { incident_id: 'incident', attention_id: 'incident',
 const CONSENT_SCOPES = ['read_only', 'propose', 'execute_approved']
 const DATA_SCOPES = ['summary', 'evidence', 'full']
 
+/** 选区摘录上限：默认不发送整段 SQL/终端历史/文件内容（A03）。 */
+export const EXCERPT_LIMIT = 2000
+export function makeExcerpt(text, kind = 'text') {
+  const raw = String(text || '').trim()
+  if (!raw) return null
+  return { excerpt: raw.slice(0, EXCERPT_LIMIT), excerpt_kind: kind }
+}
+
 function normalizeSelectionInput(selection, evidenceRefs) {
   const out = {}
+  // A03：原位选区传字符串（如整段 SQL）时按摘录处理，截断后进
+  // selection.excerpt，不再被丢弃或把错误摘要塞进 evidence_refs。
+  if (typeof selection === 'string') {
+    const ex = makeExcerpt(selection, 'sql')
+    if (ex) Object.assign(out, ex)
+    return out
+  }
   if (!selection || typeof selection !== 'object') return out
   for (const [k, v] of Object.entries(selection)) {
     if (v == null || String(v) === '') continue
     if (SELECTION_KEYS.includes(k)) out[k] = String(v)
-    else evidenceRefs.push(`${REF_KEYS[k] || k}:${v}`)
+    else if (k === 'excerpt') out.excerpt = String(v).slice(0, EXCERPT_LIMIT)
+    else if (k === 'excerpt_kind') out.excerpt_kind = String(v)
+    else if (REF_KEYS[k]) evidenceRefs.push(`${REF_KEYS[k]}:${v}`)
+    // 其余自由文本字段不进 evidence_refs（A03/A07 最小化）
   }
   return out
+}
+
+/** evidence_refs 只保留类型化引用 kind:id，自由文本丢弃。 */
+export function sanitizeEvidenceRefs(refs) {
+  return [...new Set(asArray(refs).map(String).filter((r) => {
+    const i = r.indexOf(':')
+    if (i <= 0) return false
+    const kind = r.slice(0, i); const id = r.slice(i + 1)
+    return /^[A-Za-z0-9_-]+$/.test(kind) && id.length > 0
+      && id.length <= 200 && !/\s/.test(id)
+  }))]
 }
 
 /** 类型化上下文信封，形状与后端 ContextEnvelope 一一对应。 */
@@ -72,7 +101,7 @@ export function buildContext({ scene = 'incident', asset = null, assets = null,
   asArray(assetIds).forEach(pushId)
   asArray(assets).forEach((a) => pushId(a?.id ?? a))
   pushId(asset?.id)
-  const refs = asArray(evidenceRefs).map(String).filter(Boolean)
+  const refs = sanitizeEvidenceRefs(evidenceRefs)
   const sel = normalizeSelectionInput(selection, refs)
   if (incidentId != null && String(incidentId) !== ''
     && !refs.includes(`incident:${incidentId}`))
@@ -91,7 +120,7 @@ export function buildContext({ scene = 'incident', asset = null, assets = null,
       from_ms: num(timeRange?.from_ms ?? timeRange?.fromMs),
       to_ms: num(timeRange?.to_ms ?? timeRange?.toMs),
     },
-    evidence_refs: [...new Set(refs)],
+    evidence_refs: sanitizeEvidenceRefs(refs),
     consent: {
       scope: consentScope,
       // read_only 与 allow_write 互斥（后端 validate 会拒绝）
@@ -113,8 +142,15 @@ export function contextLines(ctx, asset = null) {
   if (asset?.name)
     lines.push(`asset: ${asset.name}${asset.type ? ` (${asset.type})` : ''}`)
   if (ctx.environment) lines.push(`environment: ${ctx.environment}`)
-  if (ctx.selection && Object.keys(ctx.selection).length)
-    lines.push(`selection: ${JSON.stringify(ctx.selection)}`)
+  if (ctx.time_range?.from_ms || ctx.time_range?.to_ms)
+    lines.push(`time_range_ms: ${ctx.time_range.from_ms || 0}..${ctx.time_range.to_ms || 'now'}`)
+  if (ctx.selection && Object.keys(ctx.selection).length) {
+    const { excerpt, ...rest } = ctx.selection
+    if (Object.keys(rest).length)
+      lines.push(`selection: ${JSON.stringify(rest)}`)
+    if (excerpt)
+      lines.push(`selection_excerpt(${ctx.selection.excerpt_kind || 'text'}): ${excerpt}`)
+  }
   if (ctx.evidence_refs?.length)
     lines.push(`evidence_refs: ${ctx.evidence_refs.join(', ')}`)
   if (ctx.consent?.scope) lines.push(`consent_scope: ${ctx.consent.scope}`)
@@ -125,8 +161,11 @@ export function contextLines(ctx, asset = null) {
 export function normalizeEvidence(e, i = 0) {
   if (typeof e === 'string')
     return { id: e, source: '', kind: '', assetId: '', title: e, detail: '',
-      collectedAtMs: null, status: '', hash: '', redactionLevel: '',
-      ttlMs: 0, jumpRef: '', isRefOnly: true }
+      eventAtMs: null, sampledAtMs: null, collectedAtMs: null,
+      timeKind: 'unknown', sourceRef: null, status: '', hash: '',
+      redactionLevel: '', ttlMs: 0, jumpRef: '', isRefOnly: true }
+  const ref = (e.source_ref && typeof e.source_ref === 'object')
+    ? e.source_ref : null
   return {
     id: str(pick(e, ['id'], `evidence-${i}`)),
     source: str(pick(e, ['source'], '')),
@@ -134,7 +173,16 @@ export function normalizeEvidence(e, i = 0) {
     assetId: str(pick(e, ['asset_id'], '')),
     title: str(pick(e, ['title'], '')),
     detail: str(pick(e, ['detail'], '')),
+    // A01 三时间 + 类别：历史事件/当前快照/时间未知分区展示
+    eventAtMs: pick(e, ['event_at_ms']),
+    sampledAtMs: pick(e, ['sampled_at_ms']),
     collectedAtMs: pick(e, ['collected_at_ms']),
+    timeKind: str(pick(e, ['time_kind'], 'unknown')) || 'unknown',
+    // A04 类型化源引用：跳转按行 ID 定位
+    sourceRef: ref ? {
+      source: str(ref.source), id: str(ref.id),
+      assetId: str(ref.asset_id), atMs: num(ref.at_ms),
+    } : null,
     status: str(pick(e, ['status'], '')),
     hash: str(pick(e, ['hash'], '')),
     redactionLevel: str(pick(e, ['redaction_level'], '')),
@@ -400,6 +448,15 @@ export function normalizeDiagnosis(res) {
     proposal: (res?.proposal && typeof res.proposal === 'object')
       ? res.proposal : (run?.proposal || null),
     deduplicated: num(res?.deduplicated),
+    // A02 每来源覆盖：total/returned/truncated/error
+    coverage: asArray(res?.coverage).map((c) => ({
+      source: str(c?.source), total: num(c?.total),
+      returned: num(c?.returned), truncated: !!c?.truncated,
+      error: str(c?.error),
+    })).filter((c) => c.source),
+    window: (res?.window && typeof res.window === 'object') ? {
+      fromMs: num(res.window.from_ms), toMs: num(res.window.to_ms),
+    } : null,
     plan: null,
     raw: res,
   }
@@ -662,6 +719,28 @@ export const fusionPlanExecute = async (runId, proposal = null,
     proposal: proposal || null,
     confirmedStepIds: asArray(confirmedStepIds).map(String),
     approvalNote: approvalNote || null })
+
+// A04 证据跳转定位：类型化源引用经事件+待消费槽传给目标页
+// （审计/任务面板），目标页按行 ID 定位高亮，缺失时说明已过期。
+export const SOURCE_LOCATE_EVENT = 'lmdesk:locate-source'
+let pendingSourceLocate = null
+export function requestSourceLocate(sourceRef) {
+  if (!sourceRef?.source || !sourceRef?.id) return false
+  pendingSourceLocate = { ...sourceRef }
+  if (typeof dispatchEvent !== 'undefined'
+    && typeof CustomEvent !== 'undefined')
+    dispatchEvent(new CustomEvent(SOURCE_LOCATE_EVENT,
+      { detail: pendingSourceLocate }))
+  return true
+}
+export function consumeSourceLocate(source) {
+  if (!pendingSourceLocate || pendingSourceLocate.source !== source)
+    return null
+  const ref = pendingSourceLocate
+  pendingSourceLocate = null
+  return ref
+}
+export function peekSourceLocate() { return pendingSourceLocate }
 
 export const errText = (e) => String(e?.message || e || '')
 export const fmtTime = (ms) => {

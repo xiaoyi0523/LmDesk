@@ -26,6 +26,18 @@ fn cert_expiry(extra: &serde_json::Value) -> i64 {
 }
 
 pub(crate) fn gather(state: &AppState) -> FeedInput {
+    gather_scoped(state, &[], 0, 0)
+}
+
+/// A02 诊断用汇聚：资产/时间范围下推到存储层查询（审计按资产+
+/// 时间逐个查、任务按资产+事件时间窗查），不全局截取后过滤；
+/// asset_ids 为空=全局（首页）。from/to 为毫秒，0=不限。
+pub(crate) fn gather_scoped(
+    state: &AppState,
+    asset_ids: &[String],
+    from_ms: i64,
+    to_ms: i64,
+) -> FeedInput {
     let now_ms = lm_monitor::now_ms();
     let mut input = FeedInput { now_ms, ..Default::default() };
 
@@ -35,6 +47,7 @@ pub(crate) fn gather(state: &AppState) -> FeedInput {
             input.assets = assets
                 .iter()
                 .filter(|a| a.deleted_at.is_none())
+                .filter(|a| asset_ids.is_empty() || asset_ids.contains(&a.id))
                 .map(|a| FeedAsset {
                     id: a.id.clone(),
                     name: a.name.clone(),
@@ -49,6 +62,7 @@ pub(crate) fn gather(state: &AppState) -> FeedInput {
         if let Ok(health) = store.health_list() {
             input.health = health
                 .iter()
+                .filter(|h| asset_ids.is_empty() || asset_ids.contains(&h.asset_id))
                 .map(|h| FeedHealth {
                     asset_id: h.asset_id.clone(),
                     status: h.status.clone(),
@@ -59,7 +73,24 @@ pub(crate) fn gather(state: &AppState) -> FeedInput {
                 })
                 .collect();
         }
-        if let Ok(tasks) = store.task_list(None, None, 200) {
+        let task_rows = if asset_ids.is_empty() && from_ms <= 0 {
+            store.task_list(None, None, 200)
+        } else {
+            store
+                .task_query_window(
+                    asset_ids,
+                    &["failed", "partial", "unknown", "running", "queued", "paused", "completed"],
+                    from_ms.div_euclid(1000),
+                    if to_ms > 0 { to_ms.div_euclid(1000) } else { 0 },
+                    500,
+                )
+                .map(|(rows, _, unknown, _)| {
+                    let mut rows = rows;
+                    rows.extend(unknown);
+                    rows
+                })
+        };
+        if let Ok(tasks) = task_rows {
             input.tasks = tasks
                 .iter()
                 .map(|t| FeedTask {
@@ -74,8 +105,28 @@ pub(crate) fn gather(state: &AppState) -> FeedInput {
                 })
                 .collect();
         }
-        let filter = lm_core::AuditFilter { limit: 2000, ..Default::default() };
-        if let Ok(audits) = store.audit_list(&filter) {
+        let scopes: Vec<String> = if asset_ids.is_empty() {
+            vec![String::new()]
+        } else {
+            asset_ids.to_vec()
+        };
+        let mut audit_rows = Vec::new();
+        for asset_id in &scopes {
+            let filter = lm_core::AuditFilter {
+                from: if from_ms > 0 { Some(from_ms.div_euclid(1000)) } else { None },
+                to: if to_ms > 0 { Some(to_ms.div_euclid(1000)) } else { None },
+                asset_id: asset_id.clone(),
+                limit: if asset_ids.is_empty() { 2000 } else { 500 },
+                ..Default::default()
+            };
+            if let Ok(rows) = store.audit_list(&filter) {
+                audit_rows.extend(rows);
+            }
+        }
+        audit_rows.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        audit_rows.truncate(2000);
+        {
+            let audits = audit_rows;
             input.audits = audits
                 .iter()
                 .map(|a| FeedAudit {
@@ -92,6 +143,7 @@ pub(crate) fn gather(state: &AppState) -> FeedInput {
         if let Ok(queries) = store.history_list(None, None, false, 3000) {
             input.queries = queries
                 .iter()
+                .filter(|q| asset_ids.is_empty() || asset_ids.contains(&q.asset_id))
                 .map(|q| {
                     // 只传指纹哈希+动词+表名，原始 SQL 不进学习引擎
                     let fp = lm_monitor::feed_learn::sql_fingerprint(&q.sql);

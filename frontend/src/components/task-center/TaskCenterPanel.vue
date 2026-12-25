@@ -19,7 +19,8 @@
         <thead><tr><th>{{ $t('任务') }}</th><th>{{ $t('来源/项目') }}</th><th>{{ $t('目标') }}</th>
           <th>{{ $t('状态') }}</th><th>{{ $t('进度') }}</th><th>{{ $t('开始/耗时') }}</th><th>{{ $t('操作') }}</th></tr></thead>
         <tbody>
-          <tr v-for="task in rows" :key="task.id">
+          <tr v-for="task in rows" :key="task.id" :data-source-id="task.id"
+            :class="{ 'lm-locate-hit': task.id === locateId }">
             <td>{{ task.title || task.kind }}<div class="rh-sub rh-mono">{{ task.id }}</div></td>
             <td>{{ $t(task.source || '') }}<template v-if="task.project"> / {{ task.project }}</template></td>
             <td>{{ task.target }}</td>
@@ -159,7 +160,7 @@
   </div>
 </template>
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { t as $t } from '../../locales/index.js'
 import { TASK_STATUS, SCHEDULE_EXIT_NOTE, taskRegistry, filterTasks, clearFinished,
   retryBlockReason } from './task-center.js'
@@ -167,10 +168,12 @@ import { taskList, taskClearFinished, taskReconcile, taskGet, taskAction,
   scheduleList, scheduleUpsert, scheduleDelete, scheduleRunNow } from '../../api/safety-tasks.js'
 import '../roadmap-d/roadmap-d.css'
 import { runAiAction } from '../ai-inline/ai-inline.js'
+import { consumeSourceLocate, SOURCE_LOCATE_EVENT } from '../../api/ai-fusion.js'
 defineProps({ assets: { type: Array, default: () => [] } })
 const emit = defineEmits(['retry'])
 const project = ref(''); const status = ref(''); const error = ref('')
 const persisted = ref([]); const schedules = ref([]); const detail = ref(null)
+const locateId = ref('')
 const form = reactive({ name: '', action: 'remind', target_asset_id: '', body: '',
   direction: 'upload', local_path: '', remote_path: '', dir: '',
   cpu: 95, memory: 95, disk: 95, preauthorized: false,
@@ -271,5 +274,35 @@ async function removeSchedule(s) {
   try { await scheduleDelete(s.id) } catch (e) { error.value = String(e?.message || e) }
   refresh()
 }
-onMounted(refresh)
+// A04 证据跳转定位：按任务 ID 直查并高亮，查不到说明已过期/清理
+async function locateTask(ref) {
+  if (!ref?.id) return
+  locateId.value = ref.id
+  try {
+    const found = await taskGet(ref.id)
+    if (!found) {
+      error.value = $t('源任务 {0} 已不存在（可能已被清理），无法定位', [ref.id])
+      return
+    }
+    if (!persisted.value.some(t => t.id === found.id))
+      persisted.value = [found, ...persisted.value]
+    project.value = ''; status.value = ''
+    detail.value = found
+    requestAnimationFrame(() => document
+      .querySelector(`[data-source-id="${CSS.escape(ref.id)}"]`)
+      ?.scrollIntoView({ block: 'center' }))
+  } catch (e) { error.value = String(e?.message || e) }
+}
+const onLocate = (e) => { if (e.detail?.source === 'task') locateTask(consumeSourceLocate('task') || e.detail) }
+onMounted(() => {
+  refresh()
+  addEventListener(SOURCE_LOCATE_EVENT, onLocate)
+  const pending = consumeSourceLocate('task')
+  if (pending) locateTask(pending)
+})
+onUnmounted(() => removeEventListener(SOURCE_LOCATE_EVENT, onLocate))
 </script>
+
+<style scoped>
+.lm-locate-hit{outline:2px solid var(--accent,#3671e8);outline-offset:-2px}
+</style>
