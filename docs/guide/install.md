@@ -12,20 +12,48 @@ LmDesk 是装在自己电脑上的桌面软件，免费开源，不用注册账�
 
 *图：打开后的样子。左侧是连接列表，里面先有一条内置的「本地终端」，点开就能敲命令。*
 
-## 先下对包
+## 选择安装包 {#choose}
 
-去 [GitHub Releases](https://github.com/xiaoyi0523/LmDesk/releases) 页面，找最新版本，按系统下：
+当前已发布 v0.1.6。下面每个链接都直达对应安装包，链接走 GitHub 的 latest 通道，以 [latest 发布页](https://github.com/xiaoyi0523/LmDesk/releases/latest) 实际指向的版本为准；文件名对不上时，去 latest 页按同样的系统和架构后缀选。
 
-| 你的系统 | 下这个 |
-|---|---|
-| macOS，Apple 芯片（M1、M2、M3、M4 等） | 文件名带 `_aarch64.dmg` 的 |
-| macOS，Intel 芯片 | 文件名带 `_x64.dmg` 的 |
-| Windows | `*_x64-setup.exe`，或者 `*_x64_en-US.msi` |
-| Linux | `*_amd64.AppImage`，或者 `*_amd64.deb` |
+### macOS
 
-Mac 不知道自己是哪种芯片，点屏幕左上角苹果菜单 →「关于本机」，里面写着芯片型号。写 Apple 开头的是 Apple 芯片，写 Intel 的下 x64。下错了要么打不开，要么靠转译跑得慢，没必要将就，重新下对的那个。
+两个 dmg 并列，按芯片选一个：
+
+- Apple 芯片（M1、M2、M3、M4 等）：[LmDesk_0.1.6_aarch64.dmg](https://github.com/xiaoyi0523/LmDesk/releases/latest/download/LmDesk_0.1.6_aarch64.dmg)
+- Intel 芯片：[LmDesk_0.1.6_x64.dmg](https://github.com/xiaoyi0523/LmDesk/releases/latest/download/LmDesk_0.1.6_x64.dmg)
+
+不知道自己是哪种芯片，点屏幕左上角苹果菜单 →「关于本机」，里面写着芯片型号。写 Apple 开头的是 Apple 芯片，写 Intel 的下 x64。下错了要么打不开，要么靠转译跑得慢，没必要将就，重新下对的那个。
 
 Mac 系统版本至少要 11.0，老于这个版本装不上，先升级系统或者换台机器。
+
+### Windows
+
+优先下 x64 安装程序：
+
+- 推荐：[LmDesk_0.1.6_x64-setup.exe](https://github.com/xiaoyi0523/LmDesk/releases/latest/download/LmDesk_0.1.6_x64-setup.exe)
+- 需要 MSI 格式时再下这个：[LmDesk_0.1.6_x64_en-US.msi](https://github.com/xiaoyi0523/LmDesk/releases/latest/download/LmDesk_0.1.6_x64_en-US.msi)
+
+目前没有原生 ARM64 包，ARM 设备不要下错架构硬装。
+
+### Linux
+
+都是 amd64 包，按发行版选：
+
+- Debian、Ubuntu：[LmDesk_0.1.6_amd64.deb](https://github.com/xiaoyi0523/LmDesk/releases/latest/download/LmDesk_0.1.6_amd64.deb)
+- 不想装进系统：[LmDesk_0.1.6_amd64.AppImage](https://github.com/xiaoyi0523/LmDesk/releases/latest/download/LmDesk_0.1.6_amd64.AppImage)
+
+没有 rpm 包，Fedora 等发行版用 AppImage。
+
+### 在手机上，或者不确定下哪个
+
+LmDesk 没有手机版，不要在手机上直接下载安装包。把下载页链接复制下来，到电脑上打开再选：
+
+```text
+https://xiaoyi0523.github.io/LmDesk/guide/install#choose
+```
+
+不确定系统或架构时，先看上面各系统的识别方法；还是拿不准就去 [latest 发布页](https://github.com/xiaoyi0523/LmDesk/releases/latest) 对照文件名，别下签名和更新文件（`.sig`、`latest.json` 那些不是安装包）。
 
 ## macOS 安装
 

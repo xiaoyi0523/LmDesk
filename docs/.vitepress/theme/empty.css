@@ -1,0 +1,3 @@
+/* 占位：别名掉 VitePress 默认主题的 Inter 字体样式。
+   本站字体走 style.css 的系统字体栈，Inter 不参与排版，
+   保留 @font-face 只会让每页白白 preload 一个字体文件。 */

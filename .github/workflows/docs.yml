@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'CHANGELOG.md'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -30,6 +31,9 @@ jobs:
       - run: npm ci
         working-directory: docs
       - run: npm run build
+        working-directory: docs
+      - name: 校验 sitemap / canonical / 内部链接
+        run: npm run verify
         working-directory: docs
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
