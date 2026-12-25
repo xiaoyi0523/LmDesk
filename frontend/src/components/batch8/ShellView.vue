@@ -190,7 +190,7 @@ import AiCommandDialog from '../shared/AiCommandDialog.vue'
 import LmDialog from '../shared/LmDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import { isReal, rawOf } from '../../api/real.js'
-import { sshExec, sshSftpList, sftpUpload, sftpDownload, sftpUploadDir, sftpDownloadDir,
+import { invoke, sshExec, sshSftpList, sftpUpload, sftpDownload, sftpUploadDir, sftpDownloadDir,
   sftpRename, sftpRemove, sftpMkdir, scpUpload, scpDownload, remoteFileOp, inTauriEnv } from '../../api/tauri.js'
 import { startTransfer, transferPanelOpen } from '../../api/transfers.js'
 import { loadTransferSettings } from '../../api/roadmap-c.js'
@@ -692,9 +692,13 @@ function emitState(){
   }}))
 }
 const quotePath=(x)=>`'${String(x).replace(/'/g,`'\\''`)}'`
-function prefillTerminal(cmd){
+async function prefillTerminal(cmd){
   const t=activePane.value===2?term2Ref.value:termRef.value
-  return !!t?.prefillCmd?.(cmd)
+  return !!(await t?.prefillCmd?.(cmd))
+}
+function cliAck(requestId, ok, detail){
+  if(!requestId || !inTauriEnv()) return
+  invoke('cli_ack', { requestId, ok: !!ok, detail: detail || '' }).catch(()=>{})
 }
 function onSshAction(e){
   if(String(e.detail?.assetId)!==String(props.asset?.id)) return
@@ -707,10 +711,12 @@ function onSshAction(e){
     // SFTP->SSH cd 断链修复：同连接终端预填 cd（只填不执行，
     // 用户回车确认）；终端未就绪则复制命令并如实提示。
     const cmd='cd '+quotePath(e.detail.path)
-    if(prefillTerminal(cmd)) flash($t('已在终端预填 ')+cmd+$t('，回车执行'))
-    else copyText(cmd).then(ok=>flash(ok
-      ? $t('终端未就绪，命令已复制：')+cmd
-      : $t('终端未就绪，命令：')+cmd))
+    prefillTerminal(cmd).then(done=>{
+      if(done) flash($t('已在终端预填 ')+cmd+$t('，回车执行'))
+      else copyText(cmd).then(ok=>flash(ok
+        ? $t('终端未就绪，命令已复制：')+cmd
+        : $t('终端未就绪，命令：')+cmd))
+    })
   }
 }
 // 场景意图消费：open-terminal 预填命令 / open-files 定位路径。
@@ -719,7 +725,12 @@ function applyIntent(intent){
   const cmd=intent.payload?.command
   if(intent.kind==='open-terminal' && cmd){
     if(intent.mode==='confirm-execute') runCmd(cmd)
-    else if(!prefillTerminal(cmd)) copyText(cmd).then(()=>flash($t('终端未就绪，命令已复制：')+cmd))
+    else prefillTerminal(cmd).then(done=>{
+      // CLI 预填按真实结果回执：未就绪退回剪贴板不算送达（C14）
+      cliAck(intent.payload?.cliRequestId, done,
+        done ? '' : $t('终端未就绪，命令已复制到剪贴板，未预填'))
+      if(!done) copyText(cmd).then(()=>flash($t('终端未就绪，命令已复制：')+cmd))
+    })
     return true
   }
   if(intent.kind==='open-files' && (intent.target?.path || intent.payload?.path)){

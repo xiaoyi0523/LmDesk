@@ -215,17 +215,46 @@ function onRowSelect(row,e){ row.value=e.target.value; markDirty(row) }
 function onRowSwitch(row,e){ row.value=e.target.checked; markDirty(row) }
 const persistTimers = {}
 let cliApplyTimer=null, backupApplyTimer=null
-function applyCliSettings(){
+// CLI 设置以 cli_apply 结构化结果为准（C06/C15）：成功才更新界面状态，
+// 失败显示后端错误并把开关等行回滚到上次成功快照。
+let cliSnapshot=null
+function cliRowValues(){
+  return { enabled:!!findRow('cli','启用 CLI')?.value,
+    alias:String(findRow('cli','命令别名')?.value||'lmdesk'),
+    claim:!!findRow('cli','允许 CLI 认领连接')?.value,
+    logLevel:String(findRow('cli','日志级别')?.value||'info') }
+}
+function restoreCliRows(v){
+  if(!v) return
+  const set=(name,val)=>{ const r=findRow('cli',name); if(r) r.value=val }
+  set('启用 CLI',v.enabled); set('命令别名',v.alias)
+  set('允许 CLI 认领连接',v.claim); set('日志级别',v.logLevel)
+}
+async function applyCliSettings(action){
+  if(!realEnv) return { ok:true }
+  const cfg=cliRowValues()
+  if(action==='uninstall') cfg.enabled=false
+  if(action==='install' || action==='repair') cfg.enabled=true
+  if(!action && cliSnapshot && JSON.stringify(cfg)===JSON.stringify(cliSnapshot))
+    return { ok:true }
+  try{
+    const r=await invoke('cli_apply',{...cfg, ...(action?{action}:{})})
+    const result = typeof r==='string' ? { ok:true, message:r } : (r||{ ok:true })
+    if(result.ok===false) throw new Error(result.error||result.message||$t('CLI 设置生效失败'))
+    cliSnapshot=cfg
+    restoreCliRows(cfg)
+    if(result.message) note.value=result.message
+    return result
+  }catch(e){
+    restoreCliRows(cliSnapshot)
+    throw e
+  }
+}
+function scheduleCliSettings(){
   if(!realEnv) return
   clearTimeout(cliApplyTimer)
-  cliApplyTimer=setTimeout(async()=>{
-    try{
-      const r=await invoke('cli_apply',{enabled:!!findRow('cli','启用 CLI')?.value,
-        alias:String(findRow('cli','命令别名')?.value||'lmdesk'),
-        claim:!!findRow('cli','允许 CLI 认领连接')?.value,
-        logLevel:String(findRow('cli','日志级别')?.value||'info')})
-      if(r) note.value=r
-    }catch(e){ note.value=$t('CLI 设置生效失败：')+e }
+  cliApplyTimer=setTimeout(()=>{
+    applyCliSettings().catch(e=>{ note.value=$t('CLI 设置生效失败：')+e })
   },500)
 }
 function applyBackupSettings(){
@@ -338,7 +367,7 @@ function markDirty(row){
   persistRow(row)
   // 需后端配合的设置：CLI 安装/别名/日志、自动备份调度、锁屏配置
   if(row?._key?.startsWith('general/锁屏设置/')) applyLockConfig()
-  if(row?._key?.startsWith('cli/')) applyCliSettings()
+  if(row?._key?.startsWith('cli/')) scheduleCliSettings()
   if(row?.name==='开机自启' || row?.name==='静默启动到托盘') applyAutostart()
   if(row?.name==='托盘显示指标') applyTrayMetrics()
   if(row?.name==='语言' && realEnv) invoke('tray_set_language',{lang:row.value}).catch(()=>{})
@@ -353,12 +382,21 @@ function markDirty(row){
 function retentionRow(){ return findRow('database','历史保留天数') }
 function healthIntervalRow(){ return findRow('general','定时巡检间隔') }
 function closeBehaviorRow(){ return findRow('general','关闭窗口行为') }
-async function apply(){
-  await Promise.all([persistKV('theme',theme.value),persistKV('accent',accent.value),
-    setSetting('query_history_retention_days',retentionRow()?.value ?? ''),
-    setHealthIntervalMinutes(healthIntervalRow()?.value || 0).catch(()=>{}),
-    saveCloseBehavior(closeBehaviorRow()?.value || 'tray').catch(()=>{}),
-    ...allRows().map(r=>persistKV('setting:'+r._key,r.value))])
+async function apply(){ return applyInner(false) }
+async function applyInner(rethrow){
+  try{
+    // 保存等待 cli_apply 完成：失败不标记已应用，开关回滚（C15）
+    await Promise.all([persistKV('theme',theme.value),persistKV('accent',accent.value),
+      setSetting('query_history_retention_days',retentionRow()?.value ?? ''),
+      setHealthIntervalMinutes(healthIntervalRow()?.value || 0).catch(()=>{}),
+      saveCloseBehavior(closeBehaviorRow()?.value || 'tray').catch(()=>{}),
+      applyCliSettings(),
+      ...allRows().map(r=>persistKV('setting:'+r._key,r.value))])
+  }catch(e){
+    note.value=$t('CLI 设置生效失败：')+e
+    if(rethrow) throw e
+    return
+  }
   applyLockConfig() // 锁屏配置同步到 ~/.lmdesk/lock.json（恢复默认时一并关掉启动/自动锁）
   dirty.value=false; applied.value=true
   note.value = realEnv ? $t('已写入连接库设置') : $t('已保存（浏览器模拟，未写入连接库）')
@@ -381,9 +419,9 @@ async function resetAll(){
   // 设置中心逐项同步（即时生效消费方）
   for(const r of allRows()) if(r._key && r.name!=='锁屏密码') setAppSetting(r._key, r.value, {persist:false})
   dirty.value=true; applied.value=false
-  try{ await apply() }catch(e){ failures.push(String(e)) }
-  // 后端调度类逐项重建：CLI / 备份 / 锁屏 / 巡检 / 关闭行为 / 自启 / 托盘
-  try{ applyCliSettings() }catch(e){ failures.push('CLI: '+e) }
+  // apply() 内已 await cli_apply 并捕获异步错误（C15）
+  try{ await applyInner(true) }catch(e){ failures.push('CLI: '+e) }
+  // 后端调度类逐项重建：备份 / 锁屏 / 巡检 / 关闭行为 / 自启 / 托盘
   try{ applyBackupSettings() }catch(e){ failures.push($t('备份')+': '+e) }
   try{ applyLockConfig() }catch(e){ failures.push($t('锁屏')+': '+e) }
   try{ await setHealthIntervalMinutes(0) }catch(e){ failures.push($t('巡检')+': '+e) }
@@ -590,7 +628,7 @@ onMounted(()=>{
 })
 onUnmounted(()=>{ offBindingsChange?.(); setHotkeyRecording(false); removeEventListener('hashchange', applySettingDeepLink) })
 
-const SettingSections = createSettingSections({ accent, allRows, applied, dirty, findRow,
+const SettingSections = createSettingSections({ accent, allRows, applied, applyCliSettings, dirty, findRow,
   formatBytes, highlightRow, infoModal, loadStorageStats, mailState, markDirty, note,
   optionText, optionValue, palettes, persistKV, realEnv, refreshHotkeyRows, setAccent,
   setTheme, theme, themes })

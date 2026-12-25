@@ -12,7 +12,7 @@ import { getBindings, setBinding, findConflicts, eventToCombo, formatComboKeys,
   setHotkeyRecording } from '../../utils/hotkeys.js'
 import { t as $t } from '../../locales/index.js'
 
-export function createSettingSections({ accent, allRows, applied, dirty, findRow, formatBytes,
+export function createSettingSections({ accent, allRows, applied, applyCliSettings, dirty, findRow, formatBytes,
   highlightRow, infoModal, loadStorageStats, mailState, markDirty, note, optionText,
   optionValue, palettes, persistKV, realEnv, refreshHotkeyRows, setAccent, setTheme, theme,
   themes }) {
@@ -195,9 +195,24 @@ export function createSettingSections({ accent, allRows, applied, dirty, findRow
               infoModal.value={title:$t('CLI 状态'),head:[$t('工具'),$t('状态'),$t('版本 / 路径')],rows:[],loading:true}
               try{
                 const list = await invoke('cli_status') || []
+                const stateLabel=(c)=>{
+                  const st=String(c.state||c.status||'')
+                  if(st==='not_installed') return $t('未安装')
+                  if(st==='installed_no_path' || st==='not_in_path') return $t('已安装未入 PATH')
+                  if(st==='self_check_failed' || st==='version_failed') return $t('自检失败')
+                  if(st==='ready' || st==='available') return $t('可用')
+                  if(c.installed===false) return $t('未安装')
+                  if(c.installed && (c.in_path===false || c.inPath===false)) return $t('已安装未入 PATH')
+                  if(c.available && c.error) return $t('自检失败')
+                  if(c.available) return $t('可用')
+                  if(/不在.*PATH|未入/.test(c.error||'')) return $t('已安装未入 PATH')
+                  if(/未安装|未找到/.test(c.error||'')) return $t('未安装')
+                  return $t('未找到')
+                }
                 infoModal.value={title:$t('CLI 状态'),head:[$t('工具'),$t('状态'),$t('版本 / 路径')],
-                  rows:list.map(c=>[c.name, c.available?$t('可用'):$t('未找到'),
-                    c.available ? [c.version,c.path].filter(Boolean).join('  ·  ') : (c.error||'')])}
+                  // error 一律展示，不因 available 隐藏自检失败原因（C08）
+                  rows:list.map(c=>[c.name, stateLabel(c),
+                    [c.version,c.path,c.error].filter(Boolean).join('  ·  ')])}
               }catch(e){ infoModal.value=null; note.value=$t('CLI 状态检测失败：')+e }
               return
             }
@@ -276,6 +291,39 @@ export function createSettingSections({ accent, allRows, applied, dirty, findRow
           ])
         return h('span',{class:'ctl-text'},$t(row.value))
       }
+      const cliBusy = ref('')
+      const cliStateText = ref('')
+      async function cliAction(action){
+        if(cliBusy.value) return
+        if(!realEnv){ note.value=$t('CLI 状态（浏览器模拟，桌面版检测本机 CLI）'); return }
+        cliBusy.value=action
+        try{
+          const r=await applyCliSettings(action)
+          const st=String(r?.state||r?.status||'')
+          cliStateText.value = st==='not_installed' ? $t('未安装')
+            : (st==='installed_no_path' || st==='not_in_path') ? $t('已安装未入 PATH')
+            : (st==='self_check_failed' || st==='version_failed') ? $t('自检失败')
+            : action==='uninstall' ? $t('未安装') : $t('可用')
+          note.value = r?.message || (action==='uninstall' ? $t('CLI 已卸载')
+            : action==='repair' ? $t('CLI 已修复') : $t('CLI 已安装'))
+        }catch(e){
+          cliStateText.value=$t('自检失败')
+          note.value=$t('CLI 操作失败：')+e
+        }finally{ cliBusy.value='' }
+      }
+      function cliButtons(){
+        const btn=(action,label)=>h('button',{class:'lm-btn',disabled:!!cliBusy.value,
+          onClick:()=>cliAction(action)}, cliBusy.value===action ? $t('处理中…') : $t(label))
+        return h('div',{class:'item-group'},[h('div',{class:'item-col'},[
+          h('div',{class:'item'},[
+            h('span',{class:'name'},$t('命令入口')),
+            h('span',{class:'value'},[
+              cliStateText.value ? h('span',{class:'setting-tip'},cliStateText.value) : null,
+              btn('install','安装 CLI'), btn('repair','修复 CLI'), btn('uninstall','卸载 CLI'),
+            ]),
+          ]),
+        ])])
+      }
       return ()=> h('div', props.sections.map(sec=>
         h('div',{class:'items-wrapper',key:sec.title},[
           h('div',{class:'sec-title'},[
@@ -306,6 +354,7 @@ export function createSettingSections({ accent, allRows, applied, dirty, findRow
                     ]),
                   ])
             })))),
+          sec.title==='CLI 工具' ? cliButtons() : null,
         ])))
     }
   })

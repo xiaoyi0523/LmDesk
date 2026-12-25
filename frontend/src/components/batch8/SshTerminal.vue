@@ -161,14 +161,15 @@ function run(cmd){
 }
 // 场景意图 prefill：命令只填进当前行不回车，用户回车时仍走
 // onRealData 的危险确认；多行压成一行防整段注入直接执行。
-function prefillCmd(cmd){
+async function prefillCmd(cmd){
   const text=String(cmd||'').replace(/[\r\n]+/g,' ').trim()
   if(!text) return false
   if(!term||!connected.value){ flash($t('终端未连接，命令未预填')); return false }
   if(real.value){
     if(!sessionId){ flash($t('终端未连接，命令未预填')); return false }
     lineTracker.feed(text); line=lineTracker.line
-    sshTerminalWrite(sessionId, text).catch(e=>flash($t('发送失败：')+e))
+    try{ await sshTerminalWrite(sessionId, text) }
+    catch(e){ flash($t('发送失败：')+e); return false }
   } else { line+=text; term.write(text) }
   term.focus()
   flash($t('命令已预填，核对后回车执行'))

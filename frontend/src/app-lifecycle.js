@@ -11,7 +11,7 @@ import { alertMonitorIntent, METRIC_LABEL } from './api/alert-engine.js'
 import { setPendingDbNav } from './api/tools.js'
 import { startScheduleTicker, stopScheduleTicker } from './api/write-guard.js'
 import { taskReconcile } from './api/safety-tasks.js'
-import { markClaimed, markReleasedByName } from './api/cli-claim.js'
+import { markClaimed, markReleasedById, syncClaims } from './api/cli-claim.js'
 import { invoke } from './api/tauri.js'
 import { dispatchSceneIntent } from './app-intent.js'
 import { notifySystem } from './api/system-notify.js'
@@ -105,25 +105,19 @@ onMounted(async ()=>{
   addEventListener('hashchange',syncRoute); addEventListener('click',closeMenus)
   addEventListener('lmdesk:open-dialog',onOpenDialogEvent); addEventListener('lmdesk:toast',onToastEvent); addEventListener('lmdesk:db-state',onDbState); addEventListener('lmdesk:open-quick-panel',()=>{ panelMode.value='quick'; showAssets.value=true })
   if(inTauriEnv()) onEvent('close-behavior-ask',(trayOk)=>{ closeAskTrayOk.value = trayOk!==false; closeAskChoice.value = closeAskTrayOk.value?'tray':'quit'; closeAskRemember.value=false; closeAskOpen.value=true }).then(off=>{ offCloseAsk = off }).catch(()=>{})
-  // CLI 请求打开连接（lmdesk open/claim，后端轮询请求文件后 emit cli-open）
-  if(inTauriEnv()) onEvent('cli-open',onCliOpen).then(off=>{ offCliOpen = off }).catch(()=>{})
-  if(inTauriEnv()) onEvent('cli-release',(p)=>{ markReleasedByName(p?.name); showToast($t('CLI 已释放连接「{0}」', [p?.name||''])) }).catch(()=>{})
-  if(inTauriEnv()) onEvent('cli-send',(p)=>{
-    // 外部注入改走场景意图通道：默认 prefill 只填不执行，
-    // 不绕过危险确认；目标终端未挂载时 pending 暂存并打开标签。
-    const asset = groups.value.flatMap(g=>g.assets)
-      .find(a=>String(a.id)===String(p?.id) || (p?.name && a.name===p.name))
-    if(!asset){
-      showToast($t('CLI 请求发送命令，但连接「{0}」不存在', [p?.name||p?.id||'']))
-      return
-    }
-    if(activeTab.value?.assetId!==asset.id) openAsset(asset)
-    dispatchSceneIntent({ kind:'open-terminal',
-      mode: p?.mode==='confirm-execute' ? 'confirm-execute' : 'prefill',
-      source:{ module:'cli', label:'CLI' },
-      target:{ assetId: asset.id },
-      payload:{ command: String(p?.text||'') } })
-  }).catch(()=>{})
+  // CLI 请求（open/claim/release/prefill）：一律按 asset_id 精确匹配，
+  // 无名称 fallback（审计 C02）；处理完调 cli_ack 回执（C14），
+  // 监听全部注册后才报 cli_frontend_ready，并用 cli_claims() 恢复认领。
+  if(inTauriEnv()){
+    Promise.all([
+      onEvent('cli-open',onCliOpen).then(off=>{ offCliOpen = off }),
+      onEvent('cli-release',onCliRelease).then(off=>{ offCliRelease = off }),
+      onEvent('cli-send',onCliSend).then(off=>{ offCliSend = off }),
+    ]).then(async ()=>{
+      try{ syncClaims(await invoke('cli_claims')) }catch{}
+      try{ await invoke('cli_frontend_ready') }catch{}
+    }).catch(()=>{})
+  }
   // 后端事件桥（死链修复）：Tauri 事件名与 window 事件名不一致，
   // 此前 schedule-feed/schedule-toast/task-failed/schedule-remind
   // 前端无监听、默认通知渠道发进虚空。统一桥接成 lmdesk:* window
@@ -157,7 +151,9 @@ onMounted(async ()=>{
 })
 let offCloseAsk = null
 let offCliOpen = null
-onUnmounted(()=>{ stopResidentAlertSampling(); removeEventListener('lmdesk:alert',onAlertEvent); removeEventListener('lmdesk:backup-finished',onBackupFinished); removeEventListener('lmdesk:transfer-finished',onTransferFinished); removeEventListener('lmdesk:connection-status',onConnectionStatus); removeEventListener('lmdesk:system-notify-click',onSystemNotifyClick); removeEventListener('lmdesk:task-failed',onTaskFailed); removeEventListener('lmdesk:schedule-toast',onScheduleToast); removeEventListener('lmdesk:confirm',onConfirmEvent); removeEventListener('wheel',onWheelZoom); removeEventListener('lmdesk:tab-activity',onTabActivity); removeEventListener('hashchange',syncRoute); removeEventListener('click',closeMenus); removeEventListener('lmdesk:open-dialog',onOpenDialogEvent); removeEventListener('lmdesk:toast',onToastEvent); removeEventListener('lmdesk:db-state',onDbState); offCloseAsk?.(); offCliOpen?.(); uninstallHotkeys(); stopScheduleTicker() })
+let offCliRelease = null
+let offCliSend = null
+onUnmounted(()=>{ stopResidentAlertSampling(); removeEventListener('lmdesk:alert',onAlertEvent); removeEventListener('lmdesk:backup-finished',onBackupFinished); removeEventListener('lmdesk:transfer-finished',onTransferFinished); removeEventListener('lmdesk:connection-status',onConnectionStatus); removeEventListener('lmdesk:system-notify-click',onSystemNotifyClick); removeEventListener('lmdesk:task-failed',onTaskFailed); removeEventListener('lmdesk:schedule-toast',onScheduleToast); removeEventListener('lmdesk:confirm',onConfirmEvent); removeEventListener('wheel',onWheelZoom); removeEventListener('lmdesk:tab-activity',onTabActivity); removeEventListener('hashchange',syncRoute); removeEventListener('click',closeMenus); removeEventListener('lmdesk:open-dialog',onOpenDialogEvent); removeEventListener('lmdesk:toast',onToastEvent); removeEventListener('lmdesk:db-state',onDbState); offCloseAsk?.(); offCliOpen?.(); offCliRelease?.(); offCliSend?.(); uninstallHotkeys(); stopScheduleTicker() })
 // 告警通知点击直达监控（带高亮），恢复通知只告知
 function onAlertEvent(e){
   const { event, incident } = e.detail || {}
@@ -271,25 +267,61 @@ function onConfirmEvent(e){
     msg:d.msg || '', plain:!!d.plain, ok:d.ok || (()=>{}) }
   else if(confirm(d.msg || d.title || '')) d.ok?.()
 }
+// CLI 回执：request_id 绑定，失败如实 ack ok=false，不假成功（C14）
+function cliAck(payload, ok, detail){
+  if(!inTauriEnv() || !payload?.request_id) return
+  invoke('cli_ack', { requestId: payload.request_id, ok: !!ok, detail: detail || '' }).catch(()=>{})
+}
+function cliAssetId(payload){
+  const id = payload?.asset_id ?? payload?.id
+  return id == null || String(id) === '' ? null : String(id)
+}
+async function findCliAsset(payload){
+  const id = cliAssetId(payload)
+  if(!id) return null
+  const find = () => groups.value.flatMap(g=>g.assets)
+    .find(a=>String(a.id)===id) || null
+  let asset = find()
+  if(!asset && inTauriEnv()){ await loadRealAssets(); asset = find() }
+  return asset
+}
 async function onCliOpen(payload){
-  // C10: 指定 id 时绝不回退到同名连接，避免打开错误目标
-  const findAsset = () => {
-    const flat = groups.value.flatMap(g=>g.assets)
-    if(payload?.id != null && String(payload.id) !== ''){
-      return flat.find(a=>String(a.id)===String(payload.id)) || null
-    }
-    if(payload?.name) return flat.find(a=>a.name===payload.name) || null
-    return null
-  }
-  let asset = findAsset()
-  if(!asset && inTauriEnv()){ await loadRealAssets(); asset = findAsset() }
+  // 只按 asset_id 精确匹配，绝不回退同名连接（C02）
+  const asset = await findCliAsset(payload)
   if(!asset){
-    showToast($t('CLI 请求打开「{0}」，但连接列表里没找到（连接库未解锁？）', [payload?.name||payload?.id||'']))
+    showToast($t('CLI 请求打开「{0}」，但连接列表里没找到（连接库未解锁？）', [cliAssetId(payload)||'']))
+    cliAck(payload, false, $t('连接不存在或连接库未解锁'))
     return
   }
   openAsset(asset)
-  if(payload?.claim) markClaimed(asset, payload?.pid)
-  showToast(payload?.claim ? $t('CLI 已认领连接「{0}」', [asset.name]) : $t('CLI 打开连接「{0}」', [asset.name]))
+  const claimed = !!(payload?.claim || payload?.lease_id)
+  if(claimed) markClaimed(asset, payload?.holder_label, payload?.lease_id)
+  showToast(claimed ? $t('CLI 已认领连接「{0}」', [asset.name]) : $t('CLI 打开连接「{0}」', [asset.name]))
+  cliAck(payload, true, '')
+}
+function onCliRelease(payload){
+  const id = cliAssetId(payload)
+  if(!id) return
+  markReleasedById(id)
+  showToast($t('CLI 已释放连接「{0}」', [payload?.name||id]))
+}
+async function onCliSend(payload){
+  // 外部预填走场景意图通道：只填不回车，不绕过危险确认；
+  // 终端真正写入后由 ShellView/SshTerminal 回执 cli_ack，
+  // 未就绪退回剪贴板时 ack ok=false，不在此假成功。
+  const asset = await findCliAsset(payload)
+  if(!asset){
+    showToast($t('CLI 请求发送命令，但连接「{0}」不存在', [cliAssetId(payload)||'']))
+    cliAck(payload, false, $t('连接不存在或连接库未解锁'))
+    return
+  }
+  if(activeTab.value?.assetId!==asset.id) openAsset(asset)
+  dispatchSceneIntent({ kind:'open-terminal',
+    mode: 'prefill',
+    source:{ module:'cli', label:'CLI' },
+    target:{ assetId: asset.id },
+    payload:{ command: String(payload?.text||''),
+      cliRequestId: payload?.request_id || null } })
 }
 function onOpenDialogEvent(e){ if(e.detail==='LLMWindow'){ openAiPanel(); return } if(e.detail) openDialog(e.detail) }
 function onToastEvent(e){ if(e.detail) showToast(String(e.detail)) }
