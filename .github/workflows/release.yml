@@ -150,6 +150,27 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      # Windows runner 的 python3 可能是商店占位程序，后续多步要用
+      # python3（DuckDB 摘要、图标校验、worker 注入），装真 Python 并垫片
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: python3 垫片（Windows）
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pybin"
+          printf '#!/bin/sh\nexec python "$@"\n' > "$RUNNER_TEMP/pybin/python3"
+          chmod +x "$RUNNER_TEMP/pybin/python3"
+          PATHFILE="$GITHUB_PATH"
+          if command -v cygpath >/dev/null 2>&1; then PATHFILE=$(cygpath -u "$PATHFILE"); fi
+          echo "$RUNNER_TEMP/pybin" >> "$PATHFILE"
+          export PATH="$RUNNER_TEMP/pybin:$PATH"
+          python3 --version
+
       # 防复发：引用脚本未入库/空证书触发签名等问题在打包前先拦下
       - name: 打包防复发守卫
         shell: bash
@@ -204,6 +225,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$DUCKDB_DIR"
+          echo "::notice::duckdb stage download $DUCKDB_ASSET"
           url="https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/${DUCKDB_ASSET}"
           echo "下载 $url"
           curl -fL --retry 3 -o duckdb-download.tar.gz "$url"
@@ -221,6 +243,7 @@ jobs:
             *)
               echo "::error::未知 DuckDB 资产 $DUCKDB_ASSET，无登记摘要，拒绝打包"; exit 1 ;;
           esac
+          echo "::notice::duckdb stage sha256 check"
           python3 - "$expected" <<'PYEOF'
           import hashlib, sys
           digest = hashlib.sha256(open('duckdb-download.tar.gz', 'rb').read()).hexdigest()
@@ -232,6 +255,7 @@ jobs:
           SUMMARY="$GITHUB_STEP_SUMMARY"
           if command -v cygpath >/dev/null 2>&1; then SUMMARY=$(cygpath -u "$SUMMARY"); fi
           echo "- DuckDB ${DUCKDB_VERSION} \`$DUCKDB_ASSET\` SHA-256：\`$expected\`（核对通过）" >> "$SUMMARY" || true
+          echo "::notice::duckdb stage extract"
           tar -xzf duckdb-download.tar.gz -C "$DUCKDB_DIR"
           ls -la "$DUCKDB_DIR"
 
