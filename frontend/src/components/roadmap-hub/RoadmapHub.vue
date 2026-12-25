@@ -2,19 +2,24 @@
   <!-- 路线图面板枢纽（22-28）：真实监控/巡检/空间/AI 数据流统一注入 -->
   <div class="rh">
     <div class="rh-tabs">
-      <button v-for="t in TABS" :key="t.key" class="rh-tab" :class="{ on: tab === t.key }"
-        @click="tab = t.key">
-        <v-icon size="14">{{ t.icon }}</v-icon>{{ $t(t.label) }}
-      </button>
+      <nav class="rh-seg">
+        <button v-for="t in TABS" :key="t.key" class="rh-tab" :class="{ on: tab === t.key }"
+          @click="tab = t.key">
+          <v-icon size="14">{{ t.icon }}</v-icon>{{ $t(t.label) }}
+        </button>
+      </nav>
       <span style="flex:1"></span>
-      <span v-if="collecting" class="rh-sub">{{ $t('采集中…') }}</span>
-      <span v-else-if="collectError" class="rh-sub">{{ collectError }}</span>
-      <button class="lm-btn ghost" @click="collect">{{ $t('刷新数据') }}</button>
+      <span v-if="collecting" class="rh-dot" :title="$t('采集中…')"></span>
+      <span v-else-if="collectError" class="rh-err" :title="collectError">
+        <v-icon size="14">mdi-alert-circle-outline</v-icon></span>
+      <span v-if="tab === 'ai' && aiDataNote" class="rh-chip" :title="aiDataNote">
+        <v-icon size="13">mdi-database-outline</v-icon></span>
+      <button class="lm-icon-btn" :title="$t('刷新数据')" @click="collect">
+        <v-icon size="16">mdi-refresh</v-icon></button>
     </div>
     <div class="rh-body">
       <TaskCenterPanel v-if="tab === 'tasks'" :assets="assets" />
       <AuditLogPanel v-else-if="tab === 'audit'" />
-      <div v-if="tab === 'ai' && aiDataNote" class="rh-sub" style="margin-bottom:8px">{{ aiDataNote }}</div>
       <component v-if="panelComp" :is="panelComp" v-bind="panelProps"
         @evaluated="onEvaluated" @incident-changed="onIncident"
         @finished="onCheckFinished" @open-detail="onOpenDetail"
@@ -308,10 +313,16 @@ const onHealthModelText = (text) => { aiModelText.value = String(text || '') }
 const onOpenEvidence = (id) => toast(String(id))
 </script>
 <style scoped>
-.rh{display:flex;flex-direction:column;height:min(72vh,680px);font-size:12px;color:var(--text);margin:-2px 0}
-.rh-tabs{display:flex;align-items:center;gap:2px;flex-wrap:wrap;padding:0 0 10px;border-bottom:1px solid var(--border-soft)}
-.rh-tab{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 12px;border:0;border-radius:6px;background:transparent;color:var(--text-2);font-size:12px;cursor:pointer}
-.rh-tab:hover{background:var(--hover);color:var(--text)}
-.rh-tab.on{background:var(--hover);color:var(--text);font-weight:600}
-.rh-body{flex:1;min-height:0;overflow:auto;padding-top:10px}
+.rh{display:flex;flex-direction:column;height:min(76vh,720px);font-size:12px;color:var(--text);margin:-2px 0}
+.rh-tabs{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 0 12px}
+.rh-seg{display:flex;gap:2px;flex-wrap:wrap;padding:3px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft)}
+.rh-tab{display:inline-flex;align-items:center;gap:5px;height:27px;padding:0 12px;border:0;border-radius:6px;background:transparent;color:var(--muted);font-size:12.5px;cursor:pointer;transition:background .15s,color .15s}
+.rh-tab:hover{color:var(--text)}
+.rh-tab.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 4px rgba(20,30,50,.10)}
+.rh-dot{width:7px;height:7px;border-radius:50%;background:var(--primary);animation:rh-pulse 1s ease-in-out infinite}
+@keyframes rh-pulse{50%{opacity:.3}}
+.rh-err{display:inline-flex;color:var(--danger)}
+.rh-chip{display:inline-flex;align-items:center;height:24px;padding:0 7px;border-radius:100px;background:var(--surface-2);border:1px solid var(--border-soft);color:var(--muted)}
+.rh-body{flex:1;min-height:0;overflow:auto;scrollbar-width:none}
+.rh-body::-webkit-scrollbar{display:none}
 </style>

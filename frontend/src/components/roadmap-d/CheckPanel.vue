@@ -1,10 +1,7 @@
 <template>
   <div class="rh-panel">
     <div class="rh-sec">
-      <div class="rh-sec-h"><v-icon size="15">mdi-clipboard-check-outline</v-icon>{{ $t('一键巡检') }}
-        <span class="sp"></span>
-        <span class="rh-sub">{{ $t('只读采集；单台超时不影响整份报告') }}</span>
-      </div>
+      <div class="rh-sec-h" :title="$t('只读采集；单台超时不影响整份报告')"><v-icon size="15">mdi-clipboard-check-outline</v-icon>{{ $t('一键巡检') }}</div>
       <div class="rh-toolbar">
         <label class="rh-label">{{ $t('项目') }}
           <select v-model="projectId" class="lm-input">

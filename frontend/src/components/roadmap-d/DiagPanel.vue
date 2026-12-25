@@ -22,17 +22,15 @@
     </div>
 
     <div v-for="q in queries" :key="q.name" class="rh-sec">
-      <div class="rh-sec-h">
+      <div class="rh-sec-h" :title="$t(q.note || '')">
         {{ q.name }}
         <span class="rh-tag" :class="statusClass(q.status)">{{ statusLabel(q.status) }}</span>
         <span class="sp"></span>
-        <span class="rh-sub">{{ $t('所需权限') }}：{{ q.required_privilege }}</span>
+        <span class="rh-tag" :title="$t('所需权限')">{{ q.required_privilege }}</span>
       </div>
-      <div class="rh-sub" style="margin-bottom:6px">{{ $t(q.note || '') }}</div>
       <div v-if="q.error" class="rh-note">{{ q.error }}</div>
       <template v-for="(res, ri) in q.result || []" :key="ri">
-        <div v-if="section === 'slow'" class="rh-row" style="margin-bottom:6px">
-          <span class="rh-sub">{{ $t('排名口径') }}</span>
+        <div v-if="section === 'slow'" class="rh-row" style="margin-bottom:10px" :title="$t('排名口径')">
           <div class="lm-seg">
             <button v-for="s in slowSorts" :key="s.key" :class="{ on: slowSort === s.key }"
                     @click="slowSort = s.key">{{ $t(s.label || '') }}</button>

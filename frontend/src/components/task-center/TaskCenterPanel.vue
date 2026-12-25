@@ -1,14 +1,21 @@
 <template>
   <!-- 任务中心（29-32）：自动化真执行表单 + 详情 + 后端暂停/取消/重试 -->
   <div class="rh-panel">
+    <div class="rh-stats">
+      <div class="rh-stat"><div class="n">{{ all.length }}</div><div class="l">{{ $t('全部任务') }}</div></div>
+      <div class="rh-stat"><div class="n">{{ countOf('running') }}</div><div class="l">{{ $t('运行中') }}</div></div>
+      <div class="rh-stat"><div class="n" :class="{ bad: countOf('failed') }">{{ countOf('failed') }}</div><div class="l">{{ $t('失败') }}</div></div>
+      <div class="rh-stat"><div class="n" :class="{ warn: countOf('unknown') }">{{ countOf('unknown') }}</div><div class="l">{{ $t('结果未知') }}</div></div>
+    </div>
     <div class="rh-toolbar">
       <input v-model="project" class="lm-input mid" :placeholder="$t('按项目过滤')">
       <select v-model="status" class="lm-input">
         <option value="">{{ $t('全部状态') }}</option>
         <option v-for="(label, k) in TASK_STATUS" :key="k" :value="k">{{ $t(label) }}</option>
       </select>
-      <button class="lm-btn" @click="refresh">{{ $t('刷新') }}</button>
-      <button class="lm-btn" @click="clearHistory">{{ $t('清理历史') }}</button>
+      <span style="flex:1"></span>
+      <button class="lm-icon-btn" :title="$t('刷新')" @click="refresh"><v-icon size="16">mdi-refresh</v-icon></button>
+      <button class="lm-icon-btn" :title="$t('清理历史')" @click="clearHistory"><v-icon size="16">mdi-broom</v-icon></button>
     </div>
     <div v-if="unknownWrites.length" class="rh-warn">
       {{ $t('有 {0} 个写入任务结果未知，请先核对目标数据，禁止直接重试', [unknownWrites.length]) }}
@@ -64,16 +71,19 @@
           <template v-if="detail.schedule_id"> · {{ $t('定时') }} {{ detail.schedule_id }}</template>
         </span></div>
       <div v-if="detail.error" class="rh-warn">{{ detail.error }}</div>
-      <div class="rh-sub">{{ $t('载荷') }}</div>
-      <pre class="rh-pre">{{ JSON.stringify(detail.payload ?? null, null, 2) }}</pre>
-      <div class="rh-sub">{{ $t('日志') }}</div>
-      <pre class="rh-pre rh-scroll">{{ detail.log || $t('（无日志）') }}</pre>
+      <pre class="rh-pre" :title="$t('载荷')" style="margin-top:10px">{{ JSON.stringify(detail.payload ?? null, null, 2) }}</pre>
+      <pre class="rh-pre rh-scroll" :title="$t('日志')" style="margin-top:8px">{{ detail.log || $t('（无日志）') }}</pre>
     </div>
     <div class="rh-sec">
-      <div class="rh-sec-h">{{ $t('自动化') }}<span class="sp"></span><span class="rh-sub">{{ $t(SCHEDULE_EXIT_NOTE) }}</span></div>
+      <div class="rh-sec-h" :title="$t(SCHEDULE_EXIT_NOTE)">{{ $t('自动化') }}
+        <span v-if="schedules.length" class="rh-tag">{{ schedules.length }}</span>
+        <span class="sp"></span>
+        <button class="rh-fold" :class="{ open: showForm }" @click="showForm = !showForm">
+          <v-icon size="15">mdi-plus</v-icon>{{ $t('新建自动化') }}</button>
+      </div>
       <div v-for="s in schedules" :key="s.id" class="rh-kv">
-        <span class="k">{{ s.name }} · {{ s.kind }} · {{ s.payload?.action || '' }} ·
-          {{ s.enabled ? $t('已启用') : $t('已停用') }}</span>
+        <span class="k"><span class="tc-dot" :class="{ on: s.enabled }"></span>{{ s.name }}
+          <span class="rh-tag">{{ s.payload?.action || s.kind }}</span></span>
         <span class="v">
           <span class="rh-sub">{{ $t('下次执行') }}：{{ nextText(s) }}
             <template v-if="s.last_run_at"> · {{ $t('上次') }} {{ fmtTime(s.last_run_at) }}</template></span>
@@ -82,7 +92,8 @@
           <button class="lm-btn ghost" @click="removeSchedule(s)">{{ $t('删除') }}</button>
         </span>
       </div>
-      <div class="rh-toolbar" style="margin-top:8px">
+      <template v-if="showForm">
+      <div class="rh-toolbar" style="margin-top:12px">
         <input v-model="form.name" class="lm-input mid" :placeholder="$t('名称')">
         <select v-model="form.action" class="lm-input">
           <option value="remind">{{ $t('提醒') }}</option>
@@ -153,9 +164,10 @@
         <input type="checkbox" v-model="form.preauthorized">
         {{ $t('预授权生产/未标记环境写入（自动化执行时不再弹窗）') }}
       </label>
-      <div class="rh-toolbar" style="margin-top:8px">
+      <div class="rh-toolbar" style="margin-top:12px">
         <button class="lm-btn primary" @click="addSchedule">{{ $t('添加自动化') }}</button>
       </div>
+      </template>
     </div>
   </div>
 </template>
@@ -174,6 +186,7 @@ const emit = defineEmits(['retry'])
 const project = ref(''); const status = ref(''); const error = ref('')
 const persisted = ref([]); const schedules = ref([]); const detail = ref(null)
 const locateId = ref('')
+const showForm = ref(false)
 const form = reactive({ name: '', action: 'remind', target_asset_id: '', body: '',
   direction: 'upload', local_path: '', remote_path: '', dir: '',
   cpu: 95, memory: 95, disk: 95, preauthorized: false,
@@ -185,6 +198,7 @@ const all = computed(() => {
   return [...taskRegistry, ...persisted.value.filter(t => !ids.has(t.id))]
 })
 const rows = computed(() => filterTasks(all.value, { project: project.value, status: status.value }))
+const countOf = (s) => all.value.filter(t => t.status === s).length
 const unknownWrites = computed(() => all.value.filter(t => t.status === 'unknown' && (t.isWrite || t.is_write)))
 const canRetry = (task) => ['failed', 'cancelled'].includes(task.status)
   && !!(task.payload?.action || task.supportsRetry || task.supports_retry)
@@ -305,4 +319,6 @@ onUnmounted(() => removeEventListener(SOURCE_LOCATE_EVENT, onLocate))
 
 <style scoped>
 .lm-locate-hit{outline:2px solid var(--accent,#3671e8);outline-offset:-2px}
+.tc-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--muted);opacity:.45;margin-right:8px;vertical-align:1px}
+.tc-dot.on{background:var(--success);opacity:1}
 </style>

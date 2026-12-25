@@ -1020,4 +1020,8 @@ export default {
   "不同任务选择模型，查看用量、数据范围与隐私策略": "Pick models per task and review usage, data scope and privacy policy",
   "帮我看当前模型分工、用量和数据出站范围是否合理": "Review whether current model roles, usage and outbound data scope are reasonable",
   "帮我看看这条动态：{0}": "Help me look at this update: {0}",
+ "新建自动化": "New automation",
+ "审计记录": "Audit records",
+ "快照占用": "Snapshot size",
+ "更多筛选": "More filters",
 }

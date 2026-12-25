@@ -1,9 +1,7 @@
 <template>
   <div class="rh-panel">
     <div class="rh-sec">
-      <div class="rh-sec-h"><v-icon size="15">mdi-bell-alert-outline</v-icon>{{ $t('告警规则') }}
-        <span class="sp"></span><span class="rh-sub">{{ $t('短时尖峰不报警，首次异常与恢复各记录一次') }}</span>
-      </div>
+      <div class="rh-sec-h" :title="$t('短时尖峰不报警，首次异常与恢复各记录一次')"><v-icon size="15">mdi-bell-alert-outline</v-icon>{{ $t('告警规则') }}</div>
       <div class="rh-toolbar">
         <input v-model="draft.name" class="lm-input mid" :placeholder="$t('规则名')">
         <input v-model="draft.target_id" class="lm-input mid" :placeholder="$t('目标连接 id')">
@@ -41,9 +39,7 @@
     </div>
 
     <div class="rh-sec">
-      <div class="rh-sec-h"><v-icon size="15">mdi-bell-alert-outline</v-icon>{{ $t('告警中心') }}
-        <span class="sp"></span><span class="rh-sub">{{ $t('监控常驻采样统一评估，去重/静默/恢复在此') }}</span>
-      </div>
+      <div class="rh-sec-h"><v-icon size="15">mdi-bell-alert-outline</v-icon>{{ $t('告警中心') }}</div>
       <div v-if="!centerIncidents.length" class="rh-empty">{{ $t('暂无告警；监控采样超阈值持续达标后在此出现，并同步到首页') }}</div>
       <div v-for="inc in centerIncidents" :key="inc.id" class="rh-kv" style="align-items:flex-start">
         <span class="k">
