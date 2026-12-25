@@ -91,6 +91,8 @@ pub(crate) async fn ssh_terminal_open(
         .lock()
         .map_err(friendly)?
         .insert(session_id.clone(), handle.clone());
+    // C14：登记 session->asset，写入口据此校验 CLI 认领
+    super::cli_ipc::register_terminal_session(&session_id, &asset.id);
     let sid = session_id.clone();
     let state_for_cleanup = state.inner().clone();
     tauri::async_runtime::spawn(async move {
@@ -125,6 +127,7 @@ pub(crate) async fn ssh_terminal_open(
                     if let Ok(mut map) = state_for_cleanup.terminals.lock() {
                         map.remove(&sid);
                     }
+                    super::cli_ipc::unregister_terminal_session(&sid);
                     break;
                 }
             }
@@ -135,6 +138,8 @@ pub(crate) async fn ssh_terminal_open(
 
 #[tauri::command]
 pub(crate) async fn ssh_terminal_write(state: State<'_, AppState>, session_id: String, data: String) -> Result<(), String> {
+    // C14 后端强制：资产被 CLI 认领时 GUI 写入拒绝（CLI prefill 精确匹配放行一次）
+    super::cli_ipc::check_terminal_write(&session_id, &data)?;
     let handle = state
         .terminals
         .lock()
@@ -203,6 +208,7 @@ pub(crate) async fn ssh_terminal_resize(state: State<'_, AppState>, session_id: 
 
 #[tauri::command]
 pub(crate) async fn ssh_terminal_close(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    super::cli_ipc::unregister_terminal_session(&session_id);
     let handle = state
         .terminals
         .lock()
@@ -265,6 +271,7 @@ pub(crate) fn local_terminal_open_inner(
         .lock()
         .map_err(friendly)?
         .insert(session_id.clone(), session.clone());
+    super::cli_ipc::register_terminal_session(&session_id, &asset.id);
     let sid = session_id.clone();
     let sessions = state.local_terminals.clone();
     std::thread::spawn(move || {
@@ -332,6 +339,7 @@ pub(crate) fn local_terminal_write(
     session_id: String,
     data: String,
 ) -> Result<(), String> {
+    super::cli_ipc::check_terminal_write(&session_id, &data)?;
     local_terminal_session(&state, &session_id)?
         .write(data.as_bytes())
         .map_err(friendly)
@@ -354,6 +362,7 @@ pub(crate) fn local_terminal_resize(
 
 #[tauri::command]
 pub(crate) fn local_terminal_close(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    super::cli_ipc::unregister_terminal_session(&session_id);
     let session = state
         .local_terminals
         .lock()
