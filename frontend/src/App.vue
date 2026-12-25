@@ -115,7 +115,7 @@
                 <div v-else-if="row.kind==='tnode'" class="tnode-row" :style="{height:row.h+'px',paddingLeft:(8+row.depth*20)+'px'}" :class="{on:row.current}"
                      @pointerdown="onTreePointerDown($event,row)" :title="$t('长按拖到 AI 输入框')" @click="dbNav(row.assetId,row.nav||{})" @dblclick="dbNav(row.assetId,{...(row.nav||{}),dbl:true})"
                      @contextmenu.prevent.stop="row.menu==='db'?openDbMenu($event,row):(row.menu==='cat'||row.pinnable)?openCatMenu($event,{assetId:row.assetId,db:row.db,cat:{label:row.catLabel}}):openTnodeMenu($event,row)">
-                  <v-icon v-if="row.hasChildren" size="15" @click.stop="dbNav(row.assetId,{...(row.nav||{}),toggle:row.key})">{{ row.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
+                  <v-icon v-if="row.hasChildren" size="15" :title="row.expanded?$t('收起'):$t('展开')" @click.stop="dbNav(row.assetId,{...(row.nav||{}),toggle:row.key})">{{ row.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
                   <span v-else class="tnode-sp"></span>
                   <span v-if="row.dot" class="tnode-dot" :style="{background:row.dot}"></span>
                   <v-icon size="17" :color="row.color">{{ row.icon }}</v-icon><span class="asset-name">{{ row.label }}</span>
@@ -128,13 +128,13 @@
                 <div v-else-if="row.kind==='db'" class="db-row" :style="{height:row.h+'px'}" :class="{on:row.current,catcur:row.catCurrent}"
                      @pointerdown="onTreePointerDown($event,row)" :title="$t('长按拖到 AI 输入框')" @click="dbNav(row.assetId,{db:row.db})" @dblclick="dbNav(row.assetId,{db:row.db})"
                      @contextmenu.prevent.stop="openDbMenu($event,row)">
-                  <v-icon size="15" @click.stop="toggleDbExpand(row)">{{ row.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
+                  <v-icon size="15" :title="row.expanded?$t('收起'):$t('展开')" @click.stop="toggleDbExpand(row)">{{ row.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
                   <v-icon size="18" color="#5B9E46">mdi-database</v-icon><span class="asset-name">{{ row.db }}</span>
                 </div>
                 <div v-else-if="row.kind==='cat'" class="cat-row" :style="{height:row.h+'px'}" :class="{on:row.current}"
                      @pointerdown="onTreePointerDown($event,row)" :title="$t('长按拖到 AI 输入框')" @click="dbNav(row.assetId,{db:row.db,cat:row.cat.label})"
                      @contextmenu.prevent.stop="openCatMenu($event,row)">
-                  <v-icon v-if="row.expandable" size="15" @click.stop="toggleCatExpand(row)">{{ row.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
+                  <v-icon v-if="row.expandable" size="15" :title="row.expanded?$t('收起'):$t('展开')" @click.stop="toggleCatExpand(row)">{{ row.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
                   <span v-else class="tnode-sp"></span>
                   <v-icon size="17" :color="row.cat.color">{{ row.cat.icon }}</v-icon><span class="asset-name">{{ row.cat.label }}</span>
                   <span class="cat-cnt" :class="{on:row.current}">{{ row.cat.count }}</span>
@@ -154,7 +154,7 @@
                      @pointerdown="onTreePointerDown($event,row)" @click="onAssetRowClick(row.asset)" @dblclick="openAsset(row.asset,true)"
                      :title="rowTitle(row.asset)+' · '+$t('长按拖到 AI 输入框')"
                      @mouseenter="prefetchView(row.asset)" @contextmenu.prevent.stop="openAssetMenu($event,row.asset)">
-                  <v-icon v-if="assetTreeExpandable(row.asset)" size="15" class="asset-chev" @click.stop="toggleAssetExpand(row.asset)">{{ dbTrees[row.asset.id]?.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
+                  <v-icon v-if="assetTreeExpandable(row.asset)" size="15" class="asset-chev" :title="dbTrees[row.asset.id]?.expanded?$t('收起'):$t('展开')" @click.stop="toggleAssetExpand(row.asset)">{{ dbTrees[row.asset.id]?.expanded?'mdi-chevron-down':'mdi-chevron-right' }}</v-icon>
                   <v-icon size="18" :color="typeColor[row.asset.type]||'#888'">{{ typeIcon[row.asset.type]||'mdi-database' }}</v-icon>
                   <span class="asset-name" :class="{bold:assetTreeExpandable(row.asset)&&!!dbTrees[row.asset.id]?.expanded}" :title="rowTitle(row.asset)">{{ $t(row.asset.name) }}</span>
                   <span v-if="envOf(row.asset)==='生产'" class="env-chip">{{ $t('生产') }}</span>

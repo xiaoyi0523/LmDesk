@@ -292,6 +292,8 @@ input[type="range"]:disabled{opacity:.38;cursor:not-allowed}
 .tooltip-arrow.bottom{left:50%;top:-4px;margin-left:-4px}
 .tooltip-arrow.left{top:50%;right:-4px;margin-top:-4px}
 .tooltip-arrow.right{top:50%;left:-4px;margin-top:-4px}
+/* 全局悬停提示（utils/global-tooltip.js 接管 title）：多行原文保留换行 */
+.lm-global-tip .tooltip-body{white-space:pre-line}
 
 /* 设置中心消费：UI 字体/缩放/动画/连字/提示位置/密度/NULL 斜体 */
 body{font-family:var(--ui-font,Roboto,"NotoSansSC","PingFang SC","Microsoft YaHei",system-ui,sans-serif)}

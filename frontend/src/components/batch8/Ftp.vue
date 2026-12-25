@@ -51,7 +51,7 @@
     <div v-if="remoteErr && remoteReady" class="ftp-notice err">{{ remoteErr }}</div>
     <div v-if="localErr && localReady" class="ftp-notice err">{{ localErr }}</div>
     <div v-if="propInfo" class="fav-pop prop-pop" @click.stop>
-      <div class="fav-title">{{ $t('属性 · {0}', [propInfo.name]) }} <button class="lm-icon-btn" @click="propInfo=null"><v-icon size="13">mdi-close</v-icon></button></div>
+      <div class="fav-title">{{ $t('属性 · {0}', [propInfo.name]) }} <button class="lm-icon-btn" :title="$t('关闭')" @click="propInfo=null"><v-icon size="13">mdi-close</v-icon></button></div>
       <div v-for="(v,k) in propInfo.rows" :key="k" class="prop-row"><span class="muted">{{ k }}</span><span class="mono">{{ v }}</span></div>
     </div>
     <div v-if="editTarget" class="edit-mask" @click.self="editTarget=null">

@@ -3,7 +3,7 @@
   <div class="editor-page" @contextmenu.prevent="openCtx">
     <div class="editor-tabs">
       <button v-for="f in files" :key="f.name" class="etab" :class="{on:active===f}" @click="active=f">
-        <span class="etab-close" @click.stop="closeFile(f)"><v-icon size="12">mdi-close</v-icon></span>
+        <span class="etab-close" :title="$t('关闭文件')" @click.stop="closeFile(f)"><v-icon size="12">mdi-close</v-icon></span>
         <v-icon size="14" :color="f.color">{{ f.icon }}</v-icon>{{ f.name }}
         <span v-if="f.dirty" class="dirty-dot" :title="$t('未保存')"></span>
       </button>

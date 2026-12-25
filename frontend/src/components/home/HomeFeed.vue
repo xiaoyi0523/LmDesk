@@ -130,7 +130,7 @@
             <v-icon size="17">mdi-chevron-left</v-icon>
           </button>
           <div class="deck-dots">
-            <button v-for="(it, i) in items" :key="it.id" class="deck-dot"
+            <button v-for="(it, i) in items" :key="it.id" class="deck-dot" :title="it.title"
                     :class="{ on: i === active }" :style="i === active ? { background: levelColor(it.level) } : null"
                     @click="go(i)"></button>
           </div>

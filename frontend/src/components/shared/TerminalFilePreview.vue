@@ -25,13 +25,13 @@
         <div class="file-browser">
           <div class="browser-toolbar">
             <div class="tool-left">
-              <span class="tool-btn"><span class="mdi mdi-chevron-left" aria-hidden="true"></span></span>
-              <span class="tool-btn"><span class="mdi mdi-refresh" aria-hidden="true"></span></span>
+              <span class="tool-btn" :title="$t('返回')"><span class="mdi mdi-chevron-left" aria-hidden="true"></span></span>
+              <span class="tool-btn" :title="$t('刷新')"><span class="mdi mdi-refresh" aria-hidden="true"></span></span>
             </div>
             <div class="path-box">{{ path }}</div>
             <div class="tool-right">
-              <span class="tool-btn"><span class="mdi mdi-magnify" aria-hidden="true"></span></span>
-              <span class="tool-btn"><span class="mdi mdi-clock-outline" aria-hidden="true"></span></span>
+              <span class="tool-btn" :title="$t('搜索')"><span class="mdi mdi-magnify" aria-hidden="true"></span></span>
+              <span class="tool-btn" :title="$t('历史')"><span class="mdi mdi-clock-outline" aria-hidden="true"></span></span>
             </div>
           </div>
           <div class="total-info">{{ totalInfo }}</div>

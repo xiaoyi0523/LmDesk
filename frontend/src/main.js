@@ -10,6 +10,10 @@ import App from './App.vue'
 import { i18n, loadLocale, setLocale, codeOf, currentLocale } from './locales/index.js'
 import { appSettings, onSettingsChange } from './api/app-settings.js'
 import { installCrashReporting } from './api/crash-report.js'
+import { installGlobalTooltip } from './utils/global-tooltip.js'
+
+// 全局悬停提示：桌面 WebView 不显示原生 title，自绘 tooltip 统一接管
+installGlobalTooltip()
 
 // 前端崩溃收集：error/unhandledrejection/Vue 错误落本地盘，不自动上传
 const vueErrorHandler = installCrashReporting()
