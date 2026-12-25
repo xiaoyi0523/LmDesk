@@ -7,6 +7,7 @@ import { ref, computed, watch, onUnmounted } from 'vue'
 import { t as $t } from '../locales/index.js'
 import { mockSchema } from './tools.js'
 import { errText } from '../utils/errors.js'
+import { openDbAdvancedTab } from './db-advanced-tab.js'
 
 const colOf = (c) => typeof c === 'string'
   ? { name: c, type: '' }
@@ -104,7 +105,7 @@ export function applyFixToText(text, problem) {
  * 返回模板直接用的状态与回调；视图只加工具栏按钮 + 三个组件挂载。
  */
 export function useDbAdvanced(opts) {
-  const showBuilder = ref(false), showAdvanced = ref(false), showProblems = ref(false)
+  const showProblems = ref(false)
   const problems = ref([]), lintError = ref('')
   const enabled = () => opts.enabled ? opts.enabled() : true
 
@@ -155,17 +156,34 @@ export function useDbAdvanced(opts) {
     opts.toast?.($t('已应用快速修复'))
   }
   function onBuilderExecute(sqlText) {
-    showBuilder.value = false
     opts.sql.value = sqlText
     opts.run?.(sqlText)
+  }
+  /** 在独立标签页打开高级功能（section: builder/problems/rename/deps/model/git）。 */
+  function openTab(section = 'builder') {
+    return openDbAdvancedTab({
+      section,
+      asset: opts.asset?.() || null,
+      database: opts.database?.() || '',
+      dialect: opts.dialect?.() || '',
+      tables: advTables.value,
+      relations: advRelations.value,
+      objects: advObjects.value,
+      problems: problems.value,
+      initialSql: opts.sql.value,
+      onExecute: onBuilderExecute,
+      onSave: onBuilderSave,
+      onJump: jumpToProblem,
+      onFix: applyProblemFix,
+    })
   }
   function onBuilderSave(sqlText) {
     opts.sql.value = sqlText
     opts.saveDraft?.(sqlText)
   }
   return {
-    showBuilder, showAdvanced, showProblems, problems, lintError,
+    showProblems, problems, lintError,
     advTables, advRelations, advObjects,
-    jumpToProblem, applyProblemFix, onBuilderExecute, onBuilderSave,
+    jumpToProblem, applyProblemFix, onBuilderExecute, onBuilderSave, openTab,
   }
 }

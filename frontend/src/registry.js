@@ -40,6 +40,7 @@ export const componentLoaders = {
   SerialView: () => import('./components/batch9/SerialView.vue'),
   TelnetView: () => import('./components/batch9/TelnetView.vue'),
   MonitorView: () => import('./components/monitor/MonitorView.vue'),
+  DbAdvancedView: () => import('./components/shared/DbAdvancedView.vue'),
   // 路线图任务D：诊断/告警/项目空间/巡检/AI 洞察面板
   DiagPanel: () => import('./components/roadmap-d/DiagPanel.vue'),
   AlertPanel: () => import('./components/roadmap-d/AlertPanel.vue'),

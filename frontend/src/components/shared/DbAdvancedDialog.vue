@@ -1,5 +1,5 @@
 <template>
-  <LmDialog :title="$t('数据库高级功能')" :width="980" @close="$emit('close')">
+  <component :is="embedded ? 'div' : LmDialog" v-bind="embedded ? { class: 'adv-embed' } : { title: $t('数据库高级功能'), width: 980 }" @close="$emit('close')">
     <div class="adv">
       <div class="row muted">
         <span class="lm-tag"><v-icon size="12">mdi-database-outline</v-icon>{{ asset?.name || $t('当前连接') }}</span>
@@ -7,7 +7,7 @@
         <span v-if="dialect" class="lm-tag">{{ dialect }}</span>
         <span v-if="isMock" class="lm-tag mock">{{ $t('浏览器预览：示例数据，写操作不真正执行') }}</span>
       </div>
-      <div class="adv-tabs">
+      <div v-if="!hideTabs" class="adv-tabs">
         <button v-for="tab in TABS" :key="tab.key" class="adv-tab"
           :class="{ on: activeTab === tab.key }" @click="switchTab(tab.key)">
           <v-icon size="13">{{ tab.icon }}</v-icon>{{ tab.label }}</button>
@@ -199,7 +199,7 @@
         <div v-else class="muted hint">{{ $t('暂无历史（填目录后刷新状态）') }}</div>
       </template>
     </div>
-  </LmDialog>
+  </component>
 </template>
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue'
@@ -216,6 +216,9 @@ const props = defineProps({
   tables: { type: Array, default: () => [] },
   objects: { type: Array, default: () => [] },
   dialect: { type: String, default: '' },
+  embedded: { type: Boolean, default: false },
+  hideTabs: { type: Boolean, default: false },
+  initialTab: { type: String, default: 'rename' },
 })
 defineEmits(['close'])
 
@@ -225,7 +228,8 @@ const TABS = computed(() => [
   { key: 'model', label: $t('数据库模型'), icon: 'mdi-database-outline' },
   { key: 'git', label: 'Git', icon: 'mdi-github' },
 ])
-const activeTab = ref('rename')
+const activeTab = ref(props.initialTab || 'rename')
+watch(() => props.initialTab, (v) => { if (v) switchTab(v) })
 const isMock = !inTauriEnv()
 const busy = ref(false), error = ref(''), notice = ref('')
 
@@ -578,4 +582,5 @@ onMounted(() => {
 .foot{margin-top:2px}
 .lm-btn.sm{padding:2px 8px;font-size:12px}
 .lm-btn:disabled{opacity:.45;cursor:default}
+.adv-embed{flex:1;min-height:0;overflow:auto}
 </style>

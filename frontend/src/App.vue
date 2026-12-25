@@ -172,7 +172,7 @@
             <button class="tab list-tab" :class="{on:(!activeTab&&!feedOpen&&!scheduleOpen)||activeTab?.hidden}" @click="scheduleOpen=false;listTabClick()"><v-icon size="14">mdi-format-list-bulleted</v-icon>{{ $t('列表') }}<span class="tab-chev" :title="$t('最近视图')" @click.stop="openRecentViews($event)"><v-icon size="14">mdi-chevron-down</v-icon></span></button>
             <button class="tab list-tab" :class="{on:!activeTab&&scheduleOpen}" @click="openSchedule()"><v-icon size="14">mdi-clock-outline</v-icon>{{ $t('自动化') }}</button>
             <button v-for="t in tabs" v-show="!t.hidden" :key="t.assetId" class="tab" :class="{on:activeTab?.assetId===t.assetId,flash:t.flash}" :title="t.label||$t(t.asset.name)" @click="activateTab(t)" @mousedown.middle.prevent="middleCloseTab(t)">
-              <v-icon size="15" :color="typeColor[t.asset.type]||'#888'">{{ typeIcon[t.asset.type]||'mdi-database' }}</v-icon>
+              <v-icon size="15" :color="typeColor[t.asset.type]||'#888'">{{ t.kind==='db-advanced' ? 'mdi-cog-outline' : (typeIcon[t.asset.type]||'mdi-database') }}</v-icon>
               <span class="tab-title">{{ t.label||$t(t.asset.name) }}</span>
               <span class="tab-close" :title="$t('关闭')" @click.stop="closeTab(t)"><v-icon size="13">mdi-close</v-icon></span>
             </button>
@@ -189,7 +189,7 @@
                  大数组随页签状态保留、以 12 实例为界，不做按字节淘汰（无可靠字节口径）。 -->
             <template v-if="activeTab && activeView">
               <KeepAlive :max="12">
-                <component :is="activeView" :key="'tab:'+activeTab.assetId" :asset="activeTab.asset" />
+                <component :is="activeView" :key="'tab:'+activeTab.assetId" :asset="activeTab.asset" :tab="activeTab" @back="goBackFromAdvanced(activeTab)" />
               </KeepAlive>
             </template>
             <div v-else-if="activeTab" class="placeholder">{{ $t('{0} 视图组件尚未还原', [activeTab.asset.name]) }}</div>
@@ -447,6 +447,7 @@ import { useAppRail } from './app-rail.js'
 import { useAppFilters } from './app-filters.js'
 import { useAppTree } from './app-tree.js'
 import { useAppTabs } from './app-tabs.js'
+import { setDbAdvancedTabOpener } from './api/db-advanced-tab.js'
 import { useAppMenus } from './app-menus.js'
 import { useAppActions } from './app-actions.js'
 import { useAppLifecycle } from './app-lifecycle.js'
@@ -551,9 +552,10 @@ const { treeEl, treeTotalH, visibleRows, treeOffsetY, onTreeScroll, rowTitle, pr
     keyword, realGroups, loadRealAssets, groups })
 const { quickCmds, filteredQuickCmds, quickCmdFormOpen, quickCmdForm, quickNameInput,
   openQuickCmdForm, saveQuickCmd, copyQuickCmd, openQuickCmdMenu, openAsset, activateTab,
-  middleCloseTab, closeTab, restoreTabs, activeView } =
+  openAdvancedTab, goBackFromAdvanced, middleCloseTab, closeTab, restoreTabs, activeView } =
   useAppTabs({ keyword, menu, submenu, panelMode, showAssets, railActive, showToast,
     tabs, activeTab, groups, clearAssetTree })
+setDbAdvancedTabOpener(openAdvancedTab)
 // 资源监控：面板点数据源 -> 伪连接标签页；hash #/monitor/<sourceId>/<tab>
 function openMonitor(source, tab = 'overview'){
   if (!source) return

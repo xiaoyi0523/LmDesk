@@ -1,5 +1,5 @@
 <template>
-  <LmDialog :title="$t('可视化查询构建器')" :width="1160" @close="$emit('close')">
+  <component :is="embedded ? 'div' : LmDialog" v-bind="embedded ? { class: 'qb-embed' } : { title: $t('可视化查询构建器'), width: 1160 }" @close="$emit('close')">
     <div class="qb">
       <div v-if="usingSample" class="lm-msg warn">
         {{ $t('当前连接没有可用的表结构，画布使用示例表演示；连接真实库后显示真实表') }}</div>
@@ -160,14 +160,21 @@
       <textarea v-model="sqlText" class="qb-sql mono" spellcheck="false"
         :placeholder="$t('画布生成的 SQL 显示在这里，可直接手改')" @input="onSqlInput"></textarea>
     </div>
-    <template #footer>
+    <div v-if="embedded" class="qb-foot">
+      <button class="lm-btn" @click="$emit('close')">{{ $t('关闭') }}</button>
+      <button class="lm-btn" :disabled="!sqlText.trim()" @click="$emit('save', sqlText)">
+        <v-icon size="14">mdi-content-save-outline</v-icon>{{ $t('存草稿') }}</button>
+      <button class="lm-btn primary" :disabled="!sqlText.trim()" @click="$emit('execute', sqlText)">
+        <v-icon size="14">mdi-play-circle-outline</v-icon>{{ $t('执行') }}</button>
+    </div>
+    <template v-if="!embedded" #footer>
       <button class="lm-btn" @click="$emit('close')">{{ $t('关闭') }}</button>
       <button class="lm-btn" :disabled="!sqlText.trim()" @click="$emit('save', sqlText)">
         <v-icon size="14">mdi-content-save-outline</v-icon>{{ $t('存草稿') }}</button>
       <button class="lm-btn primary" :disabled="!sqlText.trim()" @click="$emit('execute', sqlText)">
         <v-icon size="14">mdi-play-circle-outline</v-icon>{{ $t('执行') }}</button>
     </template>
-  </LmDialog>
+  </component>
 </template>
 <script setup>
 import { ref, reactive, computed, watch, onMounted } from 'vue'
@@ -181,6 +188,7 @@ const props = defineProps({
   relations: { type: Array, default: () => [] },
   dialect: { type: String, default: '' },
   initialSql: { type: String, default: '' },
+  embedded: { type: Boolean, default: false },
 })
 defineEmits(['execute', 'save', 'close'])
 
@@ -454,4 +462,8 @@ onMounted(() => {
 .empty{font-size:12px;padding:4px 2px}
 .lm-btn.sm{padding:2px 8px;font-size:12px}
 .lm-btn:disabled{opacity:.45;cursor:default}
+.qb-embed{display:flex;flex-direction:column;flex:1;min-height:0}
+.qb-embed .qb{flex:1;min-height:0}
+.qb-embed .qb-canvas{height:min(52vh,560px)}
+.qb-foot{display:flex;justify-content:flex-end;gap:8px;padding-top:10px}
 </style>
