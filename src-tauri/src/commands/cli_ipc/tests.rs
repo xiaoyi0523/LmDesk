@@ -182,3 +182,29 @@ fn terminal_write_blocked_when_claimed_except_prefill() {
     // 未登记 session 不拦
     assert!(check_terminal_write("unknown-session", "x").is_ok());
 }
+
+#[test]
+fn diagnose_run_asset_attribution() {
+    // C01：A/B 双资产与无归属记录的归属判定
+    let mk = |asset_id: &str, payload: serde_json::Value| {
+        let mut r: lm_core::TaskRecord =
+            serde_json::from_value(serde_json::json!({
+                "kind": "schedule", "payload": payload,
+            })).unwrap();
+        r.asset_id = asset_id.to_string();
+        r
+    };
+    let a = mk("asset-a", serde_json::json!({}));
+    assert_eq!(super::diagnose::run_asset_ids(&a), vec!["asset-a"]);
+    // 跨资产：spec.targets 两目标都保留
+    let ab = mk("", serde_json::json!({"spec": {"targets": [
+        {"asset_id": "asset-a"}, {"asset_id": "asset-b"}]}}));
+    assert_eq!(super::diagnose::run_asset_ids(&ab),
+        vec!["asset-a", "asset-b"]);
+    // 无归属：空集合（diagnose 单列 unattributed，不混入目标）
+    let none = mk("", serde_json::json!({"spec": {"steps": []}}));
+    assert!(super::diagnose::run_asset_ids(&none).is_empty());
+    // local 目标不算资产归属
+    let local = mk("local", serde_json::json!({}));
+    assert!(super::diagnose::run_asset_ids(&local).is_empty());
+}

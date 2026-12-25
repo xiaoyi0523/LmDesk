@@ -20,13 +20,19 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use store::{heartbeat_age_ms, now_ms, read_json_file, read_jsonl, Paths};
+use store::{count_jsonl_lines, heartbeat_age_ms, load_revoked_state,
+    load_state, now_ms, read_json_file, read_jsonl_tail, Paths};
 
 fn print_help() {
     println!("lm-worker {} — LmDesk 无人值守 Worker", env!("CARGO_PKG_VERSION"));
     println!("用法：");
     println!("  lm-worker daemon [--data-dir <路径>]        常驻运行（5 秒 tick + 5 分钟学习）");
-    println!("  lm-worker run --once [--force] [--data-dir <路径>]  跑一轮到期任务后退出（--force 忽略到期重跑，once 与禁用任务除外）");
+    println!("  lm-worker run --once [--force] [--rerun <task_id>] [--data-dir <路径>]");
+    println!("      跑一轮到期任务后退出。--force 手动立即运行（不消耗未来时隙，");
+    println!("      已执行的 once 不重跑）；--rerun 人工补跑指定任务（消耗其时隙，");
+    println!("      未授权/受限阻断后重新授权只能经此补跑）。");
+    println!("  退出码：0 正常/未到期，1 有任务失败，2 用法错误，");
+    println!("      3 部分故障（坏配置/未授权/受限/结果未知/outbox 写失败）");
     println!("  lm-worker status [--data-dir <路径>]        打印状态 JSON");
     println!("  lm-worker learn --once [--data-dir <路径>]  跑一轮后台学习后退出");
 }
@@ -35,6 +41,7 @@ struct Args {
     command: String,
     data_dir: Option<PathBuf>,
     force: bool,
+    rerun: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -42,6 +49,7 @@ fn parse_args() -> Result<Args, String> {
     let mut command = String::new();
     let mut data_dir = None;
     let mut force = false;
+    let mut rerun = None;
     let mut i = 0;
     while i < raw.len() {
         match raw[i].as_str() {
@@ -51,6 +59,10 @@ fn parse_args() -> Result<Args, String> {
                     raw.get(i).ok_or("--data-dir 缺路径参数")?));
             }
             "--force" => force = true,
+            "--rerun" => {
+                i += 1;
+                rerun = Some(raw.get(i).ok_or("--rerun 缺 task_id 参数")?.clone());
+            }
             "--once" => {}
             "--help" | "-h" | "help" => command = "help".into(),
             "--version" | "-V" => command = "version".into(),
@@ -62,7 +74,7 @@ fn parse_args() -> Result<Args, String> {
         i += 1;
     }
     if command.is_empty() { command = "help".into(); }
-    Ok(Args { command, data_dir, force })
+    Ok(Args { command, data_dir, force, rerun })
 }
 
 fn main() {
@@ -79,7 +91,7 @@ fn main() {
         "help" => { print_help(); 0 }
         "version" => { println!("lm-worker {}", env!("CARGO_PKG_VERSION")); 0 }
         "daemon" => cmd_daemon(&paths),
-        "run" => cmd_run_once(&paths, args.force),
+        "run" => cmd_run_once(&paths, args.force, args.rerun),
         "status" => cmd_status(&paths),
         "learn" => cmd_learn_once(&paths),
         other => {
@@ -120,10 +132,12 @@ fn cmd_daemon(paths: &Paths) -> i32 {
         for e in &summary.errors {
             eprintln!("[lm-worker] {e}");
         }
-        if summary.ran > 0 || summary.unauthorized > 0 {
-            println!("[lm-worker] 本轮执行 {} 个、未授权跳过 {} 个、禁用 {} 个，{}",
-                summary.ran, summary.unauthorized, summary.disabled,
-                summary.recap.summary_line());
+        if summary.ran > 0 || summary.unauthorized > 0
+            || summary.restricted > 0
+        {
+            println!("[lm-worker] 本轮执行 {} 个、未授权跳过 {} 个、受限 {} 个、禁用 {} 个，{}",
+                summary.ran, summary.unauthorized, summary.restricted,
+                summary.disabled, summary.recap.summary_line());
         }
         let now = now_ms();
         if now - last_learn_ms >= learn::LEARN_INTERVAL_MS {
@@ -136,14 +150,16 @@ fn cmd_daemon(paths: &Paths) -> i32 {
     }
 }
 
-fn cmd_run_once(paths: &Paths, force: bool) -> i32 {
+fn cmd_run_once(paths: &Paths, force: bool,
+    rerun: Option<String>) -> i32 {
     if let Err(e) = store::acquire_lock(paths, "oneshot") {
         eprintln!("{e}");
         return 1;
     }
     let started = now_ms();
     spawn_heartbeat(paths, "oneshot", started);
-    let summary = runner::run_due(paths, force);
+    let summary = runner::run_due_opts(paths,
+        &runner::RunOptions { force, rerun });
     let _ = store::write_heartbeat(paths, "oneshot", started);
     store::release_lock(paths);
     for e in &summary.errors {
@@ -152,12 +168,17 @@ fn cmd_run_once(paths: &Paths, force: bool) -> i32 {
     println!("{}", serde_json::to_string_pretty(&json!({
         "ran": summary.ran,
         "unauthorized": summary.unauthorized,
+        "restricted": summary.restricted,
+        "blocked": summary.blocked,
+        "baselined": summary.baselined,
         "not_due": summary.not_due,
         "disabled": summary.disabled,
+        "outcome": summary.outcome(),
+        "exit_code": summary.exit_code(),
         "recap": serde_json::to_value(summary.recap).unwrap_or(Value::Null),
         "errors": summary.errors,
     })).unwrap_or_default());
-    if summary.recap.failed > 0 { 1 } else { 0 }
+    summary.exit_code()
 }
 
 fn cmd_learn_once(paths: &Paths) -> i32 {
@@ -167,21 +188,25 @@ fn cmd_learn_once(paths: &Paths) -> i32 {
     }
     let outcome = learn::learn_once(paths, &owner());
     println!("{}", serde_json::to_string_pretty(&outcome.status).unwrap_or_default());
-    0
+    // feed 打开失败属部分故障（退出码 3），不报假成功
+    if outcome.status.pointer("/feed/error").is_some() { 3 } else { 0 }
 }
 
 fn cmd_status(paths: &Paths) -> i32 {
     let now = now_ms();
     let (published, pub_errs) = store::load_published(paths);
     let (grants, grant_errs) = store::load_grants(paths);
-    let revoked = store::load_revoked(paths);
-    let results = read_jsonl(&paths.results_file());
-    let outbox = read_jsonl(&paths.outbox_file());
+    let revoked_state = load_revoked_state(paths);
+    let revoked = revoked_state.ids();
+    // W08：状态展示只读尾部，不全量解析历史
+    let results = read_jsonl_tail(&paths.results_file(), 200);
+    let worker_state = load_state(paths).unwrap_or_default();
     let heartbeat = read_json_file(&paths.heartbeat_file());
     let age = heartbeat_age_ms(paths, now);
     let tasks: Vec<Value> = published.iter().map(|t| {
         let grant = grants.iter().find(|g| g.task_id == t.task_id);
-        let decision = lm_core::worker_unattended::authorize_task(grant, t, &revoked, now);
+        let decision = lm_core::worker_unattended::authorize_task_with_revoked_state(
+            grant, t, &revoked_state, now);
         let (authorized, via, reason) = match &decision {
             lm_core::worker_unattended::AuthDecision::Granted => (true, "grant", Value::Null),
             lm_core::worker_unattended::AuthDecision::Secretless => (true, "secretless", Value::Null),
@@ -201,6 +226,13 @@ fn cmd_status(paths: &Paths) -> i32 {
             "authorized": authorized, "authorized_via": via, "reason": reason,
             "last_status": last.and_then(|r| r.get("status")).cloned().unwrap_or(Value::Null),
             "last_slot_ms": last.and_then(|r| r.get("slot_ms")).cloned().unwrap_or(Value::Null),
+            "next_due_ms": worker_state.tasks.get(&t.task_id)
+                .and_then(|s| s.next_due_ms),
+            "blocked_slot_ms": worker_state.tasks.get(&t.task_id)
+                .and_then(|s| s.blocked_slot_ms),
+            "unsupported_features":
+                lm_core::worker_unattended::unsupported_worker_features(
+                    &t.definition),
         })
     }).collect();
     let status = json!({
@@ -211,11 +243,16 @@ fn cmd_status(paths: &Paths) -> i32 {
         "heartbeat_age_ms": age,
         "online": age.map(|a| a < 30_000).unwrap_or(false),
         "tasks": tasks,
-        "results_count": results.len(),
-        "outbox_count": outbox.len(),
+        "revoked_state": revoked_state.kind(),
+        "revoked_count": revoked.len(),
+        "restricted_reason": revoked_state.restricted_reason(),
+        "results_count": count_jsonl_lines(&paths.results_file()),
+        "outbox_count": count_jsonl_lines(&paths.outbox_file()),
         "learn_status": read_json_file(&paths.learn_status_file()),
-        "errors": pub_errs.into_iter().chain(grant_errs).collect::<Vec<_>>(),
+        "errors": pub_errs.into_iter().chain(grant_errs)
+            .chain(revoked_state.restricted_reason())
+            .collect::<Vec<_>>(),
     });
     println!("{}", serde_json::to_string_pretty(&status).unwrap_or_default());
-    0
+    if revoked_state.restricted_reason().is_some() { 3 } else { 0 }
 }

@@ -12,7 +12,7 @@ use lm_core::automation_backup::stream_file_digest;
 use lm_core::worker_unattended::{is_secretless_action, RecapStatus};
 use serde_json::{json, Value};
 
-use crate::store::{append_jsonl, now_ms, Paths};
+use crate::store::{append_jsonl_dedup, now_ms, Paths};
 
 pub struct StepOutcome {
     pub status: RecapStatus,
@@ -44,6 +44,13 @@ fn timeout(cfg: &Value, default_secs: u64) -> Duration {
 }
 
 pub fn execute_step(paths: &Paths, task_id: &str, action: &str, cfg: &Value) -> StepOutcome {
+    execute_step_ctx(paths, task_id, action, cfg, "")
+}
+
+/// 带运行上下文执行一步：`dedup_scope`（run_id）让同一运行的
+/// 通知排队去重（W06），重试不重复落 outbox。
+pub fn execute_step_ctx(paths: &Paths, task_id: &str, action: &str,
+    cfg: &Value, dedup_scope: &str) -> StepOutcome {
     if !is_secretless_action(action) {
         // B 档：授权只把凭证子集加密保管，Worker 执行引擎尚未
         // 接入凭证动作，明说暂不执行，不假装跑过。
@@ -59,7 +66,7 @@ pub fn execute_step(paths: &Paths, task_id: &str, action: &str, cfg: &Value) -> 
         "cert_check" => act_cert_check(cfg),
         "disk_analysis" => act_disk_analysis(cfg),
         "health" | "check" => act_health(cfg),
-        "notify" | "remind" => act_notify(paths, task_id, cfg),
+        "notify" | "remind" => act_notify(paths, task_id, cfg, dedup_scope),
         "backup_files" => act_backup_files(cfg),
         "condition" => act_condition(cfg),
         _ => skipped(format!("动作 {action} 未实现")),
@@ -366,47 +373,86 @@ fn act_health(cfg: &Value) -> StepOutcome {
     }
 }
 
-fn act_notify(paths: &Paths, task_id: &str, cfg: &Value) -> StepOutcome {
+fn act_notify(paths: &Paths, task_id: &str, cfg: &Value,
+    dedup_scope: &str) -> StepOutcome {
     let title = cfg_str(cfg, &["title"]).unwrap_or("LmDesk Worker 通知").to_string();
     let text = cfg_str(cfg, &["text", "message", "body"]).unwrap_or("").to_string();
     let level = cfg_str(cfg, &["level"]).unwrap_or("info").to_string();
+    // W06：排队成功/已送达/状态未知/不可排队严格区分；outbox
+    // 写失败显式 failed，绝不报「已落 outbox」。
+    let dedup_key = lm_core::automation_backup::sha256_hex(format!(
+        "notify|{task_id}|{dedup_scope}|{title}|{text}").as_bytes());
+    let queue = |note: &str| -> Result<bool, String> {
+        append_jsonl_dedup(&paths.outbox_file(), &json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "dedup_key": dedup_key, "created_at_ms": now_ms(),
+            "kind": "notify", "task_id": task_id, "level": level,
+            "title": title, "body": text, "delivered": false,
+            "delivery": "queued", "note": note,
+        }), &dedup_key).map_err(|e| e.to_string())
+    };
     if let Some(webhook) = cfg_str(cfg, &["webhook_url", "webhook", "url"]) {
         let url = match parse_url(webhook) {
             Ok(u) => u,
-            Err(e) => return failed(e, json!({})),
+            Err(e) => return failed(e, json!({"delivery": "not_queued"})),
         };
         if url.https {
-            // https webhook 无 TLS 栈发不了：落 outbox 待 GUI/后续通道补发，如实标注。
-            let _ = append_jsonl(&paths.outbox_file(), &json!({
-                "id": uuid::Uuid::new_v4().to_string(), "created_at_ms": now_ms(),
-                "kind": "notify", "task_id": task_id, "level": level,
-                "title": title, "body": text, "delivered": false,
-                "note": "https webhook 无 TLS 栈未直发，落 outbox 待补发",
-            }));
-            return StepOutcome { status: RecapStatus::Unknown,
-                message: "https webhook 未直发（无 TLS 栈），已落 outbox 待补发".into(),
-                detail: json!({"channel": "webhook", "delivered": false}) };
+            // https webhook 无 TLS 栈发不了：落 outbox 待补发；
+            // 落盘失败即不可排队，显式失败。
+            return match queue("https webhook 无 TLS 栈未直发，落 outbox 待补发") {
+                Ok(_) => StepOutcome { status: RecapStatus::Unknown,
+                    message: "https webhook 未直发（无 TLS 栈），已排队 outbox 待补发".into(),
+                    detail: json!({"channel": "webhook",
+                        "delivered": false, "delivery": "queued",
+                        "dedup_key": dedup_key}) },
+                Err(e) => failed(format!(
+                    "https webhook 未直发且写 outbox 失败（不可排队）：{e}"),
+                    json!({"channel": "webhook", "delivered": false,
+                        "delivery": "not_queued"})),
+            };
         }
         let payload = json!({"title": title, "text": text, "level": level,
                              "source": "lm-worker", "task_id": task_id}).to_string();
         return match http_request(&url, "POST", Some(&payload), timeout(cfg, 10)) {
             Ok(status) if (200..300).contains(&status) => changed(
-                format!("webhook 通知已发送（{status}）"),
-                json!({"channel": "webhook", "status": status, "delivered": true})),
-            Ok(status) => failed(format!("webhook 返回 {status}"),
-                json!({"channel": "webhook", "status": status, "delivered": false})),
-            Err(e) => failed(e, json!({"channel": "webhook", "delivered": false})),
+                format!("webhook 通知已送达（{status}）"),
+                json!({"channel": "webhook", "status": status,
+                    "delivered": true, "delivery": "delivered"})),
+            Ok(status) => match queue(&format!("webhook 返回 {status}，落 outbox 待补发")) {
+                Ok(_) => StepOutcome { status: RecapStatus::Unknown,
+                    message: format!("webhook 返回 {status} 未送达，已排队 outbox 待补发"),
+                    detail: json!({"channel": "webhook", "status": status,
+                        "delivered": false, "delivery": "queued",
+                        "dedup_key": dedup_key}) },
+                Err(e) => failed(format!(
+                    "webhook 返回 {status} 且写 outbox 失败（不可排队）：{e}"),
+                    json!({"channel": "webhook", "status": status,
+                        "delivered": false, "delivery": "not_queued"})),
+            },
+            Err(e) => match queue(&format!("webhook 发送失败（{e}），落 outbox 待补发")) {
+                Ok(_) => StepOutcome { status: RecapStatus::Unknown,
+                    message: format!("webhook 发送失败未送达，已排队 outbox 待补发：{e}"),
+                    detail: json!({"channel": "webhook",
+                        "delivered": false, "delivery": "queued",
+                        "dedup_key": dedup_key}) },
+                Err(qe) => failed(format!(
+                    "webhook 发送失败且写 outbox 失败（不可排队）：{e}；{qe}"),
+                    json!({"channel": "webhook", "delivered": false,
+                        "delivery": "not_queued"})),
+            },
         };
     }
     // 无 webhook：落 outbox，GUI 打开补看（feed/toast 的无人值守形态）。
-    match append_jsonl(&paths.outbox_file(), &json!({
-        "id": uuid::Uuid::new_v4().to_string(), "created_at_ms": now_ms(),
-        "kind": "notify", "task_id": task_id, "level": level,
-        "title": title, "body": text, "delivered": false,
-    })) {
-        Ok(()) => changed("通知已落 outbox，GUI 打开补看".into(),
-            json!({"channel": "outbox", "delivered": false})),
-        Err(e) => failed(format!("写 outbox 失败：{e}"), json!({})),
+    match queue("") {
+        Ok(true) => changed("通知已排队 outbox，GUI 打开补看".into(),
+            json!({"channel": "outbox", "delivered": false,
+                "delivery": "queued", "dedup_key": dedup_key})),
+        Ok(false) => ok("通知已在 outbox 排队（同运行去重，未重复写入）".into(),
+            json!({"channel": "outbox", "delivered": false,
+                "delivery": "queued", "dedup_key": dedup_key})),
+        Err(e) => failed(format!("写 outbox 失败（不可排队）：{e}"),
+            json!({"channel": "outbox", "delivered": false,
+                "delivery": "not_queued"})),
     }
 }
 
@@ -419,6 +465,10 @@ fn act_condition(cfg: &Value) -> StepOutcome {
     }
 }
 
+/// W01 多源备份：复制前构造完整相对路径映射，冲突（同名/大小写/
+/// Unicode 近似/保留名）用稳定源根标识（源根规范路径哈希）区分，
+/// 仍冲突则拒绝；写新世代目录逐文件比对摘要，清单原子提交，
+/// 失败保留上次成功世代。目录遍历/读权限失败显式报错不跳过。
 fn act_backup_files(cfg: &Value) -> StepOutcome {
     let mut sources: Vec<PathBuf> = Vec::new();
     if let Some(arr) = cfg.get("sources").and_then(Value::as_array) {
@@ -437,81 +487,348 @@ fn act_backup_files(cfg: &Value) -> StepOutcome {
     if let Err(e) = std::fs::create_dir_all(&dest_dir) {
         return failed(format!("创建备份目录失败：{e}"), json!({"dest_dir": dest_raw}));
     }
-    // 展开源文件清单：(源路径, 目标相对路径)
-    let mut plan: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let dest_canon = match std::fs::canonicalize(&dest_dir) {
+        Ok(p) => p,
+        Err(e) => return failed(format!("备份目录不可用：{e}"), json!({})),
+    };
+
+    // 展开源文件清单：(源路径, 源根标识, 目标相对路径)
+    struct PlanItem {
+        src: PathBuf,
+        root_id: String,
+        root_label: String,
+        rel: PathBuf,
+    }
+    let mut plan: Vec<PlanItem> = Vec::new();
+    let mut seen_src: std::collections::BTreeSet<PathBuf> =
+        std::collections::BTreeSet::new();
     for src in &sources {
-        if src.is_file() {
-            if let Some(name) = src.file_name() {
-                plan.push((src.clone(), PathBuf::from(name)));
+        let src_canon = match std::fs::canonicalize(src) {
+            Ok(p) => p,
+            Err(e) => return failed(
+                format!("备份源不存在或不可读：{}（{e}）", src.display()),
+                json!({"source": src.display().to_string()})),
+        };
+        // 源/目标重叠拒绝：目标在源内会递归备份自己，源在目标内
+        // 会把上次备份再备份。
+        if dest_canon.starts_with(&src_canon)
+            || src_canon.starts_with(&dest_canon)
+        {
+            return failed(format!(
+                "备份源与目标目录重叠，拒绝执行：源 {} 目标 {}",
+                src_canon.display(), dest_canon.display()), json!({}));
+        }
+        let root_id = lm_core::automation_backup::sha256_hex(
+            src_canon.display().to_string().as_bytes())[..12].to_string();
+        let root_name = src_canon.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "root".into());
+        let root_label = format!("{root_name}-{root_id}");
+        let meta = match std::fs::metadata(&src_canon) {
+            Ok(m) => m,
+            Err(e) => return failed(
+                format!("读备份源 {} 失败：{e}", src.display()), json!({})),
+        };
+        if meta.is_file() {
+            if seen_src.insert(src_canon.clone()) {
+                plan.push(PlanItem {
+                    src: src_canon,
+                    root_id,
+                    root_label,
+                    rel: PathBuf::from(&root_name),
+                });
             }
-        } else if src.is_dir() {
-            let base = src.file_name().map(PathBuf::from).unwrap_or_default();
-            let mut stack = vec![src.clone()];
+        } else if meta.is_dir() {
+            let base = PathBuf::from(&root_name);
+            let mut stack = vec![src_canon.clone()];
+            let mut visited_dirs: std::collections::BTreeSet<PathBuf> =
+                std::collections::BTreeSet::new();
             while let Some(dir) = stack.pop() {
-                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-                for entry in entries.flatten() {
+                let dir_canon = match std::fs::canonicalize(&dir) {
+                    Ok(p) => p,
+                    Err(e) => return failed(format!(
+                        "读备份目录 {} 失败：{e}", dir.display()), json!({})),
+                };
+                if !visited_dirs.insert(dir_canon.clone()) {
+                    return failed(format!(
+                        "备份源存在目录环/重复挂载，拒绝执行：{}",
+                        dir.display()), json!({}));
+                }
+                if dest_canon.starts_with(&dir_canon) {
+                    return failed(
+                        "备份目标位于源目录内，拒绝执行".into(), json!({}));
+                }
+                let entries = match std::fs::read_dir(&dir) {
+                    Ok(e) => e,
+                    Err(e) => return failed(format!(
+                        "遍历备份目录 {} 失败：{e}", dir.display()),
+                        json!({})),
+                };
+                for entry in entries {
+                    let entry = match entry {
+                        Ok(e) => e,
+                        Err(e) => return failed(format!(
+                            "遍历备份目录 {} 失败：{e}", dir.display()),
+                            json!({})),
+                    };
                     let p = entry.path();
-                    if p.is_dir() {
+                    let ft = match entry.file_type() {
+                        Ok(t) => t,
+                        Err(e) => return failed(format!(
+                            "读 {} 类型失败：{e}", p.display()), json!({})),
+                    };
+                    if ft.is_dir() || (ft.is_symlink() && p.is_dir()) {
                         stack.push(p);
-                    } else if p.is_file() {
-                        if let Ok(rel) = p.strip_prefix(src) {
-                            plan.push((p.clone(), base.join(rel)));
+                    } else if ft.is_file() || (ft.is_symlink() && p.is_file()) {
+                        let p_canon = match std::fs::canonicalize(&p) {
+                            Ok(c) => c,
+                            Err(e) => return failed(format!(
+                                "读备份文件 {} 失败：{e}", p.display()),
+                                json!({})),
+                        };
+                        if p_canon.starts_with(&dest_canon) {
+                            return failed(format!(
+                                "备份源文件位于目标目录内，拒绝执行：{}",
+                                p.display()), json!({}));
                         }
+                        if seen_src.insert(p_canon.clone()) {
+                            // 相对路径按逻辑路径（保留符号链接层级名）
+                            let rel_inner = p.strip_prefix(src)
+                                .unwrap_or(&p).to_path_buf();
+                            plan.push(PlanItem {
+                                src: p_canon,
+                                root_id: root_id.clone(),
+                                root_label: root_label.clone(),
+                                rel: base.join(rel_inner),
+                            });
+                        }
+                    } else {
+                        return failed(format!(
+                            "备份源含非普通文件，拒绝跳过式备份：{}",
+                            p.display()), json!({}));
                     }
                 }
             }
         } else {
-            return failed(format!("备份源不存在：{}", src.display()),
+            return failed(format!("备份源不是文件或目录：{}", src.display()),
                 json!({"source": src.display().to_string()}));
         }
     }
-    plan.sort();
-    let mut copied = 0usize;
-    let mut unchanged = 0usize;
-    let mut manifest: Vec<Value> = Vec::new();
-    for (src, rel) in &plan {
-        let dest = dest_dir.join(rel);
-        let src_digest = match stream_file_digest(src) {
-            Ok(d) => d,
-            Err(e) => return failed(format!("读源文件 {} 失败：{e}", src.display()), json!({})),
-        };
-        let same = dest.is_file()
-            && stream_file_digest(&dest).map(|d| d.sha256 == src_digest.sha256).unwrap_or(false);
-        if same {
-            unchanged += 1; // 幂等：目标已存在同哈希报 ok，不重写
-        } else {
-            if let Some(parent) = dest.parent() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
-                    return failed(format!("创建目录失败：{e}"), json!({}));
+    if plan.is_empty() {
+        return failed("备份源展开后没有文件".into(), json!({}));
+    }
+    // 保留名/非法字符检测（跨平台安全，Windows 保留名拒绝）
+    fn rel_key(rel: &Path) -> String {
+        rel.components().map(|c| c.as_os_str().to_string_lossy()
+            .to_lowercase()).collect::<Vec<_>>().join("/")
+    }
+    for item in &plan {
+        for comp in item.rel.components() {
+            let name = comp.as_os_str().to_string_lossy();
+            let stem = name.split('.').next().unwrap_or("")
+                .to_ascii_uppercase();
+            if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL"
+                | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6"
+                | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3"
+                | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9")
+                || name.chars().any(|c| matches!(c,
+                    '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+                || name.ends_with('.') || name.ends_with(' ')
+            {
+                return failed(format!(
+                    "备份目标含保留/非法文件名，拒绝执行：{}（源 {}）",
+                    item.rel.display(), item.src.display()), json!({}));
+            }
+        }
+    }
+    // 冲突映射：同 rel_key（大小写不敏感）来自不同源根时，
+    // 冲突项改放 <源根标签>/<原相对路径>；仍冲突则拒绝。
+    {
+        let mut groups: std::collections::BTreeMap<String, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for (i, item) in plan.iter().enumerate() {
+            groups.entry(rel_key(&item.rel)).or_default().push(i);
+        }
+        let mut remap: Vec<Option<PathBuf>> = vec![None; plan.len()];
+        for idxs in groups.values() {
+            if idxs.len() > 1 {
+                for &i in idxs {
+                    remap[i] = Some(PathBuf::from(&plan[i].root_label)
+                        .join(&plan[i].rel));
                 }
             }
-            if let Err(e) = std::fs::copy(src, &dest) {
-                return failed(format!("复制 {} 失败：{e}", src.display()), json!({}));
+        }
+        for (i, r) in remap.into_iter().enumerate() {
+            if let Some(r) = r {
+                plan[i].rel = r;
             }
-            copied += 1;
         }
-        manifest.push(json!({"path": rel.display().to_string(),
-                             "size": src_digest.size, "sha256": src_digest.sha256}));
+        let mut seen: std::collections::BTreeMap<String, PathBuf> =
+            std::collections::BTreeMap::new();
+        for item in &plan {
+            let key = rel_key(&item.rel);
+            if let Some(prev) = seen.get(&key) {
+                return failed(format!(
+                    "备份目标路径冲突且无法用源根标识区分，拒绝执行：\
+                     {} 与 {} 都映射到 {}",
+                    prev.display(), item.src.display(),
+                    item.rel.display()), json!({}));
+            }
+            seen.insert(key, item.src.clone());
+        }
     }
-    // 清单确定性内容（无时间戳），内容不变不重写，保证连跑第二次 changed=0。
-    let manifest_text = serde_json::to_string_pretty(&json!({
-        "format": "lmdesk-backup-files", "files": manifest,
-    })).unwrap_or_default();
+    plan.sort_by(|a, b| a.rel.cmp(&b.rel));
+
+    // 源摘要（复制前算，世代内逐文件复验）
+    let mut digests: Vec<(u64, String)> = Vec::new();
+    for item in &plan {
+        match stream_file_digest(&item.src) {
+            Ok(d) => digests.push((d.size, d.sha256)),
+            Err(e) => return failed(format!(
+                "读源文件 {} 失败：{e}", item.src.display()), json!({})),
+        }
+    }
+    let manifest_files: Vec<Value> = plan.iter().zip(&digests)
+        .map(|(item, (size, sha))| json!({
+            "path": item.rel.display().to_string(),
+            "source": item.src.display().to_string(),
+            "root_id": item.root_id,
+            "size": size, "sha256": sha,
+        })).collect();
     let manifest_path = dest_dir.join(".lmdesk-backup-manifest.json");
-    let manifest_changed = std::fs::read_to_string(&manifest_path)
-        .map(|old| old != manifest_text).unwrap_or(true);
-    if manifest_changed {
-        if let Err(e) = std::fs::write(&manifest_path, &manifest_text) {
-            return failed(format!("写备份清单失败：{e}"), json!({}));
+    // 幂等：与当前清单逐条一致且目标文件摘要复验通过 → ok 不重写
+    if let Ok(old_text) = std::fs::read_to_string(&manifest_path) {
+        if let Ok(old) = serde_json::from_str::<Value>(&old_text) {
+            let old_files = old.get("files").cloned().unwrap_or(Value::Null);
+            if old_files == Value::Array(manifest_files.clone()) {
+                let mut all_same = true;
+                for (item, (_, sha)) in plan.iter().zip(&digests) {
+                    let dest = dest_dir.join(&item.rel);
+                    match stream_file_digest(&dest) {
+                        Ok(d) if &d.sha256 == sha => {}
+                        _ => { all_same = false; break; }
+                    }
+                }
+                if all_same {
+                    return ok(format!(
+                        "备份已是最新：{} 个文件同哈希未重写", plan.len()),
+                        json!({"dest_dir": dest_raw,
+                            "copied": 0, "unchanged": plan.len(),
+                            "generation": old.get("generation"),
+                            "manifest": manifest_path.display().to_string()}));
+                }
+            }
         }
     }
-    let detail = json!({"dest_dir": dest_raw, "copied": copied, "unchanged": unchanged,
-                        "manifest": manifest_path.display().to_string()});
-    if copied == 0 && !manifest_changed {
-        ok(format!("备份已是最新：{unchanged} 个文件同哈希未重写"), detail)
-    } else {
-        changed(format!("备份完成：复制 {copied} 个、未变 {unchanged} 个"), detail)
+
+    // 新世代：先写世代目录并逐文件复验，全部通过才提交到目标根
+    // + 原子替换清单；失败删除半成品世代，旧清单/旧世代保留。
+    let generation = format!("{}-{}", now_ms(), uuid::Uuid::new_v4());
+    let gen_root = dest_dir.join(".lmdesk-generations");
+    let gen_dir = gen_root.join(&generation);
+    let cleanup_gen = |gen_dir: &Path| {
+        let _ = std::fs::remove_dir_all(gen_dir);
+    };
+    if let Err(e) = std::fs::create_dir_all(&gen_dir) {
+        return failed(format!("创建备份世代目录失败：{e}"), json!({}));
     }
+    for (item, (_, sha)) in plan.iter().zip(&digests) {
+        let staged = gen_dir.join(&item.rel);
+        if let Some(parent) = staged.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                cleanup_gen(&gen_dir);
+                return failed(format!("创建目录失败：{e}"), json!({}));
+            }
+        }
+        if let Err(e) = std::fs::copy(&item.src, &staged) {
+            cleanup_gen(&gen_dir);
+            return failed(format!(
+                "复制 {} 失败：{e}（上次成功备份保留）",
+                item.src.display()), json!({}));
+        }
+        match stream_file_digest(&staged) {
+            Ok(d) if &d.sha256 == sha => {}
+            Ok(_) => {
+                cleanup_gen(&gen_dir);
+                return failed(format!(
+                    "备份副本摘要复验不一致：{}（上次成功备份保留）",
+                    item.src.display()), json!({}));
+            }
+            Err(e) => {
+                cleanup_gen(&gen_dir);
+                return failed(format!(
+                    "复验备份副本 {} 失败：{e}", staged.display()),
+                    json!({}));
+            }
+        }
+    }
+    let manifest = json!({
+        "format": "lmdesk-backup-files", "version": 2,
+        "generation": generation, "files": manifest_files,
+    });
+    let manifest_text = serde_json::to_string_pretty(&manifest)
+        .unwrap_or_default();
+    if let Err(e) = std::fs::write(
+        gen_dir.join(".lmdesk-backup-manifest.json"), &manifest_text)
+    {
+        cleanup_gen(&gen_dir);
+        return failed(format!("写世代清单失败：{e}"), json!({}));
+    }
+    // 提交：世代文件逐个 rename 到目标根（同文件系统原子替换），
+    // 清单最后原子替换；中途失败旧清单仍指向旧世代可恢复。
+    for item in &plan {
+        let staged = gen_dir.join(&item.rel);
+        let dest = dest_dir.join(&item.rel);
+        if let Some(parent) = dest.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                return failed(format!(
+                    "提交备份创建目录失败：{e}（旧清单/旧世代保留）"),
+                    json!({"generation": generation}));
+            }
+        }
+        // 硬链接优先（世代与目标根共享内容，省空间）；不支持则复制
+        let tmp = dest.with_extension(format!(
+            "lmdesk-tmp-{}", uuid::Uuid::new_v4()));
+        let linked = std::fs::hard_link(&staged, &tmp).is_ok()
+            || std::fs::copy(&staged, &tmp).is_ok();
+        if !linked {
+            let _ = std::fs::remove_file(&tmp);
+            return failed(format!(
+                "提交备份文件 {} 失败（旧清单/旧世代保留）",
+                item.rel.display()), json!({"generation": generation}));
+        }
+        if let Err(e) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return failed(format!(
+                "提交备份文件 {} 失败：{e}（旧清单/旧世代保留）",
+                item.rel.display()), json!({"generation": generation}));
+        }
+    }
+    let manifest_tmp = dest_dir.join(format!(
+        ".lmdesk-backup-manifest.json.tmp-{}", uuid::Uuid::new_v4()));
+    if let Err(e) = std::fs::write(&manifest_tmp, &manifest_text)
+        .and_then(|()| std::fs::rename(&manifest_tmp, &manifest_path))
+    {
+        let _ = std::fs::remove_file(&manifest_tmp);
+        return failed(format!(
+            "原子提交备份清单失败：{e}（旧清单/旧世代保留）"),
+            json!({"generation": generation}));
+    }
+    // 只保留最近两个世代（当前 + 上一成功），清理更旧
+    if let Ok(entries) = std::fs::read_dir(&gen_root) {
+        let mut gens: Vec<PathBuf> = entries.flatten()
+            .map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        gens.sort();
+        while gens.len() > 2 {
+            let old = gens.remove(0);
+            let _ = std::fs::remove_dir_all(old);
+        }
+    }
+    changed(format!("备份完成：{} 个文件（世代 {}）",
+        plan.len(), generation),
+        json!({"dest_dir": dest_raw, "copied": plan.len(),
+            "unchanged": 0, "generation": generation,
+            "manifest": manifest_path.display().to_string()}))
 }
 
 #[cfg(test)]
@@ -573,5 +890,115 @@ mod tests {
         let u = parse_url("https://example.com").unwrap();
         assert_eq!((u.https, u.port, u.path.as_str()), (true, 443, "/"));
         assert!(parse_url("ftp://example.com").is_err());
+    }
+
+    #[test]
+    fn backup_multi_source_same_name_both_kept() {
+        // W01 复现：A/note.txt=A、B/note.txt=B，两份都须可还原
+        let paths = temp_paths("backup-collide");
+        let a = paths.data_dir.join("A");
+        let b = paths.data_dir.join("B");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("note.txt"), "A").unwrap();
+        std::fs::write(b.join("note.txt"), "B").unwrap();
+        let dest = paths.data_dir.join("dest");
+        let cfg = json!({"sources": [
+                a.join("note.txt").display().to_string(),
+                b.join("note.txt").display().to_string()],
+            "dest_dir": dest.display().to_string()});
+        let out = execute_step(&paths, "t1", "backup_files", &cfg);
+        assert_eq!(out.status, RecapStatus::Changed, "{}", out.message);
+        let manifest: Value = serde_json::from_str(&std::fs::read_to_string(
+            dest.join(".lmdesk-backup-manifest.json")).unwrap()).unwrap();
+        let files = manifest["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        assert_ne!(files[0]["path"], files[1]["path"],
+            "清单两条不得同路径");
+        // 每条清单都能独立还原且内容与源一致
+        let mut contents: Vec<String> = files.iter().map(|f| {
+            let p = dest.join(f["path"].as_str().unwrap());
+            let body = std::fs::read_to_string(&p).unwrap();
+            let src_body = std::fs::read_to_string(
+                f["source"].as_str().unwrap()).unwrap();
+            assert_eq!(body, src_body);
+            body
+        }).collect();
+        contents.sort();
+        assert_eq!(contents, vec!["A".to_string(), "B".to_string()]);
+        // 连跑第二次幂等
+        let second = execute_step(&paths, "t1", "backup_files", &cfg);
+        assert_eq!(second.status, RecapStatus::Ok, "{}", second.message);
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn backup_same_name_dirs_and_overlap_rejected() {
+        let paths = temp_paths("backup-dirs");
+        let a = paths.data_dir.join("x").join("data");
+        let b = paths.data_dir.join("y").join("data");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("f.txt"), "from-x").unwrap();
+        std::fs::write(b.join("f.txt"), "from-y").unwrap();
+        let dest = paths.data_dir.join("dest");
+        let cfg = json!({"sources": [a.display().to_string(),
+                b.display().to_string()],
+            "dest_dir": dest.display().to_string()});
+        let out = execute_step(&paths, "t1", "backup_files", &cfg);
+        assert_eq!(out.status, RecapStatus::Changed, "{}", out.message);
+        let manifest: Value = serde_json::from_str(&std::fs::read_to_string(
+            dest.join(".lmdesk-backup-manifest.json")).unwrap()).unwrap();
+        let files = manifest["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        assert_ne!(files[0]["path"], files[1]["path"]);
+        // 目标在源内拒绝
+        let bad = json!({"sources": [a.display().to_string()],
+            "dest_dir": a.join("inner").display().to_string()});
+        let out = execute_step(&paths, "t1", "backup_files", &bad);
+        assert_eq!(out.status, RecapStatus::Failed);
+        assert!(out.message.contains("重叠"), "{}", out.message);
+        // 源不存在显式失败
+        let bad = json!({"sources": ["/nonexistent-lmdesk-xyz"],
+            "dest_dir": dest.display().to_string()});
+        assert_eq!(execute_step(&paths, "t1", "backup_files", &bad)
+            .status, RecapStatus::Failed);
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn notify_https_outbox_unwritable_is_failed_not_queued() {
+        // W06 复现：outbox 不可写时不得报「已落 outbox」
+        let paths = temp_paths("notify-blocked");
+        // outbox 路径放一个目录，append 必失败
+        std::fs::create_dir_all(paths.outbox_file()).unwrap();
+        let out = execute_step(&paths, "t1", "notify", &json!({
+            "title": "t", "text": "x",
+            "webhook_url": "https://example.com/hook"}));
+        assert_eq!(out.status, RecapStatus::Failed, "{}", out.message);
+        assert!(out.message.contains("不可排队"), "{}", out.message);
+        assert_eq!(out.detail["delivery"], "not_queued");
+        // 无 webhook 同样显式失败
+        let out = execute_step(&paths, "t1", "notify",
+            &json!({"title": "t"}));
+        assert_eq!(out.status, RecapStatus::Failed);
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn notify_https_queued_when_outbox_writable() {
+        let paths = temp_paths("notify-queued");
+        let out = execute_step_ctx(&paths, "t1", "notify", &json!({
+            "title": "t", "text": "x",
+            "webhook_url": "https://example.com/hook"}), "run-1");
+        assert_eq!(out.status, RecapStatus::Unknown);
+        assert_eq!(out.detail["delivery"], "queued");
+        assert_eq!(out.detail["delivered"], false);
+        // 同运行去重：不重复落
+        let _ = execute_step_ctx(&paths, "t1", "notify", &json!({
+            "title": "t", "text": "x",
+            "webhook_url": "https://example.com/hook"}), "run-1");
+        assert_eq!(crate::store::read_jsonl(&paths.outbox_file()).len(), 1);
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
     }
 }

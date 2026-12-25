@@ -230,6 +230,8 @@ pub enum UnauthorizedReason {
     ActionNotGranted(String),
     /// 定义目标超出授权包目标清单。
     AssetNotGranted(String),
+    /// 撤销记录不可读/解析失败，受限状态（W05）。
+    RevokedStateUnknown(String),
 }
 impl UnauthorizedReason {
     pub fn code(&self) -> &'static str {
@@ -241,6 +243,7 @@ impl UnauthorizedReason {
             Self::TaskMismatch => "授权包任务 id 与已发布版本不一致".into(), Self::VersionMismatch => "授权绑定版本与已发布版本不一致".into(),
             Self::HashMismatch => "任务内容哈希与授权不一致（已改版，需重新授权）".into(), Self::DangerousNotConfirmed => "含危险动作但未单独确认".into(),
             Self::ActionNotGranted(a) => format!("动作 {a} 不在授权清单内"), Self::AssetNotGranted(a) => format!("目标 {a} 不在授权清单内"),
+            Self::RevokedStateUnknown(r) => r.clone(),
         }
     }
 }
@@ -755,6 +758,233 @@ pub fn read_key_file(path: &Path) -> Result<[u8; 32]> {
     bytes .try_into() .map_err(|_| CoreError::Invalid("Worker 密钥文件长度应为 32 字节".into()))
 }
 // ---------------------------------------------------------------------------
+// W02/W04/W05：条件语义、不支持特性、撤销状态、常驻租约（审计修复）
+// ---------------------------------------------------------------------------
+/// 步骤条件是否允许执行，与桌面执行器同口径：空/success 看前步
+/// 成功（首步无前步按成功），failure 看前步失败，always 恒跑；
+/// 其它条件值是复杂条件，Worker 不臆测（发布前拒绝，见
+/// [`unsupported_worker_features`]）。
+pub fn step_condition_allows(condition: &str, prev_ok: Option<bool>) -> bool {
+    match condition.trim() {
+        "" | "success" => prev_ok.unwrap_or(true),
+        "failure" => !prev_ok.unwrap_or(true),
+        "always" => true,
+        _ => false,
+    }
+}
+
+/// 定义里 Worker 顺序解释器暂不支持、发布前必须拒绝的特性清单
+/// （空 = 可发布）。含：依赖边/汇合、并行组、审批、复杂条件、
+/// 回滚、重试、loop/subtask 嵌套、非字面 condition 表达式。
+/// 这些任务仍由桌面执行器执行，Worker 不得降级顺序乱跑。
+pub fn unsupported_worker_features(definition: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |s: String, out: &mut Vec<String>| {
+        if !out.contains(&s) { out.push(s); }
+    };
+    // 顶层/规格层依赖边
+    for ptr in ["/edges", "/dependencies", "/spec/edges",
+        "/spec/dependencies", "/payload/spec/edges",
+        "/payload/spec/dependencies"] {
+        if definition.pointer(ptr).and_then(Value::as_array)
+            .map(|a| !a.is_empty()).unwrap_or(false)
+        {
+            push("依赖边/汇合（DAG）".into(), &mut out);
+        }
+    }
+    let steps = definition.get("steps").and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+        .or_else(|| definition.pointer("/payload/spec/steps")
+            .and_then(Value::as_array));
+    if let Some(steps) = steps {
+        for (i, step) in steps.iter().enumerate() {
+            let label = step.get("name").and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("第 {} 步", i + 1));
+            let action = step.get("action").and_then(Value::as_str)
+                .unwrap_or("");
+            if action == "approval"
+                || step.get("approval").and_then(Value::as_bool) == Some(true)
+            {
+                push(format!("{label}：审批屏障"), &mut out);
+            }
+            if step.get("parallel_group").and_then(Value::as_str)
+                .map(|s| !s.trim().is_empty()).unwrap_or(false)
+            {
+                push(format!("{label}：并行组"), &mut out);
+            }
+            for key in ["depends_on", "dependencies", "join", "join_policy"] {
+                let v = step.get(key);
+                let present = match v {
+                    Some(Value::Array(a)) => !a.is_empty(),
+                    Some(Value::String(s)) => !s.trim().is_empty()
+                        && s.trim() != "all",
+                    Some(Value::Null) | None => false,
+                    Some(_) => true,
+                };
+                if present {
+                    push(format!("{label}：依赖边/汇合策略"), &mut out);
+                }
+            }
+            let cond = step.get("condition").and_then(Value::as_str)
+                .unwrap_or("").trim();
+            if !matches!(cond, "" | "success" | "failure" | "always") {
+                push(format!("{label}：复杂条件「{cond}」"), &mut out);
+            }
+            let rollback = step.get("rollback");
+            let has_rollback = match rollback {
+                Some(Value::String(s)) => !s.trim().is_empty(),
+                Some(Value::Object(_)) => true,
+                _ => false,
+            };
+            if has_rollback {
+                push(format!("{label}：失败回滚/补偿"), &mut out);
+            }
+            if step.get("retry_count").and_then(Value::as_u64)
+                .unwrap_or(0) > 0
+                || step.pointer("/config/retry_count")
+                    .and_then(Value::as_u64).unwrap_or(0) > 0
+            {
+                push(format!("{label}：失败重试策略"), &mut out);
+            }
+            if matches!(action, "loop" | "subtask") {
+                push(format!("{label}：{action} 嵌套执行"), &mut out);
+            }
+            if action == "condition" {
+                let expr = step.pointer("/config/expr")
+                    .or_else(|| step.pointer("/config/expression"))
+                    .and_then(Value::as_str).unwrap_or("")
+                    .trim().to_ascii_lowercase();
+                if !matches!(expr.as_str(), "true" | "false") {
+                    push(format!("{label}：条件表达式求值"), &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 撤销名单读取状态（W05）：区分未建立/无记录/正常/不可读/
+/// 解析失败。不可读与解析失败进受限状态，绝不当空集合放行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevokedState {
+    /// revoked.json 不存在：从未建立过撤销记录。
+    NotEstablished,
+    /// 文件存在且为空集合。
+    Empty,
+    Loaded(BTreeSet<String>),
+    Unreadable(String),
+    ParseFailed(String),
+}
+impl RevokedState {
+    pub fn ids(&self) -> BTreeSet<String> {
+        match self {
+            Self::Loaded(s) => s.clone(),
+            _ => BTreeSet::new(),
+        }
+    }
+    /// 受限原因（不可读/解析失败时 Some，执行必须停）。
+    pub fn restricted_reason(&self) -> Option<String> {
+        match self {
+            Self::Unreadable(e) => Some(format!(
+                "撤销记录不可读（{e}），Worker 进入受限状态，未执行")),
+            Self::ParseFailed(e) => Some(format!(
+                "撤销记录解析失败（{e}），Worker 进入受限状态，未执行")),
+            _ => None,
+        }
+    }
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::NotEstablished => "not_established",
+            Self::Empty => "empty",
+            Self::Loaded(_) => "loaded",
+            Self::Unreadable(_) => "unreadable",
+            Self::ParseFailed(_) => "parse_failed",
+        }
+    }
+}
+/// 严格解析 revoked.json 文本：数组（元素为 task_id 字符串或含
+/// task_id 的对象）或 {revoked:[...]} 包装；任何坏元素都报错，
+/// 不静默跳过（跳过一条撤销记录等于放行一个已撤销任务）。
+pub fn parse_revoked_ids_strict(text: &str)
+    -> std::result::Result<BTreeSet<String>, String>
+{
+    let v: Value = serde_json::from_str(text)
+        .map_err(|e| format!("JSON 无效：{e}"))?;
+    let items = match &v {
+        Value::Array(a) => a.clone(),
+        Value::Object(o) => match o.get("revoked") {
+            Some(Value::Array(a)) => a.clone(),
+            _ => return Err("顶层须为数组或 {revoked:[...]}".into()),
+        },
+        _ => return Err("顶层须为数组或 {revoked:[...]}".into()),
+    };
+    let mut out = BTreeSet::new();
+    for (i, it) in items.iter().enumerate() {
+        match it {
+            Value::String(s) if !s.trim().is_empty() => {
+                out.insert(s.clone());
+            }
+            Value::Object(o) => {
+                let id = o.get("task_id").and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| format!("第 {} 条撤销记录缺 task_id", i + 1))?;
+                out.insert(id.to_string());
+            }
+            _ => return Err(format!("第 {} 条撤销记录形状无效", i + 1)),
+        }
+    }
+    Ok(out)
+}
+/// 带撤销状态的授权判定：受限状态一律未授权（fail-closed）。
+pub fn authorize_task_with_revoked_state(
+    grant: Option<&Grant>, published: &PublishedVersion,
+    revoked: &RevokedState, now_ms: i64,
+) -> AuthDecision {
+    if let Some(reason) = revoked.restricted_reason() {
+        return AuthDecision::Unauthorized(
+            UnauthorizedReason::RevokedStateUnknown(reason));
+    }
+    authorize_task(grant, published, &revoked.ids(), now_ms)
+}
+
+/// 常驻租约判定（W04）：只有 daemon 模式、心跳新鲜、租约未过期、
+/// 具备 schedule 能力、版本与 GUI 一致、且不是 GUI 自己写的
+/// 心跳，才算 Worker 在线可让位。oneshot 心跳永远不构成租约。
+pub fn worker_lease_online(hb: &Value, now_ms: i64, gui_pid: u64,
+    expected_version: Option<&str>) -> bool {
+    if hb.get("mode").and_then(Value::as_str) != Some("daemon") {
+        return false;
+    }
+    let pid = hb.get("pid").and_then(Value::as_u64).unwrap_or(0);
+    if pid == 0 || pid == gui_pid {
+        return false;
+    }
+    let at = hb.get("heartbeat_at_ms").and_then(Value::as_i64)
+        .unwrap_or(0);
+    if at <= 0 || now_ms - at > 30_000 || at > now_ms + 60_000 {
+        return false;
+    }
+    let lease_until = hb.get("lease_until_ms").and_then(Value::as_i64)
+        .unwrap_or(0);
+    if lease_until <= now_ms {
+        return false;
+    }
+    let caps = hb.get("capabilities").and_then(Value::as_array);
+    let has_schedule = caps.map(|a| a.iter()
+        .any(|c| c.as_str() == Some("schedule"))).unwrap_or(false);
+    if !has_schedule {
+        return false;
+    }
+    if let Some(want) = expected_version {
+        if hb.get("version").and_then(Value::as_str) != Some(want) {
+            return false;
+        }
+    }
+    true
+}
+// ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------
 #[cfg(test)]
@@ -940,5 +1170,96 @@ mod tests {
         assert!(parse_revoked_ids("not json").is_empty());
         assert_eq!(slot_start_ms(305_000, 300), 300_000);
         assert_eq!(definition_interval_secs(&def_url()), Some(300));
+    }
+
+    #[test]
+    fn condition_semantics_match_desktop() {
+        assert!(step_condition_allows("", None));
+        assert!(step_condition_allows("success", Some(true)));
+        assert!(!step_condition_allows("success", Some(false)));
+        assert!(step_condition_allows("failure", Some(false)));
+        assert!(!step_condition_allows("failure", None));
+        assert!(step_condition_allows("always", Some(false)));
+        assert!(!step_condition_allows("prev.output > 1", Some(true)));
+    }
+    #[test]
+    fn unsupported_features_detected() {
+        let ok = json!({"steps": [
+            {"action": "condition", "config": {"expr": "false"}},
+            {"action": "notify", "condition": "success", "config": {}},
+            {"action": "notify", "condition": "failure", "config": {}}]});
+        assert!(unsupported_worker_features(&ok).is_empty(),
+            "{:?}", unsupported_worker_features(&ok));
+        for (def, needle) in [
+            (json!({"steps": [{"action": "notify", "parallel_group": "g"}]}), "并行组"),
+            (json!({"steps": [{"action": "approval"}]}), "审批"),
+            (json!({"steps": [{"action": "notify", "approval": true}]}), "审批"),
+            (json!({"steps": [{"action": "notify", "depends_on": ["s1"]}]}), "依赖边"),
+            (json!({"steps": [{"action": "notify", "condition": "x>1"}]}), "复杂条件"),
+            (json!({"steps": [{"action": "notify", "rollback": "s0"}]}), "回滚"),
+            (json!({"steps": [{"action": "notify", "retry_count": 2}]}), "重试"),
+            (json!({"steps": [{"action": "loop", "config": {}}]}), "嵌套"),
+            (json!({"steps": [{"action": "condition",
+                "config": {"expr": "cpu > 90"}}]}), "条件表达式"),
+            (json!({"payload": {"spec": {"edges": [{"from": "a"}],
+                "steps": [{"action": "notify"}]}},
+                "steps": [{"action": "notify"}]}), "依赖边"),
+        ] {
+            let f = unsupported_worker_features(&def);
+            assert!(f.iter().any(|x| x.contains(needle)),
+                "{needle} not in {f:?}");
+        }
+    }
+    #[test]
+    fn revoked_strict_and_restricted() {
+        assert_eq!(parse_revoked_ids_strict(r#"["a", {"task_id": "b"}]"#)
+            .unwrap().len(), 2);
+        assert_eq!(parse_revoked_ids_strict(r#"{"revoked": ["a"]}"#)
+            .unwrap().len(), 1);
+        assert!(parse_revoked_ids_strict("[]").unwrap().is_empty());
+        assert!(parse_revoked_ids_strict("not json").is_err());
+        assert!(parse_revoked_ids_strict(r#"[{"at_ms": 1}]"#).is_err());
+        assert!(parse_revoked_ids_strict(r#"[42]"#).is_err());
+        assert!(parse_revoked_ids_strict(r#"{"x": 1}"#).is_err());
+        let p = publish_version("t1", def_url(), None, 1000);
+        let g = grant_for(&p);
+        for state in [RevokedState::Unreadable("权限".into()),
+                      RevokedState::ParseFailed("坏 JSON".into())] {
+            assert!(state.restricted_reason().is_some());
+            assert!(!authorize_task_with_revoked_state(
+                Some(&g), &p, &state, 2000).is_authorized());
+            // C 档同样受限
+            assert!(!authorize_task_with_revoked_state(
+                None, &p, &state, 2000).is_authorized());
+        }
+        assert!(authorize_task_with_revoked_state(
+            Some(&g), &p, &RevokedState::NotEstablished, 2000)
+            .is_authorized());
+        assert!(authorize_task_with_revoked_state(
+            Some(&g), &p, &RevokedState::Empty, 2000).is_authorized());
+    }
+    #[test]
+    fn lease_requires_daemon_capability_version() {
+        let now = 1_000_000i64;
+        let hb = json!({"mode": "daemon", "pid": 42,
+            "heartbeat_at_ms": now - 1000, "lease_until_ms": now + 14_000,
+            "capabilities": ["schedule", "learn"], "version": "0.1.6"});
+        assert!(worker_lease_online(&hb, now, 7, Some("0.1.6")));
+        let mut oneshot = hb.clone();
+        oneshot["mode"] = json!("oneshot");
+        assert!(!worker_lease_online(&oneshot, now, 7, Some("0.1.6")),
+            "oneshot 心跳不构成租约");
+        let mut expired = hb.clone();
+        expired["lease_until_ms"] = json!(now - 1);
+        assert!(!worker_lease_online(&expired, now, 7, None));
+        let mut nocap = hb.clone();
+        nocap["capabilities"] = json!(["learn"]);
+        assert!(!worker_lease_online(&nocap, now, 7, None));
+        assert!(!worker_lease_online(&hb, now, 7, Some("0.1.7")),
+            "版本不一致不让位");
+        assert!(!worker_lease_online(&hb, now, 42, None),
+            "GUI 自己写的心跳不算 Worker 在线");
+        assert!(!worker_lease_online(&hb, now + 60_000, 7, None),
+            "心跳过期不在线");
     }
 }

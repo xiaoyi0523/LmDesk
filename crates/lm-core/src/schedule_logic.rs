@@ -158,6 +158,70 @@ pub fn cron_next_naive(cron: &CronExpr, after: i64) -> Option<i64> {
         if !cron.sec.contains(&t.second()) { t += chrono::Duration::seconds(1); continue; }
         return Some(t.and_utc().timestamp()); }
     None }
+/// 墙钟（naive 秒）不晚于 at 的上一次（W03：高频 cron 直接反向
+/// 求最近时隙，不再从 32 天前正向枚举数万次）。dom/dow 语义同
+/// [`cron_next_naive`]。
+pub fn cron_prev_naive(cron: &CronExpr, at: i64) -> Option<i64> {
+    use chrono::{Datelike, NaiveDateTime, Timelike};
+    let mut t = NaiveDateTime::from_timestamp_opt(at, 0)?;
+    if !cron.has_seconds && t.second() != 0 {
+        t = t.date().and_hms_opt(t.hour(), t.minute(), 0)?;
+    }
+    // 上限约 5 年步进（每步至少退 1 秒/分/时/天/月），防无解死循环
+    for _ in 0..600_000u32 {
+        if !cron.month.contains(&t.month()) {
+            let (y, m) = if t.month() == 1 {
+                (t.year() - 1, 12)
+            } else { (t.year(), t.month() - 1) };
+            let first_next = if m == 12 {
+                chrono::NaiveDate::from_ymd_opt(y + 1, 1, 1)?
+            } else {
+                chrono::NaiveDate::from_ymd_opt(y, m + 1, 1)?
+            };
+            t = (first_next - chrono::Duration::days(1))
+                .and_hms_opt(23, 59, 59)?;
+            if !cron.has_seconds {
+                t = t.date().and_hms_opt(23, 59, 0)?;
+            }
+            continue;
+        }
+        let dom_ok = cron.dom.contains(&t.day());
+        let dow_ok = cron.dow.contains(&t.weekday().num_days_from_sunday());
+        let day_ok = match (cron.dom_restricted, cron.dow_restricted) {
+            (true, true) => dom_ok || dow_ok,
+            (true, false) => dom_ok,
+            (false, true) => dow_ok,
+            (false, false) => true,
+        };
+        if !day_ok {
+            t = (t.date() - chrono::Duration::days(1))
+                .and_hms_opt(23, 59, if cron.has_seconds { 59 } else { 0 })?;
+            continue;
+        }
+        if !cron.hour.contains(&t.hour()) {
+            if t.hour() == 0 {
+                t = (t.date() - chrono::Duration::days(1))
+                    .and_hms_opt(23, 59, if cron.has_seconds { 59 } else { 0 })?;
+            } else {
+                t = t.date().and_hms_opt(t.hour() - 1, 59,
+                    if cron.has_seconds { 59 } else { 0 })?;
+            }
+            continue;
+        }
+        if !cron.min.contains(&t.minute()) {
+            t -= chrono::Duration::minutes(1);
+            t = t.date().and_hms_opt(t.hour(), t.minute(),
+                if cron.has_seconds { 59 } else { 0 })?;
+            continue;
+        }
+        if !cron.sec.contains(&t.second()) {
+            t -= chrono::Duration::seconds(1);
+            continue;
+        }
+        return Some(t.and_utc().timestamp());
+    }
+    None
+}
 pub fn cron_next_runs_naive(expr: &str, after: i64, n: usize) -> Result<Vec<i64>, String> {
     let cron = parse_cron(expr)?;
     let mut out = Vec::new();

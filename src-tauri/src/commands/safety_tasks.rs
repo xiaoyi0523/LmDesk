@@ -553,11 +553,13 @@ pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R
             // 睡眠或长阻塞，本轮到期 slot 按 missed 策略处理，
             // 不再只在 first_tick 补跑、睡醒只跑一次
             let gap = prev_tick_at > 0 && now - prev_tick_at > 20;
-            // 无人值守让位：独立 Worker 心跳新鲜时，已发布任务的
-            // 到期 slot 归 Worker 执行，GUI 只登记跳过不派发，
-            // 防双跑、也防 Worker 停后 GUI 把已跑过的 slot 补跑。
-            // 未发布任务 Worker 不管，GUI 照常派发。
+            // 无人值守让位（W04）：Worker 常驻租约有效且任务真能
+            // 被 Worker 完整执行时才让位，并以具体 slot 认领为
+            // 准——认领已到登记跳过，宽限期内等认领，超时未认领
+            // GUI 接管并登记 gui-claim 防 Worker 再跑。oneshot
+            // 心跳/授权过期/B 档需凭证任务不让位，GUI 照常派发。
             let worker_owned = worker_owned_task_ids();
+            let published_ids = published_task_ids();
             for schedule in schedules.iter().filter(|s| s.enabled) {
                 // 枚举 (cursor, now] 全部计划时刻，保留
                 // scheduled_at 身份；cursor/slot 登记持久化在
@@ -576,20 +578,42 @@ pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R
                 let (slots, truncated) =
                     enumerate_slots(schedule, base, now, 1000);
                 if slots.is_empty() { continue; }
+                let mut slots = slots;
                 if worker_owned.as_ref()
                     .map(|ids| ids.contains(&schedule.id)).unwrap_or(false)
                 {
+                    let claimed = worker_claimed_slot_ms(&schedule.id)
+                        .unwrap_or(0);
+                    let mut gui_slots: Vec<i64> = Vec::new();
+                    let mut defer = false;
                     for slot in &slots {
-                        let _ = claim_occurrence(&state, &schedule.id,
-                            *slot, "skipped");
+                        if claimed >= slot.saturating_mul(1000) {
+                            // Worker 已认领该 slot：登记跳过，
+                            // 每个 slot 有且仅有一个可追溯决定
+                            let _ = claim_occurrence(&state,
+                                &schedule.id, *slot, "skipped");
+                        } else if *slot >= now - 30 {
+                            // 宽限期：等 Worker 认领，本轮不登记
+                            // 终态，下一 tick 重新枚举同一 slot
+                            defer = true;
+                        } else {
+                            // 超宽限未认领（daemon 假死/漏派）：
+                            // GUI 接管执行，不漏派
+                            gui_slots.push(*slot);
+                        }
                     }
-                    let mut updated = schedule.clone();
-                    updated.next_run_at =
-                        updated.next_run(now).unwrap_or(0);
-                    let _ = with_store_state(&state, |s| {
-                        s.schedule_upsert(updated).map_err(friendly)
-                    });
-                    continue;
+                    if gui_slots.is_empty() {
+                        if !defer {
+                            let mut updated = schedule.clone();
+                            updated.next_run_at =
+                                updated.next_run(now).unwrap_or(0);
+                            let _ = with_store_state(&state, |s| {
+                                s.schedule_upsert(updated).map_err(friendly)
+                            });
+                        }
+                        continue;
+                    }
+                    slots = gui_slots;
                 }
                 let stale = slots.first()
                     .map(|t| *t < now - 120).unwrap_or(false);
@@ -648,6 +672,13 @@ pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R
                         &format!("定时任务「{}」上次未结束，按策略跳过本次",
                             schedule.name));
                     continue;
+                }
+                // W04：GUI 派发已发布任务前登记 gui-claim，
+                // Worker 跳过该 slot 防双跑
+                if published_ids.contains(&schedule.id) {
+                    if let Some(max_slot) = run_slots.iter().max() {
+                        record_gui_claim(&schedule.id, *max_slot);
+                    }
                 }
                 for slot in run_slots {
                     // R10：occurrence 唯一键与 run stub/queue 在
