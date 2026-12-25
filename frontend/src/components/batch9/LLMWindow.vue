@@ -263,6 +263,7 @@ import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { aiReal, aiModelsList, aiPresetsList, pickModel, aiSessionsList, aiSessionCreate,
   aiSessionDelete, aiSessionUpdate, aiMessagesList, aiMessageAppend, createChatStream,
   fillSqlToEditor, goAiSettings, schemaToContext, revertAgentFiles, redoAgentFiles,
+  extractToolEvidence,
  } from '../../api/ai.js'
 import { getSilentPerms, setSilentPerm, warmSilentPerms, SILENT_PERM_ITEMS } from '../../api/ai-silent.js'
 import { listAlwaysRules, removeAlwaysRule } from '../../api/ai.js'
@@ -531,6 +532,7 @@ async function loadMessages(sessionId) {
     const list = await aiMessagesList(sessionId)
     messages.value = list.map(m => ({ id: m.id || ++mid, role: m.role, content: m.content || '',
       reasoning: m.reasoning_content || '', images: m.images || [],
+      tool_calls: m.tool_calls || [],
       usage: m.total_tokens != null ? { prompt_tokens: m.prompt_tokens || 0,
         completion_tokens: m.completion_tokens || 0, total_tokens: m.total_tokens } : null }))
   } catch (e) { error.value = $t('历史消息加载失败：') + errText(e) }
@@ -631,6 +633,10 @@ async function send() {
         pendingContext.value?.asset_id].filter(Boolean))],
       maxSteps: agentSettings.value.max_steps || null,
       approvalTimeoutSecs: agentSettings.value.approval_timeout_secs || null,
+      // 工具证据回流（A16）：后端按 sessionId 读已落库证据，
+      // 并直传本会话内存中的已完成工具记录，防下一轮重复执行
+      sessionId,
+      toolEvidence: messages.value.flatMap(m => m.tool_calls || []),
       onDelta: (d, full) => { aiMsg.content = full; applyAgentEvent(aiMsg.agent, { kind: 'text', text: d }, { t: $t }); scrollBottom() },
       onReasoning: (d, full) => { aiMsg.reasoning = full; applyAgentEvent(aiMsg.agent, { kind: 'thinking', text: d }, { t: $t }); scrollBottom() },
       onAgentEvent: (raw) => {
@@ -671,16 +677,20 @@ async function send() {
       applyAgentEvent(aiMsg.agent, { kind: r.cancelled ? 'cancelled' : 'done',
         stopped_reason: r.stoppedReason }, { t: $t })
     if (r.cancelled) aiMsg.content = (r.text || '') + (r.text ? $t('\n\n（已停止生成）') : $t('（已停止生成）'))
-    if (aiMsg.content || aiMsg.reasoning)
+    aiMsg.tool_calls = extractToolEvidence(aiMsg.agent)
+    if (aiMsg.content || aiMsg.reasoning || aiMsg.tool_calls.length)
       aiMessageAppend(sessionId, 'assistant', aiMsg.content,
-        { usage: aiMsg.usage, reasoning_content: aiMsg.reasoning }).catch(() => {})
+        { usage: aiMsg.usage, reasoning_content: aiMsg.reasoning,
+          tool_calls: aiMsg.tool_calls }).catch(() => {})
   } catch (e) {
     aiMsg.content = aiMsg.content || ''
     applyAgentEvent(aiMsg.agent, { kind: 'error', error: errText(e) }, { t: $t })
     if (isActiveRun(run)) error.value = $t('生成失败：') + errText(e)
-    if (aiMsg.content || aiMsg.reasoning)
+    aiMsg.tool_calls = extractToolEvidence(aiMsg.agent)
+    if (aiMsg.content || aiMsg.reasoning || aiMsg.tool_calls.length)
       aiMessageAppend(sessionId, 'assistant', aiMsg.content,
-        { usage: aiMsg.usage, reasoning_content: aiMsg.reasoning }).catch(() => {})
+        { usage: aiMsg.usage, reasoning_content: aiMsg.reasoning,
+          tool_calls: aiMsg.tool_calls }).catch(() => {})
   } finally {
     aiMsg.streaming = false
     if (currentApproval.value?._runId === run.id) currentApproval.value = null

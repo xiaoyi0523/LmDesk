@@ -242,6 +242,11 @@ impl Evidence {
             title: title.into(),
             detail: detail.into(),
             collected_at_ms,
+            // derive(Default) 不走 serde 默认值，必须显式给状态；
+            // 此前 status 为空串导致 is_usable 恒假、证据全不可用。
+            status: "ok".to_string(),
+            // 尚未过脱敏器，如实标 none；采集层脱敏后改 redacted。
+            redaction_level: "none".to_string(),
             ..Default::default()
         };
         ev.refresh_hash();
@@ -334,17 +339,25 @@ fn default_generated_by() -> String {
 }
 
 impl Diagnosis {
-    /// 事实引用率校验：无证据或引用不存在证据的事实直接判不合格。
+    /// 事实引用率校验：事实只能引用 usable（status=ok）证据，
+    /// 引用 empty/unavailable 或不存在证据直接判不合格；
+    /// 假设/建议的引用也必须真实存在。
     pub fn validate_against(&self, evidence: &[Evidence]) -> Result<(), String> {
-        let ids: std::collections::HashSet<&str> =
-            evidence.iter().map(|e| e.id.as_str()).collect();
+        let usable: std::collections::HashSet<&str> = evidence
+            .iter()
+            .filter(|e| e.is_usable())
+            .map(|e| e.id.as_str())
+            .collect();
         for fact in &self.facts {
             if fact.evidence_ids.is_empty() {
                 return Err(format!("事实缺少 evidence_id：{}", fact.text));
             }
             for id in &fact.evidence_ids {
-                if !ids.contains(id.as_str()) {
-                    return Err(format!("事实引用不存在的证据 {id}：{}", fact.text));
+                if !usable.contains(id.as_str()) {
+                    return Err(format!(
+                        "事实引用不可用或不存在的证据 {id}：{}",
+                        fact.text
+                    ));
                 }
             }
         }
@@ -352,22 +365,45 @@ impl Diagnosis {
             if hyp.verification.trim().is_empty() {
                 return Err(format!("假设缺少验证方式：{}", hyp.text));
             }
+            for id in &hyp.evidence_ids {
+                if !usable.contains(id.as_str()) {
+                    return Err(format!("假设引用不可用或不存在的证据 {id}：{}", hyp.text));
+                }
+            }
+        }
+        for rec in &self.recommendations {
+            for id in &rec.evidence_ids {
+                if !usable.contains(id.as_str()) {
+                    return Err(format!("建议引用不可用或不存在的证据 {id}：{}", rec.title));
+                }
+            }
         }
         Ok(())
     }
 
-    /// 丢弃引用无效证据的事实/建议（模型输出清洗），返回丢弃条数。
+    /// 模型输出清洗（简版，完整清洗见 diagnosis::clean_model_diagnosis）：
+    /// 事实只许引用 usable 证据；假设编造的 evidence_id 剥离；
+    /// 建议无有效引用直接丢弃。返回丢弃的事实+建议条数。
     pub fn retain_valid_facts(&mut self, evidence: &[Evidence]) -> usize {
-        let ids: std::collections::HashSet<&str> =
-            evidence.iter().map(|e| e.id.as_str()).collect();
+        let usable: std::collections::HashSet<&str> = evidence
+            .iter()
+            .filter(|e| e.is_usable())
+            .map(|e| e.id.as_str())
+            .collect();
         let before = self.facts.len() + self.recommendations.len();
         self.facts.retain(|f| {
-            !f.evidence_ids.is_empty()
-                && f.evidence_ids.iter().all(|id| ids.contains(id.as_str()))
+            !f.text.trim().is_empty()
+                && !f.evidence_ids.is_empty()
+                && f.evidence_ids.iter().all(|id| usable.contains(id.as_str()))
         });
-        for rec in &mut self.recommendations {
-            rec.evidence_ids.retain(|id| ids.contains(id.as_str()));
+        for hyp in &mut self.hypotheses {
+            hyp.evidence_ids.retain(|id| usable.contains(id.as_str()));
         }
+        for rec in &mut self.recommendations {
+            rec.evidence_ids.retain(|id| usable.contains(id.as_str()));
+        }
+        self.recommendations
+            .retain(|r| !r.title.trim().is_empty() && !r.evidence_ids.is_empty());
         before - (self.facts.len() + self.recommendations.len())
     }
 }
@@ -519,7 +555,8 @@ pub struct Proposal {
     pub title: String,
     #[serde(default)]
     pub steps: Vec<PlanStep>,
-    /// draft|validated|invalidated|approved|rejected|expired
+    /// draft|validated|invalidated|approved|rejected|expired|
+    /// waiting_approval|executed|partial|failed（执行闭环回写）
     #[serde(default = "default_proposal_status")]
     pub status: String,
     /// 绑定的资源快照版本，与 ContextEnvelope 不一致即失效。
@@ -626,7 +663,9 @@ impl RunStatus {
     }
 
     /// 合法迁移表（路线 5.4 全套状态）。终态不可再迁移；
-    /// unknown 只能核查后落到 verifying/completed/partial/failed。
+    /// unknown 只能核查后落到 verifying/completed/partial/failed；
+    /// executing/verifying 可回到 waiting_approval（只读步骤已跑、
+    /// 写步骤未确认时等用户确认后再执行，不假装完成）。
     pub fn can_transition_to(&self, next: RunStatus) -> bool {
         use RunStatus::*;
         if *self == next {
@@ -650,11 +689,13 @@ impl RunStatus {
                 | (WaitingApproval, Cancelled)
                 | (WaitingApproval, Failed)
                 | (Executing, Verifying)
+                | (Executing, WaitingApproval)
                 | (Executing, Completed)
                 | (Executing, Partial)
                 | (Executing, Failed)
                 | (Executing, Cancelled)
                 | (Executing, Unknown)
+                | (Verifying, WaitingApproval)
                 | (Verifying, Completed)
                 | (Verifying, Partial)
                 | (Verifying, Failed)
@@ -911,6 +952,9 @@ mod tests {
         run.transition(RunStatus::Analyzing, 102, "分析").unwrap();
         run.transition(RunStatus::WaitingApproval, 103, "等审批").unwrap();
         run.transition(RunStatus::Executing, 104, "执行").unwrap();
+        // 只读已跑、写步骤未确认时可回等待审批，不假装完成
+        assert!(RunStatus::Executing.can_transition_to(RunStatus::WaitingApproval));
+        assert!(RunStatus::Verifying.can_transition_to(RunStatus::WaitingApproval));
         run.transition(RunStatus::Unknown, 105, "结果未知").unwrap();
         // unknown 不能直接重试执行，必须先核查
         assert!(run.transition(RunStatus::Executing, 106, "重试").is_err());

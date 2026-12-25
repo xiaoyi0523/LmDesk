@@ -35,6 +35,7 @@ pub(crate) mod commands {
     pub(crate) mod mcp;
     pub(crate) mod ai_fusion;
     pub(crate) mod ai_fusion_collect;
+    pub(crate) mod ai_fusion_plan;
     pub(crate) mod mcp_client;
     pub(crate) mod mcp_tools;
     pub(crate) mod monitor;
@@ -50,6 +51,7 @@ pub(crate) mod commands {
     pub(crate) mod schedule_url;
     pub(crate) mod automation;
     pub(crate) mod worker_unattended;
+    pub(crate) mod worker_install;
     pub(crate) mod remote_ext;
     pub(crate) mod notify;
 }
@@ -82,6 +84,7 @@ pub(crate) use commands::schedule_retry::*;
 pub(crate) use commands::schedule_url::*;
 pub(crate) use commands::automation::*;
 pub(crate) use commands::worker_unattended::*;
+pub(crate) use commands::worker_install::*;
 pub(crate) use commands::remote_ext::*;
 pub(crate) use commands::notify::*;
 
@@ -310,7 +313,10 @@ pub fn run() {
                                 lm_core::automation_worker::StoreLockState::Unlocked
                             },
                             cold_start_verified: false,
-                            install_verified: false,
+                            // 只认真安装+心跳验证过的记录（worker/install.json）
+                            install_verified: worker_install_status_value()
+                                .get("install_verified")
+                                .and_then(|v| v.as_bool()).unwrap_or(false),
                             master_password_stored: false,
                         };
                         let path = worker_status_path();
@@ -443,6 +449,7 @@ pub fn run() {
             commands::ai_fusion::ai_fusion_incident_list, commands::ai_fusion::ai_fusion_knowledge_search, commands::ai_fusion::ai_fusion_knowledge_add,
             commands::ai_fusion::ai_fusion_model_console, commands::ai_fusion::ai_fusion_diagnose, commands::ai_fusion::ai_fusion_plan_validate,
             commands::ai_fusion::ai_fusion_tools_list, commands::ai_fusion::ai_fusion_outbound_preview,
+            commands::ai_fusion_plan::ai_fusion_plan_execute,
             local_service_scan,
             monitor_local_sample, monitor_processes, monitor_processes_page, monitor_process_tree, monitor_docker_containers, monitor_process_kill, monitor_process_priority, monitor_capabilities,
             monitor_remote_sample, monitor_remote_connections, monitor_remote_file_holders, monitor_remote_gpu, monitor_remote_smart,
@@ -471,6 +478,7 @@ pub fn run() {
             automation_learning,
             worker_status, worker_publish, worker_authorize, worker_revoke,
             worker_results, worker_check, worker_remote_plan,
+            worker_install, worker_uninstall, worker_install_status,
             ssh_admin, file_roadmap, docker_roadmap,
             wb_query_start, wb_query_status, wb_query_stop, wb_query_abandon, wb_query_export_result,
             wb_tx_action, wb_tx_state, wb_session_close, wb_table_filter,

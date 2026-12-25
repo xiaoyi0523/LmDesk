@@ -31,9 +31,14 @@ struct ApprovalRecord {
 /// 审批注册表：等待中的审批 + 早到的决定（前端在审批器注册前
 /// 就点了确认时先存决定，审批器注册时直接取走，防竞态丢决定）
 /// + 审批记录（A12 规则绑定/超时拒绝校验）。
+/// 早到决定有效期（秒）：只覆盖「审批事件已发出、审批器尚未注册」
+/// 的竞态窗口，过期决定不得在很久以后被同 id 审批误取。
+const EARLY_DECISION_TTL_SECS: i64 = 300;
+
 struct ApprovalRegistry {
     waiters: HashMap<String, tokio::sync::oneshot::Sender<bool>>,
-    early: HashMap<String, bool>,
+    /// 早到决定：approval_id -> (决定, 到期时间戳秒)。
+    early: HashMap<String, (bool, i64)>,
     records: HashMap<String, ApprovalRecord>,
 }
 
@@ -55,35 +60,109 @@ fn now_secs_i64() -> i64 {
         .unwrap_or(0)
 }
 
-/// 记录/更新审批决定；记录表限长，旧记录先清。
-fn record_approval_decision(registry: &mut ApprovalRegistry, id: &str, approved: bool) {
-    if let Some(record) = registry.records.get_mut(id) {
-        record.decided = Some(approved);
-        record.decided_at = Some(now_secs_i64());
+/// 记录审批决定的结果：已决/已过期不可改写，未知 id 不冒充已记录。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecisionRecord {
+    Recorded,
+    AlreadyDecided,
+    Expired,
+    Unknown,
+}
+
+/// 记录审批决定（幂等）：仅未决且未过期的记录可写入；重复点击、
+/// 超时后迟到的决定一律不改写原终局（always 规则绑定靠它判定）。
+fn record_approval_decision(registry: &mut ApprovalRegistry, id: &str,
+    approved: bool) -> DecisionRecord {
+    match registry.records.get_mut(id) {
+        None => DecisionRecord::Unknown,
+        Some(record) if record.expired => DecisionRecord::Expired,
+        Some(record) if record.decided.is_some() => DecisionRecord::AlreadyDecided,
+        Some(record) => {
+            record.decided = Some(approved);
+            record.decided_at = Some(now_secs_i64());
+            DecisionRecord::Recorded
+        }
+    }
+}
+
+/// 暂存早到决定（带过期）：先清过期项，超量时清最旧一批，
+/// 不再整表清空误伤其他待生效决定。
+fn stash_early_decision(registry: &mut ApprovalRegistry, id: String,
+    approved: bool, now: i64) {
+    registry.early.retain(|_, (_, expires_at)| *expires_at > now);
+    if registry.early.len() >= 64 && !registry.early.contains_key(&id) {
+        let mut by_expiry: Vec<(String, i64)> = registry.early.iter()
+            .map(|(k, (_, exp))| (k.clone(), *exp)).collect();
+        by_expiry.sort_by_key(|(_, exp)| *exp);
+        for (old, _) in by_expiry.into_iter().take(32) {
+            registry.early.remove(&old);
+        }
+    }
+    registry.early.insert(id, (approved, now + EARLY_DECISION_TTL_SECS));
+}
+
+/// 取走早到决定：已过期的决定视为不存在（审批正常等待新决定）。
+fn take_early_decision(registry: &mut ApprovalRegistry, id: &str,
+    now: i64) -> Option<bool> {
+    match registry.early.remove(id) {
+        Some((decision, expires_at)) if expires_at > now => Some(decision),
+        _ => None,
     }
 }
 
 /// 前端确认/拒绝一个审批。返回是否命中等待中的审批
 /// （未命中时决定会被暂存，审批器注册后立即生效）。
+/// 审计口径：只有真正写入未决记录的决定记 ai_approve/ai_reject
+/// 终局；未知 id（审批器尚未注册的竞态）只记 Unknown 的暂存审计，
+/// 不冒充 Completed；已决/已过期的重复决定不改写、记 ignored。
 #[tauri::command]
 pub(crate) fn ai_tool_approve(state: State<'_, AppState>, approval_id: String,
     approved: bool) -> Result<bool, String> {
-    audit_event(state.inner(), "ai",
-        if approved { "ai_approve" } else { "ai_reject" },
-        if approved { lm_core::AuditResult::Completed }
-        else { lm_core::AuditResult::Cancelled },
-        &approval_id, if approved { "用户批准工具调用" } else { "用户拒绝工具调用" });
     let mut guard = approval_registry().lock().map_err(friendly)?;
-    record_approval_decision(&mut guard, &approval_id, approved);
-    if let Some(sender) = guard.waiters.remove(&approval_id) {
-        let _ = sender.send(approved);
-        return Ok(true);
+    match record_approval_decision(&mut guard, &approval_id, approved) {
+        DecisionRecord::Recorded => {
+            let tool = guard.records.get(&approval_id)
+                .map(|r| r.name.clone()).unwrap_or_default();
+            drop(guard);
+            audit_event(state.inner(), "ai",
+                if approved { "ai_approve" } else { "ai_reject" },
+                if approved { lm_core::AuditResult::Completed }
+                else { lm_core::AuditResult::Cancelled },
+                &approval_id,
+                &format!("用户{}工具调用 {tool}",
+                    if approved { "批准" } else { "拒绝" }));
+            let mut guard = approval_registry().lock().map_err(friendly)?;
+            if let Some(sender) = guard.waiters.remove(&approval_id) {
+                let _ = sender.send(approved);
+                return Ok(true);
+            }
+            // 记录已存在但 waiter 尚未挂上（注册竞态）：暂存待取，
+            // 决定已落记录，审批器注册时按记录/暂存生效。
+            stash_early_decision(&mut guard, approval_id, approved,
+                now_secs_i64());
+            Ok(false)
+        }
+        DecisionRecord::Unknown => {
+            stash_early_decision(&mut guard, approval_id.clone(), approved,
+                now_secs_i64());
+            drop(guard);
+            audit_event(state.inner(), "ai",
+                if approved { "ai_approve_early" } else { "ai_reject_early" },
+                lm_core::AuditResult::Unknown, &approval_id,
+                "审批尚未注册，决定已暂存待生效（未记为已批准终局）");
+            Ok(false)
+        }
+        DecisionRecord::AlreadyDecided | DecisionRecord::Expired => {
+            let expired = guard.records.get(&approval_id)
+                .is_some_and(|r| r.expired);
+            drop(guard);
+            audit_event(state.inner(), "ai", "ai_approval_decision_ignored",
+                lm_core::AuditResult::Cancelled, &approval_id,
+                if expired { "审批已超时过期，迟到决定已忽略、不改写终局" }
+                else { "审批已有决定，重复决定已忽略、不改写终局" });
+            Ok(false)
+        }
     }
-    if guard.early.len() > 64 {
-        guard.early.clear();
-    }
-    guard.early.insert(approval_id, approved);
-    Ok(false)
 }
 
 /// 全部 36 个工具定义（前端工具卡/设置页展示用）。
@@ -92,20 +171,36 @@ pub(crate) fn ai_tools_list() -> Result<Vec<lm_ai::ToolDef>, String> {
     Ok(lm_ai::tool_definitions(None))
 }
 
-struct TauriApprover;
+struct TauriApprover {
+    /// 审计落库用（超时/取消未决审批补审计）；None 时只标过期。
+    state: Option<AppState>,
+}
 
 /// 审批等待清理守卫：超时/取消丢弃 future 时也把 waiter 摘掉防泄漏，
-/// 并把未决审批标 expired（A12：超时审批不得建 always 规则）。
-struct WaiterGuard(String);
+/// 并把未决审批标 expired（A12：超时审批不得建 always 规则），
+/// 同时补一条审计——此前超时/取消按拒绝处理却无任何审计记录。
+/// 已决审批正常收尾不重复审计（决定时已记 ai_approve/ai_reject）。
+struct WaiterGuard {
+    id: String,
+    state: Option<AppState>,
+}
 impl Drop for WaiterGuard {
     fn drop(&mut self) {
-        if let Ok(mut guard) = approval_registry().lock() {
-            guard.waiters.remove(&self.0);
-            if let Some(record) = guard.records.get_mut(&self.0) {
-                if record.decided.is_none() {
+        let expired_tool = {
+            let Ok(mut guard) = approval_registry().lock() else { return };
+            guard.waiters.remove(&self.id);
+            match guard.records.get_mut(&self.id) {
+                Some(record) if record.decided.is_none() && !record.expired => {
                     record.expired = true;
+                    Some(record.name.clone())
                 }
+                _ => None,
             }
+        };
+        if let (Some(tool), Some(state)) = (expired_tool, &self.state) {
+            audit_event(state, "ai", "ai_approval_expired",
+                lm_core::AuditResult::Cancelled, &self.id,
+                &format!("工具 {tool} 审批未决即结束（超时或取消生成），已按拒绝处理、未执行"));
         }
     }
 }
@@ -124,6 +219,7 @@ impl Approver for TauriApprover {
             decided_at: None,
             expired: false,
         };
+        let approver_state = self.state.clone();
         Box::pin(async move {
             let receiver = {
                 let mut guard = match approval_registry().lock() {
@@ -135,15 +231,32 @@ impl Approver for TauriApprover {
                     guard.records.retain(|_, r| r.created_at >= cutoff);
                 }
                 guard.records.insert(approval_id.clone(), record);
-                if let Some(decision) = guard.early.remove(&approval_id) {
+                if let Some(decision) = take_early_decision(
+                    &mut guard, &approval_id, now_secs_i64()) {
                     record_approval_decision(&mut guard, &approval_id, decision);
+                    // 早到决定此刻才真正生效：补终局审计（暂存时只记
+                    // Unknown，不冒充 Completed；工具名取记录）。
+                    let tool = guard.records.get(&approval_id)
+                        .map(|r| r.name.clone()).unwrap_or_default();
+                    drop(guard);
+                    if let Some(state) = &approver_state {
+                        audit_event(state, "ai",
+                            if decision { "ai_approve" } else { "ai_reject" },
+                            if decision { lm_core::AuditResult::Completed }
+                            else { lm_core::AuditResult::Cancelled },
+                            &approval_id,
+                            &format!("用户{}工具调用 {tool}（早到决定生效）",
+                                if decision { "批准" } else { "拒绝" }));
+                    }
                     return decision;
                 }
                 let (sender, receiver) = tokio::sync::oneshot::channel();
                 guard.waiters.insert(approval_id.clone(), sender);
                 receiver
             };
-            let _guard = WaiterGuard(approval_id);
+            let _guard = WaiterGuard {
+                id: approval_id, state: approver_state,
+            };
             receiver.await.unwrap_or(false)
         })
     }
@@ -170,7 +283,11 @@ pub(crate) async fn mcp_request_approval<R: tauri::Runtime>(
         arguments: serde_json::json!({"detail": detail}),
         reason: title.to_string(),
     };
-    tokio::time::timeout(std::time::Duration::from_secs(120), TauriApprover.approve(&request))
+    use tauri::Manager as _;
+    let approver = TauriApprover {
+        state: Some(app.state::<AppState>().inner().clone()),
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(120), approver.approve(&request))
         .await
         .unwrap_or(false)
 }
@@ -184,6 +301,14 @@ const AGENT_SYSTEM_PROMPT: &str = "\
 4. 查到可对比的数据后用 render_chart 画图呈现，不要只贴一堆数字。\
 5. 工具报错时先看错误信息修正参数再重试，不要原样重复失败的调用。\
 6. 全部做完后用中文简要汇报做了什么、结果如何；不要声称做了没做的事。";
+
+/// 非 Agent 场景（生成 SQL/命令/注释等纯文本产出）：默认不暴露
+/// 任何工具，避免模型调危险工具后审批无人响应卡满超时。调用方
+/// 显式传 enabled_tools 时以显式名单为准（前端须同时接审批事件）。
+fn scene_narrows_tools(scene: &str) -> bool {
+    matches!(scene.trim(),
+        "sql_generate" | "terminal_command" | "comment_generate")
+}
 
 /// 发起 Agent 工具调用对话：事件经 `ai-agent-data` 推送，
 /// 审批经 ai_tool_approve 回填，停止生成用 ai_chat_cancel。
@@ -206,7 +331,7 @@ pub(crate) async fn ai_agent_stream(
     mentioned_asset_ids: Option<Vec<String>>,
     session_id: Option<String>,
     tool_evidence: Option<Vec<crate::commands::ai::AiToolEvidenceInput>>,
-) -> Result<(), String> {
+) -> Result<serde_json::Value, String> {
     let emit_event = |app: &tauri::AppHandle, event: &AgentEvent| {
         let mut payload = serde_json::to_value(event).unwrap_or_default();
         if let Some(obj) = payload.as_object_mut() {
@@ -353,19 +478,26 @@ pub(crate) async fn ai_agent_stream(
             .or_else(|| setting_usize("approval_timeout_secs").map(|v| v as u64))
             .unwrap_or(120).clamp(5, 3600),
         tool_timeout_secs: 660,
-        enabled_tools: enabled_tools.or(setting_tools),
+        // 非 Agent 场景未显式给工具名单时收窄为空（不被设置里
+        // 保存的 enabled_tools 重新放开），防审批无人响应卡死。
+        enabled_tools: match enabled_tools {
+            Some(list) => Some(list),
+            None if scene_narrows_tools(&scene) => Some(Vec::new()),
+            None => setting_tools,
+        },
         raw_result_exempt: false,
         raw_exempt_asset_ids,
         ..Default::default()
     };
     let app_events = app.clone();
     let rid = request_id.clone();
+    let approver = TauriApprover { state: Some(state.inner().clone()) };
     let result = lm_ai::run_agent(
         &lm_ai::AiClient::new(),
         &config,
         &full,
         &executor,
-        &TauriApprover,
+        &approver,
         &options,
         cancel,
         move |event| {
@@ -383,9 +515,40 @@ pub(crate) async fn ai_agent_stream(
     if let Ok(mut guard) = state.ai_cancels.lock() {
         guard.remove(&request_id);
     }
+    // outcome 不丢弃：终局审计 + 回传前端（usage/stopped_reason
+    // 与 done 事件同口径，事件丢失时前端仍能落终局）。
     match result {
-        Ok(_) => Ok(()),
-        Err(e) => Err(e.to_string()),
+        Ok(outcome) => {
+            let result_kind = match outcome.stopped_reason.as_str() {
+                "stop" => lm_core::AuditResult::Completed,
+                "cancelled" => lm_core::AuditResult::Cancelled,
+                _ => lm_core::AuditResult::Partial,
+            };
+            audit_event(state.inner(), "ai", "ai_agent_done", result_kind,
+                &request_id,
+                &format!("Agent 运行结束 scene={scene} stopped_reason={} steps={} tool_calls={} executed={}",
+                    outcome.stopped_reason, outcome.steps,
+                    outcome.tool_calls, outcome.executed_tool_calls));
+            Ok(serde_json::json!({
+                "stopped_reason": outcome.stopped_reason,
+                "steps": outcome.steps,
+                "tool_calls": outcome.tool_calls,
+                "executed_tool_calls": outcome.executed_tool_calls,
+                "usage": outcome.usage,
+                "last_usage": outcome.last_usage,
+            }))
+        }
+        Err(e) => {
+            let cancelled = matches!(e, lm_ai::AiError::Cancelled);
+            audit_event(state.inner(), "ai",
+                if cancelled { "ai_agent_cancelled" } else { "ai_agent_failed" },
+                if cancelled { lm_core::AuditResult::Cancelled }
+                else { lm_core::AuditResult::Failed },
+                &request_id,
+                &format!("Agent 运行{} scene={scene}：{e}",
+                    if cancelled { "已取消" } else { "失败" }));
+            Err(e.to_string())
+        }
     }
 }
 
@@ -644,7 +807,8 @@ mod tests {
     #[tokio::test]
     async fn approval_registry_early_and_waiting_decisions() {
         // 早到决定：先 approve 后注册
-        { let mut g = approval_registry().lock().unwrap(); g.early.insert("approval-test-early".into(), true); }
+        { let mut g = approval_registry().lock().unwrap();
+          stash_early_decision(&mut g, "approval-test-early".into(), true, now_secs_i64()); }
         let request = ApprovalRequest {
             approval_id: "approval-test-early".to_string(),
             tool_call_id: "c1".to_string(),
@@ -652,14 +816,14 @@ mod tests {
             arguments: serde_json::json!({}),
             reason: "测试".to_string(),
         };
-        assert!(TauriApprover.approve(&request).await);
+        assert!(TauriApprover { state: None }.approve(&request).await);
 
         // 等待中决定：注册后 approve
         let request2 = ApprovalRequest {
             approval_id: "approval-test-wait".to_string(),
             ..request.clone()
         };
-        let approver = TauriApprover;
+        let approver = TauriApprover { state: None };
         let waiting = tokio::spawn(async move { approver.approve(&request2).await });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         { let mut g = approval_registry().lock().unwrap(); if let Some(tx) = g.waiters.remove("approval-test-wait") { let _ = tx.send(false); } }
@@ -683,6 +847,69 @@ mod tests {
             resolve_ledger_target(None, None, None, Some("/tmp/a")).unwrap(),
             "/tmp/a"
         );
+    }
+
+    fn registry_with_record(id: &str) -> ApprovalRegistry {
+        let mut registry = ApprovalRegistry {
+            waiters: HashMap::new(), early: HashMap::new(),
+            records: HashMap::new(),
+        };
+        registry.records.insert(id.into(), ApprovalRecord {
+            name: "write".into(), arguments: serde_json::json!({}),
+            created_at: now_secs_i64(), decided: None,
+            decided_at: None, expired: false,
+        });
+        registry
+    }
+
+    #[test]
+    fn approval_decision_cannot_be_rewritten() {
+        let mut registry = registry_with_record("a1");
+        assert_eq!(record_approval_decision(&mut registry, "a1", true),
+            DecisionRecord::Recorded);
+        // 已决不可改写（批准后迟到的拒绝不翻案，always 绑定不被污染）
+        assert_eq!(record_approval_decision(&mut registry, "a1", false),
+            DecisionRecord::AlreadyDecided);
+        assert_eq!(registry.records["a1"].decided, Some(true));
+        // 未知 id 不冒充已记录
+        assert_eq!(record_approval_decision(&mut registry, "ghost", true),
+            DecisionRecord::Unknown);
+        assert!(!registry.records.contains_key("ghost"));
+        // 已过期不可改写
+        let mut registry = registry_with_record("a2");
+        registry.records.get_mut("a2").unwrap().expired = true;
+        assert_eq!(record_approval_decision(&mut registry, "a2", true),
+            DecisionRecord::Expired);
+        assert_eq!(registry.records["a2"].decided, None);
+    }
+
+    #[test]
+    fn early_decision_expires() {
+        let mut registry = registry_with_record("a3");
+        stash_early_decision(&mut registry, "a3".into(), true, 1_000);
+        // 有效期内可取
+        assert_eq!(take_early_decision(&mut registry, "a3",
+            1_000 + EARLY_DECISION_TTL_SECS - 1), Some(true));
+        // 过期后视为不存在，审批正常等待新决定
+        stash_early_decision(&mut registry, "a3".into(), true, 1_000);
+        assert_eq!(take_early_decision(&mut registry, "a3",
+            1_000 + EARLY_DECISION_TTL_SECS + 1), None);
+        // 暂存时顺带清过期项
+        stash_early_decision(&mut registry, "old".into(), false, 0);
+        stash_early_decision(&mut registry, "new".into(), true,
+            EARLY_DECISION_TTL_SECS + 10);
+        assert!(!registry.early.contains_key("old"));
+        assert!(registry.early.contains_key("new"));
+    }
+
+    #[test]
+    fn non_agent_scenes_narrow_tools() {
+        for scene in ["sql_generate", "terminal_command", "comment_generate"] {
+            assert!(scene_narrows_tools(scene), "{scene}");
+        }
+        for scene in ["general", "chat", ""] {
+            assert!(!scene_narrows_tools(scene), "{scene}");
+        }
     }
 
     #[test]
