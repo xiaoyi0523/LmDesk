@@ -9,13 +9,26 @@ use super::*;
 /// 或同名主键列跨表出现。仅推断，origin=inferred，用户确认后
 /// 由前端持久化并以 confirmed 恢复。
 pub fn infer_logical_relations(tables: &[TableSchema]) -> Vec<LogicalRelation> {
+    // 先建索引再匹配：旧实现每个 _id 列都全表扫描并逐个 to_lowercase，
+    // 表数上千时是 O(表²×列) 且大量分配；这里按表名/单数名建哈希表 O(表+列)。
+    use std::collections::HashMap;
+    let mut by_base: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut pk_of: Vec<Option<String>> = Vec::with_capacity(tables.len());
+    for (i, t) in tables.iter().enumerate() {
+        let cname = t.name.to_ascii_lowercase();
+        let singular = cname.strip_suffix('s').unwrap_or(&cname).to_string();
+        by_base.entry(cname.clone()).or_default().push(i);
+        if singular != cname {
+            by_base.entry(singular).or_default().push(i);
+        }
+        pk_of.push(
+            t.columns
+                .iter()
+                .find(|c| c.primary_key)
+                .map(|c| c.name.clone()),
+        );
+    }
     let mut out = Vec::new();
-    let pk_of = |t: &TableSchema| -> Option<String> {
-        t.columns
-            .iter()
-            .find(|c| c.primary_key)
-            .map(|c| c.name.clone())
-    };
     for table in tables {
         for column in &table.columns {
             if column.primary_key {
@@ -28,22 +41,22 @@ pub fn infer_logical_relations(tables: &[TableSchema]) -> Vec<LogicalRelation> {
             else {
                 continue;
             };
-            for candidate in tables {
+            let Some(candidates) = by_base.get(base) else {
+                continue;
+            };
+            for &ci in candidates {
+                let candidate = &tables[ci];
                 if candidate.name.eq_ignore_ascii_case(&table.name) {
                     continue;
                 }
-                let cname = candidate.name.to_ascii_lowercase();
-                let singular = cname.strip_suffix('s').unwrap_or(&cname);
-                if singular == base || cname == base {
-                    if let Some(pk) = pk_of(candidate) {
-                        out.push(LogicalRelation {
-                            from_table: table.name.clone(),
-                            from_column: column.name.clone(),
-                            to_table: candidate.name.clone(),
-                            to_column: pk,
-                            origin: "inferred".into(),
-                        });
-                    }
+                if let Some(pk) = &pk_of[ci] {
+                    out.push(LogicalRelation {
+                        from_table: table.name.clone(),
+                        from_column: column.name.clone(),
+                        to_table: candidate.name.clone(),
+                        to_column: pk.clone(),
+                        origin: "inferred".into(),
+                    });
                 }
             }
         }

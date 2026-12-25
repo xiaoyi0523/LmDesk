@@ -6,7 +6,7 @@
         <option v-for="s in schemas" :key="s" :value="s">{{ s }}</option>
       </select>
       <span v-else class="lm-tag">{{ curSchema || database || $t('默认库') }}</span>
-      <span class="muted">{{ $t('{0} 张表 · {1} 条外键关系', [tables.length, edgeCount]) }} · {{ $t('逻辑关系 {0} 条（虚线）', [logicalEdges.length]) }}</span>
+      <span class="muted">{{ $t('{0} 张表 · {1} 条外键关系', [tables.length, edgeCount]) }} · {{ $t('逻辑关系 {0} 条（虚线）', [logicalCount]) }}</span>
       <template v-if="tables.length > pageSize">
         <button class="lm-btn ghost" :disabled="page<=0" @click="page--">{{ $t('上一页') }}</button>
         <span class="muted">{{ page+1 }}/{{ pageCount }}</span>
@@ -18,11 +18,11 @@
       <button class="lm-btn ghost" @click="autoLayout(true)"><v-icon size="14">mdi-auto-fix</v-icon>{{ $t('自动布局') }}</button>
       <button class="lm-btn ghost" @click="fit"><v-icon size="14">mdi-arrow-expand</v-icon>{{ $t('适应画布') }}</button>
       <button class="lm-icon-btn" :title="$t('缩小')" @click="zoomBy(0.85)"><v-icon size="16">mdi-minus</v-icon></button>
-      <span class="muted" style="min-width:42px;text-align:center">{{ Math.round(view.k * 100) }}%</span>
+      <span ref="zoomLabelEl" class="muted" style="min-width:42px;text-align:center">100%</span>
       <button class="lm-icon-btn" :title="$t('放大')" @click="zoomBy(1.18)"><v-icon size="16">mdi-plus</v-icon></button>
       <span class="sp"></span>
       <div class="er-search"><v-icon size="15">mdi-magnify</v-icon>
-        <input v-model="kw" class="lm-input" :placeholder="$t('搜索表（回车定位）')" @keyup.enter="locate"></div>
+        <input v-model="kwInput" class="lm-input" :placeholder="$t('搜索表（回车定位）')" @input="onKwInput" @keyup.enter="locate"></div>
     </div>
     <div v-if="err" class="lm-msg warn" style="margin:8px 12px 0">{{ $t('加载结构失败：{0}', [err]) }} <button class="lm-btn ghost" @click="load">{{ $t('重试') }}</button></div>
     <div v-if="msg" class="lm-msg" :class="{ ok: msgOk, warn: !msgOk }" style="margin:8px 12px 0">{{ msg }}</div>
@@ -36,30 +36,26 @@
           <defs>
             <marker id="er-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
               <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)" /></marker>
-            <pattern id="er-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-              <circle cx="1" cy="1" r="1" fill="var(--border)" opacity=".45" /></pattern>
           </defs>
-          <rect x="-100000" y="-100000" width="200000" height="200000" fill="url(#er-grid)" />
-          <g :transform="`translate(${view.x},${view.y}) scale(${view.k})`">
-            <path v-for="e in edges" :key="e.key" :d="e.d" class="er-edge"
-                  :class="{ hot: sel && (e.from === sel || e.to === sel), logical: e.logical, confirmed: e.origin!=='inferred' }" marker-end="url(#er-arrow)">
-              <title>{{ e.label }}</title></path>
-            <g v-for="t in visibleTables" :key="t.name" :data-node="t.name"
-               :transform="`translate(${pos[t.name]?.x || 0},${pos[t.name]?.y || 0})`" class="er-node">
-              <rect :width="W" :height="nodeH(t)" rx="8" class="er-box"
-                    :class="{ sel: sel === t.name, hit: kw && t.name.toLowerCase().includes(kw.toLowerCase()) }" />
-              <path :d="`M0,8 a8,8 0 0 1 8,-8 h${W - 16} a8,8 0 0 1 8,8 v${HEAD - 8} h-${W} z`"
-                    :fill="colorOf(t.name)" opacity=".16" />
-              <rect :width="4" :height="nodeH(t)" :fill="colorOf(t.name)" />
-              <text x="14" y="21" class="er-title">{{ trunc(t.name, 24) }}</text>
-              <text :x="W - 10" y="21" text-anchor="end" class="er-sub">{{ $t('{0} 字段', [t.columns.length]) }}</text>
-              <g v-for="(c, i) in shownCols(t)" :key="c.name">
-                <text x="14" :y="HEAD + i * ROW + 15" class="er-col" :class="{ pk: c.primary_key }">
-                  {{ c.primary_key ? '🔑 ' : fkCols(t).has(c.name) ? '🔗 ' : '' }}{{ trunc(c.name, 20) }}</text>
-                <text :x="W - 10" :y="HEAD + i * ROW + 15" text-anchor="end" class="er-type">
-                  {{ trunc(c.data_type, 16) }}{{ c.nullable ? '' : ' ·NN' }}</text>
-              </g>
-              <text v-if="t.columns.length > MAXROW" x="14" :y="HEAD + MAXROW * ROW + 15" class="er-sub"> {{ $t('… 还有 {0} 个字段（点表查看）', [t.columns.length - MAXROW]) }}</text>
+          <g ref="worldEl" class="er-world">
+            <path v-for="e in renderEdges" :key="e.key" :data-edge="e.key" :d="e.d" class="er-edge"
+                  :class="{ hot: sel && (e.from === sel || e.to === sel), logical: e.logical, confirmed: e.origin!=='inferred' }"
+                  :marker-end="lod ? undefined : 'url(#er-arrow)'"><title v-if="!lod">{{ e.label }}</title></path>
+            <g v-for="n in renderNodes" :key="n.name" :data-node="n.name"
+               :transform="`translate(${n.x},${n.y})`" class="er-node">
+              <rect :width="W" :height="n.h" rx="8" class="er-box"
+                    :class="{ sel: sel === n.name, hit: n.hit }" />
+              <path :d="headPath" :fill="n.color" opacity=".16" />
+              <rect :width="4" :height="n.h" :fill="n.color" />
+              <text x="14" y="21" class="er-title">{{ n.title }}</text>
+              <text :x="W - 10" y="21" text-anchor="end" class="er-sub">{{ n.sub }}</text>
+              <template v-if="!lod">
+                <g v-for="c in n.cols" :key="c.name">
+                  <text x="14" :y="c.y" class="er-col" :class="{ pk: c.pk }">{{ c.label }}</text>
+                  <text :x="W - 10" :y="c.y" text-anchor="end" class="er-type">{{ c.type }}</text>
+                </g>
+                <text v-if="n.more" x="14" :y="n.moreY" class="er-sub">{{ n.more }}</text>
+              </template>
             </g>
           </g>
         </svg>
@@ -124,7 +120,7 @@
   </div>
 </template>
 <script setup>
-import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, nextTick, markRaw } from 'vue'
 import TableDesigner from './TableDesigner.vue'
 import CanvasGrid from './CanvasGrid.vue'
 import { dbSchema, dbExportDdl } from '../../api/tauri.js'
@@ -135,25 +131,36 @@ import { dispatchSceneIntent } from '../../app-intent.js'
 import { isReal, rawOf } from '../../api/real.js'
 import { mockSchema, getSetting, setSetting, typeKind } from '../../api/tools.js'
 import { errText } from '../../utils/errors.js'
+import { erNodeHeight, erColAnchorY, erViewportRect, erRectIntersects,
+  erIsLod, erEdgeGeometry, erEdgeIntersects, ER_NODE_W, ER_HEAD, ER_ROW, ER_MAXROW } from '../../utils/er-perf.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ asset: { type: Object, default: null }, schema: { type: String, default: '' },
   schemas: { type: Array, default: null },
   focusTable: { type: String, default: '' } })
 const emit = defineEmits(['changed', 'open-data'])
-const W = 236, HEAD = 32, ROW = 21, MAXROW = 16
+const W = ER_NODE_W, HEAD = ER_HEAD
+const headPath = `M0,8 a8,8 0 0 1 8,-8 h${W - 16} a8,8 0 0 1 8,8 v${HEAD - 8} h-${W} z`
 const real = computed(() => isReal(props.asset))
 const kind = computed(() => props.asset?.raw?.kind || typeKind[props.asset?.type] || 'mysql')
 const curSchema = ref(props.schema || '')
 watch(() => props.schema, v => { if (v && v !== curSchema.value) { curSchema.value = v; load() } })
-const tables = ref([]), database = ref(''), loading = ref(false), err = ref(''), msg = ref(''), msgOk = ref(true)
+// 表结构只整体替换、不深改：shallowRef + markRaw，避免上千表×字段的深响应式代理
+const tables = shallowRef([]), database = ref(''), loading = ref(false), err = ref(''), msg = ref(''), msgOk = ref(true)
 const dictOpen = ref(false)
-const logicalRelations = ref([]), savedRelations = ref({ confirmed: [], manual: [], removed: [] })
+const logicalRelations = shallowRef([]), savedRelations = ref({ confirmed: [], manual: [], removed: [] })
 const manualFrom = ref(''), manualToTable = ref(''), manualTo = ref('')
 const page = ref(0), pageSize = 200
 const pageCount = computed(() => Math.max(1, Math.ceil(tables.value.length / pageSize)))
-const visibleTables = computed(() => {
-  const list = kw.value ? tables.value.filter(t => t.name.toLowerCase().includes(kw.value.toLowerCase())) : tables.value
+const kw = ref(''), kwInput = ref('')
+let kwTimer = null
+function onKwInput() {
+  clearTimeout(kwTimer)
+  kwTimer = setTimeout(() => { kw.value = kwInput.value.trim(); page.value = 0 }, 150)
+}
+const pageTables = computed(() => {
+  const q = kw.value.toLowerCase()
+  const list = q ? tables.value.filter(t => t.name.toLowerCase().includes(q)) : tables.value
   return list.length > pageSize ? list.slice(page.value * pageSize, (page.value + 1) * pageSize) : list
 })
 const relKey = r => [r.from_table, r.from_columns.join(','), r.to_table, r.to_columns.join(',')].join('|')
@@ -168,6 +175,7 @@ const allRelations = computed(() => {
   for (const r of savedRelations.value.manual || []) out.push({ ...r, key: relKey(r), origin: 'manual' })
   return out
 })
+const sel = ref('')
 const selRelations = computed(() => allRelations.value.filter(r => r.from_table === sel.value || r.to_table === sel.value))
 const relationsKey = () => 'er_relations_' + (props.asset?.raw?.id || props.asset?.id || props.asset?.name || 'asset') + '_' + (curSchema.value || database.value || 'default')
 async function persistRelations() {
@@ -189,48 +197,116 @@ async function addManualRelation() {
   manualFrom.value = manualTo.value = ''
   await persistRelations(); showMsg($t('手工连线已保存'), true)
 }
-const pos = reactive({}), view = reactive({ x: 20, y: 20, k: 1 }), sel = ref(''), kw = ref('')
-const canvasEl = ref(null)
+/* ---- 渲染性能核心 ----
+   pos/view 为普通对象：拖动/平移/缩放直接改 DOM transform，不触发 Vue 整图
+   重渲染；viewTick/posTick 只在需要重算视口裁剪时递增（rAF 合并）。 */
+const pos = {}
+const view = { x: 20, y: 20, k: 1 }
+const viewTick = ref(0), posTick = ref(0)
+const canvasEl = ref(null), worldEl = ref(null), zoomLabelEl = ref(null)
+const canvasSize = ref({ w: 0, h: 0 })
 const selTable = computed(() => tables.value.find(t => t.name === sel.value) || null)
 const layoutKey = () => `er_layout_${props.asset?.raw?.id || props.asset?.id || props.asset?.name || 'asset'}_${curSchema.value || database.value || 'default'}`
 const trunc = (s, n) => String(s ?? '').length > n ? String(s).slice(0, n - 1) + '…' : String(s ?? '')
-const shownCols = t => t.columns.slice(0, MAXROW)
-const nodeH = t => HEAD + Math.min(t.columns.length, MAXROW) * ROW + (t.columns.length > MAXROW ? ROW : 0) + 8
-const fkCols = t => new Set((t.foreign_keys || []).flatMap(f => f.columns))
 const palette = ['#E48E00', '#3671E8', '#2E9E5B', '#7C4DBE', '#D64545', '#0E9BB5', '#D9930D', '#E5639B']
 const colorOf = name => palette[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % palette.length]
-const colY = (t, colName) => {
-  const i = t.columns.findIndex(c => c.name === colName)
-  return HEAD + Math.min(i < 0 ? 0 : i, MAXROW - 1) * ROW + ROW / 2
-}
-const edges = computed(() => {
-  const byName = Object.fromEntries(tables.value.map(t => [t.name, t]))
+// 节点视图模型在数据加载时预计算一次：高度/颜色/截断/字段行/fk 标记，
+// 模板渲染期不再逐列建 Set、逐节点算颜色与高度
+const nodeVm = computed(() => {
+  const map = new Map()
+  for (const t of tables.value) {
+    const fk = new Set((t.foreign_keys || []).flatMap(f => f.columns))
+    const colY = new Map(t.columns.map((c, i) => [c.name, erColAnchorY(i)]))
+    map.set(t.name, { table: t, name: t.name, lower: t.name.toLowerCase(),
+      h: erNodeHeight(t.columns.length), color: colorOf(t.name),
+      title: trunc(t.name, 24), sub: $t('{0} 字段', [t.columns.length]), colY,
+      cols: t.columns.slice(0, ER_MAXROW).map((c, i) => ({ name: c.name, pk: !!c.primary_key,
+        y: HEAD + i * ER_ROW + 15,
+        label: (c.primary_key ? '🔑 ' : fk.has(c.name) ? '🔗 ' : '') + trunc(c.name, 20),
+        type: trunc(c.data_type, 16) + (c.nullable ? '' : ' ·NN') })),
+      more: t.columns.length > ER_MAXROW
+        ? ' ' + $t('… 还有 {0} 个字段（点表查看）', [t.columns.length - ER_MAXROW]) : '',
+      moreY: HEAD + ER_MAXROW * ER_ROW + 15 })
+  }
+  return map
+})
+// 静态边表：只随表结构/关系变化，不随拖动重算；路径在裁剪阶段按需生成
+const staticEdges = computed(() => {
   const out = []
   for (const t of tables.value) for (const fk of t.foreign_keys || []) {
-    const ref = byName[fk.ref_table]; if (!ref || !pos[t.name] || !pos[ref.name]) continue
-    const fromRight = pos[ref.name].x >= pos[t.name].x
-    const x1 = pos[t.name].x + (fromRight ? W : 0), y1 = pos[t.name].y + colY(t, fk.columns[0])
-    const x2 = pos[ref.name].x + (fromRight ? 0 : W), y2 = pos[ref.name].y + colY(ref, fk.ref_columns[0])
-    const dx = Math.max(50, Math.abs(x2 - x1) / 2) * (fromRight ? 1 : -1)
-    out.push({ key: t.name + ':' + fk.name, from: t.name, to: ref.name,
-      label: `${fk.name}: ${t.name}.${fk.columns.join(',')} → ${ref.name}.${fk.ref_columns.join(',')}`,
-      d: `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}` })
+    const refVm = nodeVm.value.get(fk.ref_table), fromVm = nodeVm.value.get(t.name)
+    if (!refVm || !fromVm) continue
+    out.push({ key: t.name + ':' + fk.name, from: t.name, to: fk.ref_table,
+      fromY: fromVm.colY.get(fk.columns[0]) ?? erColAnchorY(0),
+      toY: refVm.colY.get(fk.ref_columns[0]) ?? erColAnchorY(0),
+      label: `${fk.name}: ${t.name}.${fk.columns.join(',')} → ${fk.ref_table}.${fk.ref_columns.join(',')}` })
   }
   for (const r of allRelations.value) {
-    const from = byName[r.from_table], to = byName[r.to_table]
-    if (!from || !to || !pos[from.name] || !pos[to.name]) continue
-    const fromRight = pos[to.name].x >= pos[from.name].x
-    const x1 = pos[from.name].x + (fromRight ? W : 0), y1 = pos[from.name].y + colY(from, r.from_columns[0])
-    const x2 = pos[to.name].x + (fromRight ? 0 : W), y2 = pos[to.name].y + colY(to, r.to_columns[0])
-    const dx = Math.max(50, Math.abs(x2 - x1) / 2) * (fromRight ? 1 : -1)
-    out.push({ key: 'logical:' + r.key, from: from.name, to: to.name, logical: true, origin: r.origin,
-      label: `${$t('逻辑关系')}（${r.origin}）: ${from.name}.${r.from_columns.join(',')} → ${to.name}.${r.to_columns.join(',')}`,
-      d: `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}` })
+    const fromVm = nodeVm.value.get(r.from_table), toVm = nodeVm.value.get(r.to_table)
+    if (!fromVm || !toVm) continue
+    out.push({ key: 'logical:' + r.key, from: r.from_table, to: r.to_table, logical: true, origin: r.origin,
+      fromY: fromVm.colY.get(r.from_columns[0]) ?? erColAnchorY(0),
+      toY: toVm.colY.get(r.to_columns[0]) ?? erColAnchorY(0),
+      label: `${$t('逻辑关系')}（${r.origin}）: ${r.from_table}.${r.from_columns.join(',')} → ${r.to_table}.${r.to_columns.join(',')}` })
   }
   return out
 })
-const logicalEdges = computed(() => edges.value.filter(e => e.logical))
-const edgeCount = computed(() => edges.value.filter(e => !e.logical).length)
+const edgeCount = computed(() => staticEdges.value.filter(e => !e.logical).length)
+const logicalCount = computed(() => staticEdges.value.filter(e => e.logical).length)
+const edgesByNode = computed(() => {
+  const map = new Map()
+  for (const e of staticEdges.value) {
+    for (const name of [e.from, e.to]) {
+      if (!map.has(name)) map.set(name, [])
+      map.get(name).push(e)
+    }
+  }
+  return map
+})
+// 视口裁剪 + LOD：只渲染看得见的表/边；缩放过小或同屏过多时省略字段行
+const renderState = computed(() => {
+  void viewTick.value; void posTick.value
+  const rect = erViewportRect(view, canvasSize.value)
+  const q = kw.value.toLowerCase()
+  const nodes = []
+  const pageNames = new Set()
+  for (const t of pageTables.value) {
+    pageNames.add(t.name)
+    const vm = nodeVm.value.get(t.name), p = pos[t.name]
+    if (!vm || !p) continue
+    if (erRectIntersects(rect, p.x, p.y, W, vm.h))
+      nodes.push({ ...vm, x: p.x, y: p.y, hit: !!q && vm.lower.includes(q) })
+  }
+  const lod = erIsLod(view.k, nodes.length)
+  const edges = []
+  for (const e of staticEdges.value) {
+    if (!pageNames.has(e.from) || !pageNames.has(e.to)) continue
+    const fp = pos[e.from], tp = pos[e.to]
+    if (!fp || !tp) continue
+    const g = erEdgeGeometry(fp, tp, e.fromY, e.toY)
+    if (erEdgeIntersects(rect, g)) edges.push({ ...e, d: g.d })
+  }
+  return { nodes, edges, lod }
+})
+const renderNodes = computed(() => renderState.value.nodes)
+const renderEdges = computed(() => renderState.value.edges)
+const lod = computed(() => renderState.value.lod)
+
+let rafPending = false
+function scheduleViewTick() {
+  if (rafPending) return
+  rafPending = true
+  requestAnimationFrame(() => { rafPending = false; viewTick.value++ })
+}
+function applyView() {
+  worldEl.value?.setAttribute('transform', `translate(${view.x},${view.y}) scale(${view.k})`)
+  if (zoomLabelEl.value) zoomLabelEl.value.textContent = Math.round(view.k * 100) + '%'
+  const el = canvasEl.value
+  if (el) {
+    el.style.backgroundSize = `${24 * view.k}px ${24 * view.k}px`
+    el.style.backgroundPosition = `${view.x}px ${view.y}px`
+  }
+}
 
 async function load() {
   loading.value = true; err.value = ''
@@ -238,9 +314,13 @@ async function load() {
     const res = real.value ? await dbSchema(rawOf(props.asset), curSchema.value || null)
       : mockSchema(curSchema.value)
     database.value = res?.database || curSchema.value || ''
-    tables.value = (res?.tables || []).map(t => ({ ...t, columns: t.columns || [],
+    tables.value = (res?.tables || []).map(t => markRaw({ ...t, columns: t.columns || [],
       indexes: t.indexes || [], foreign_keys: t.foreign_keys || [] }))
-    logicalRelations.value = res?.logical_relations || []
+    // 后端逻辑关系是 from_column/to_column 单数，前端统一成数组（此前对不上会报错）
+    logicalRelations.value = (res?.logical_relations || []).map(r => markRaw({
+      ...r,
+      from_columns: r.from_columns || (r.from_column ? [r.from_column] : []),
+      to_columns: r.to_columns || (r.to_column ? [r.to_column] : []) }))
     try { savedRelations.value = { confirmed: [], manual: [], removed: [], ...JSON.parse(await getSetting(relationsKey()) || '{}') } }
     catch { savedRelations.value = { confirmed: [], manual: [], removed: [] } }
     page.value = 0
@@ -259,6 +339,7 @@ async function restoreLayout() {
     else missing = true
   }
   if (missing) autoLayout(false)
+  posTick.value++
   await nextTick(); fit()
 }
 let saveTimer = null
@@ -267,41 +348,72 @@ function persistLayout() {
   saveTimer = setTimeout(() => setSetting(layoutKey(), JSON.stringify(pos)).catch(() => {}), 400)
 }
 function autoLayout(save) {
-  // 按外键依赖分层：被引用表在左，引用方在右；同层纵向堆叠
-  const byName = Object.fromEntries(tables.value.map(t => [t.name, t]))
-  const depth = {}
-  const calc = (name, seen) => {
-    if (depth[name] !== undefined) return depth[name]
-    if (seen.has(name)) return 0
-    seen.add(name)
-    const refs = (byName[name]?.foreign_keys || []).map(f => f.ref_table).filter(r => byName[r] && r !== name)
-    depth[name] = refs.length ? Math.max(...refs.map(r => calc(r, seen))) + 1 : 0
-    return depth[name]
+  // 按外键依赖分层：被引用表在左，引用方在右；同层纵向堆叠（迭代求深度，防长链递归）
+  const byName = new Map(tables.value.map(t => [t.name, t]))
+  const depth = new Map()
+  for (const t of tables.value) {
+    if (depth.has(t.name)) continue
+    const stack = [[t.name, false]], visiting = new Set()
+    while (stack.length) {
+      const [name, expanded] = stack.pop()
+      if (depth.has(name)) continue
+      if (!expanded) {
+        if (visiting.has(name)) { depth.set(name, 0); continue }
+        visiting.add(name)
+        stack.push([name, true])
+        for (const f of byName.get(name)?.foreign_keys || [])
+          if (byName.has(f.ref_table) && f.ref_table !== name && !depth.has(f.ref_table))
+            stack.push([f.ref_table, false])
+      } else {
+        let d = 0
+        for (const f of byName.get(name)?.foreign_keys || [])
+          if (byName.has(f.ref_table) && f.ref_table !== name)
+            d = Math.max(d, (depth.get(f.ref_table) ?? 0) + 1)
+        depth.set(name, d)
+      }
+    }
   }
-  tables.value.forEach(t => calc(t.name, new Set()))
-  const layers = {}
-  for (const t of tables.value) (layers[depth[t.name]] ||= []).push(t)
-  for (const [d, list] of Object.entries(layers)) {
+  const layers = new Map()
+  for (const t of tables.value) {
+    const d = depth.get(t.name) || 0
+    if (!layers.has(d)) layers.set(d, [])
+    layers.get(d).push(t)
+  }
+  for (const [d, list] of layers) {
     let y = 30
-    for (const t of list) { pos[t.name] = { x: 30 + Number(d) * (W + 110), y }; y += nodeH(t) + 36 }
+    for (const t of list) {
+      pos[t.name] = { x: 30 + d * (W + 110), y }
+      y += (nodeVm.value.get(t.name)?.h || erNodeHeight(t.columns.length)) + 36
+    }
   }
+  posTick.value++
   if (save) { persistLayout(); fit(); showMsg($t('已自动布局'), true) }
 }
 function fit() {
-  const el = canvasEl.value; if (!el || !tables.value.length) return
-  const xs = tables.value.map(t => pos[t.name]?.x || 0), ys = tables.value.map(t => pos[t.name]?.y || 0)
-  const x2 = Math.max(...tables.value.map(t => (pos[t.name]?.x || 0) + W))
-  const y2 = Math.max(...tables.value.map(t => (pos[t.name]?.y || 0) + nodeH(t)))
+  const el = canvasEl.value
+  const list = pageTables.value.length ? pageTables.value : tables.value
+  if (!el || !list.length) return
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const t of list) {
+    const p = pos[t.name]; if (!p) continue
+    minX = Math.min(minX, p.x); minY = Math.min(minY, p.y)
+    maxX = Math.max(maxX, p.x + W)
+    maxY = Math.max(maxY, p.y + (nodeVm.value.get(t.name)?.h || 0))
+  }
+  if (!isFinite(minX)) return
   const w = el.clientWidth || 800, h = el.clientHeight || 500
-  view.k = Math.min(1.1, Math.max(0.15, Math.min((w - 40) / Math.max(1, x2 - Math.min(...xs)),
-    (h - 40) / Math.max(1, y2 - Math.min(...ys)))))
-  view.x = 20 - Math.min(...xs) * view.k; view.y = 20 - Math.min(...ys) * view.k
+  canvasSize.value = { w, h }
+  view.k = Math.min(1.1, Math.max(0.15, Math.min((w - 40) / Math.max(1, maxX - minX),
+    (h - 40) / Math.max(1, maxY - minY))))
+  view.x = 20 - minX * view.k; view.y = 20 - minY * view.k
+  applyView(); viewTick.value++
 }
 function zoomBy(f, cx, cy) {
   const el = canvasEl.value, w = el?.clientWidth || 800, h = el?.clientHeight || 500
   cx = cx ?? w / 2; cy = cy ?? h / 2
   const k2 = Math.min(2.5, Math.max(0.1, view.k * f))
   view.x = cx - (cx - view.x) * k2 / view.k; view.y = cy - (cy - view.y) * k2 / view.k; view.k = k2
+  applyView(); scheduleViewTick()
 }
 function onWheel(e) {
   const r = canvasEl.value.getBoundingClientRect()
@@ -310,41 +422,69 @@ function onWheel(e) {
 let drag = null
 function onDown(e) {
   const node = e.target.closest?.('[data-node]')
-  drag = { name: node?.dataset.node || '', sx: e.clientX, sy: e.clientY,
-    ox: node ? pos[node.dataset.node].x : view.x, oy: node ? pos[node.dataset.node].y : view.y, moved: false }
+  const name = node?.dataset.node || ''
+  drag = { name, sx: e.clientX, sy: e.clientY,
+    ox: name ? pos[name].x : view.x, oy: name ? pos[name].y : view.y, moved: false,
+    nodeEl: node || null, edgeEls: [] }
+  if (name && canvasEl.value) {
+    // 只缓存与被拖表相连的边元素，拖动时只更新这几条路径
+    for (const edge of edgesByNode.value.get(name) || []) {
+      const el = canvasEl.value.querySelector(`path[data-edge="${CSS.escape(edge.key)}"]`)
+      if (el) drag.edgeEls.push([edge, el])
+    }
+  }
   e.currentTarget.setPointerCapture(e.pointerId)
 }
 function onMove(e) {
   if (!drag) return
   const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy
   if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true
-  if (drag.name) pos[drag.name] = { x: drag.ox + dx / view.k, y: drag.oy + dy / view.k }
-  else { view.x = drag.ox + dx; view.y = drag.oy + dy }
+  if (drag.name) {
+    pos[drag.name] = { x: drag.ox + dx / view.k, y: drag.oy + dy / view.k }
+    drag.nodeEl?.setAttribute('transform',
+      `translate(${pos[drag.name].x},${pos[drag.name].y})`)
+    for (const [edge, el] of drag.edgeEls) {
+      const fp = pos[edge.from], tp = pos[edge.to]
+      if (fp && tp) el.setAttribute('d', erEdgeGeometry(fp, tp, edge.fromY, edge.toY).d)
+    }
+  } else {
+    view.x = drag.ox + dx; view.y = drag.oy + dy
+    applyView(); scheduleViewTick()
+  }
 }
 function onUp() {
   if (!drag) return
   if (drag.name && !drag.moved) selectTable(drag.name)
-  else if (drag.name) persistLayout()
+  else if (drag.name) { posTick.value++; persistLayout() }
+  else viewTick.value++
   drag = null
 }
 function locate() {
-  const t = tables.value.find(t => t.name.toLowerCase().includes(kw.value.toLowerCase()))
+  kw.value = kwInput.value.trim(); page.value = 0
+  const q = kw.value.toLowerCase()
+  const t = tables.value.find(t => t.name.toLowerCase().includes(q))
   if (!t) { showMsg($t('未找到匹配的表'), false); return }
+  // 目标不在当前页时先翻到它所在页，否则定位到空白
+  const idx = tables.value.indexOf(t)
+  if (!q && idx >= pageSize) page.value = Math.floor(idx / pageSize)
   selectTable(t.name)
   const el = canvasEl.value
+  if (!el || !pos[t.name]) return
   view.x = (el.clientWidth - (selTable.value ? 340 : 0)) / 2 - (pos[t.name].x + W / 2) * view.k
-  view.y = el.clientHeight / 2 - (pos[t.name].y + nodeH(t) / 2) * view.k
+  view.y = el.clientHeight / 2 - (pos[t.name].y + (nodeVm.value.get(t.name)?.h || 0) / 2) * view.k
+  applyView(); viewTick.value++
 }
 function showMsg(m, ok) { msg.value = m; msgOk.value = ok; setTimeout(() => { if (msg.value === m) msg.value = '' }, 4000) }
 
 /* ---- 结构编辑：统一走表设计器 ---- */
 /* ---- 字段小表（CanvasGrid）：排序受控，右键复制字段名 ---- */
 const fieldSort = ref({ key: undefined, dir: 1 })
+const selFkCols = computed(() => new Set((selTable.value?.foreign_keys || []).flatMap(f => f.columns)))
 const fieldCols = computed(() => [
   { key: 'name', title: $t('字段'), width: 130, mono: true,
     format: c => ({ text: c.name, bold: !!c.primary_key,
       icons: c.primary_key ? [{ name: 'mdi-key-outline', size: 13, color: 'var(--warning)' }]
-        : fkCols(selTable.value).has(c.name) ? [{ name: 'mdi-link-variant', size: 13, color: 'var(--primary)' }] : [] }) },
+        : selFkCols.value.has(c.name) ? [{ name: 'mdi-link-variant', size: 13, color: 'var(--primary)' }] : [] }) },
   { key: 'data_type', title: $t('类型'), width: 96, mono: true },
   { key: 'nullable', title: $t('可空'), width: 48, align: 'center',
     format: c => ({ text: c.nullable ? $t('是') : $t('否'), muted: !c.nullable }) },
@@ -401,11 +541,29 @@ function focusOn(name) {
   const el = canvasEl.value
   if (el) {
     view.x = (el.clientWidth - 340) / 2 - (pos[name].x + W / 2) * view.k
-    view.y = el.clientHeight / 2 - (pos[name].y + nodeH(t) / 2) * view.k
+    view.y = el.clientHeight / 2 - (pos[name].y + (nodeVm.value.get(name)?.h || 0) / 2) * view.k
+    applyView(); viewTick.value++
   }
 }
 watch(() => props.focusTable, v => { if (v) focusOn(v) })
-onMounted(async () => { await load(); if (props.focusTable) focusOn(props.focusTable) })
+let resizeObs = null
+onMounted(async () => {
+  if (canvasEl.value && typeof ResizeObserver !== 'undefined') {
+    resizeObs = new ResizeObserver(entries => {
+      const r = entries[0]?.contentRect
+      if (r && (Math.abs(r.width - canvasSize.value.w) > 1 || Math.abs(r.height - canvasSize.value.h) > 1))
+        canvasSize.value = { w: r.width, h: r.height }
+    })
+    resizeObs.observe(canvasEl.value)
+  }
+  await load()
+  await nextTick(); applyView()
+  if (props.focusTable) focusOn(props.focusTable)
+})
+onBeforeUnmount(() => {
+  resizeObs?.disconnect()
+  clearTimeout(kwTimer); clearTimeout(saveTimer)
+})
 </script>
 <style scoped>
 .er-root{height:100%;min-height:0;display:flex;flex-direction:column;background:var(--surface)}
@@ -413,10 +571,11 @@ onMounted(async () => { await load(); if (props.focusTable) focusOn(props.focusT
 .er-search{position:relative;width:190px}.er-search input{height:26px;padding-left:26px}
 .er-search .v-icon{position:absolute;left:6px;top:5px;color:var(--muted)}
 .er-body{flex:1;min-height:0;display:flex}
-.er-canvas{flex:1;min-width:0;position:relative;overflow:hidden;background:var(--surface-2)}
+.er-canvas{flex:1;min-width:0;position:relative;overflow:hidden;background-color:var(--surface-2);background-image:radial-gradient(circle,var(--border) 1px,transparent 1.2px);background-size:24px 24px}
 .er-svg{width:100%;height:100%;display:block;cursor:grab;touch-action:none}
 .er-svg:active{cursor:grabbing}
 .er-node{cursor:pointer}
+.er-world{will-change:transform}
 .er-box{fill:var(--surface);stroke:var(--border);stroke-width:1}
 .er-box.sel{stroke:var(--primary);stroke-width:2}
 .er-box.hit{stroke:var(--warning);stroke-width:2}
