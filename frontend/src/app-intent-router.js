@@ -72,3 +72,53 @@ export function installIntentRouter({
                 asset_kind: asset?.type || asset?.kind || (intent.context || intent.payload.context).asset_kind }
             : contextFromIntent(intent, asset)
           if (ctx.text || ctx.asset_id || ctx.evidence.length) storeAiAsk(ctx)
+          openAiPanel()
+          break }
+        case 'open-ai-fusion': {
+          if (openAiFusion) openAiFusion(t.fusionTab || 'overview')
+          else showToast($t('AI 融合中心入口未就绪'))
+          break }
+        case 'open-tunnel': {
+          // 隧道定位：面板挂载后读 focus（高亮绑定/目标隧道，
+          // 经隧道打开时预填新建表单）
+          try { localStorage.setItem('lmdesk-tunnel-focus', JSON.stringify({
+            ...(intent.payload || {}), assetId: t.assetId || '',
+            at: Date.now() })) } catch {}
+          tunnelOpen.value = true
+          break }
+        case 'open-transfer': {
+          try { localStorage.setItem('lmdesk-transfer-focus',
+            JSON.stringify({ ...(intent.payload || {}), at: Date.now() })) }
+          catch {}
+          transferPanelOpen.open = true
+          break }
+        case 'open-settings': {
+          try {
+            localStorage.setItem('lmdesk-setting-page',
+              t.settingPage || 'general')
+            if (t.settingRow) localStorage.setItem('lmdesk-setting-row',
+              t.settingRow)
+            else localStorage.removeItem('lmdesk-setting-row')
+          } catch {}
+          feedOpen.value = false; scheduleOpen.value = false
+          setAppHash(hashSetting(t.settingPage, t.settingRow))
+          break }
+        case 'edit-conn': {
+          if (asset && openAssetForm) openAssetForm(asset)
+          else if (!asset) showToast($t('连接已不存在，无法编辑'))
+          else showToast($t('编辑连接入口未就绪'))
+          break }
+        default:
+          if (asset) {
+            scheduleOpen.value = false; feedOpen.value = false
+            openAsset(asset, t.table
+              ? { connDetail: { view: 'data', db: t.db || null,
+                  schema: t.schema || null, table: t.table } }
+              : {})
+          }
+      }
+    },
+  })
+  registerIntentRouter(router)
+  return router
+}
