@@ -344,6 +344,11 @@ impl LocalTerminalSession {
         };
 
         // 初始命令逐行写入 PTY（输入缓冲，Shell 就绪后依次执行）
+        // Windows ConPTY 在 cmd 就绪前写入会被吞，等一小段时间再写
+        #[cfg(windows)]
+        if params.init_commands.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
         if let Some(init) = params.init_commands.as_deref() {
             for line in init.lines() {
                 let line = line.trim_end_matches('\r');
