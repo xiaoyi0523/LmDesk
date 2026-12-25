@@ -2,13 +2,13 @@
   <div class="uc-panel">
     <!-- 自动更新 -->
     <div class="items-wrapper">
-      <div class="sec-title"><span class="mdi mdi-arrow-up-circle-outline" aria-hidden="true"></span>{{ $t('软件更新') }}</div>
+      <div class="sec-title"><span class="mdi mdi-arrow-up-circle-outline sec-ico" aria-hidden="true"></span>{{ $t('软件更新') }}</div>
       <div class="uc-card">
         <div class="uc-row">
           <div class="uc-main">
-            <div class="uc-name">LmDesk <span class="mono">v{{ currentVersion || '—' }}</span></div>
-            <div class="uc-tip">{{ $t('当前通道：{0}。下载包经签名校验后才安装', [channelLabel]) }}</div>
-            <div class="uc-tip mono">{{ buildSummary }}</div>
+            <div class="uc-name">LmDesk <span class="mono">v{{ currentVersion || '—' }}</span>
+              <span class="lm-tag">{{ channelLabel }}</span></div>
+            <div class="uc-tip mono" :title="$t('下载包经签名校验后才安装')">{{ buildSummary }}</div>
           </div>
           <button class="lm-btn" :disabled="checking || downloading" @click="onCheck">
             {{ checking ? $t('正在检查…') : $t('检查更新') }}
@@ -53,12 +53,12 @@
 
     <!-- 崩溃日志 -->
     <div class="items-wrapper">
-      <div class="sec-title"><span class="mdi mdi-bug-outline" aria-hidden="true"></span>{{ $t('崩溃日志') }}</div>
+      <div class="sec-title"><span class="mdi mdi-bug-outline sec-ico" aria-hidden="true"></span>{{ $t('崩溃日志') }}</div>
       <div class="uc-card">
         <div class="uc-row">
           <div class="uc-main">
             <div class="uc-name">{{ $t('本地崩溃日志') }}<span class="uc-date">{{ $t('共 {0} 份', [logs.length]) }}</span></div>
-            <div class="uc-tip">{{ $t('只存本机、已脱敏、不会自动上传；反馈问题时可复制或导出后自行发送') }}</div>
+            <div class="uc-tip">{{ $t('只存本机、已脱敏、不会自动上传') }}</div>
           </div>
           <button class="lm-btn" :disabled="logsLoading" @click="loadLogs">{{ $t('刷新') }}</button>
           <button class="lm-btn" :disabled="!logs.length" @click="exportLogs(null)">{{ $t('导出全部') }}</button>
@@ -381,20 +381,20 @@ onUnmounted(() => { offProgress?.(); offDone?.() })
 .lm-btn.ghost{border-color:transparent;background:transparent;min-width:0}
 .lm-btn:active{filter:brightness(.96)}
 .lm-btn:disabled{opacity:.55;cursor:not-allowed}
-.uc-card{border:1px solid var(--border-soft);border-radius:6px;background:var(--surface-2);padding:6px 12px;margin-bottom:10px}
-.uc-row{display:flex;align-items:center;gap:10px;padding:8px 0}
+.uc-card{border:1px solid var(--border-soft);border-radius:12px;background:var(--surface-2);padding:10px 18px}
+.uc-row{display:flex;align-items:center;gap:12px;padding:12px 0}
 .uc-main{flex:1;min-width:0}
-.uc-name{font-size:13px;font-weight:600}
+.uc-name{font-size:15px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .uc-date{color:var(--muted);font-size:11.5px;font-weight:400;margin-left:8px}
 .uc-tip{color:var(--muted);font-size:11.5px;line-height:1.5}
 .uc-status{font-size:12.5px;padding:2px 0 8px;color:var(--success,#2e9e5b)}
 .uc-status.err{color:var(--danger,#d82c20)}
-.uc-notes{white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.6;background:var(--surface);border:1px solid var(--border-soft);border-radius:6px;padding:10px 12px;margin:0 0 10px;max-height:260px;overflow:auto}
+.uc-notes{white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.6;background:var(--surface);border:1px solid var(--border-soft);border-radius:10px;padding:12px 14px;margin:0 0 12px;max-height:260px;overflow:auto}
 .uc-progress{display:flex;align-items:center;gap:10px;padding:2px 0 10px}
 .uc-bar{flex:1;height:6px;border-radius:3px;background:var(--border-soft);overflow:hidden}
 .uc-fill{height:100%;background:var(--primary);transition:width .2s}
 .uc-empty{padding:4px 0 10px}
-.uc-log{display:flex;align-items:center;gap:10px;padding:5px 0;border-top:1px solid var(--border-soft);font-size:12.5px}
+.uc-log{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--border-soft);font-size:12.5px}
 .uc-log-name{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
 .uc-log-name:hover{color:var(--primary)}
 .uc-log-actions{display:flex;gap:2px;flex:none}

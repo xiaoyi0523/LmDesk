@@ -2,13 +2,10 @@
   <!-- 外部 MCP client（只读限权）：配置外部服务、列工具看策略判定、
        只读调用；写工具由后端同一权限策略拦截，前端不绕过。 -->
   <div class="items-wrapper">
-    <div class="sec-title"><span class="mdi mdi-lan-connect" aria-hidden="true"></span>{{ $t('外部 MCP 服务（只读）') }}</div>
+    <div class="sec-title"><span class="mdi mdi-lan-connect sec-ico" aria-hidden="true"></span>{{ $t('外部 MCP 服务（只读）') }}</div>
     <div class="item-group">
       <div class="item-col">
         <div class="item stack">
-          <div class="item-head">
-            <span class="setting-tip">{{ $t('连接外部 MCP server 并只读调用其工具：与内置 Agent 同一权限策略，写/破坏/无法确认只读的工具一律拦截。请求头与环境变量值加密保存，前端不回读。') }}</span>
-          </div>
           <div class="item-body" style="justify-content:flex-start;flex-wrap:wrap;gap:6px">
             <button class="lm-btn" :disabled="busy" @click="addServer"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加外部服务') }}</button>
             <button class="lm-btn ghost" :disabled="busy" @click="load"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
@@ -51,7 +48,7 @@
   </div>
 
   <div v-if="form" class="items-wrapper">
-    <div class="sec-title"><span class="mdi mdi-pencil-outline" aria-hidden="true"></span>{{ form.id ? $t('编辑外部服务') : $t('添加外部服务') }}</div>
+    <div class="sec-title"><span class="mdi mdi-pencil-outline sec-ico" aria-hidden="true"></span>{{ form.id ? $t('编辑外部服务') : $t('添加外部服务') }}</div>
     <div class="item-group">
       <div class="item-col">
         <div class="item"><span class="name">{{ $t('名称') }}</span>

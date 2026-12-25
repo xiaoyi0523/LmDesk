@@ -324,32 +324,39 @@ export function createSettingSections({ accent, allRows, applied, applyCliSettin
           ]),
         ])])
       }
+      // 说明不常驻占行：普通 tip 收进悬停提示，状态类 tip（备份/巡检/密码状态）保持可见
+      const STATUS_TIP = new Set(['自动备份连接','定时巡检间隔','SMTP 密码','锁屏密码'])
+      const tipVisible = row => row.tip && STATUS_TIP.has(row.name)
       return ()=> h('div', props.sections.map(sec=>
         h('div',{class:'items-wrapper',key:sec.title},[
           h('div',{class:'sec-title'},[
-            sec.icon ? h('span',{class:['mdi',sec.icon],'aria-hidden':'true'}) : null,
+            sec.icon ? h('span',{class:['mdi',sec.icon,'sec-ico'],'aria-hidden':'true'}) : null,
             $t(sec.title),
           ]),
-          h('div',{class:'item-group'}, sec.cols.map((col,ci)=>
-            h('div',{class:'item-col',key:ci}, col.filter(row=>!row.hidden).map(row=>{
+          h('div',{class:'item-group'}, sec.cols
+            .map(col=>col.filter(row=>!row.hidden))
+            .filter(col=>col.length)
+            .map((col,ci)=>
+            h('div',{class:'item-col',key:ci}, col.map(row=>{
               const stacked = row.type==='health-interval' || row.type==='retention' || row.layout==='stack'
               return h('div',{class:['item',{stack:stacked,
                 'setting-hl': highlightRow.value
                   && (row._key === highlightRow.value
                     || row.name === highlightRow.value
                     || row._key?.endsWith('/' + highlightRow.value))}],
-                key:row.name,'data-setting-key':row._key || row.name}, stacked
+                key:row.name,'data-setting-key':row._key || row.name,
+                title: row.tip && !tipVisible(row) ? $t(row.tip) : undefined}, stacked
                 ? [
                     h('div',{class:'item-head'},[
                       h('span',{class:['name',{disabled:row.disabled}]},$t(row.name)),
-                      row.tip?h('span',{class:'setting-tip'},$t(row.tip)):null,
+                      tipVisible(row)?h('span',{class:'setting-tip'},$t(row.tip)):null,
                     ]),
                     h('div',{class:'item-body'}, control(row)),
                   ]
                 : [
                     h('span',{class:['name',{disabled:row.disabled}]},$t(row.name)),
                     h('span',{class:'value'},[
-                      row.tip?h('span',{class:'setting-tip'},$t(row.tip)):null,
+                      tipVisible(row)?h('span',{class:'setting-tip'},$t(row.tip)):null,
                       control(row),
                     ]),
                   ])

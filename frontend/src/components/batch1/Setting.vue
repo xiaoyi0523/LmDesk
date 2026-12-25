@@ -10,7 +10,7 @@
           <div class="nav-group">{{ $t(g.title) }}</div>
           <div class="nav-items">
             <button v-for="item in g.items" :key="item.key" class="nav-item" :class="{on:active===item.key}" @click="active=item.key">
-              {{ $t(item.label) }}
+              <span class="mdi nav-ico" :class="item.icon" aria-hidden="true"></span>{{ $t(item.label) }}
             </button>
           </div>
         </template>
@@ -26,32 +26,34 @@
             </div>
             <div class="appearance-controls">
               <div class="items-wrapper">
-                <div class="title">{{ $t('基础') }}</div>
-                <div class="appearance-field-grid">
+                <div class="sec-title"><span class="mdi mdi-palette-outline sec-ico" aria-hidden="true"></span>{{ $t('主题') }}</div>
+                <div class="appearance-field-grid theme-grid">
                   <div class="appearance-field">
                     <div class="name">{{ $t('主题模式') }}</div>
                     <div class="value">
-                      <label class="pv-select-wrap">
-                        <span>{{ themeLabel }}</span>
-                        <v-icon size="16">mdi-chevron-down</v-icon>
-                        <select class="pv-select" :value="theme" @change="setTheme($event.target.value)">
-                          <option v-for="t in themes" :key="t.key" :value="t.key">{{ t.label }}</option>
-                        </select>
-                      </label>
+                      <div class="theme-seg" role="radiogroup" :aria-label="$t('主题模式')">
+                        <button v-for="t in themes" :key="t.key" type="button" class="theme-seg-btn"
+                          :class="{on:theme===t.key}" :title="t.label" @click="setTheme(t.key)">
+                          <span class="mdi" :class="themeIcon(t.key)" aria-hidden="true"></span>{{ t.label }}
+                        </button>
+                      </div>
                     </div>
                   </div>
                   <div class="appearance-field">
                     <div class="name">{{ $t('主题配色') }}</div>
                     <div class="value">
-                      <label class="pv-select-wrap">
-                        <span>{{ accentLabel }}</span>
-                        <v-icon size="16">mdi-chevron-down</v-icon>
-                        <select class="pv-select" :value="accent" @change="setAccent($event.target.value)">
-                          <option v-for="p in palettes" :key="p.value" :value="p.value">{{ p.label }}</option>
-                        </select>
-                      </label>
+                      <div class="accent-dots">
+                        <button v-for="pal in palettes" :key="pal.value" type="button" class="accent-dot"
+                          :class="{on:accent.toLowerCase()===pal.value.toLowerCase()}"
+                          :style="{background:pal.value,color:pal.value}" :title="pal.label" :aria-label="pal.label"
+                          @click="setAccent(pal.value)"></button>
+                      </div>
+                      <span class="accent-name">{{ accentLabel }}</span>
                     </div>
                   </div>
+                </div>
+                <div class="sec-title"><span class="mdi mdi-view-dashboard-outline sec-ico" aria-hidden="true"></span>{{ $t('界面') }}</div>
+                <div class="appearance-field-grid">
                   <div v-for="row in appearanceRows" :key="row.name" class="appearance-field" :title="row.tip || ''">
                     <div class="name">{{ $t(row.name) }}</div>
                     <div class="value">
@@ -96,8 +98,8 @@
 
         <!-- 快捷键分区附加说明 -->
         <div v-if="active.startsWith('hotkey')" class="hotkey-foot">
-          <div class="muted foot-note">{{ $t('点击右侧快捷键标签后按下新组合键即可修改，Esc 取消，Backspace/Delete 清除绑定。不同分组的相同快捷键按当前视图生效；改完即时生效。') }}</div>
-          <button class="lm-btn" @click="resetHotkeys">{{ $t('恢复默认快捷键') }}</button>
+          <button class="lm-btn" :title="$t('点击右侧快捷键标签后按下新组合键即可修改，Esc 取消，Backspace/Delete 清除绑定。不同分组的相同快捷键按当前视图生效；改完即时生效。')"
+            @click="resetHotkeys"><v-icon size="14">mdi-refresh</v-icon>{{ $t('恢复默认快捷键') }}</button>
         </div>
       </div>
     </div>
@@ -116,7 +118,7 @@
     </div>
 
     <div class="setting-actions">
-      <span class="tips">{{ note || $t('修改设置后如未生效，请重载页面或重启应用') }}</span>
+      <span v-if="note" class="tips">{{ note }}</span>
       <button class="lm-btn" @click="resetAll">{{ $t('恢复默认设置') }}</button>
       <button class="lm-btn primary" :disabled="!dirty" @click="apply">{{ $t('应用（⌘+S）') }}</button>
       <span v-if="applied" class="applied"><v-icon size="15">mdi-check</v-icon>{{ $t('已应用') }}</span>
@@ -177,8 +179,8 @@ function goBack(){
 }
 const theme = ref('light')
 const accent = ref('#3671E8')
-const themeLabel = computed(()=> themes.find(t=>t.key===theme.value)?.label || theme.value)
 const accentLabel = computed(()=> palettes.find(p=>p.value.toLowerCase()===String(accent.value).toLowerCase())?.label || accent.value)
+const themeIcon = k => k==='dark' ? 'mdi-weather-night' : k==='system' ? 'mdi-monitor' : 'mdi-weather-sunny'
 const dirty = ref(false); const applied = ref(false); const note = ref('')
 const infoModal = ref(null)
 /* 真数据：Tauri 环境走 setting_get/setting_set（键 setting:<页>/<分区>/<名称>，值 JSON 字符串；

@@ -6,7 +6,7 @@
     <!-- 模型配置 -->
     <template v-if="section==='model'">
       <div class="items-wrapper">
-        <div class="sec-title"><span class="mdi mdi-creation-outline" aria-hidden="true"></span>{{ $t('模型配置') }}</div>
+        <div class="sec-title"><span class="mdi mdi-creation-outline sec-ico" aria-hidden="true"></span>{{ $t('模型配置') }}</div>
         <div class="item-group">
           <div class="item-col">
             <div v-if="!models.length" class="item"><span class="muted">{{ $t('尚未配置模型，点下方「新增模型」添加一个 OpenAI 兼容接口。') }}</span></div>
@@ -43,12 +43,11 @@
       </div>
 
       <div v-if="form" class="items-wrapper">
-        <div class="sec-title"><span class="mdi mdi-pencil-outline" aria-hidden="true"></span>{{ form.id ? $t('编辑模型') : $t('新增模型') }}</div>
+        <div class="sec-title"><span class="mdi mdi-pencil-outline sec-ico" aria-hidden="true"></span>{{ form.id ? $t('编辑模型') : $t('新增模型') }}</div>
         <div class="item-group">
           <div class="item-col">
             <div v-if="!form.id" class="item stack">
-              <div class="item-head"><span class="name">{{ $t('模型模板') }}</span>
-                <span class="setting-tip">{{ $t('选模板后只需填 API Key，接口地址和模型参数已预填；自定义则全部手动填写') }}</span></div>
+              <div class="item-head"><span class="name" :title="$t('选模板后只需填 API Key，接口地址和模型参数已预填；自定义则全部手动填写')">{{ $t('模型模板') }}</span></div>
               <div class="item-body tpl-row">
                 <button v-for="t in AI_MODEL_TEMPLATES" :key="t.id" class="tpl-chip" :class="{on:templateId===t.id}" @click="pickTemplate(t.id)">{{ t.label }}</button>
                 <button class="tpl-chip" :class="{on:templateId==='custom'}" @click="pickTemplate('custom')">{{ $t('自定义') }}</button>
@@ -56,8 +55,7 @@
             </div>
             <div class="item"><span class="name">{{ $t('名称') }}</span><span class="value"><input v-model="form.name" class="lm-input ctl-input" :placeholder="$t('例如：DeepSeek')"></span></div>
             <div class="item stack">
-              <div class="item-head"><span class="name">API Key</span>
-                <span class="setting-tip">{{ $t('保存后密钥框立即清空；留空保存不会覆盖已存密钥') }}</span></div>
+              <div class="item-head"><span class="name" :title="$t('保存后密钥框立即清空；留空保存不会覆盖已存密钥')">API Key</span></div>
               <div class="item-body"><input v-model="form.api_key" type="password" class="lm-input mono" autocomplete="off"
                 :placeholder="form.has_api_key ? $t('已保存，留空保留旧密钥') : $t('sk-...（仅提交给后端加密保存，前端不落盘）')"></div>
             </div>
@@ -84,18 +82,18 @@
             <div class="item"><span class="name">{{ $t('流式输出') }}</span><span class="value">
               <label class="switch"><input type="checkbox" v-model="form.stream"><span class="track"></span></label></span></div>
             <div class="item stack">
-              <div class="item-head"><span class="name">{{ $t('上下文窗口（Token，历史截断与用量圈分母）') }}</span></div>
+              <div class="item-head"><span class="name">{{ $t('上下文窗口') }}</span></div>
               <div class="item-body"><input v-model.number="form.context_window" type="number" min="1024" step="1024" class="lm-input ctl-input" placeholder="128000"></div>
             </div>
             <div class="item stack">
-              <div class="item-head"><span class="name">{{ $t('HTTP/HTTPS 代理（留空保留已存，SOCKS 不支持）') }}</span></div>
+              <div class="item-head"><span class="name">{{ $t('HTTP/HTTPS 代理') }}</span></div>
               <div class="item-body"><input v-model="form.proxy" class="lm-input mono" autocomplete="off"
                 :placeholder="form.proxy_set ? $t('已保存：') + form.proxy_display + $t('（留空保留）') : $t('http://127.0.0.1:7890（可带账号密码）')"></div>
             </div>
             <div v-if="form.proxy_set" class="item"><span class="name">{{ $t('清除已保存代理') }}</span><span class="value">
               <label class="switch"><input type="checkbox" v-model="form.proxy_clear"><span class="track"></span></label></span></div>
             <div class="item stack">
-              <div class="item-head"><span class="name">{{ $t('自定义请求头（一行一个「名称: 值」，值留空保留已存值；不能覆盖 Authorization）') }}</span></div>
+              <div class="item-head"><span class="name"><span :title="$t('自定义请求头（一行一个「名称: 值」，值留空保留已存值；不能覆盖 Authorization）')">{{ $t('自定义请求头') }}</span></span></div>
               <div class="item-body"><textarea v-model="form.headers_text" class="lm-input area mono" rows="3"
                 placeholder="X-Api-Version: 2024-01&#10;X-Route-Tag:"></textarea></div>
             </div>
@@ -112,7 +110,7 @@
       </div>
 
       <div class="items-wrapper">
-        <div class="sec-title"><span class="mdi mdi-script-text-outline" aria-hidden="true"></span>{{ $t('提示词预设') }}</div>
+        <div class="sec-title"><span class="mdi mdi-script-text-outline sec-ico" aria-hidden="true"></span>{{ $t('提示词预设') }}</div>
         <div class="item-group preset-layout">
           <div class="item-col preset-list">
             <button v-for="p in presets" :key="p.id" class="preset-item" :class="{on:presetForm?.id===p.id}" @click="editPreset(p)">
@@ -142,11 +140,11 @@
                 <option v-if="!['general','sql_generate','terminal_command'].includes(presetForm.scene)" :value="presetForm.scene">{{ presetForm.scene }}</option>
               </select></span></div>
             <div class="item stack">
-              <div class="item-head"><span class="name">{{ $t('系统提示词（system_prompt）') }}</span></div>
+              <div class="item-head"><span class="name">{{ $t('系统提示词') }}</span></div>
               <div class="item-body"><textarea v-model="presetForm.system_prompt" class="lm-input area" rows="5"></textarea></div>
             </div>
             <div class="item stack">
-              <div class="item-head"><span class="name">{{ $t('附加要求（extra）') }}</span></div>
+              <div class="item-head"><span class="name">{{ $t('附加要求') }}</span></div>
               <div class="item-body"><textarea v-model="presetForm.extra" class="lm-input area" rows="3" :placeholder="$t('可选，例如：回答用中文、SQL 只用只读语句')"></textarea></div>
             </div>
             <div class="item">
@@ -163,15 +161,15 @@
     <!-- MCP 服务 -->
     <template v-else-if="section==='mcp'">
       <div class="items-wrapper">
-        <div class="sec-title"><span class="mdi mdi-lan-connect" aria-hidden="true"></span>{{ $t('MCP 服务') }}</div>
+        <div class="sec-title"><span class="mdi mdi-lan-connect sec-ico" aria-hidden="true"></span>{{ $t('MCP 服务') }}</div>
         <div class="item-group">
           <div class="item-col">
             <div class="item stack">
               <div class="item-head">
-                <span class="name">{{ $t('启用 MCP 服务') }}
+                <span class="name" :title="$t('供外部 AI 客户端调用本机工具；仅监听本机。端口、权限与开关都会保存，重启后解锁连接库自动恢复；改端口或权限前请先停用')">{{ $t('启用 MCP 服务') }}
                   <span class="tm-status" :class="mcp.running ? 'on' : 'off'"><i class="dot"></i>{{ mcp.running ? $t('运行中 · 端口 ') + mcp.port : $t('已停止') }}</span>
                 </span>
-                <span class="setting-tip">{{ $t('供外部 AI 客户端调用本机工具；仅监听本机。端口、权限与开关都会保存，重启后解锁连接库自动恢复；改端口或权限前请先停用') }}</span>
+
               </div>
               <div class="item-body" style="justify-content:flex-end">
                 <label class="switch"><input type="checkbox" :checked="mcp.running" :disabled="busy" @change="toggleMcp($event.target.checked)"><span class="track"></span></label>
@@ -215,7 +213,8 @@
               </div>
             </div>
             <div class="item stack">
-              <div class="item-head"><span class="setting-tip">{{ $t('当前暴露工具（随开关动态）：') }}{{ (mcp.tools || []).join('、') }}{{ $t('。数据工具只读，写操作请回应用内。') }}</span></div>
+              <div class="item-head"><span class="name" :title="$t('数据工具只读，写操作请回应用内。')">{{ $t('当前暴露工具') }}</span>
+                <span class="tool-chips"><span v-for="tool in (mcp.tools || [])" :key="tool" class="lm-tag mono">{{ tool }}</span></span></div>
               <div class="item-body" style="gap:6px;flex-wrap:wrap">
                 <button class="lm-btn ghost" :disabled="busy" @click="loadMcp"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新状态') }}</button>
                 <button class="lm-icon-btn" :title="$t('权限解读')" @click="aiMcpExposure">
@@ -239,13 +238,13 @@
       </div>
 
       <div class="items-wrapper">
-        <div class="sec-title"><span class="mdi mdi-key-variant" aria-hidden="true"></span>{{ $t('鉴权 Token') }}</div>
+        <div class="sec-title"><span class="mdi mdi-key-variant sec-ico" aria-hidden="true"></span>{{ $t('鉴权 Token') }}</div>
         <div class="item-group">
           <div class="item-col">
             <div class="item stack">
               <div class="item-head">
                 <span class="name mono">{{ mcpToken ? (showToken ? mcpToken : mcpToken.slice(0, 8) + '••••••••' + mcpToken.slice(-4)) : $t('连接库解锁后生成') }}</span>
-                <span class="setting-tip">{{ $t('客户端请求必须带请求头 Authorization: Bearer <token>，无 token 一律拒绝；重置后旧 token 立即失效') }}</span>
+                <span class="setting-tip">{{ $t('重置后旧 token 立即失效') }}</span>
               </div>
               <div class="item-body">
                 <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="showToken = !showToken">{{ showToken ? $t('隐藏') : $t('显示') }}</button>
@@ -258,11 +257,11 @@
       </div>
 
       <div class="items-wrapper">
-        <div class="sec-title"><span class="mdi mdi-code-json" aria-hidden="true"></span>{{ $t('客户端配置片段') }}</div>
+        <div class="sec-title"><span class="mdi mdi-code-json sec-ico" aria-hidden="true"></span>{{ $t('客户端配置片段') }}</div>
         <div class="item-group">
           <div class="item-col">
             <div class="item stack">
-              <div class="item-head"><span class="setting-tip">{{ $t('一键复制到 AI 客户端的 MCP 配置里（含真实 token，请勿外发）') }}</span></div>
+              <div class="item-head"><span class="setting-tip">{{ $t('含真实 token，请勿外发') }}</span></div>
               <div class="item-body">
                 <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('claude')">{{ $t('Claude Code') }}</button>
                 <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('cursor')">{{ $t('Cursor') }}</button>
@@ -280,11 +279,10 @@
       </div>
 
       <div class="items-wrapper">
-        <div class="sec-title"><span class="mdi mdi-history" aria-hidden="true"></span>{{ $t('调用记录') }}</div>
+        <div class="sec-title"><span class="mdi mdi-history sec-ico" aria-hidden="true"></span>{{ $t('调用记录') }}</div>
         <div class="item-group">
           <div class="item-col">
             <div class="item">
-              <span class="setting-tip">{{ $t('工具调用、资源读取与提示词获取都会落库保存（最新在前，最多 200 条；只记参数摘要与成败，不记结果正文）') }}</span>
               <span class="value">
                 <input v-model="mcpLogKw" class="lm-input ctl-input-sm" :placeholder="$t('筛选工具/连接/客户端')">
                 <select v-model="mcpLogOk" class="lm-input ctl-input-sm">
@@ -663,7 +661,7 @@ onMounted(() => { loadModels(); loadPresets(); loadMcp() })
 .ai-settings{display:flex;flex-direction:column;gap:0;min-width:0}
 .ai-settings :deep(.lm-msg){margin-bottom:10px}
 .tpl-row{flex-wrap:wrap;gap:6px;justify-content:flex-start}
-.tpl-chip{display:inline-flex;align-items:center;flex:none;padding:5px 14px;border-radius:14px;
+.tpl-chip{display:inline-flex;align-items:center;flex:none;padding:7px 16px;border-radius:999px;
   border:1px solid var(--border-soft);background:var(--surface-2);color:var(--muted);font-size:12.5px;cursor:pointer}
 .tpl-chip:hover{color:var(--text)}
 .tpl-chip.on{border-color:var(--primary);color:var(--primary);background:var(--primary-soft);font-weight:600}
@@ -693,10 +691,11 @@ onMounted(() => { loadModels(); loadPresets(); loadMcp() })
 .tm-status.on .dot{background:var(--success)}
 .tm-status.off{color:var(--muted)}
 .snippet{width:100%;max-height:180px}
+.tool-chips{display:flex;flex-wrap:wrap;gap:5px}
 .preset-layout{gap:16px}
 .preset-list{width:240px;flex:none;margin-right:0!important}
 .preset-form{flex:1;min-width:0;margin-right:0!important}
-.preset-item{display:flex;align-items:center;gap:6px;text-align:left;padding:8px 10px;border-bottom:1px solid var(--border-soft);width:100%;border-radius:0}
+.preset-item{display:flex;align-items:center;gap:6px;text-align:left;padding:11px 14px;border-bottom:1px solid var(--border-soft);width:100%;border-radius:0}
 .preset-item:last-of-type{border-bottom:1px solid var(--border-soft)}
 .preset-item:hover{background:var(--hover)}
 .preset-item.on{background:var(--primary-soft)}
