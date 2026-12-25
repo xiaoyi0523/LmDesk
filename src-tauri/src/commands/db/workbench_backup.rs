@@ -276,7 +276,6 @@ pub(crate) async fn create_backup(
                 table_rows.push((table.clone(), count));
             }
         }
-        }
         let (bytes, checksum, sha256) = writer.finish()?;
         Ok::<_, String>((table_rows, bytes, checksum, sha256))
     }
