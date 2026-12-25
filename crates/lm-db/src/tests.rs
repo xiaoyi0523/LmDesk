@@ -735,12 +735,13 @@ fn conn_cache_by_asset_id_and_fingerprint() {
     cache.insert(&params, "conn-1".to_string());
     assert_eq!(cache.get(&params).as_deref(), Some("conn-1"));
 
-    // 同连接改密码 -> 指纹不命中（编辑即失效），新连接替换旧的
+    // 同连接改密码 -> 指纹入键，新旧参数是两条独立条目互不串用
+    // （旧条目靠 evict/idle 回收；删改连接时 evict 按资产前缀全清）
     params.password = Some("pw2".to_string());
     assert!(cache.get(&params).is_none());
     cache.insert(&params, "conn-2".to_string());
     assert_eq!(cache.get(&params).as_deref(), Some("conn-2"));
-    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.len(), 2);
 
     // 无 asset_id 按参数指纹共享；参数不同不共享
     let anon = ConnectionParams {
@@ -873,4 +874,69 @@ fn connection_params_carries_asset_id() {
     );
     asset.id = String::new();
     assert_eq!(ConnectionParams::from(&asset).asset_id, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn conn_cache_single_flight_concurrent_miss() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let cache = std::sync::Arc::new(ConnCache::<String>::new(16));
+    let params = ConnectionParams {
+        asset_id: Some("asset-sf".to_string()),
+        host: Some("db.example.com".to_string()),
+        ..Default::default()
+    };
+    let creates = std::sync::Arc::new(AtomicUsize::new(0));
+    let mut join = tokio::task::JoinSet::new();
+    for _ in 0..50 {
+        let cache = cache.clone();
+        let params = params.clone();
+        let creates = creates.clone();
+        join.spawn(async move {
+            cache
+                .get_or_create(&params, || async {
+                    creates.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    Ok::<_, String>("pool-1".to_string())
+                })
+                .await
+        });
+    }
+    while let Some(done) = join.join_next().await {
+        assert_eq!(done.unwrap().unwrap(), "pool-1");
+    }
+    assert_eq!(creates.load(Ordering::SeqCst), 1, "50 并发 miss 只建一个池");
+
+    // 同资产不同指纹是另一个键，独立创建不串用
+    let mut other = params.clone();
+    other.host = Some("other.example.com".to_string());
+    let value = cache
+        .get_or_create(&other, || async { Ok::<_, String>("pool-2".to_string()) })
+        .await
+        .unwrap();
+    assert_eq!(value, "pool-2");
+    assert_eq!(cache.get(&params).as_deref(), Some("pool-1"));
+
+    // create 失败不缓存，下一次可重试成功
+    let failing = ConnectionParams {
+        asset_id: Some("asset-fail".to_string()),
+        ..Default::default()
+    };
+    let err = cache
+        .get_or_create(&failing, || async { Err::<String, _>("boom".to_string()) })
+        .await;
+    assert!(err.is_err());
+    let ok = cache
+        .get_or_create(&failing, || async { Ok::<_, String>("recovered".to_string()) })
+        .await
+        .unwrap();
+    assert_eq!(ok, "recovered");
+
+    // evict 按资产前缀清全部参数版本（命令层只有 id 时也能真失效）
+    let id_only = ConnectionParams {
+        asset_id: Some("asset-sf".to_string()),
+        ..Default::default()
+    };
+    assert!(cache.evict(&id_only));
+    assert!(cache.get(&params).is_none());
+    assert!(cache.get(&other).is_none());
 }

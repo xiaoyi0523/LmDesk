@@ -16,10 +16,19 @@ use super::*;
 /// - 调用方在连接类错误后应 [`ConnCache::evict`]，下次操作自动重连；
 ///   sqlx/Mongo/Cassandra 等自带连接池的驱动内部也会回收死连接。
 ///
-/// 并发同键首次创建可能重复建连，后插入者胜出、先建者随即释放，
-/// 不影响正确性。缓存条目不保存明文密码（指纹里密码只存哈希）。
+/// P09 single-flight：同键并发 miss 只建一个池（见
+/// [`ConnCache::get_or_create`]），其余调用等同一把 per-key 异步锁后
+/// 直接命中缓存，不再各自 TCP+TLS+认证。键含数据源指纹：同一
+/// asset_id 改了 host/密码/库时是不同键，旧池不被新池顶掉、
+/// 也不串到新数据源。缓存条目不保存明文密码（指纹里密码只存哈希）。
 pub struct ConnCache<T> {
     pub(crate) inner: std::sync::Mutex<std::collections::HashMap<String, ConnEntry<T>>>,
+    /// 在建中的键 -> per-key 异步锁（只在 miss 创建期间存在）。
+    pub(crate) inflight:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    /// clear() 代际：在建创建完成时若代际已变（切换连接库），
+    /// 结果只给当前调用方、不回填缓存，防旧池复活。
+    pub(crate) generation: std::sync::atomic::AtomicU64,
     pub(crate) capacity: usize,
     pub(crate) idle_ttl: std::time::Duration,
 }
@@ -43,21 +52,81 @@ impl<T: Clone> ConnCache<T> {
     pub fn with_idle_ttl(capacity: usize, idle_ttl: std::time::Duration) -> Self {
         ConnCache {
             inner: std::sync::Mutex::new(std::collections::HashMap::new()),
+            inflight: std::sync::Mutex::new(std::collections::HashMap::new()),
+            generation: std::sync::atomic::AtomicU64::new(0),
             capacity,
             idle_ttl,
         }
     }
 
+    /// 键 = asset_id（若有）+ 数据源指纹。指纹入键后，同一资产改
+    /// 参数与旧参数是两条独立条目（各自 single-flight），不会互相
+    /// 替换/串用；无 asset_id 时纯指纹键，相同参数共享。
     pub(crate) fn key(params: &ConnectionParams) -> String {
+        let fingerprint = params_fingerprint(params);
         match params
             .asset_id
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty())
         {
-            Some(id) => format!("asset:{id}"),
-            None => format!("params:{}", params_fingerprint(params)),
+            Some(id) => format!("asset:{id}|{fingerprint}"),
+            None => format!("params:{fingerprint}"),
         }
+    }
+
+    /// P09 single-flight 取连接：命中直接返回；miss 时同键并发只让
+    /// 一个调用执行 `create`，其余等 per-key 异步锁后命中缓存。
+    /// 不同键互不阻塞（锁不占全局）。create 失败不缓存，下一个等待者
+    /// 串行重试（天然退避，不并发风暴）。等待者自己的 create 闭包
+    /// 不执行直接丢弃。
+    pub async fn get_or_create<E, F, Fut>(
+        &self,
+        params: &ConnectionParams,
+        create: F,
+    ) -> std::result::Result<T, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = std::result::Result<T, E>>,
+    {
+        if let Some(value) = self.get(params) {
+            return Ok(value);
+        }
+        let key = Self::key(params);
+        let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
+        let lock = {
+            let mut guard = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .entry(key.clone())
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _held = lock.lock().await;
+        // 等锁期间先行者可能已建好（或本键刚被 evict 后又建好）
+        let result = if let Some(value) = self.get(params) {
+            Ok(value)
+        } else {
+            match create().await {
+                Ok(value) => {
+                    if self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation {
+                        Ok(self.insert(params, value))
+                    } else {
+                        Ok(value)
+                    }
+                }
+                Err(e) => Err(e),
+            }
+        };
+        // 清理占位：仅当 map 里还是这把锁（防误删后来者的占位）
+        if let Ok(mut guard) = self.inflight.lock() {
+            if guard
+                .get(&key)
+                .is_some_and(|current| std::sync::Arc::ptr_eq(current, &lock))
+            {
+                guard.remove(&key);
+            }
+        }
+        result
     }
 
     pub(crate) fn expired(&self, entry: &ConnEntry<T>, now: std::time::Instant) -> bool {
@@ -134,17 +203,38 @@ impl<T: Clone> ConnCache<T> {
         0
     }
 
-    /// 失效一条缓存（连接出错/连接被删改时调用），返回是否确实移除。
+    /// 失效缓存（连接出错/连接被删改时调用），返回是否确实移除。
+    /// 带 asset_id 时按资产前缀清全部参数版本：命令层删改连接时
+    /// 只有 id、拼不出真实指纹，靠前缀才能真失效；某版本连接出错
+    /// 时顺带清旧版本只是下次重连，无正确性影响。
     pub fn evict(&self, params: &ConnectionParams) -> bool {
         let key = Self::key(params);
+        let prefix = params
+            .asset_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("asset:{id}|"));
         self.inner
             .lock()
-            .map(|mut guard| guard.remove(&key).is_some())
+            .map(|mut guard| {
+                let before = guard.len();
+                guard.retain(|k, _| {
+                    k != &key
+                        && !prefix
+                            .as_deref()
+                            .is_some_and(|prefix| k.starts_with(prefix))
+                });
+                guard.len() != before
+            })
             .unwrap_or(false)
     }
 
-    /// 清空全部缓存（切换连接库/主密码时调用）。
+    /// 清空全部缓存（切换连接库/主密码时调用）。代际 +1 使在建
+    /// 创建完成后不回填（见 get_or_create）。
     pub fn clear(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut guard) = self.inner.lock() {
             guard.clear();
         }
@@ -279,15 +369,20 @@ impl MetadataCache {
             .unwrap_or(false)
     }
 
-    /// 按连接 id 失效（命令层只有 id 时用；与 asset: 键口径一致）。
+    /// 按连接 id 失效（命令层只有 id 时用）。键含指纹后缀
+    /// （asset:{id}|{fp}），按前缀清该资产全部参数版本的条目。
     pub fn invalidate_asset(&self, asset_id: &str) -> bool {
         if asset_id.trim().is_empty() {
             return false;
         }
-        let key = format!("asset:{}", asset_id.trim());
+        let prefix = format!("asset:{}|", asset_id.trim());
         self.inner
             .lock()
-            .map(|mut guard| guard.remove(&key).is_some())
+            .map(|mut guard| {
+                let before = guard.len();
+                guard.retain(|k, _| !k.starts_with(&prefix));
+                guard.len() != before
+            })
             .unwrap_or(false)
     }
 

@@ -110,7 +110,11 @@ impl AssetStore {
         }
 
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
-        Ok(AssetStore { conn, cipher })
+        Ok(AssetStore {
+            conn,
+            cipher,
+            secrets_migration_done: std::sync::atomic::AtomicBool::new(false),
+        })
     }
 
     /// 新建连接：`id` 为空时生成 UUID，时间戳为 0 时填当前时间。

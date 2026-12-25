@@ -172,9 +172,8 @@ CLIENT_CACHE.clear()
 pub(crate) async fn connect(p: &ConnectionParams) -> Result<Client> {
 p.ensure_transport_resolved("MongoDB")?;
 if let Some(encoding) = p.config_encoding() { lm_db::validate_encoding(&encoding)?; }
-if let Some(client) = CLIENT_CACHE.get(p) {
-return Ok(client);
-}
+// P09 single-flight：同资产+指纹并发 miss 只建一个 Client
+CLIENT_CACHE.get_or_create(p, || async {
 let uri = build_connection_string(p, true)?;
 let mut options = ClientOptions::parse(&uri)
 .await
@@ -205,8 +204,8 @@ let tls = TlsOptions::builder()
 .build();
 options.tls = Some(Tls::Enabled(tls));
 }
-let client = Client::with_options(options)
-.map_err(|e| DbError::Connection(format!("创建 MongoDB 客户端失败: {e}")))?;
-Ok(CLIENT_CACHE.insert(p, client))
+Client::with_options(options)
+.map_err(|e| DbError::Connection(format!("创建 MongoDB 客户端失败: {e}")))
+}).await
 }
 

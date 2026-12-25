@@ -70,9 +70,9 @@
   </Teleport>
 </template>
 <script setup>
-import { ref, computed, watch, onMounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { assetGroups, tables, typeIcon, typeColor } from '../../mock/data.js'
-import { inTauriEnv, assetList, globalSearch, dockerContainers } from '../../api/tauri.js'
+import { inTauriEnv, assetList, globalSearch, globalSearchCancel, dockerContainers } from '../../api/tauri.js'
 import { scheduleList } from '../../api/schedule.js'
 import { transferTasks } from '../../api/transfers.js'
 import { searchNextSteps } from '../../scene-actions2.js'
@@ -141,6 +141,12 @@ const realTableItems = ref([])
 const searchingTables = ref(false)
 const tableSearchNote = ref('')
 let tableSeq = 0, tableTimer = null
+/* P10 当前在飞的后端搜索 request_id：新输入先取消旧的再发新的，
+   后端停止旧 fanout（不再建新连接），不靠序号丢弃硬扛 15 秒 */
+let tableRequestId = null
+function cancelTableSearch(){
+  if(tableRequestId){ globalSearchCancel(tableRequestId); tableRequestId = null }
+}
 const objKindLabel = {database:$t('数据库'),table:$t('表'),view:$t('视图'),collection:$t('集合'),index:$t('索引'),key:$t('键')}
 const objKindIcon = {database:'mdi-database',table:'mdi-table',view:'mdi-eye-outline',collection:'mdi-folder-outline',index:'mdi-format-list-bulleted',key:'mdi-key-outline'}
 async function loadTables(kw){
@@ -148,8 +154,12 @@ async function loadTables(kw){
   const seq = ++tableSeq
   if(!kw){ realTableItems.value=[]; searchingTables.value=false; tableSearchNote.value=''; return }
   searchingTables.value = true
+  cancelTableSearch()
+  const requestId = `gs-${Date.now()}-${seq}`
+  tableRequestId = requestId
   try{
-    const res = await globalSearch(kw, 50)
+    const res = await globalSearch(kw, 50, requestId)
+    if(tableRequestId === requestId) tableRequestId = null
     if(seq!==tableSeq) return
     const byId = new Map((allRealItems.value||realItems.value||[]).map(a=>[String(a.asset.id), a]))
     realTableItems.value = (res?.hits||[]).map(h=>{
@@ -287,12 +297,13 @@ const recentItems = computed(()=> recentEntries.value.map((e,i)=>{
 let searchTimer=null
 watch(keyword,kw=>{
   renderLimit.value = 60
+  cancelTableSearch()
   if(!inTauriEnv() || !realItems.value) return
   clearTimeout(searchTimer)
   searchTimer=setTimeout(()=>loadReal(kw.trim()||null),250)
   clearTimeout(tableTimer)
   const q = kw.trim()
-  if(!q){ tableSeq++; extraSeq++; extraItems.value=[]; realTableItems.value=[]; searchingTables.value=false; tableSearchNote.value=''; return }
+  if(!q){ tableSeq++; extraSeq++; cancelTableSearch(); extraItems.value=[]; realTableItems.value=[]; searchingTables.value=false; tableSearchNote.value=''; return }
   tableTimer=setTimeout(()=>{ loadTables(q); loadExtra(q) },300)
 })
 watch(filter, ()=>{ renderLimit.value = 60 })
@@ -415,8 +426,9 @@ function pick(item){
   picked.value=item.name; recordRecent(item); pendingSelect=item; open.value=false
 }
 function onAfterLeave(){ if(pendingSelect){ emit('select',pendingSelect); pendingSelect=null } else emit('close') }
-function close(){ open.value=false }
+function close(){ cancelTableSearch(); open.value=false }
 onMounted(()=>{ nextTick(()=>inputEl.value?.focus()); loadReal() })
+onUnmounted(cancelTableSearch)
 </script>
 <style scoped>
 /* 全局搜索弹窗：命令面板式布局——宽弹窗、分类横排不换行（计数徽标）、

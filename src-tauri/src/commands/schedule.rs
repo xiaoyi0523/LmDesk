@@ -575,14 +575,26 @@ pub(crate) fn schedule_health(state: State<'_, AppState>)
     let mut per_task = Vec::new();
     let mut all_stats = Vec::new();
     let mut scores = Vec::new();
-    // S20：一次按状态合并取回再按任务分组，不再每任务重复读全局列表
-    let all_runs = all_schedule_runs(state.inner());
+    // P12 每任务最近 100 条：window 分组一次轻量查询（不读
+    // payload/log），单次遍历分组；旧实现全量宽记录每任务 clone
+    // 一份再 filter，O(任务×记录×payload)，且低频任务会被全局
+    // 每状态 1000 条上限挤掉
+    let grouped = with_store_state(state.inner(), |st| {
+        st.schedule_runs_recent_grouped(100).map_err(friendly)
+    })?;
+    let mut runs_by_schedule: StdHashMap<&str, Vec<&lm_core::ScheduleRunLight>> =
+        StdHashMap::new();
+    for run in &grouped {
+        runs_by_schedule.entry(run.schedule_id.as_str()).or_default().push(run);
+    }
     for sch in &schedules {
-        let runs = filter_schedule_runs(all_runs.clone(), &sch.id, 100);
+        let empty: Vec<&lm_core::ScheduleRunLight> = Vec::new();
+        let runs = runs_by_schedule.get(sch.id.as_str()).unwrap_or(&empty);
         let stats: Vec<sl::RunStat> = runs.iter().map(|r| sl::RunStat {
             status: r.status.as_str().into(), started_at: r.started_at,
-            finished_at: r.finished_at, error: r.error.clone() }).collect(); all_stats.extend(stats.clone());
+            finished_at: r.finished_at, error: r.error.clone() }).collect();
         let health = sl::health_score(&stats);
+        all_stats.extend(stats);
         if let Some(score) = health["score"].as_f64() { scores.push(score); }
         let mut trend: Vec<i64> = runs.iter().take(20) .map(|r| if r.finished_at > r.started_at {
                 (r.finished_at - r.started_at) * 1000 } else { 0 }).collect(); trend.reverse();

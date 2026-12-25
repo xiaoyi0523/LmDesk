@@ -193,14 +193,16 @@ pub fn clear_connection_cache() {
 /// 取会话：优先缓存，未命中才新建（连接超时 5 秒）。
 pub(crate) async fn connect(p: &ConnectionParams) -> Result<std::sync::Arc<Session>> {
     p.ensure_transport_resolved("Cassandra")?;
-    if let Some(session) = SESSION_CACHE.get(p) {
-        return Ok(session);
-    }
-    let session = session_builder(p)?
-        .build()
+    // P09 single-flight：同资产+指纹并发 miss 只建一个会话
+    SESSION_CACHE
+        .get_or_create(p, || async {
+            let session = session_builder(p)?
+                .build()
+                .await
+                .map_err(|e| DbError::Connection(format!("Cassandra 连接失败: {e}")))?;
+            Ok::<_, DbError>(std::sync::Arc::new(session))
+        })
         .await
-        .map_err(|e| DbError::Connection(format!("Cassandra 连接失败: {e}")))?;
-    Ok(SESSION_CACHE.insert(p, std::sync::Arc::new(session)))
 }
 
 /// 顺序翻页的 paging state 缓存：键为连接标识+keyspace+表+页大小，

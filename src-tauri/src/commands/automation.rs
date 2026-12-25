@@ -105,35 +105,48 @@ pub(crate) fn automation_run_center(state: State<'_, AppState>,
     let mut schedules = with_store(&state, |s| s.schedule_list().map_err(friendly))?;
     let limit = limit.unwrap_or(20).clamp(1, 100);
     let offset = offset.unwrap_or(0);
-    // 每任务最近一条运行（下推查询，不全量加载）
-    let mut latest_runs: Vec<lm_core::TaskRecord> = Vec::new();
-    for sch in &schedules {
-        let (rows, _) = with_store(&state, |s| {
-            s.schedule_runs_page(Some(&sch.id), None, 1, 0).map_err(friendly)
-        })?;
-        if let Some(run) = rows.into_iter().next() {
-            latest_runs.push(run);
-        }
-    }
+    // P12 每任务最近一条 + 总数：window 一次查询（轻量列+run_detail），
+    // 替代逐任务 schedule_runs_page(1) 的 N 次查询与数组 find 匹配
+    let latest = with_store(&state, |s| s.schedule_latest_runs().map_err(friendly))?;
+    let latest_by_id: std::collections::HashMap<&str, &(lm_core::ScheduleRunLight, i64)> =
+        latest.iter().map(|entry| (entry.0.schedule_id.as_str(), entry)).collect();
     for sch in &mut schedules {
-        if let Some(run) = latest_runs.iter().find(|t| t.schedule_id == sch.id) {
+        if let Some((run, _)) = latest_by_id.get(sch.id.as_str()) {
             let waiting = run.status == lm_core::TaskStatus::Paused
-                && !run.payload.pointer("/run_detail/waiting_approval")
+                && !run.run_detail.get("waiting_approval")
                     .map(|v| v.is_null()).unwrap_or(true);
             sch.last_status = if waiting { "awaiting_approval".into() }
                 else { run.status.as_str().into() };
             if sch.last_run_at <= 0 { sch.last_run_at = run.started_at; }
         }
     }
-    // 最近运行分页（总数真实，翻页不重不漏）
+    // 目标进度仍走 run_target_rows：只把每任务最近一条轻量记录
+    // 适配成 TaskRecord（payload 只含 run_detail，无 log 宽字段）
+    let latest_runs: Vec<lm_core::TaskRecord> = latest
+        .iter()
+        .map(|(run, _)| {
+            let mut record = lm_core::TaskRecord::new("schedule", &run.title);
+            record.id = run.id.clone();
+            record.schedule_id = run.schedule_id.clone();
+            record.source = "schedule".into();
+            record.status = run.status;
+            record.started_at = run.started_at;
+            record.finished_at = run.finished_at;
+            record.attempt = run.attempt.max(1);
+            record.payload = json!({ "run_detail": run.run_detail });
+            record
+        })
+        .collect();
+    // 最近运行分页轻量版（总数真实，翻页不重不漏，不读 payload/log）
     let (recent_runs, runs_total) = with_store(&state, |s| {
-        s.schedule_runs_page(None, None, limit, offset).map_err(friendly)
+        s.schedule_runs_page_light(limit, offset).map_err(friendly)
     })?;
     let now = now_secs();
     let pick = |t: &lm_core::Schedule| json!({
         "id": t.id, "name": t.name, "status": t.last_status,
         "last_run_at": t.last_run_at, "next_run_at": t.next_run_at,
         "enabled": t.enabled,
+        "run_count": latest_by_id.get(t.id.as_str()).map(|(_, n)| *n).unwrap_or(0),
     });
     let mut by_last: Vec<&lm_core::Schedule> =
         schedules.iter().filter(|t| t.last_run_at > 0).collect();
@@ -171,7 +184,8 @@ pub(crate) fn automation_run_center(state: State<'_, AppState>,
             })).collect::<Vec<_>>(),
         },
         "counts": { "total": schedules.len(),
-            "enabled": schedules.iter().filter(|t| t.enabled).count() },
+            "enabled": schedules.iter().filter(|t| t.enabled).count(),
+            "runs": latest.iter().map(|(_, n)| *n).sum::<i64>() },
     }))
 }
 
@@ -646,13 +660,16 @@ pub(crate) fn automation_team_export(template: Value) -> Value {
 pub(crate) fn automation_learning(state: State<'_, AppState>) -> Result<Value, String> {
     use lm_core::automation_learn as learn;
     let schedules = with_store(&state, |s| s.schedule_list().map_err(friendly))?;
-    // R11：按任务分页下推取最近 200 条，不全量加载所有状态记录
-    let mut runs: Vec<lm_core::TaskRecord> = Vec::new();
-    for sch in &schedules {
-        let (rows, _) = with_store(&state, |s| {
-            s.schedule_runs_page(Some(&sch.id), None, 200, 0).map_err(friendly)
-        })?;
-        runs.extend(rows);
+    // P12 每任务最近 200 条：window 分组一次查询（轻量列，payload
+    // 只抽 handling 标量），替代逐任务宽记录查询；单次遍历分组，
+    // 后面按任务取样本不再 O(任务×记录) 全表 filter
+    let runs = with_store(&state, |s| {
+        s.schedule_runs_recent_grouped(200).map_err(friendly)
+    })?;
+    let mut runs_by_schedule: std::collections::HashMap<&str, Vec<&lm_core::ScheduleRunLight>> =
+        std::collections::HashMap::new();
+    for run in &runs {
+        runs_by_schedule.entry(run.schedule_id.as_str()).or_default().push(run);
     }
     let now = now_secs();
     let tz = lm_core::system_tz_offset_minutes();
@@ -684,11 +701,16 @@ pub(crate) fn automation_learning(state: State<'_, AppState>) -> Result<Value, S
     let mut still_pending = Vec::new();
     for pred in pending {
         // 预测的下次运行之后已有实际运行记录则验证
-        let actual = runs.iter()
-            .filter(|r| r.schedule_id == pred.schedule_id
-                && r.started_at >= pred.next_run_at - 300
-                && r.finished_at > 0)
-            .min_by_key(|r| r.started_at);
+        let actual = runs_by_schedule
+            .get(pred.schedule_id.as_str())
+            .map(|group| {
+                group.iter()
+                    .copied()
+                    .filter(|r| r.started_at >= pred.next_run_at - 300
+                        && r.finished_at > 0)
+                    .min_by_key(|r| r.started_at)
+            })
+            .unwrap_or_default();
         match actual {
             Some(r) => {
                 let sample = learn::RunSample {
@@ -707,18 +729,21 @@ pub(crate) fn automation_learning(state: State<'_, AppState>) -> Result<Value, S
     let mut tasks = Vec::new();
     let mut new_pending = still_pending;
     for sch in &schedules {
-        let samples: Vec<learn::RunSample> = runs.iter()
-            .filter(|r| r.schedule_id == sch.id && r.finished_at > 0)
-            .map(|r| learn::RunSample {
-                schedule_id: r.schedule_id.clone(), started_at: r.started_at,
-                duration_secs: (r.finished_at - r.started_at).max(0) as f64,
-                status: r.status.as_str().into(), target: r.target.clone(),
-                error_kind: classify(&r.error),
-                handling: r.payload.pointer("/run_detail/handling")
-                    .and_then(|v| v.as_str()).unwrap_or("").into(),
-                handling_secs: r.payload.pointer("/run_detail/handling_secs")
-                    .and_then(|v| v.as_f64()).unwrap_or(-1.0),
-            }).collect();
+        let samples: Vec<learn::RunSample> = runs_by_schedule
+            .get(sch.id.as_str())
+            .map(|group| {
+                group.iter()
+                    .filter(|r| r.finished_at > 0)
+                    .map(|r| learn::RunSample {
+                        schedule_id: r.schedule_id.clone(), started_at: r.started_at,
+                        duration_secs: (r.finished_at - r.started_at).max(0) as f64,
+                        status: r.status.as_str().into(), target: r.target.clone(),
+                        error_kind: classify(&r.error),
+                        handling: r.handling.clone(),
+                        handling_secs: r.handling_secs,
+                    }).collect()
+            })
+            .unwrap_or_default();
         if samples.is_empty() { continue; }
         let learning = learn::learn_task(&sch.id, &samples, tz);
         let next = if sch.next_run_at > now { sch.next_run_at } else { now + 3600 };

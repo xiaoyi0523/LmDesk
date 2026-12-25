@@ -232,13 +232,10 @@ _ => DbError::Query(e.to_string()),
 /// 获取超时 5 秒，池内死连接由 sqlx 自动回收重连）。
 pub(crate) async fn connect(p: &ConnectionParams) -> Result<PoolConnection<MySql>> {
     p.ensure_transport_resolved("MySQL")?;
-    if let Some(pool) = POOL_CACHE.get(p) {
-        return pool.acquire().await.map_err(|e| {
-            POOL_CACHE.evict(p);
-            conn_err(e)
-        });
-    }
-    let (options, session_vars) = connect_options(p)?;
+    // P09 single-flight：同资产+指纹并发 miss 只建一个池
+    let pool = POOL_CACHE
+        .get_or_create(p, || async {
+            let (options, session_vars) = connect_options(p)?;
     let mut pool_options = MySqlPoolOptions::new()
         .max_connections(p.pool_size_or_default())
         .idle_timeout(Duration::from_secs(300))
@@ -260,10 +257,16 @@ pub(crate) async fn connect(p: &ConnectionParams) -> Result<PoolConnection<MySql
             })
         });
     }
-    let pool = pool_options.connect_lazy_with(options);
-    let conn = pool.acquire().await.map_err(conn_err)?;
-    POOL_CACHE.insert(p, pool);
-    Ok(conn)
+            let pool = pool_options.connect_lazy_with(options);
+            // 首连验证通过才入缓存（与旧行为一致），连接随即归还池
+            pool.acquire().await.map_err(conn_err)?;
+            Ok::<_, DbError>(pool)
+        })
+        .await?;
+    pool.acquire().await.map_err(|e| {
+        POOL_CACHE.evict(p);
+        conn_err(e)
+    })
 }
 
 /// 校验标识符（schema/表名）：非空且不含分号/控制字符；引用转义另行处理。

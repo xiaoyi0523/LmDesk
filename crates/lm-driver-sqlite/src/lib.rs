@@ -100,14 +100,21 @@ if let Some(encoding) = p.config_encoding() { lm_db::validate_encoding(&encoding
 let path = db_path(p).ok_or_else(|| {
 DbError::Connection("未指定 SQLite 文件路径（database 字段）".to_string())
 })?;
-if path != ":memory:" {
-if let Some(pool) = POOL_CACHE.get(p) {
-return pool.acquire().await.map_err(|e| {
-POOL_CACHE.evict(p);
+// P09 single-flight：文件库同资产+指纹并发 miss 只建一个池；
+// 内存库不缓存、每次新建（数据不跨操作共享）。
+let pool = if path == ":memory:" {
+build_pool(p, &path).await?
+} else {
+POOL_CACHE.get_or_create(p, || build_pool(p, &path)).await?
+};
+pool.acquire().await.map_err(|e| {
+if path != ":memory:" { POOL_CACHE.evict(p); }
 conn_err(e)
-});
+})
 }
-}
+
+/// 建池并首连验证（验证连接随即归还池）；验证失败不入缓存。
+async fn build_pool(p: &ConnectionParams, path: &str) -> Result<Pool<Sqlite>> {
 let timeout = p.connect_timeout(5);
 let mut options = SqliteConnectOptions::new()
 .foreign_keys(true)
@@ -128,7 +135,7 @@ options = options.pragma(name, value);
 options = if path == ":memory:" {
 options.in_memory(true)
 } else {
-options.filename(&path).create_if_missing(true)
+options.filename(path).create_if_missing(true)
 };
 // 附加数据库：建连后 ATTACH 真执行；加密附加库不支持明确报错
 let attached: Vec<(String, String)> = match p.config().get("attachedDbs").and_then(Json::as_array) {
@@ -179,11 +186,8 @@ Ok(())
 });
 }
 let pool = pool_options.connect_lazy_with(options);
-let conn = pool.acquire().await.map_err(conn_err)?;
-if path != ":memory:" {
-POOL_CACHE.insert(p, pool);
-}
-Ok(conn)
+pool.acquire().await.map_err(conn_err)?;
+Ok(pool)
 }
 
 /// 校验标识符（表名）：非空且不含分号/控制字符；引用转义另行处理。

@@ -69,6 +69,10 @@ pub struct AssetStore {
     conn: Connection,
     /// 由主密钥构造一次的 cipher，逐条加解密复用（免重复密钥扩展）。
     cipher: Aes256Gcm,
+    /// P12 旧密钥迁移是否已在本实例检查/完成：首次任务/计划调用
+    /// 时迁移一次并置位，之后热路径（task_get/list 等）直接跳过
+    /// ensure_safety_tables DDL 与 meta 查询，不再每次检查。
+    secrets_migration_done: std::sync::atomic::AtomicBool,
 }
 
 mod models;
@@ -102,7 +106,9 @@ pub mod schedule_queue;
 pub mod secret_refs;
 pub use schedule_queue::{OccurrenceRecovery, OccurrenceRegister,
     QueuedScheduleRun, ScheduleClaim};
-pub use task_center::{system_tz_offset_minutes, Schedule, TaskRecord, TaskStatus};
+pub use task_center::{
+    system_tz_offset_minutes, Schedule, ScheduleRunLight, TaskRecord, TaskStatus,
+};
 /// 自动化（原定时任务）后端核心：动作注册表。
 pub mod automation_registry;
 /// 自动化 DAG 规格/校验/运行图状态推进。

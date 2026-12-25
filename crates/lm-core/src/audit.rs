@@ -142,7 +142,9 @@ pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS idx_tasks_schedule_status \
          ON task_records(schedule_id, status);\
          CREATE INDEX IF NOT EXISTS idx_tasks_source_schedule_status_started \
-         ON task_records(source, schedule_id, status, started_at DESC);")?;
+         ON task_records(source, schedule_id, status, started_at DESC);\
+         CREATE INDEX IF NOT EXISTS idx_tasks_source_schedule_started \
+         ON task_records(source, schedule_id, started_at DESC);")?;
     // S17：旧队列以 schedule_id 为主键（一任务一行、不同 payload 被合并丢弃），
     // 迁移为逐 occurrence 一行，保留已有排队项不丢。
     let has_occurrence: i64 = conn.query_row(

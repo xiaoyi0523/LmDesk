@@ -209,20 +209,22 @@ _ => DbError::Query(e.to_string()),
 /// 获取超时 5 秒，池内死连接由 sqlx 自动回收重连）。
 pub(crate) async fn connect(p: &ConnectionParams) -> Result<PoolConnection<Postgres>> {
     p.ensure_transport_resolved("PostgreSQL")?;
-    if let Some(pool) = POOL_CACHE.get(p) {
-        return pool.acquire().await.map_err(|e| {
-            POOL_CACHE.evict(p);
-            conn_err(e)
-        });
-    }
-    let pool = PgPoolOptions::new()
+    // P09 single-flight：同资产+指纹并发 miss 只建一个池
+    let pool = POOL_CACHE
+        .get_or_create(p, || async {
+            let pool = PgPoolOptions::new()
         .max_connections(p.pool_size_or_default())
         .idle_timeout(Duration::from_secs(300))
         .max_lifetime(Duration::from_secs(1800))
         .acquire_timeout(p.connect_timeout(5))
-        .connect_lazy_with(connect_options(p)?);
-    let conn = pool.acquire().await.map_err(conn_err)?;
-    POOL_CACHE.insert(p, pool);
-    Ok(conn)
+                .connect_lazy_with(connect_options(p)?);
+            pool.acquire().await.map_err(conn_err)?;
+            Ok::<_, DbError>(pool)
+        })
+        .await?;
+    pool.acquire().await.map_err(|e| {
+        POOL_CACHE.evict(p);
+        conn_err(e)
+    })
 }
 

@@ -40,7 +40,11 @@ export const dbListTables = (asset, database, schema, force) =>
 export const dbListColumns = (asset, database, schema, table) =>
   invoke('db_list_columns', { asset, database: database || null, schema: schema || null, table })
 // 全局搜索：后端对全部已保存数据库连接搜库名/表/视图（并发/超时/上限在后端）
-export const globalSearch = (keyword, limit) => invoke('global_search', { keyword, limit: limit ?? null })
+export const globalSearch = (keyword, limit, requestId) =>
+  invoke('global_search', { keyword, limit: limit ?? null, requestId: requestId ?? null })
+// P10 新输入/关闭时取消旧搜索，后端停止 fanout 不再建新连接
+export const globalSearchCancel = (requestId) =>
+  requestId ? invoke('global_search_cancel', { requestId }).catch(() => false) : Promise.resolve(false)
 /* ---- 查询守卫：只读模式提示 / 危险语句确认 / 截断提示 ----
    设置键与 Setting.vue 行键规则一致；后端驱动另有真拦截，前端先提示。 */
 // 行数上限键 setting:database/查询/单次查询行数上限 由后端 db_execute 读取截断

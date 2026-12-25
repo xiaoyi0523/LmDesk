@@ -169,13 +169,10 @@ pub(crate) fn query_err(e: sqlx::Error) -> DbError {
 /// 获取超时 5 秒，池内死连接由 sqlx 自动回收重连）。
 pub(crate) async fn connect<C: MysqlCompatConfig>(p: &ConnectionParams) -> Result<PoolConnection<MySql>> {
     p.ensure_transport_resolved(C::NAME)?;
-    if let Some(pool) = C::pool_cache().get(p) {
-        return pool.acquire().await.map_err(|e| {
-            C::pool_cache().evict(p);
-            conn_err::<C>(e)
-        });
-    }
-    let (options, session_vars) = connect_options::<C>(p)?;
+    // P09 single-flight：同资产+指纹并发 miss 只建一个池
+    let pool = C::pool_cache()
+        .get_or_create(p, || async {
+            let (options, session_vars) = connect_options::<C>(p)?;
     let mut pool_options = MySqlPoolOptions::new()
         .max_connections(p.pool_size_or_default())
         .idle_timeout(Duration::from_secs(300))
@@ -195,9 +192,14 @@ pub(crate) async fn connect<C: MysqlCompatConfig>(p: &ConnectionParams) -> Resul
             })
         });
     }
-    let pool = pool_options.connect_lazy_with(options);
-    let conn = pool.acquire().await.map_err(conn_err::<C>)?;
-    C::pool_cache().insert(p, pool);
-    Ok(conn)
+            let pool = pool_options.connect_lazy_with(options);
+            pool.acquire().await.map_err(conn_err::<C>)?;
+            Ok::<_, DbError>(pool)
+        })
+        .await?;
+    pool.acquire().await.map_err(|e| {
+        C::pool_cache().evict(p);
+        conn_err::<C>(e)
+    })
 }
 

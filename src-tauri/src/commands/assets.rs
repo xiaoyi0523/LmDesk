@@ -615,11 +615,47 @@ pub(crate) async fn health_check_one(
     health_check_one_state(state.inner(), asset).await
 }
 
+/// P09 全量巡检共享并发预算：手动单检/全检/定时巡检共用同一
+/// semaphore（6），与全局搜索等叠加时不再一次 spawn 全部资产
+/// 形成连接风暴；超额探活排队等待而非并发放大。
+fn health_probe_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::LazyLock<tokio::sync::Semaphore> =
+        std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(6));
+    &SEM
+}
+
+/// 巡检 jitter：按资产 id 哈希错峰 0–300ms，避免整批同刻建连。
+fn health_probe_jitter(asset_id: &str) -> std::time::Duration {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in asset_id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    std::time::Duration::from_millis(hash % 300)
+}
+
+/// 离线退避（仅定时巡检）：离线越久复检间隔越长，120 秒起、
+/// 每离线 1 小时翻倍、封顶 30 分钟；从未成功过按 5 分钟。
+/// 手动全检不退避（用户点了就全查）。
+fn health_patrol_backoff_secs(health: &lm_core::AssetHealth, now: i64) -> i64 {
+    if health.status != "offline" {
+        return 0;
+    }
+    match health.last_success_at {
+        Some(last) if last > 0 => {
+            let offline_hours = ((now - last).max(0) / 3600).min(4);
+            (120i64 << offline_hours).min(1800)
+        }
+        _ => 300,
+    }
+}
+
 /// 单连接探活+记录（命令层与后端巡检共用同一份逻辑）。
 pub(crate) async fn health_check_one_state(
     state: &AppState,
     asset: &Asset,
 ) -> Result<lm_core::AssetHealth, String> {
+    let _permit = health_probe_semaphore().acquire().await.ok();
     let started = std::time::Instant::now();
     let result = probe_asset(state, asset).await;
     let latency = started.elapsed().as_millis() as i64;
@@ -647,13 +683,14 @@ pub(crate) async fn asset_health_check(
 pub(crate) async fn asset_health_check_all(
     state: State<'_, AppState>,
 ) -> Result<Vec<lm_core::AssetHealth>, String> {
-    health_check_all_state(state.inner()).await
+    health_check_all_state(state.inner(), false).await
 }
 
 /// 全量并发探活+逐个记录（手动检测与后端定时巡检共用）。
 /// 已有全量检测在跑时不重复探活，直接返回现有记录（防巡检与手动撞车）。
 pub(crate) async fn health_check_all_state(
     state: &AppState,
+    patrol: bool,
 ) -> Result<Vec<lm_core::AssetHealth>, String> {
     use std::sync::atomic::Ordering;
     if state
@@ -673,16 +710,47 @@ pub(crate) async fn health_check_all_state(
     let _guard = ResetGuard(state.health_checking_all.clone());
 
     let assets = with_store_state(state, |s| s.list(None).map_err(friendly))?;
+    // 定时巡检离线退避：未到复检时间的离线资产本轮跳过探活，
+    // 直接带回现有记录（手动全检 patrol=false 不跳过）。
+    let mut out = Vec::new();
+    let assets = if patrol {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let previous: std::collections::HashMap<String, lm_core::AssetHealth> =
+            with_store_state(state, |s| s.health_list().map_err(friendly))?
+                .into_iter()
+                .map(|h| (h.asset_id.clone(), h))
+                .collect();
+        assets
+            .into_iter()
+            .filter(|asset| match previous.get(&asset.id) {
+                Some(health)
+                    if now - health.checked_at
+                        < health_patrol_backoff_secs(health, now) =>
+                {
+                    out.push(health.clone());
+                    false
+                }
+                _ => true,
+            })
+            .collect::<Vec<_>>()
+    } else {
+        assets
+    };
     let mut set = tokio::task::JoinSet::new();
     for asset in assets {
         let state = state.clone();
         set.spawn(async move {
+            // jitter 错峰 + 共享 semaphore 分批（P09）
+            tokio::time::sleep(health_probe_jitter(&asset.id)).await;
+            let _permit = health_probe_semaphore().acquire().await.ok();
             let started = std::time::Instant::now();
             let result = probe_asset(&state, &asset).await;
             (asset, result, started.elapsed().as_millis() as i64)
         });
     }
-    let mut out = Vec::new();
     while let Some(joined) = set.join_next().await {
         let (asset, result, latency) = joined.map_err(friendly)?;
         let health = with_store_state(state, |s| {
@@ -748,7 +816,7 @@ pub(crate) async fn health_patrol_loop<R: tauri::Runtime>(app: tauri::AppHandle<
         let _ = app.emit("health-patrol-status", serde_json::json!({
             "state": "running", "reason": "", "interval_minutes": interval_minutes
         }));
-        match health_check_all_state(&state).await {
+        match health_check_all_state(&state, true).await {
             Ok(records) => {
                 let _ = app.emit("health-patrol-done", records);
                 let _ = app.emit("health-patrol-status", serde_json::json!({
@@ -764,4 +832,48 @@ pub(crate) async fn health_patrol_loop<R: tauri::Runtime>(app: tauri::AppHandle<
 #[tauri::command]
 pub(crate) fn asset_health_list(state: State<'_, AppState>) -> Result<Vec<lm_core::AssetHealth>, String> {
     with_store(&state, |s| s.health_list().map_err(friendly))
+}
+
+#[cfg(test)]
+mod health_perf_tests {
+    use super::{health_patrol_backoff_secs, health_probe_jitter};
+
+    fn health(status: &str, last_success_at: Option<i64>) -> lm_core::AssetHealth {
+        lm_core::AssetHealth {
+            asset_id: "a".into(),
+            status: status.into(),
+            latency_ms: None,
+            error: None,
+            checked_at: 0,
+            last_success_at,
+        }
+    }
+
+    #[test]
+    fn patrol_backoff_grows_and_caps() {
+        let now = 1_000_000;
+        assert_eq!(health_patrol_backoff_secs(&health("online", Some(now)), now), 0);
+        assert_eq!(health_patrol_backoff_secs(&health("offline", None), now), 300);
+        assert_eq!(
+            health_patrol_backoff_secs(&health("offline", Some(now - 60)), now),
+            120
+        );
+        assert_eq!(
+            health_patrol_backoff_secs(&health("offline", Some(now - 7200)), now),
+            480
+        );
+        assert_eq!(
+            health_patrol_backoff_secs(&health("offline", Some(now - 86400)), now),
+            1800
+        );
+    }
+
+    #[test]
+    fn probe_jitter_bounded_and_stable() {
+        for id in ["a", "asset-1", "资产-x"] {
+            let jitter = health_probe_jitter(id);
+            assert!(jitter.as_millis() < 300);
+            assert_eq!(jitter, health_probe_jitter(id));
+        }
+    }
 }

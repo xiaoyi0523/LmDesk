@@ -725,7 +725,7 @@ async fn sqlite_designer_sync_workbench_errors() {
         "id": "", "asset_id": "a", "scope": {}, "dir": ""
     })).unwrap()).is_err());
     // 全局搜索：sqlite 资产可搜表名
-    let results = crate::global_search::global_search(state.clone(), "t".into(), Some(10)).await;
+    let results = crate::global_search::global_search(state.clone(), "t".into(), Some(10), Some("test-coverage".into())).await;
     let _ = results;
     let _ = std::fs::remove_dir_all(&dir);
 }

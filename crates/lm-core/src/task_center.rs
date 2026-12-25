@@ -432,6 +432,42 @@ fn task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRecord> {
         parent_id: r.get(21)?, schedule_id: r.get(22)? })
 }
 
+/// P12 自动化运行轻量记录：健康/学习/运行中心聚合专用，
+/// 不含 log/detail/整 payload（run_detail 仅 latest 查询带回，
+/// handling 标量仅分组查询抽取）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScheduleRunLight {
+    pub id: String,
+    pub schedule_id: String,
+    pub title: String,
+    pub target: String,
+    pub status: TaskStatus,
+    pub started_at: i64,
+    pub finished_at: i64,
+    pub error: String,
+    pub attempt: u32,
+    pub handling: String,
+    pub handling_secs: f64,
+    pub run_detail: serde_json::Value,
+}
+
+fn schedule_run_light_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRunLight> {
+    Ok(ScheduleRunLight {
+        id: r.get(0)?,
+        schedule_id: r.get(1)?,
+        title: r.get(2)?,
+        target: r.get(3)?,
+        status: TaskStatus::parse(&r.get::<_, String>(4)?),
+        started_at: r.get(5)?,
+        finished_at: r.get(6)?,
+        error: r.get(7)?,
+        attempt: r.get::<_, i64>(8)? as u32,
+        handling: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+        handling_secs: r.get::<_, Option<f64>>(10)?.unwrap_or(-1.0),
+        run_detail: serde_json::Value::Null,
+    })
+}
+
 impl AssetStore {
     pub fn task_upsert(&self, task: TaskRecord) -> Result<TaskRecord> {
         Ok(self.task_upsert_inner(task, None, false)?
@@ -569,6 +605,103 @@ impl AssetStore {
              ORDER BY started_at DESC, rowid DESC LIMIT ? OFFSET ?"))?;
         let rows = stmt.query_map(rusqlite::params_from_iter(page_vals.iter()),
             task_row)?.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok((rows, total))
+    }
+    /// P12 每任务最近一条 + 总数：window 函数一次查询
+    /// （ROW_NUMBER + COUNT OVER PARTITION），替代运行中心逐任务
+    /// schedule_runs_page(1) 的 N 次查询（含各自 COUNT）。
+    /// 只取轻量列 + payload 的 run_detail 子树（目标进度/等审批
+    /// 判断用），不读 log/detail/整 payload 宽记录。
+    /// 返回 (最近一条轻量记录, 该任务运行总数)，按 schedule_id 排序。
+    pub fn schedule_latest_runs(&self) -> Result<Vec<(ScheduleRunLight, i64)>> {
+        self.migrate_legacy_secrets()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id,schedule_id,title,target,status,started_at,finished_at,\
+             error,attempt,run_detail,total FROM ( \
+               SELECT id,schedule_id,title,target,status,started_at,finished_at,\
+                 error,attempt,\
+                 json_extract(payload,'$.run_detail') AS run_detail,\
+                 COUNT(*) OVER (PARTITION BY schedule_id) AS total,\
+                 ROW_NUMBER() OVER (PARTITION BY schedule_id \
+                   ORDER BY started_at DESC, rowid DESC) AS rn \
+               FROM task_records \
+               WHERE source='schedule' AND schedule_id<>'' \
+             ) WHERE rn=1 ORDER BY schedule_id")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    ScheduleRunLight {
+                        id: r.get(0)?,
+                        schedule_id: r.get(1)?,
+                        title: r.get(2)?,
+                        target: r.get(3)?,
+                        status: TaskStatus::parse(&r.get::<_, String>(4)?),
+                        started_at: r.get(5)?,
+                        finished_at: r.get(6)?,
+                        error: r.get(7)?,
+                        attempt: r.get::<_, i64>(8)? as u32,
+                        handling: String::new(),
+                        handling_secs: -1.0,
+                        run_detail: r
+                            .get::<_, Option<String>>(9)?
+                            .and_then(|text| serde_json::from_str(&text).ok())
+                            .unwrap_or(serde_json::Value::Null),
+                    },
+                    r.get::<_, i64>(10)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+    /// P12 每任务最近 N 条轻量记录（健康/学习用）：window 分组
+    /// 一次查询替代逐任务查询与全量 clone 分组；不读 log/detail，
+    /// payload 只抽 handling 两个标量（学习用），整 payload 不进内存。
+    /// 按 schedule_id、started_at DESC 排序，调用方单次遍历分组。
+    pub fn schedule_runs_recent_grouped(
+        &self,
+        per_schedule_limit: usize,
+    ) -> Result<Vec<ScheduleRunLight>> {
+        self.migrate_legacy_secrets()?;
+        let limit = per_schedule_limit.clamp(1, 500) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT id,schedule_id,title,target,status,started_at,finished_at,\
+             error,attempt,handling,handling_secs FROM ( \
+               SELECT id,schedule_id,title,target,status,started_at,finished_at,\
+                 error,attempt,\
+                 json_extract(payload,'$.run_detail.handling') AS handling,\
+                 json_extract(payload,'$.run_detail.handling_secs') AS handling_secs,\
+                 ROW_NUMBER() OVER (PARTITION BY schedule_id \
+                   ORDER BY started_at DESC, rowid DESC) AS rn \
+               FROM task_records \
+               WHERE source='schedule' AND schedule_id<>'' \
+             ) WHERE rn<=?1 ORDER BY schedule_id, started_at DESC")?;
+        let rows = stmt
+            .query_map(params![limit], schedule_run_light_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+    /// P12 运行中心最近运行分页轻量版：只取展示列，不读
+    /// payload/log 宽记录；返回 (本页, 总数)。
+    pub fn schedule_runs_page_light(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<ScheduleRunLight>, i64)> {
+        self.migrate_legacy_secrets()?;
+        let limit = if limit == 0 { 50 } else { limit.min(500) };
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM task_records WHERE source='schedule'",
+            [],
+            |r| r.get(0),
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id,schedule_id,title,target,status,started_at,finished_at,\
+             error,attempt,NULL,NULL FROM task_records \
+             WHERE source='schedule' \
+             ORDER BY started_at DESC, rowid DESC LIMIT ?1 OFFSET ?2")?;
+        let rows = stmt
+            .query_map(params![limit as i64, offset as i64], schedule_run_light_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok((rows, total))
     }
     /// 按 id 直查（旧实现取最近 1000 条再找，记录多了会误报不存在，

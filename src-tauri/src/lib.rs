@@ -333,7 +333,7 @@ pub fn run() {
             app_data_dir, clear_cache, open_data_dir,
             driver_list, backup_now, cli_status, storage_stats,
             lock_password_set, lock_password_status, lock_password_verify,
-            global_search::global_search,
+            global_search::global_search, global_search::global_search_cancel,
             settings_backend::lock_config_get, settings_backend::lock_config_set, settings_backend::lock_password_clear,
             settings_backend::data_dir_status, settings_backend::data_dir_migrate, settings_backend::data_dir_decline_migration,
             settings_backend::lock_state_set, settings_backend::autostart_status, settings_backend::autostart_set,

@@ -356,6 +356,24 @@ impl AssetStore {
     /// 标密变量与 resume.vars 抽到 task_secrets 后回写引用形态。
     /// meta 标记防重复扫描；新写入一律走 extract_secrets。
     pub(crate) fn migrate_legacy_secrets(&self) -> Result<()> {
+        // P12 热路径短路：本实例已检查/迁移过直接返回，不再每次
+        // task_get/task_list 都跑 DDL 检查 + meta 查询。失败不置位，
+        // 下次调用重试（与旧行为一致）。
+        if self
+            .secrets_migration_done
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(());
+        }
+        let result = self.migrate_legacy_secrets_inner();
+        if result.is_ok() {
+            self.secrets_migration_done
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        result
+    }
+
+    fn migrate_legacy_secrets_inner(&self) -> Result<()> {
         crate::audit::ensure_safety_tables(&self.conn)?;
         let done: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM meta WHERE key='secret_ref_migration_v1'",

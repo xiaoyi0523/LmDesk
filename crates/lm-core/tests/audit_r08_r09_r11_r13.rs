@@ -134,3 +134,55 @@ fn r11_target_rows_stable_identity() {
     assert_eq!(summary.iter().find(|t| t.target_id == "asset-b").unwrap()
         .unknown, 1);
 }
+
+#[test]
+fn p12_light_grouped_queries_latest_count_and_handling() {
+    let store = AssetStore::open(std::path::Path::new(":memory:"), "pw").unwrap();
+    // s1 三条（最新带 run_detail/handling）、s2 一条、非 schedule 一条
+    for (id, schedule_id, started_at) in
+        [("r1", "s1", 100), ("r2", "s1", 200), ("r3", "s1", 300), ("r4", "s2", 150)]
+    {
+        let mut record = run_record(id, schedule_id, started_at, TaskStatus::Completed);
+        record.finished_at = started_at + 10;
+        record.log = "x".repeat(10_000);
+        if id == "r3" {
+            record.payload = json!({
+                "run_detail": {
+                    "waiting_approval": {"step": 1},
+                    "handling": "retry",
+                    "handling_secs": 42.5,
+                    "steps": []
+                },
+                "other_wide_field": "y".repeat(10_000)
+            });
+        }
+        store.task_upsert(record).unwrap();
+    }
+    let mut other = run_record("r5", "s1", 400, TaskStatus::Completed);
+    other.source = "query".into();
+    store.task_upsert(other).unwrap();
+
+    // latest + count 一次 window 查询；run_detail 带回、宽字段不带
+    let latest = store.schedule_latest_runs().unwrap();
+    assert_eq!(latest.len(), 2);
+    let (s1_latest, s1_total) = latest.iter().find(|(r, _)| r.schedule_id == "s1").unwrap();
+    assert_eq!(s1_latest.id, "r3");
+    assert_eq!(*s1_total, 3);
+    assert_eq!(s1_latest.run_detail["waiting_approval"]["step"], 1);
+    assert!(s1_latest.run_detail.get("other_wide_field").is_none());
+
+    // 分组最近 N 条：每任务独立限额，handling 标量抽取
+    let grouped = store.schedule_runs_recent_grouped(2).unwrap();
+    let s1: Vec<_> = grouped.iter().filter(|r| r.schedule_id == "s1").collect();
+    assert_eq!(s1.len(), 2);
+    assert_eq!(s1[0].id, "r3");
+    assert_eq!(s1[0].handling, "retry");
+    assert_eq!(s1[0].handling_secs, 42.5);
+    assert_eq!(grouped.iter().filter(|r| r.schedule_id == "s2").count(), 1);
+
+    // 轻量分页总数只数 schedule 来源
+    let (page, total) = store.schedule_runs_page_light(2, 0).unwrap();
+    assert_eq!(total, 4);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0].id, "r3");
+}
