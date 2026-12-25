@@ -5,7 +5,7 @@
        点目录真 cd、点文件把路径填入终端、「打开目录」在系统文件管理器打开。 -->
   <div class="lt" @contextmenu.prevent="openMenu">
     <div class="term-wrap" :class="splitDir">
-      <div class="term-main">
+      <div class="term-main" @mouseup="onTermMouseUp">
         <div ref="hostRef" class="term-host" :class="{ striped: stripedOn }"></div>
         <button v-if="!filePanel" class="file-toggle" :title="$t('文件面板')" @click="toggleFilePanel">
           <v-icon size="16">mdi-folder-outline</v-icon>
@@ -31,6 +31,8 @@
       </div>
       <div v-if="splitDir && !embedded" class="split-pane"><LocalTerminalView :asset="asset" embedded /></div>
     </div>
+    <AiSelectionBar v-if="selBar.bar.text" class="ai-sel" :actions="actionsFor('terminal')"
+      :style="{ left: selBar.bar.x + 'px', top: selBar.bar.y + 'px' }" @action="aiSelAction" />
     <div v-if="note" class="term-notice">{{ note }}</div>
     <div v-if="inputBox" class="cmd-mask" @click.self="inputBox = false">
       <div class="cmd-dialog">
@@ -72,6 +74,9 @@ import { t as $t } from '../../locales/index.js'
 import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 import { createLineTracker, confirmTerminalCommand, copyMasked }
   from '../safety/safety-runtime.js'
+import AiSelectionBar from '../ai-inline/AiSelectionBar.vue'
+import { actionsFor, runAiAction, createSelectionBar } from '../ai-inline/ai-inline.js'
+import { entryOf } from '../../api/monitor-store.js'
 
 const props = defineProps({ asset: Object, preview: Boolean, embedded: Boolean })
 const name = computed(() => props.asset?.name || $t('本地终端'))
@@ -88,6 +93,20 @@ let sessionId = '', shellName = '', noteTimer = null
 let line = '', hist = [], histIdx = -1, mockCwd = '~'
 const prompt = () => `user@MacBook-Pro ${mockCwd} % `
 
+const selBar = createSelectionBar()
+function onTermMouseUp(e) { selBar.show(e, term?.getSelection() || '') }
+function aiSelAction(id) {
+  const text = selBar.bar.text; selBar.hide()
+  const sample = entryOf('local')?.sample
+  runAiAction(id, { text, title: '分析原因', objectName: name.value,
+    asset: props.asset, selection: text,
+    evidence: [
+      { label: 'Shell', value: shellName || cfg.value.shell || $t('未知') },
+      { label: $t('工作目录'), value: panelDir.value || cfg.value.workDir || $t('未知') },
+      { label: 'CPU', value: sample?.cpu?.usage != null ? Math.round(sample.cpu.usage) + '%' : $t('未采集') },
+      { label: $t('内存'), value: sample?.mem?.usage != null ? Math.round(sample.mem.usage) + '%' : $t('未采集') },
+    ] })
+}
 function flash(m) { note.value = m; clearTimeout(noteTimer); noteTimer = setTimeout(() => note.value = '', 2600) }
 
 // ---- 文件面板 ----
@@ -464,6 +483,7 @@ onUnmounted(() => {
     var(--surface) 0,var(--surface) var(--term-line-h,17.5px),
     var(--terminal) var(--term-line-h,17.5px),var(--terminal) calc(var(--term-line-h,17.5px)*2));
   background-position:0 2px}
+.ai-sel{position:fixed;z-index:60}
 .term-host :deep(.xterm){
   height:100%;
   font-family:var(--terminal-font,Menlo,Monaco,ui-monospace,Consolas,monospace)!important;

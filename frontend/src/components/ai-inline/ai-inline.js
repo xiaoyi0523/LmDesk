@@ -79,6 +79,16 @@ export const AI_ACTIONS = [
   { id: 'monitor.alert', kind: 'monitor', label: '告警诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.alertExplain(c.incident) },
   { id: 'home.card', kind: 'home', label: '诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.homeCard(c.item) },
   { id: 'search.status', kind: 'search', label: '现在什么状态', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.searchStatus(c.item) },
+{ id: 'terminal.frame', kind: 'frame', label: '编码/协议解读', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.frameInterpret(c.text, c.charset) },
+{ id: 'tunnel.diagnose', kind: 'tunnel', label: '诊断', icon: 'mdi-creation-outline', risk: 'draft', run: c => rules.tunnelDiagnose(c.status, c.tunnel) },
+{ id: 'transfer.speed', kind: 'transfer', label: '速度解读', icon: 'mdi-creation-outline', risk: 'draft', run: c => rules.transferSpeed(c.task, c.peers) },
+{ id: 'task-center.diagnose', kind: 'task-center', label: '失败诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.taskCenterDiagnose(c.task) },
+{ id: 'model.connectivity', kind: 'model', label: '连通性诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.modelConnectivity(c.model, c.test) },
+{ id: 'usage.interpret', kind: 'usage', label: '用量解读', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.usageInterpret(c.usage, c.budget) },
+{ id: 'mcp.permission', kind: 'mcp', label: '权限解读', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.mcpPermission(c.tool, c.server) },
+{ id: 'mcp.exposure', kind: 'mcp', label: '权限解读', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.mcpExposure(c.state, c.logs) },
+{ id: 'crash.classify', kind: 'crash', label: '崩溃分类', icon: 'mdi-creation-outline', risk: 'draft', run: c => rules.crashClassify(c.text, c.name) },
+{ id: 'update.summary', kind: 'update', label: '变更摘要', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.updateSummary(c.notes, c.usedTypes) },
   { id: 'generic.analyze', kind: 'generic', label: '分析', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.classifyError(c.text) },
 ]
 export const actionsFor = kind => AI_ACTIONS.filter(a => a.kind === kind)
@@ -106,4 +116,19 @@ export function aiFixSql({ sql, error, asset, objectName, apply }) {
   return runAiAction('sql.fix', { text: sql, error, asset, objectName,
     selection: sql, evidence: error ? [{ label: $t('报错'), value: error }] : [],
     applyLabel: $t('填回编辑器'), onApply: apply })
+}
+
+export function createSelectionBar() {
+  const bar = reactive({ x: 0, y: 0, text: '' })
+  return {
+    bar,
+    show(e, text) {
+      const t = String(text || '').trim()
+      if (!t) { bar.text = ''; return }
+      bar.text = t
+      bar.x = Math.max(8, Math.min(e.clientX, innerWidth - 240))
+      bar.y = Math.max(8, e.clientY - 44)
+    },
+    hide() { bar.text = '' },
+  }
 }

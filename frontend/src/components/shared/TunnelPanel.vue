@@ -59,6 +59,10 @@
             <td class="mono">{{ fmtBytes(statusOf(t).stats?.bytes_up) }} / {{ fmtBytes(statusOf(t).stats?.bytes_down) }}</td>
             <td>{{ statusOf(t).stats?.connections ?? 0 }}</td>
             <td class="tm-ops">
+              <button v-if="!statusOf(t).running || statusOf(t).error || statusOf(t).last_error || statusOf(t).reconnects"
+                class="lm-icon-btn" :title="$t('诊断')" @click="aiDiagnose(t)">
+                <v-icon size="15">mdi-creation-outline</v-icon>
+              </button>
               <button v-if="statusOf(t).running" class="lm-btn ghost" @click="act(t, 'stop')">{{ $t('停止') }}</button>
               <button v-else class="lm-btn ghost tm-start" @click="act(t, 'start')">{{ $t('启动') }}</button>
               <button class="lm-btn ghost" @click="openForm(t)">{{ $t('编辑') }}</button>
@@ -136,6 +140,7 @@ import { loadAssets, mockTunnels, fmtBytes } from '../../api/tools.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const real = inTauriEnv()
 const KINDS = {
@@ -226,6 +231,25 @@ function applyTunnelFocus() {
   } else if (matched.length) {
     msg.value = $t('已定位 {0} 条相关隧道', [matched.length])
   }
+}
+function aiDiagnose(t) {
+  const st = statusOf(t)
+  runAiAction('tunnel.diagnose', { status: st, tunnel: t, title: '诊断',
+    objectName: t.name, selection: st.error || st.last_error || '',
+    evidence: [
+      { label: $t('类型'), value: KINDS[t.kind] || t.kind },
+      { label: $t('绑定'), value: st.local_addr || bindText(t) },
+      { label: $t('目标'), value: targetText(t) },
+      { label: 'SSH', value: sshName(t.ssh_asset_id) },
+      { label: $t('状态'), value: stateLabel(st) },
+    ],
+    applyLabel: $t('预填编辑表单'),
+    onApply: (after) => {
+      const port = Number(String(after).split(':').pop())
+      openForm(t)
+      if (port > 0) form.bind_port = port
+      msg.value = $t('已预填绑定端口，确认后保存并启动')
+    } })
 }
 function openSsh(t) {
   dispatchSceneIntent({ kind: 'open-conn', mode: 'execute',

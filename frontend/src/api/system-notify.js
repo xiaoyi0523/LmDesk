@@ -89,7 +89,9 @@ const windowFocused = () => typeof document !== 'undefined'
  * 发系统通知。target 为点击跳转目标（场景意图形状的子集）：
  * {kind:'open-run',taskId,runId} / {kind:'open-schedule',taskId} /
  * {kind:'monitor',sourceId,tab} / {kind:'setting'} / {kind:'home'} /
- * {kind:'transfers'}。返回 {sent, reason}，不抛错。
+ * {kind:'transfers'}；可带 inspector:{title,objectName,text}
+ * 点击后同时打开 AI 检查器（text 只放通知正文同级内容）。
+ * 返回 {sent, reason}，不抛错。
  */
 export async function notifySystem({ category = 'automation', level = 'info',
   title = '', body = '', target = null, sound, dedupeKey = '' } = {}) {

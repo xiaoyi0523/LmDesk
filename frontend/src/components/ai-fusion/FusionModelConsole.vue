@@ -49,7 +49,10 @@
       <h4 class="af-sec-t" style="margin-top:18px">{{ $t('用量') }}
         <span v-if="data.budgetWindow" class="muted">
           {{ $t('预算窗口') }}：{{ data.budgetWindow }}{{
-            data.budget?.windowDay ? `（${data.budget.windowDay}）` : '' }}</span></h4>
+            data.budget?.windowDay ? `（${data.budget.windowDay}）` : '' }}</span>
+        <button class="lm-icon-btn" :title="$t('用量解读')" @click="aiUsage">
+          <v-icon size="15">mdi-creation-outline</v-icon>
+        </button></h4>
       <div class="af-kv">
         <div v-for="u in data.usageRows" :key="u.key" class="cell">
           <div class="k">{{ $t(u.key) }}</div><div class="v">{{ u.value }}</div></div>
@@ -78,6 +81,7 @@
 import { onMounted, ref } from 'vue'
 import { t as $t } from '../../locales/index.js'
 import { fusionModelConsole, errText } from '../../api/ai-fusion.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 defineProps({ jump: { type: Function, required: true } })
 const data = ref(null); const error = ref(''); const loading = ref(false)
@@ -86,6 +90,12 @@ async function load() {
   try { data.value = await fusionModelConsole() }
   catch (e) { error.value = errText(e); data.value = null }
   finally { loading.value = false }
+}
+function aiUsage() {
+  if (!data.value) return
+  runAiAction('usage.interpret', { usage: data.value.usage,
+    budget: data.value.budget, title: '用量解读', objectName: $t('模型控制台'),
+    evidence: data.value.usageRows.map(u => ({ label: $t(u.key), value: u.value })) })
 }
 onMounted(load)
 </script>
