@@ -39,7 +39,10 @@ fn cov_pure_params() {
     assert_eq!(api(Ok::<_, bollard::errors::Error>(3)).unwrap(), 3);
     assert!(to_json(json!({"a": 1})).is_ok());
     // endpoint 默认/serde
+    #[cfg(unix)]
     assert!(matches!(DockerEndpoint::default(), DockerEndpoint::UnixSocket { .. }));
+    #[cfg(not(unix))]
+    assert!(matches!(DockerEndpoint::default(), DockerEndpoint::NamedPipe { .. }));
     let ep: DockerEndpoint = serde_json::from_value(json!({"kind": "tcp", "addr": "h:2375"})).unwrap();
     assert_eq!(ep, DockerEndpoint::Tcp { addr: "h:2375".into() });
     let params = DockerParams::default();
