@@ -9,6 +9,7 @@ import { monitorState, syncSources } from './api/monitor-store.js'
 import { auditAppend } from './api/safety-tasks.js'
 import { recordSceneUsage } from './scene-actions2.js'
 import { t as $t } from './locales/index.js'
+import { contextFromIntent, storeAiAsk } from './ai-context.js'
 
 export function installIntentRouter({
   groups, allFlatAssets, activeTab, feedOpen, scheduleOpen,
@@ -64,12 +65,13 @@ export function installIntentRouter({
           openSchedule(t.taskId || null)
           break
         case 'ask-ai': {
-          const text = intent.payload?.text || intent.payload?.question || ''
-          if (text) {
-            try { localStorage.setItem('lmdesk-ai-ask', JSON.stringify(
-              { text, scene: intent.source?.module || 'intent',
-                assetName: asset?.name || '', at: Date.now() })) } catch {}
-          }
+          // 类型化信封落预填通道：asset_id/选中对象/时间范围/证据
+          // 快照/权限一并保留，不再只剩文本+资产名
+          const ctx = intent.context
+            ? { ...intent.context, asset_name: asset?.name || intent.context.asset_name,
+                asset_kind: asset?.type || asset?.kind || intent.context.asset_kind }
+            : contextFromIntent(intent, asset)
+          if (ctx.text || ctx.asset_id || ctx.evidence.length) storeAiAsk(ctx)
           openAiPanel()
           break }
         case 'open-tunnel': {

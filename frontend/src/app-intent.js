@@ -13,6 +13,7 @@
 import { t as $t } from './locales/index.js'
 import { hashConn, hashMonitor, hashSchedule, hashAgent, hashSetting } from './app-route.js'
 import { normalizeTrace } from './api/trace-chain.js'
+import { buildAiContext } from './ai-context.js'
 
 export const INTENT_KINDS = [
   'open-conn', 'open-table', 'open-query', 'open-designer', 'open-er',
@@ -51,13 +52,33 @@ export function createIntent(input = {}) {
   if (isAiSource(source) && mode === 'execute') mode = 'prefill'
   const target = { ...(input.target || {}) }
   if (target.assetId != null) target.assetId = String(target.assetId)
-  return {
+  const intent = {
     id: input.id || genId(),
     kind, source, target,
     payload: { ...(input.payload || {}) },
     mode,
     createdAt: Number(input.createdAt) || Date.now(),
   }
+  // ask-ai 携带类型化上下文信封（asset_id/选中/时间/证据/权限），
+  // 与 payload.text 并存兼容旧消费方；信封不进 hash。
+  if (kind === 'ask-ai' || input.payload?.context || input.context) {
+    intent.context = buildAiContext({
+      ...(input.context || {}), ...(input.payload?.context || {}),
+      text: input.payload?.text || input.payload?.question
+        || input.context?.text || '',
+      scene: input.payload?.scene || source.module,
+      asset_id: target.assetId || input.context?.asset_id || '',
+      selection: { db: target.db, schema: target.schema, table: target.table,
+        task_id: target.taskId, run_id: target.runId,
+        container_id: target.containerId, scan_id: target.scanId,
+        shell_id: target.shellId, path: target.path,
+        ...(input.context?.selection || {}),
+        ...(input.payload?.context?.selection || {}) },
+      time_range: input.payload?.timeRange || input.context?.time_range,
+      evidence: input.payload?.evidence || input.context?.evidence,
+    })
+  }
+  return intent
 }
 
 export const intentExpired = (intent, now = Date.now()) =>

@@ -301,6 +301,7 @@
           </div>
         </div>
       </div>
+      <McpClientSettings @message="show" />
     </template>
   </div>
 </template>
@@ -310,6 +311,7 @@ import { aiReal, aiModelsList, aiModelSave, aiModelDelete, aiModelTest, aiModelF
   aiPresetsList, aiPresetSave, aiPresetDelete, aiPresetsReset, aiMcpStart, aiMcpStop, aiMcpStatus, aiMcpTokenGet, aiMcpTokenReset,
   aiMcpConfigSave, aiMcpLogList, aiMcpLogClear, aiMcpSessionsClear, aiMcpSelfTest } from '../../api/ai.js'
 import { AI_MODEL_TEMPLATES, templateById, applyTemplateToForm, applyTemplateModel, modelOptionsFor } from './ai-model-templates.js'
+import McpClientSettings from './McpClientSettings.vue'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 

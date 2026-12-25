@@ -33,6 +33,7 @@ pub(crate) mod commands {
     pub(crate) mod ai_tools_remote;
     pub(crate) mod ai_agent;
     pub(crate) mod mcp;
+    pub(crate) mod mcp_client;
     pub(crate) mod mcp_tools;
     pub(crate) mod monitor;
     pub(crate) mod disk;
@@ -64,6 +65,7 @@ pub(crate) use commands::cli_ipc::*;
 pub(crate) use commands::ai::*;
 pub(crate) use commands::ai_agent::*;
 pub(crate) use commands::mcp::*;
+pub(crate) use commands::mcp_client::*;
 pub(crate) use commands::mcp_tools::*;
 pub(crate) use commands::monitor::*;
 pub(crate) use commands::disk::*;
@@ -86,15 +88,72 @@ pub(crate) use commands::notify::*;
 pub(crate) static TRAY_AVAILABLE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// 托盘跳转待消费目标（窗口销毁重建时前端挂载后取走）：
+/// "incidents" | "approvals"。
+pub(crate) static TRAY_PENDING_NAV: std::sync::Mutex<Option<&'static str>> =
+    std::sync::Mutex::new(None);
+
+/// 前端挂载后取走托盘跳转目标（取走即清）。
+#[tauri::command]
+pub(crate) fn tray_take_pending_nav() -> Option<String> {
+    TRAY_PENDING_NAV.lock().ok()
+        .and_then(|mut guard| guard.take().map(str::to_string))
+}
+
+/// 托盘摘要计数：(近24小时失败/未知运行, 等待审批运行)；
+/// 连接库未解锁返回 None（菜单如实标注，不显示假 0）。
+pub(crate) fn tray_summary_counts<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Option<(usize, usize)> {
+    let state = app.try_state::<AppState>()?;
+    let unlocked = state.store.lock().map(|g| g.is_some()).unwrap_or(false);
+    if !unlocked {
+        return None;
+    }
+    let now = chrono::Local::now().timestamp();
+    let runs = all_schedule_runs(state.inner());
+    let incidents = runs.iter().filter(|r| {
+        matches!(r.status, lm_core::TaskStatus::Failed | lm_core::TaskStatus::Unknown)
+            && r.finished_at >= now - 86400
+    }).count();
+    let approvals = runs.iter().filter(|r| {
+        r.status == lm_core::TaskStatus::Paused
+            && !r.payload.pointer("/run_detail/waiting_approval")
+                .map(|v| v.is_null()).unwrap_or(true)
+    }).count();
+    Some((incidents, approvals))
+}
+
 pub(crate) fn tray_menu<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     lang: &str,
 ) -> tauri::Result<tauri::menu::Menu<R>> {
     let (open_label, quit_label) = settings_backend::tray_labels(lang);
+    let (incident_label, approval_label, locked_label) =
+        settings_backend::tray_summary_labels(lang);
+    let (incidents, approvals) = match tray_summary_counts(app) {
+        Some((i, a)) => (format!("{incident_label}：{i}"), format!("{approval_label}：{a}")),
+        None => (format!("{incident_label}：{locked_label}"),
+                 format!("{approval_label}：{locked_label}")),
+    };
     let open_item =
         tauri::menu::MenuItem::with_id(app, "tray-open", open_label, true, None::<&str>)?;
+    let incident_item = tauri::menu::MenuItem::with_id(
+        app, "tray-incidents", incidents, true, None::<&str>)?;
+    let approval_item = tauri::menu::MenuItem::with_id(
+        app, "tray-approvals", approvals, true, None::<&str>)?;
     let quit_item = tauri::menu::MenuItem::with_id(app, "tray-quit", quit_label, true, None::<&str>)?;
-    tauri::menu::Menu::with_items(app, &[&open_item, &quit_item])
+    tauri::menu::Menu::with_items(app, &[&open_item, &incident_item, &approval_item, &quit_item])
+}
+
+/// 托盘摘要点击：打开主窗口并跳转（事件 + pending 双通道，
+/// 窗口被销毁重建时前端挂载后取 pending，不丢跳转）。
+pub(crate) fn tray_navigate<R: tauri::Runtime>(app: &tauri::AppHandle<R>, target: &'static str) {
+    if let Ok(mut guard) = TRAY_PENDING_NAV.lock() {
+        *guard = Some(target);
+    }
+    show_main_window(app);
+    let _ = app.emit("tray-navigate", serde_json::json!({ "target": target }));
 }
 
 /// 语言切换时重建托盘菜单（审计四-25），即时生效。
@@ -116,6 +175,8 @@ pub(crate) fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray-open" => show_main_window(app),
+            "tray-incidents" => tray_navigate(app, "incidents"),
+            "tray-approvals" => tray_navigate(app, "approvals"),
             "tray-quit" => app.exit(0),
             _ => {}
         })
@@ -130,6 +191,15 @@ pub(crate) fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    // 摘要每 60 秒刷新（共享本地运行记录，不轮询远端主机、不调模型）
+    let handle = app.handle().clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let lang = settings_backend::ui_language();
+        if rebuild_tray_menu(&handle, &lang).is_err() {
+            break;
+        }
+    });
     Ok(())
 }
 
@@ -321,7 +391,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            app_info, get_close_behavior, set_close_behavior, app_show_window, app_hide_to_tray, app_destroy_window, app_quit, store_status, store_reset, unlock_store, asset_list, asset_create, asset_update, asset_delete,
+            app_info, get_close_behavior, set_close_behavior, app_show_window, tray_take_pending_nav, app_hide_to_tray, app_destroy_window, app_quit, store_status, store_reset, unlock_store, asset_list, asset_create, asset_update, asset_delete,
             setting_get, setting_set, asset_export, asset_import, db_test_connection, db_metadata, db_list_databases, db_list_tables, db_list_columns, db_table_page, db_execute, db_pool_status,
             redis_scan, redis_get, redis_set, redis_delete, redis_ttl,
             ssh_exec, ssh_metrics, ssh_sftp_list, ftp_list_entries, ssh_agent_identities,
@@ -366,6 +436,7 @@ pub fn run() {
             ai_messages_list, ai_message_append,
             ai_mcp_start, ai_mcp_stop, ai_mcp_status, ai_mcp_token_get, ai_mcp_token_reset,
             ai_mcp_config_save, ai_mcp_log_list, ai_mcp_log_clear, ai_mcp_sessions_clear, ai_mcp_self_test,
+            ai_mcp_client_config_get, ai_mcp_client_config_save, ai_mcp_client_tools, ai_mcp_client_call,
             local_service_scan,
             monitor_local_sample, monitor_processes, monitor_processes_page, monitor_process_tree, monitor_docker_containers, monitor_process_kill, monitor_process_priority, monitor_capabilities,
             monitor_remote_sample, monitor_remote_connections, monitor_remote_file_holders, monitor_remote_gpu, monitor_remote_smart,

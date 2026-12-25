@@ -56,6 +56,7 @@
               <div class="session-header">
                 <span class="session-title">{{ $t(activeSession?.title || '未命名会话') }}</span>
                 <span v-if="asset" class="lm-tag"><v-icon size="12">mdi-database-outline</v-icon>{{ asset.name }}</span>
+                <span v-if="pendingContext" class="lm-tag" :title="aiContextSummary(pendingContext)"><v-icon size="12">mdi-target</v-icon>{{ $t('场景上下文') }}{{ pendingContext.asset_name ? ' · ' + pendingContext.asset_name : '' }}{{ pendingContext.selection?.table ? ' · ' + pendingContext.selection.table : '' }}</span>
                 <span v-if="isMock" class="lm-tag mock">{{ $t('模拟回复') }}</span>
                 <span class="session-header-actions">
                   <button class="lm-icon-btn" :title="$t('滚动至底部')" @click="scrollBottom"><v-icon size="16">mdi-arrow-down</v-icon></button>
@@ -277,14 +278,15 @@ import AgentText from './agent/AgentText.vue'
 import AgentApprovalDialog from './agent/AgentApprovalDialog.vue'
 import { createAgentState, applyAgentEvent, resolveApproval } from './agent/agent-events.js'
 import { fileToDataUrl, computeUsageTotal, computeUsageRing } from './llm-window-utils.js'
+import { takeAiAsk, aiContextSummary } from '../../ai-context.js'
 
 const props = defineProps({ asset: { type: Object, default: null }, preview: Boolean, panel: Boolean, assets: { type: Array, default: () => [] } })
-const histCollapsed = ref(false)
+const histCollapsed = ref(false), attachments = ref([])
 const findOpen = ref(false), findKw = ref(''), findCase = ref(false), findWord = ref(false), findRegex = ref(false), findIndex = ref(0)
 const findInput = ref(null), fileInput = ref(null)
-const attachments = ref([])
 const mentionOpen = ref(false), mentionKw = ref(''), mentionIndex = ref(0)
 const mentionAssets = ref([]) // [{asset,status,tables,context,error,promise}] 多选引用，可逐个/全部清除
+const pendingContext = ref(null) // 场景问 AI 的类型化信封，发送时拼入并清除
 const mentionList = computed(() => (props.assets || [])
   .filter(a => !mentionKw.value || a.name.toLowerCase().includes(mentionKw.value.toLowerCase())).slice(0, 30))
 const findMatches = computed(() => {
@@ -302,8 +304,8 @@ const findTotal = computed(() => findMatches.value.length)
 function findNext(dir) {
   if (!findTotal.value) return
   findIndex.value = (findIndex.value + dir + findTotal.value) % findTotal.value
-  const row = flow.value?.querySelectorAll('.message-row')[findMatches.value[findIndex.value]]
-  row?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  flow.value?.querySelectorAll('.message-row')[findMatches.value[findIndex.value]]
+    ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
 }
 function onDraftInput() {
   const m = draft.value.match(/@([^@\s]*)$/)
@@ -330,8 +332,8 @@ function pickMention(a) {
   }
   nextTick(() => ta.value?.focus())
 }
-function removeMention(id) { mentionAssets.value = mentionAssets.value.filter(e => e.asset.id !== id) }
-function clearMentions() { mentionAssets.value = [] }
+const removeMention = (id) => { mentionAssets.value = mentionAssets.value.filter(e => e.asset.id !== id) }
+const clearMentions = () => { mentionAssets.value = [] }
 // @ 引用真拉表结构：数据库连接走 db_schema，失败明确标注不假装带上；
 // 非数据库连接只带连接信息。结果缓存于条目，发送时拼进 context。
 async function fetchMentionSchema(entry) {
@@ -364,10 +366,8 @@ async function addAttachment(file) {
   if (!file) return
   if (!file.type?.startsWith('image/')) { error.value = $t('仅支持图片附件（png/jpeg/webp/gif）'); return }
   if (attachments.value.length >= MAX_IMAGES) { error.value = $t('单条消息最多带 {0} 张图片', [MAX_IMAGES]); return }
-  try {
-    const url = await fileToDataUrl(file)
-    attachments.value.push({ name: file.name || $t('粘贴的图片'), url })
-  } catch (e) { error.value = $t('图片读取失败：') + errText(e) }
+  try { attachments.value.push({ name: file.name || $t('粘贴的图片'), url: await fileToDataUrl(file) }) }
+  catch (e) { error.value = $t('图片读取失败：') + errText(e) }
 }
 function onPaste(e) {
   const files = [...(e.clipboardData?.files || [])]
@@ -375,9 +375,7 @@ function onPaste(e) {
 }
 function pickImage() { fileInput.value?.click() }
 function onPickImage(e) { [...e.target.files].forEach(addAttachment); e.target.value = '' }
-const silentOpen = ref(false)
-const silentBtn = ref(null)
-const silentPanelStyle = ref({})
+const silentOpen = ref(false), silentBtn = ref(null), silentPanelStyle = ref({})
 const silentPerms = ref(getSilentPerms())
 const silentItems = SILENT_PERM_ITEMS
 let silentIgnoreDoc = false
@@ -420,8 +418,7 @@ function ruleText(r) {
 }
 function toggleRuleExpand(id) {
   const set = new Set(expandedRules.value)
-  if (set.has(id)) set.delete(id); else set.add(id)
-  expandedRules.value = set
+  set.has(id) ? set.delete(id) : set.add(id); expandedRules.value = set
 }
 const rawExempt = ref([])
 async function loadAgentPanel() {
@@ -436,21 +433,16 @@ async function loadAgentPanel() {
 }
 async function saveAgentSettings() {
   const disabled = disabledToolsText.value.split(',').map((x) => x.trim()).filter(Boolean)
-  await guardSet('ai_agent_settings', {
-    max_steps: agentSettings.value.max_steps,
+  await guardSet('ai_agent_settings', { max_steps: agentSettings.value.max_steps,
     approval_timeout_secs: agentSettings.value.approval_timeout_secs,
-    disabled_tools: disabled,
-    enabled_tools: null,
-  }).catch((e) => { error.value = String(e?.message || e) })
+    disabled_tools: disabled, enabled_tools: null })
+    .catch((e) => { error.value = String(e?.message || e) })
 }
 async function removeAlways(id) {
   await removeAlwaysRule(id).catch(() => {})
   alwaysRules.value = await listAlwaysRules().catch(() => [])
 }
-async function clearAlways() {
-  await removeAlwaysRule('*').catch(() => {})
-  alwaysRules.value = []
-}
+const clearAlways = async () => { await removeAlwaysRule('*').catch(() => {}); alwaysRules.value = [] }
 async function toggleRawExempt(id, on) {
   const set = new Set(rawExempt.value.map(String))
   if (on) set.add(String(id)); else set.delete(String(id))
@@ -483,8 +475,7 @@ let mid = 0
 // A17：run token 从发送点击起创建（含引用准备期），绑定 session/aiMsg/handle；
 // 切会话先取消并等待收尾，超时则隔离（旧 run 回调只写自己的 aiMsg，
 // 审批不弹到新会话、finally 不清新 run 状态）。
-let activeRun = null
-let runSeq = 0
+let activeRun = null, runSeq = 0
 const runsById = new Map() // approval 只存 _runId，避免 reactive proxy 身份比较失效
 const isActiveRun = (run) => activeRun === run && activeId.value === run.sessionId
 async function stopAndWaitRun(timeoutMs = 3000) {
@@ -504,13 +495,9 @@ const filteredSessions = computed(() => sessions.value.filter(s => (s.title || '
 const usageTotal = computed(() => computeUsageTotal(messages.value, activeSession.value))
 const usageRing = computed(() => computeUsageRing(messages.value, models.value, modelId.value))
 const usagePanelOpen = ref(false)
-let usageHoverTimer = null
-let usageLeaveTimer = null
+let usageHoverTimer = null, usageLeaveTimer = null
 let usagePanelPinned = false // 点击打开则保持，直至再点或点外侧关闭
-function openUsagePanel(pin = false) {
-  usagePanelOpen.value = true
-  if (pin) usagePanelPinned = true
-}
+function openUsagePanel(pin = false) { usagePanelOpen.value = true; if (pin) usagePanelPinned = true }
 function closeUsagePanel() {
   usagePanelOpen.value = false
   usagePanelPinned = false
@@ -533,10 +520,7 @@ function onUsageLeave() {
   clearTimeout(usageLeaveTimer)
   usageLeaveTimer = setTimeout(() => { if (!usagePanelPinned) usagePanelOpen.value = false }, 120)
 }
-function onUsageDocClick() {
-  if (usagePanelOpen.value) closeUsagePanel()
-}
-
+function onUsageDocClick() { if (usagePanelOpen.value) closeUsagePanel() }
 function scrollBottom() { nextTick(() => { if (flow.value) flow.value.scrollTop = flow.value.scrollHeight }) }
 function goSettings() { goAiSettings() }
 
@@ -640,8 +624,11 @@ async function send() {
       scene: preset?.scene || 'general',
       presetId: presetId.value || null,
       messages: history,
-      context: mentionContext || (props.asset ? $t('当前连接：{0}（{1}）', [props.asset.name, props.asset.type || '']) : null),
-      mentionedAssetIds: mentionAssets.value.map(e => String(e.asset?.id)).filter(Boolean),
+      context: [mentionContext, aiContextSummary(pendingContext.value),
+        !mentionContext && props.asset ? $t('当前连接：{0}（{1}）', [props.asset.name, props.asset.type || '']) : '']
+        .filter(Boolean).join('\n\n') || null,
+      mentionedAssetIds: [...new Set([...mentionAssets.value.map(e => String(e.asset?.id)),
+        pendingContext.value?.asset_id].filter(Boolean))],
       maxSteps: agentSettings.value.max_steps || null,
       approvalTimeoutSecs: agentSettings.value.approval_timeout_secs || null,
       onDelta: (d, full) => { aiMsg.content = full; applyAgentEvent(aiMsg.agent, { kind: 'text', text: d }, { t: $t }); scrollBottom() },
@@ -671,7 +658,7 @@ async function send() {
       },
       onUsage: (u, meta) => { if (u) aiMsg.usage = u; if (meta?.lastUsage) aiMsg.lastUsage = meta.lastUsage },
     })
-    run.handle = handle
+    run.handle = handle; pendingContext.value = null
     if (run.cancelled) handle.cancel()
     if (isActiveRun(run)) isMock.value = handle.mock
     const r = await handle.promise
@@ -777,19 +764,19 @@ onMounted(async () => {
     isMock.value = !real || !models.value.length
     if (sessions.value.length) { activeId.value = sessions.value[0].id; await loadMessages(activeId.value) }
   } finally { loading.value = false }
-  // 报错「问 AI」预填入口：只填输入框，不自动发送
-  try {
-    const raw = localStorage.getItem('lmdesk-ai-ask')
-    if (raw) {
-      localStorage.removeItem('lmdesk-ai-ask')
-      const ask = JSON.parse(raw)
-      if (ask?.text && Date.now() - (ask.at || 0) < 5 * 60 * 1000) {
-        draft.value = ask.text
-        const p = presets.value.find(x => x.scene === ask.scene)
-        if (p) presetId.value = p.id
-      }
+  // 场景「问 AI」预填入口：类型化信封只填输入框，不自动发送；
+  // asset_id 能对上连接时自动 @ 引用（按 id 精确匹配，不按名称猜）
+  const ask = takeAiAsk()
+  if (ask) {
+    draft.value = ask.text; pendingContext.value = ask
+    const p = presets.value.find(x => x.scene === ask.scene)
+    if (p) presetId.value = p.id
+    const hit = (props.assets || []).find(a => String(a.raw?.id ?? a.id) === ask.asset_id)
+    if (hit && !mentionAssets.value.some(e => e.asset.id === hit.id)) {
+      const entry = { asset: hit, status: 'note', tables: 0, context: '', error: '', promise: null }
+      mentionAssets.value.push(entry); entry.promise = fetchMentionSchema(entry)
     }
-  } catch {}
+  }
   nextTick(() => ta.value?.focus())
   document.addEventListener('click', onUsageDocClick)
   document.addEventListener('click', onSilentDocClick)

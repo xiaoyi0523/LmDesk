@@ -4,6 +4,7 @@
       <div class="rh-sec-h"><v-icon size="15">mdi-creation-outline</v-icon>{{ $t('AI SQL 诊断') }}
         <span class="sp"></span>
         <span class="rh-sub">{{ $t('事实与推断分开；生成的 SQL 只填入不自动执行') }}</span>
+        <span class="rh-sub">{{ $t('已接入慢查询 {0} 条 · 已有索引 {1} 条', [slowSamples.length, existingIndexes.length]) }}</span>
       </div>
       <textarea v-model="sql" class="lm-input" rows="3" style="width:100%"
                 :placeholder="$t('粘贴要解释/优化的 SQL')"></textarea>
@@ -120,7 +121,7 @@
             {{ health.summary.model_fallback ? $t('模型不可用：原始巡检兜底') : $t('模型摘要') }}
           </span>
         </div>
-        <button class="lm-btn primary" @click="summarize">{{ $t('生成摘要') }}</button>
+        <button class="lm-btn primary" :disabled="healthBusy" @click="summarize">{{ healthBusy ? $t('模型生成中…') : $t('生成摘要') }}</button>
         <template v-if="health">
           <pre class="rh-pre" style="margin-top:8px">{{ health.summary.summary }}</pre>
           <div class="rh-sub" style="margin-top:6px">{{ $t('发送外部模型前的数据范围') }}：{{ health.summary.data_scope.join('；') }}</div>
@@ -138,8 +139,8 @@
 <script setup>
 // AI01-05：SQL 诊断材料组装、时间关联、审批指纹、选定材料生成文档、
 // 健康摘要兜底。模型调用经上层既有 AI 通道，本组件不自动执行任何动作。
-import { ref, onMounted } from 'vue'
-import { aiSqlInsight, aiHealth, aiPlan, aiDoc, correlateTimeline } from '../../api/roadmap-d.js'
+import { ref, onMounted, watch } from 'vue'
+import { aiSqlInsight, aiHealth, aiPlan, aiDoc, correlateTimeline, redactText } from '../../api/roadmap-d.js'
 import { aiModelsList, aiDefaultModelId, createChatStream } from '../../api/ai.js'
 import { t as $t } from '../../locales/index.js'
 import './roadmap-d.css'
@@ -159,7 +160,7 @@ const props = defineProps({
   // 模型摘要文本（上层调模型后传入；为空走本地兜底）
   modelText: { type: String, default: '' },
 })
-const emit = defineEmits(['send-to-model', 'open-evidence'])
+const emit = defineEmits(['send-to-model', 'open-evidence', 'health-model-text'])
 
 const sql = ref('')
 const schema = ref('')
@@ -233,6 +234,7 @@ async function sendToModel() {
     modelError.value = String(e?.message || e)
   } finally { modelBusy.value = false }
 }
+const healthBusy = ref(false)
 async function summarize() {
   if (!props.healthInput?.check_lines?.length && !props.evidence.length) {
     health.value = await aiHealth(props.healthInput, props.evidence, null)
@@ -240,9 +242,53 @@ async function summarize() {
     correlations.value = []
     return
   }
-  health.value = await aiHealth(props.healthInput, props.evidence, props.modelText || null)
+  // modelText 由枢纽缓存上次模型摘要；为空时本次点击才真调模型
+  // （脱敏后发送），失败如实走原始巡检兜底并标注 model_fallback。
+  let modelText = props.modelText || ''
+  if (!modelText && !healthBusy.value) {
+    healthBusy.value = true
+    try {
+      const models = await aiModelsList().catch(() => [])
+      const defaultId = await aiDefaultModelId().catch(() => '')
+      const model = models.find((m) => m.id === defaultId) || models[0]
+      if (model) {
+        const lines = redactText((props.healthInput.check_lines || []).join('\n'))
+        const ev = redactText(props.evidence.map((e) => `${e.title} ${e.detail || ''}`).join('\n'))
+        const handle = createChatStream({
+          modelId: model.id, scene: 'general',
+          messages: [
+            { role: 'system', content: $t('你是项目健康摘要助手。只依据给定巡检结论与证据，区分问题与未知，不编造指标。') },
+            { role: 'user', content: $t('项目 {0} 巡检结论：\n{1}\n异常证据：\n{2}\n请生成简洁健康摘要与待处理清单。',
+              [props.healthInput.project_name || 'default', lines, ev]) },
+          ],
+        })
+        const r = await handle.promise
+        if (!r.mock && r.text?.trim()) {
+          modelText = r.text.trim()
+          emit('health-model-text', modelText)
+        }
+      }
+    } catch { /* 模型不可用：下面走兜底，标签会明示 */ }
+    finally { healthBusy.value = false }
+  }
+  health.value = await aiHealth(props.healthInput, props.evidence, modelText || null)
   correlations.value = health.value.correlations
 }
+// 枢纽异步采集完成后同步步骤/材料/证据（保留用户已改的审批与勾选）
+watch(() => props.initialSteps, (next) => {
+  const prev = new Map(steps.value.map((s) => [s.id, s.approval]))
+  steps.value = (next || []).map((s) => ({ ...s,
+    approval: prev.get(s.id) || s.approval || 'pending' }))
+  if (steps.value.length) refreshPlan()
+})
+watch(() => props.initialMaterials, (next) => {
+  const prev = new Map(materials.value.map((m) => [m.id, m.selected]))
+  materials.value = (next || []).map((m) => ({ ...m,
+    selected: prev.get(m.id) ?? m.selected ?? false }))
+})
+watch(() => props.evidence, (next) => {
+  correlations.value = correlateTimeline(next || [], 300000)
+})
 onMounted(() => {
   correlations.value = correlateTimeline(props.evidence, 300000)
   if (steps.value.length) refreshPlan()

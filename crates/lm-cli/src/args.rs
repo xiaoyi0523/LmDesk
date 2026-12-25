@@ -18,7 +18,8 @@ pub struct Parsed {
 }
 
 pub(crate) const COMMANDS: &[&str] = &[
-    "list", "open", "claim", "prefill", "send", "release", "status", "doctor", "version", "help",
+    "list", "open", "claim", "prefill", "send", "release", "status", "doctor",
+    "diagnose", "version", "help",
 ];
 
 pub(crate) fn usage_err(msg: impl Into<String>) -> CliError {
@@ -143,6 +144,23 @@ fn validate(p: &Parsed) -> Result<(), CliError> {
                 )));
             }
         }
+        "diagnose" => {
+            if p.stdin {
+                return Err(usage_err("diagnose 不接受 --stdin"));
+            }
+            match (p.id.is_some(), n) {
+                (true, 0) | (false, 0) | (false, 1) => {}
+                (true, _) => {
+                    return Err(usage_err("diagnose 已用 --id 指定连接，不要再给连接名"))
+                }
+                _ => {
+                    return Err(usage_err(format!(
+                        "diagnose 只接受一个连接名，多余参数：{}",
+                        p.positional[1..].join(" ")
+                    )))
+                }
+            }
+        }
         "open" | "claim" | "release" => {
             if p.stdin {
                 return Err(usage_err(format!("{} 不接受 --stdin", p.cmd)));
@@ -200,7 +218,7 @@ fn validate(p: &Parsed) -> Result<(), CliError> {
 
 pub fn help_text(prog: &str) -> String {
     format!(
-        "LmDesk CLI\n用法：\n  {prog} list [--json]                 列出连接（ID/名称/类型/主机/认领状态）\n  {prog} open <连接名>|--id <ID>       在应用中打开连接\n  {prog} claim <连接名>|--id <ID>      认领连接会话（需在设置中允许；认领后应用内只读镜像）\n  {prog} prefill <连接名> <文本…>      向已认领会话预填文本（只填入终端，不自动回车，需在应用内核对后回车）\n  {prog} send <连接名> <文本…>         prefill 的别名，同样只预填不回车\n  {prog} release <连接名>|--id <ID>    释放认领，应用恢复控制\n  {prog} status [--json]               查看应用与 CLI 状态（未解锁也可查）\n  {prog} doctor [--json]               本地离线诊断（不依赖应用运行）\n  {prog} version                       版本\n  {prog} help [子命令]                 帮助\n通用选项：--json 机器可读输出（stdout 纯 JSON，诊断走 stderr）；--timeout <秒> 等待回执超时（status 默认 3 秒，其余默认 8 秒）；--id <asset_id> 按 ID 精确指定连接；--stdin 从标准输入读预填文本\n退出码：0 成功，2 用法错误，3 连接失败（未运行/token 失效/目录不对/无响应），4 被应用拒绝\n"
+        "LmDesk CLI\n用法：\n  {prog} list [--json]                 列出连接（ID/名称/类型/主机/认领状态）\n  {prog} open <连接名>|--id <ID>       在应用中打开连接\n  {prog} claim <连接名>|--id <ID>      认领连接会话（需在设置中允许；认领后应用内只读镜像）\n  {prog} prefill <连接名> <文本…>      向已认领会话预填文本（只填入终端，不自动回车，需在应用内核对后回车）\n  {prog} send <连接名> <文本…>         prefill 的别名，同样只预填不回车\n  {prog} release <连接名>|--id <ID>    释放认领，应用恢复控制\n  {prog} status [--json]               查看应用与 CLI 状态（未解锁也可查）\n  {prog} doctor [--json]               本地离线诊断（不依赖应用运行）\n  {prog} diagnose [连接名]|--id <ID> [--json]  结构化诊断计划 JSON（只读，不执行步骤；应用未运行时退化本地计划）\n  {prog} version                       版本\n  {prog} help [子命令]                 帮助\n通用选项：--json 机器可读输出（stdout 纯 JSON，诊断走 stderr）；--timeout <秒> 等待回执超时（status 默认 3 秒，其余默认 8 秒）；--id <asset_id> 按 ID 精确指定连接；--stdin 从标准输入读预填文本\n退出码：0 成功，2 用法错误，3 连接失败（未运行/token 失效/目录不对/无响应），4 被应用拒绝\n"
     )
 }
 
@@ -213,11 +231,12 @@ pub fn subcommand_help(prog: &str, cmd: &str) -> String {
         "release" => format!("用法：{prog} release <连接名> [--json] [--timeout <秒>]\n       {prog} release --id <asset_id>\n释放认领并删除本地 lease 文件。\n"),
         "status" => format!("用法：{prog} status [--json] [--timeout <秒>]\n查看应用版本、锁定状态、认领开关与前端就绪状态；未解锁也可查，默认超时 3 秒。\n"),
         "doctor" => format!("用法：{prog} doctor [--json]\n本地离线诊断：版本、数据目录解析、token 文件与权限、IPC 目录可写、服务心跳、协议版本。不依赖应用运行。\n"),
+        "diagnose" => format!("用法：{prog} diagnose [连接名] [--json] [--timeout <秒>]\n       {prog} diagnose --id <asset_id> [--json]\n经 IPC 组装结构化诊断计划 JSON（连接/认领/待审批/近24小时失败/计划步骤），只读不执行；应用未运行时退化为本地计划并在 unknowns 说明。\n"),
         "version" => format!("用法：{prog} version [--json]\n打印 CLI 版本。\n"),
         _ => help_text(prog),
     }
 }
 
 /// 兼容旧导出：默认别名 lmdesk 的总帮助。
-pub const HELP: &str = "LmDesk CLI\n用法：\n  lmdesk list              列出连接（ID/名称/类型/主机）\n  lmdesk open <连接名>     在应用中打开连接\n  lmdesk claim <连接名>    认领连接会话（需在设置中允许）\n  lmdesk prefill <连接名> <文本…>  预填文本（只填不回车；send 为别名）\n  lmdesk release <连接名>  释放认领，应用恢复控制\n  lmdesk status            查看应用与 CLI 状态\n  lmdesk doctor            本地离线诊断\n  lmdesk version           版本\n  lmdesk help              帮助\n退出码：0 成功，2 用法错误，3 连接失败，4 被应用拒绝\n";
+pub const HELP: &str = "LmDesk CLI\n用法：\n  lmdesk list              列出连接（ID/名称/类型/主机）\n  lmdesk open <连接名>     在应用中打开连接\n  lmdesk claim <连接名>    认领连接会话（需在设置中允许）\n  lmdesk prefill <连接名> <文本…>  预填文本（只填不回车；send 为别名）\n  lmdesk release <连接名>  释放认领，应用恢复控制\n  lmdesk status            查看应用与 CLI 状态\n  lmdesk doctor            本地离线诊断\n  lmdesk diagnose [连接名]  结构化诊断计划 JSON（只读）\n  lmdesk version           版本\n  lmdesk help              帮助\n退出码：0 成功，2 用法错误，3 连接失败，4 被应用拒绝\n";
 

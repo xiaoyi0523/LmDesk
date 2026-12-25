@@ -497,7 +497,7 @@ async function runReal(sqlText = sql.value){
     runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · ')+Math.round(performance.now()-t0)+' ms'
   }catch(e){ resultCols.value=[]; resultRows.value=[]; queryError.value=errText(e); runMsg.value=$t('执行失败') }
 }
-function askAiErr(){ askAiAboutError({ assetName:props.asset?.name||'', dialect:type, sql:sql.value, error:queryError.value, queryKind:cfg.queryKind||'sql' }) }
+function askAiErr(){ askAiAboutError({ asset: props.asset, assetId: props.asset?.raw?.id ?? props.asset?.id ?? '', assetName:props.asset?.name||'', dialect:type, sql:sql.value, error:queryError.value, queryKind:cfg.queryKind||'sql' }) }
 function onFillSql(sqlText,runIt){
   // fill 按 queryKind 分发：Mongo 只填 pipeline、ES 只填 DSL，拒绝 SQL
   const check = queryKindFill(cfg.queryKind || 'sql', sqlText)
