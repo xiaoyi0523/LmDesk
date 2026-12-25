@@ -507,19 +507,34 @@ pub(crate) fn lock_password_verify(password: String) -> LockPasswordVerify {
     LockPasswordVerify { ok: r.ok, retry_after_secs: r.retry_after_secs, weak_password: r.weak_password }
 }
 
-/// 应用 CLI 设置：保存配置并安装/移除命令入口 shim，返回中文说明。
+/// 应用 CLI 设置：保存配置并安装/移除命令入口 shim，返回结构化结果
+/// （C15：前端以 ok 为准更新界面，失败回滚）。action: install|repair|uninstall。
 #[tauri::command]
 pub(crate) fn cli_apply(
     enabled: bool,
     alias: String,
     claim: bool,
     log_level: String,
-) -> Result<String, String> {
-    settings_backend::cli_apply(settings_backend::CliConfig {
+    action: Option<String>,
+) -> serde_json::Value {
+    let enabled = match action.as_deref() {
+        Some("uninstall") => false,
+        Some("install") | Some("repair") => true,
+        _ => enabled,
+    };
+    let r = settings_backend::cli_apply_structured(settings_backend::CliConfig {
         enabled,
         alias,
         claim,
         log_level,
+    });
+    serde_json::json!({
+        "ok": r.ok,
+        "message": r.message,
+        "shim_path": r.shim_path,
+        "note": r.note,
+        "error": r.error,
+        "state": if !enabled { "uninstalled" } else if r.ok { "ready" } else { "failed" },
     })
 }
 

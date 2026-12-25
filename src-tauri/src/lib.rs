@@ -154,6 +154,13 @@ pub fn run() {
     );
     // CLI 鉴权令牌轮换（审计四-10）
     settings_backend::ensure_cli_token();
+    // C06：默认启用即安装——启动后台确保 shim 就位（幂等，自检含执行 version，不阻塞启动）
+    std::thread::spawn(|| {
+        let r = settings_backend::ensure_installed();
+        if !r.ok {
+            eprintln!("[LmDesk] CLI 入口自动安装未完成：{}", r.error.unwrap_or_default());
+        }
+    });
     // 崩溃日志：panic + 原生信号捕获，脱敏落盘，不自动上传
     crash_log::install_panic_hook();
     crash_log::install_native_crash_handler();
