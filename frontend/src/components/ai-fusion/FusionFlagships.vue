@@ -17,15 +17,21 @@
     <div class="af-card" style="margin-top:10px">
       <div class="af-row">
         <b>{{ $t('计划校验') }}</b>
-        <span class="muted">{{ $t('粘贴自动化或部署计划 JSON，先经 ai_fusion_plan_validate 校验再执行') }}</span>
+        <span class="muted">{{ $t('粘贴计划 JSON（Proposal 形状或含 steps）或逐行纯文本，先经 ai_fusion_plan_validate 校验再执行') }}</span>
       </div>
       <textarea v-model="planText" class="lm-input" rows="4" style="margin-top:8px;font-family:var(--mono,monospace)"
-        :placeholder="$t('粘贴计划 JSON，例如包含 scene 与 steps 字段')"></textarea>
+        :placeholder="$t('粘贴计划 JSON（title/steps，步骤含 title/tool/asset_id）或逐行写步骤')"></textarea>
       <div class="af-row" style="margin-top:8px">
         <button class="lm-btn primary" :disabled="!planText.trim() || validating" @click="validate">
           {{ validating ? $t('校验中…') : $t('校验计划') }}</button>
         <span v-if="result && result.valid != null" class="af-sev" :class="result.valid ? 'ok' : 'failed'">
           {{ result.valid ? $t('校验通过') : $t('校验未通过') }}</span>
+        <span v-if="result?.requiresApproval" class="af-sev warning">
+          {{ $t('执行前需审批') }}</span>
+        <span v-if="result?.maxRisk" class="af-sev" :class="result.maxRisk">
+          {{ $t('最高风险') }}: {{ result.maxRisk }}</span>
+        <span v-if="result?.proposal?.steps" class="muted">
+          {{ $t('{0} 个步骤', [result.proposal.steps.length]) }}</span>
       </div>
       <div v-if="error" class="af-err" role="alert" style="margin-top:8px">{{ error }}</div>
       <template v-if="result">
@@ -41,7 +47,7 @@
 <script setup>
 import { ref } from 'vue'
 import { t as $t } from '../../locales/index.js'
-import { fusionPlanValidate, errText } from '../../api/ai-fusion.js'
+import { fusionPlanValidate, buildContext, errText } from '../../api/ai-fusion.js'
 import { pickAssetForModule } from './modules.js'
 
 const props = defineProps({
@@ -86,12 +92,16 @@ const planText = ref(''); const validating = ref(false)
 const result = ref(null); const error = ref('')
 async function validate() {
   error.value = ''; result.value = null
+  // JSON 计划按 Proposal 组装；非 JSON 按逐行纯文本步骤组装，不直接报错
   let plan
-  try { plan = JSON.parse(planText.value) }
-  catch (e) { error.value = $t('计划不是合法 JSON：{0}', [errText(e)]); return }
+  try { plan = JSON.parse(planText.value) } catch { plan = null }
   validating.value = true
-  try { result.value = await fusionPlanValidate(plan, planText.value) }
-  catch (e) { error.value = $t('计划校验失败：{0}', [errText(e)]) }
+  try {
+    const context = buildContext({
+      scene: plan?.scene || 'incident', asset: props.selectedAsset,
+      scope: 'propose' })
+    result.value = await fusionPlanValidate(plan, planText.value, context)
+  } catch (e) { error.value = $t('计划校验失败：{0}', [errText(e)]) }
   finally { validating.value = false }
 }
 </script>

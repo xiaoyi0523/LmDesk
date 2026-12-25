@@ -15,25 +15,53 @@
     </div>
     <div v-else-if="loading && !data" class="af-empty">{{ $t('正在加载模型与用量…') }}</div>
     <template v-else-if="data">
+      <div v-if="data.modelsNote" class="af-err" role="alert"
+        style="margin-bottom:10px">{{ data.modelsNote }}</div>
       <h4 class="af-sec-t">{{ $t('模型分工') }}</h4>
       <div v-if="!data.models.length" class="af-empty">{{ $t('后端未返回模型分工') }}</div>
       <table v-else class="af-table">
-        <thead><tr><th>{{ $t('模型') }}</th><th>{{ $t('用途') }}</th>
-          <th>{{ $t('服务商') }}</th><th>{{ $t('状态') }}</th></tr></thead>
+        <thead><tr><th>{{ $t('模型') }}</th><th>model</th>
+          <th>{{ $t('服务商') }}</th><th>{{ $t('密钥') }}</th></tr></thead>
         <tbody>
           <tr v-for="m in data.models" :key="m.id">
-            <td><b>{{ m.name || m.id }}</b></td><td>{{ m.role || '—' }}</td>
+            <td><b>{{ m.name || m.id }}</b></td><td>{{ m.model || '—' }}</td>
             <td>{{ m.provider || '—' }}</td>
-            <td><span v-if="m.enabled != null" class="af-sev" :class="m.enabled ? 'ok' : ''">
-              {{ m.enabled ? $t('启用') : $t('停用') }}</span><span v-else>—</span></td>
+            <td><span class="af-sev" :class="m.hasApiKey ? 'ok' : 'warning'">
+              {{ m.hasApiKey ? $t('已配置') : $t('未配置') }}</span></td>
           </tr>
         </tbody>
       </table>
-      <h4 class="af-sec-t" style="margin-top:18px">{{ $t('用量') }}</h4>
-      <div v-if="!data.usage.length" class="af-empty">{{ $t('暂无用量数据') }}</div>
-      <div v-else class="af-kv">
-        <div v-for="u in data.usage" :key="u.key" class="cell">
+      <h4 class="af-sec-t" style="margin-top:18px">{{ $t('模型路由') }}</h4>
+      <div v-if="!data.routing.length" class="af-empty">{{ $t('后端未返回路由策略') }}</div>
+      <table v-else class="af-table">
+        <thead><tr><th>{{ $t('任务') }}</th><th>{{ $t('层级') }}</th>
+          <th>{{ $t('模型') }}</th><th>{{ $t('原因') }}</th>
+          <th>{{ $t('输出上限') }}</th><th>{{ $t('超时') }}</th></tr></thead>
+        <tbody>
+          <tr v-for="(r, i) in data.routing" :key="i">
+            <td>{{ r.taskKind }}<span class="muted">
+              · {{ $t('复杂度') }} {{ r.complexity }} · {{ $t('证据') }}
+              {{ r.evidenceCount }}</span></td>
+            <td><span class="af-sev"
+              :class="r.tier === 'rule' ? 'warning' : 'ok'">{{ r.tier }}</span></td>
+            <td>{{ r.modelId || '—' }}</td><td>{{ r.reason }}</td>
+            <td>{{ r.maxOutputTokens || '—' }}</td>
+            <td>{{ r.timeoutMs ? `${r.timeoutMs} ms` : '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <h4 class="af-sec-t" style="margin-top:18px">{{ $t('用量') }}
+        <span v-if="data.budgetWindow" class="muted">
+          {{ $t('预算窗口') }}：{{ data.budgetWindow }}{{
+            data.budget?.windowDay ? `（${data.budget.windowDay}）` : '' }}</span></h4>
+      <div class="af-kv">
+        <div v-for="u in data.usageRows" :key="u.key" class="cell">
           <div class="k">{{ $t(u.key) }}</div><div class="v">{{ u.value }}</div></div>
+      </div>
+      <div v-if="data.usage.todayByModel.length" class="af-row muted"
+        style="margin-top:8px">
+        <span v-for="m in data.usage.todayByModel" :key="m.modelId" class="af-chip">
+          {{ m.modelId }} · {{ m.tokens }} tokens · {{ m.calls }} {{ $t('次') }}</span>
       </div>
       <div class="af-split" style="margin-top:18px">
         <div class="af-card">

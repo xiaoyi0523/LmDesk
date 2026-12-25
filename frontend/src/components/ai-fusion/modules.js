@@ -1,6 +1,6 @@
 // AI 全域融合 34 项模块目录（路线文档第 3 节）。
 // 每项都有真实入口：jump 跳对应页面（意图路由器），或问 AI 时带
-// 类型化上下文（asset_id/selection/scene）。jump.action 为中心内部页签
+// 类型化上下文（asset_ids/selection/scene）。jump.action 为中心内部页签
 // 或枢纽页签（hub:*）。assetKinds 决定打开时匹配哪类连接。
 export const DB_TYPES = ['MySQL', 'MariaDB', 'PostgreSQL', 'SQLite', 'Redis',
   'DuckDB', 'SQLServer', 'MongoDB', 'ClickHouse', 'Elasticsearch',

@@ -19,8 +19,11 @@
           <span style="flex:1"></span>
           <button class="lm-btn ghost" @click="askAbout(r)">
             <v-icon size="14">mdi-creation-outline</v-icon>{{ $t('问 AI') }}</button></div>
-        <p v-if="r.content" style="margin:7px 0 0;line-height:1.65;color:var(--text-2)">{{ r.content }}</p>
+        <p v-if="r.body" style="margin:7px 0 0;line-height:1.65;color:var(--text-2)">{{ r.body }}</p>
         <div class="muted" style="margin-top:6px">{{ r.id }}
+          <span v-if="r.source"> · {{ r.source }}</span>
+          <span v-if="r.verified"> · {{ $t('已验证') }}</span>
+          <span v-if="r.version"> · v{{ r.version }}</span>
           <span v-if="r.updatedAtMs"> · {{ fmtTime(r.updatedAtMs) }}</span></div>
       </div>
     </div>
@@ -30,13 +33,13 @@
         <label class="f">{{ $t('标题') }}
           <input v-model="form.title" class="lm-input" :placeholder="$t('例如 订单库慢查询处理记录')"></label>
         <label class="f">{{ $t('内容') }}
-          <textarea v-model="form.content" class="lm-input" rows="5"
+          <textarea v-model="form.body" class="lm-input" rows="5"
             :placeholder="$t('写清现象、证据、处理步骤和验证结果；不要粘贴密钥或业务数据')"></textarea></label>
         <label class="f">{{ $t('标签（逗号分隔）') }}
           <input v-model="form.tags" class="lm-input" :placeholder="$t('例如 mysql, 慢查询')"></label>
         <div class="af-row">
           <button class="lm-btn primary"
-            :disabled="!form.title.trim() || !form.content.trim() || adding" @click="add">
+            :disabled="!form.title.trim() || !form.body.trim() || adding" @click="add">
             {{ adding ? $t('添加中…') : $t('添加到知识库') }}</button>
           <span v-if="selectedAsset" class="muted">
             {{ $t('关联连接：{0}', [selectedAsset.name]) }}</span>
@@ -59,7 +62,7 @@ const props = defineProps({
 })
 const query = ref(''); const results = ref([])
 const searching = ref(false); const searched = ref(false); const error = ref('')
-const form = reactive({ title: '', content: '', tags: '' })
+const form = reactive({ title: '', body: '', tags: '' })
 const adding = ref(false); const addError = ref('')
 async function search() {
   searching.value = true; error.value = ''
@@ -80,11 +83,11 @@ async function add() {
   adding.value = true; addError.value = ''
   try {
     await fusionKnowledgeAdd({ title: form.title.trim(),
-      content: form.content.trim(),
+      body: form.body.trim(),
       tags: form.tags.split(/[,，]/).map(s => s.trim()).filter(Boolean),
       assetId: props.selectedAsset?.id ?? null })
     props.toast($t('已添加到知识库'))
-    form.title = ''; form.content = ''; form.tags = ''
+    form.title = ''; form.body = ''; form.tags = ''
     query.value = ''; await search()
   } catch (e) { addError.value = $t('添加失败：{0}', [errText(e)]) }
   finally { adding.value = false }

@@ -80,7 +80,9 @@ export function buildAiContext(input = {}) {
       || `ctx-${Date.now().toString(36)}-${(++seq).toString(36)}`, 128),
     scene: str(raw.scene || 'general', 64),
     text: str(raw.text || raw.question || '', 8000),
+    // 融合中心 ContextEnvelope 用 asset_ids 数组，取首个为目标连接
     asset_id: str(raw.asset_id ?? raw.assetId
+      ?? (Array.isArray(raw.asset_ids) ? raw.asset_ids[0] : null)
       ?? asset?.raw?.id ?? asset?.id ?? '', 128),
     asset_name: str(raw.asset_name ?? raw.assetName ?? asset?.name ?? '', 256),
     asset_kind: str(raw.asset_kind ?? raw.assetKind
@@ -89,7 +91,10 @@ export function buildAiContext(input = {}) {
       ?? asset?.raw?.extra?.config?.env ?? asset?.extra?.config?.env ?? '', 64),
     selection: normalizeSelection(raw.selection || raw.target),
     time_range: normalizeTimeRange(raw.time_range || raw.timeRange),
-    evidence: normalizeEvidence(raw.evidence),
+    evidence: normalizeEvidence(raw.evidence
+      || (Array.isArray(raw.evidence_refs)
+        ? raw.evidence_refs.map((r) => ({ id: String(r), title: String(r) }))
+        : [])),
     // 权限：只认 read_only / prefill 两档，allow_write 恒 false
     consent: {
       scope: raw.consent?.scope === 'read_only' ? 'read_only' : 'prefill',
@@ -119,7 +124,7 @@ export function contextFromIntent(intent, asset = null) {
     ...(p.context || {}),
     text: p.text || p.question || p.context?.text || '',
     scene: p.scene || intent?.source?.module || 'intent',
-    asset_id: t.assetId || p.context?.asset_id || '',
+    asset_id: t.assetId || p.context?.asset_id || p.context?.asset_ids?.[0] || '',
     asset,
     asset_name: asset?.name || p.context?.asset_name || '',
     selection: { ...(p.context?.selection || {}), db: t.db, schema: t.schema,

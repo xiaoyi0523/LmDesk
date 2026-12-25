@@ -38,7 +38,8 @@
         <div class="af-row muted" style="margin-top:8px">
           <span>run: {{ current.id }}</span>
           <span v-if="current.scene">{{ $t('场景') }}: {{ current.scene }}</span>
-          <span v-if="current.assetId">asset_id: {{ current.assetId }}</span>
+          <span v-if="current.assetIds.length">asset_ids:
+            {{ current.assetIds.join(', ') }}</span>
           <span>{{ $t('创建') }}: {{ fmtTime(current.createdAtMs) }}</span>
           <span>{{ $t('更新') }}: {{ fmtTime(current.updatedAtMs) }}</span>
         </div>
@@ -46,6 +47,16 @@
         <div v-if="detailError" class="af-err" role="alert" style="margin-top:10px">
           {{ $t('详情加载失败：{0}', [detailError]) }}</div>
         <p v-if="current.summary" style="margin:10px 0 0;line-height:1.7;color:var(--text-2)">{{ current.summary }}</p>
+        <ul v-if="current.summaryInfo?.remainingRisks.length" class="tight">
+          <li v-for="(r, i) in current.summaryInfo.remainingRisks" :key="i">
+            {{ $t('剩余风险') }}：{{ r }}</li>
+        </ul>
+        <p v-if="current.diagnosis?.summary" class="muted" style="line-height:1.65">
+          {{ $t('诊断') }}：{{ current.diagnosis.summary }}
+          <span v-if="current.diagnosis.generatedBy" class="af-sev"
+            :class="current.diagnosis.generatedBy === 'rule' ? 'warning' : 'ok'">
+            {{ current.diagnosis.generatedBy === 'rule'
+              ? $t('规则兜底') : current.diagnosis.generatedBy }}</span></p>
         <h4 class="af-sec-t" style="margin-top:16px">{{ $t('步骤') }}</h4>
         <div v-if="!current.steps.length" class="muted">{{ $t('暂无步骤记录') }}</div>
         <div v-else class="af-tl">
@@ -60,8 +71,14 @@
         <div v-if="!current.evidence.length" class="muted">{{ $t('暂无证据引用') }}</div>
         <ul v-else class="tight">
           <li v-for="e in current.evidence" :key="e.id"><b>{{ e.title || e.id }}</b>
+            <span v-if="e.status" class="af-sev"
+              :class="e.status === 'ok' ? 'ok' : 'warning'">{{ e.status }}</span>
+            <span v-if="e.source" class="muted"> {{ e.source }}{{ e.kind
+              ? ` / ${e.kind}` : '' }}</span>
             <span v-if="e.detail"> — {{ e.detail }}</span>
-            <span class="muted"> · {{ e.id }}</span></li>
+            <span class="muted"> · {{ e.id }} · {{ fmtTime(e.collectedAtMs) }}
+              <template v-if="e.jumpRef"> · jump_ref: {{ e.jumpRef }}</template>
+            </span></li>
         </ul>
         <details style="margin-top:14px">
           <summary class="muted" style="cursor:pointer">{{ $t('原始数据') }}</summary>
@@ -104,11 +121,9 @@ async function open(r) {
 async function create() {
   creating.value = true; createError.value = ''
   try {
-    const run = await fusionRunCreate({ scene: newScene.value.trim() || 'general',
-      title: newTitle.value.trim(),
-      assetId: props.selectedAsset?.id ?? null,
-      context: buildContext({ scene: newScene.value.trim() || 'general',
-        asset: props.selectedAsset }) })
+    const scene = newScene.value.trim() || 'incident'
+    const run = await fusionRunCreate({ title: newTitle.value.trim(),
+      context: buildContext({ scene, asset: props.selectedAsset }) })
     newTitle.value = ''
     props.toast($t('运行记录已创建：{0}', [run.id]))
     await load(); current.value = run

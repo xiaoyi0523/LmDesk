@@ -67,7 +67,9 @@ export function createIntent(input = {}) {
       text: input.payload?.text || input.payload?.question
         || input.context?.text || '',
       scene: input.payload?.scene || source.module,
-      asset_id: target.assetId || input.context?.asset_id || '',
+      asset_id: target.assetId || input.context?.asset_id
+        || input.context?.asset_ids?.[0]
+        || input.payload?.context?.asset_ids?.[0] || '',
       selection: { db: target.db, schema: target.schema, table: target.table,
         task_id: target.taskId, run_id: target.runId,
         container_id: target.containerId, scan_id: target.scanId,

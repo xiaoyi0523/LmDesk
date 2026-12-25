@@ -25,7 +25,7 @@
           :ask="ask" :jump="jump" :action="action" :toast="toast" />
       </template>
       <FusionIncidents v-else-if="tab === 'incidents'" :assets="assets"
-        :toast="toast" :action="action" />
+        :toast="toast" :action="action" :jump="jump" />
       <FusionRuns v-else-if="tab === 'runs'" :selected-asset="selectedAsset" :toast="toast" />
       <FusionKnowledge v-else-if="tab === 'knowledge'"
         :selected-asset="selectedAsset" :ask="ask" :toast="toast" />
@@ -107,17 +107,18 @@ function monitorSourceOf(asset) {
   if (asset.type === 'Docker') return 'docker:' + asset.id
   return 'local'
 }
-/** 带类型化上下文问 AI：payload.context 含 asset_id/selection/scene，
+/** 带类型化上下文问 AI：payload.context 含 asset_ids/selection/scene，
  *  文本里也附上下文行，当前只预填文本的 AI 面板不丢类型信息 */
 function ask(scene, question, asset, selection = null) {
-  const context = buildContext({ scene, asset: asset || selectedAsset.value, selection })
+  const target = asset || selectedAsset.value
+  const context = buildContext({ scene, asset: target, selection })
   emit('navigate')
   dispatchSceneIntent({
     kind: 'ask-ai', mode: 'prefill',
     source: { module: 'ai-fusion', label: scene },
-    target: { assetId: context.asset_id },
+    target: { assetId: context.asset_ids[0] || null },
     payload: {
-      text: `${question}\n\n[${$t('上下文')}]\n${contextLines(context)}`,
+      text: `${question}\n\n[${$t('上下文')}]\n${contextLines(context, target)}`,
       context,
     },
   })
