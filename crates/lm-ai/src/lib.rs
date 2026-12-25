@@ -22,6 +22,9 @@
 pub mod prompts;
 /// 路线图任务D：AI 辅助诊断 AI01-05（证据组装/关联/审批/知识库/健康摘要）
 pub mod insight;
+/// AI 全域融合 Orchestrator（路线第 5 节）：上下文/证据/计划合同、
+/// 事故去重、模型路由与预算、出站脱敏、领域工具目录、RunJournal。
+pub mod orchestrator;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

@@ -5,7 +5,7 @@
 use crate::*;
 use lm_monitor::feed::*;
 
-fn feed_store() -> Result<FeedStore, String> {
+pub(crate) fn feed_store() -> Result<FeedStore, String> {
     let path = store_path()
         .parent()
         .map(|p| p.join("feed.db"))
@@ -25,7 +25,7 @@ fn cert_expiry(extra: &serde_json::Value) -> i64 {
     0
 }
 
-fn gather(state: &AppState) -> FeedInput {
+pub(crate) fn gather(state: &AppState) -> FeedInput {
     let now_ms = lm_monitor::now_ms();
     let mut input = FeedInput { now_ms, ..Default::default() };
 
