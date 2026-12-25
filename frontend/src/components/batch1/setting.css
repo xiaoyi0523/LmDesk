@@ -5,7 +5,8 @@
 .setting-main{flex:1;min-height:0;display:flex}
 :deep(.setting-hl){outline:2px solid var(--primary);outline-offset:-2px;background:var(--primary-soft)}
 /* 左导航 */
-.setting-nav{width:224px;flex:none;padding:18px 12px;overflow:auto}
+.setting-nav{width:224px;flex:none;padding:18px 12px;overflow:auto;scrollbar-width:none}
+.setting-nav::-webkit-scrollbar{display:none}
 .nav-group{font-size:11px;font-weight:600;letter-spacing:.04em;color:var(--muted);padding:18px 10px 6px}
 .nav-group:first-child{padding-top:2px}
 .nav-items{display:flex;flex-direction:column;gap:2px}
@@ -16,7 +17,8 @@
 .nav-item.on .nav-ico{color:var(--primary)}
 .nav-back{color:var(--primary);font-weight:600;margin-bottom:6px}
 /* 右内容 */
-.setting-body{flex:1;min-width:0;overflow:auto;background:var(--surface);border-radius:12px;margin:8px 8px 0 0;padding:22px 26px 26px}
+.setting-body{flex:1;min-width:0;overflow:auto;scrollbar-width:none;background:var(--surface);border-radius:12px;margin:8px 8px 0 0;padding:22px 26px 26px}
+.setting-body::-webkit-scrollbar{display:none}
 :deep(.sec-title){display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:var(--text);margin:0 0 10px}
 :deep(.sec-ico){display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;background:var(--primary-soft);color:var(--primary);font-size:16px;flex:none}
 :deep(.items-wrapper){margin-bottom:24px}
@@ -111,7 +113,8 @@
 .appearance-field .switch{flex:none}
 /* 结果弹窗 */
 .info-overlay{position:fixed;inset:0;z-index:2000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.38)}
-.info-modal{width:min(640px,92vw);max-height:82vh;overflow:auto;background:var(--surface);border-radius:14px;padding:18px 20px 20px;box-shadow:var(--shadow)}
+.info-modal{width:min(640px,92vw);max-height:82vh;overflow:auto;scrollbar-width:none;background:var(--surface);border-radius:14px;padding:18px 20px 20px;box-shadow:var(--shadow)}
+.info-modal::-webkit-scrollbar{display:none}
 .info-head{display:flex;align-items:center;justify-content:space-between;font-size:15px;font-weight:600;padding-bottom:12px}
 .info-empty{color:var(--muted);font-size:12.5px;padding:18px 2px}
 .info-table{width:100%;border-collapse:collapse;font-size:12.5px}
