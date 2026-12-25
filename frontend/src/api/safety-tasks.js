@@ -4,8 +4,48 @@ import { t as $t } from '../locales/index.js'
 
 const LS_KEY = 'lmdesk-safety-tasks-local'
 function localLoad() {
-  try { return JSON.parse(localStorage.getItem(LS_KEY) || '{"audit":[],"tasks":[],"schedules":[]}') }
-  catch { return { audit: [], tasks: [], schedules: [] } }
+  try {
+    const raw = localStorage.getItem(LS_KEY)
+    if (raw) return JSON.parse(raw)
+  } catch { return { audit: [], tasks: [], schedules: [] } }
+  // 浏览器模拟种子：审计/任务页首开有示例数据，桌面端读真实记录
+  const nowS = Math.floor(Date.now() / 1000)
+  const seed = {
+    audit: [
+      { id: 'mock-audit-1', project: '', entrypoint: 'sql', source: 'ai-agent',
+        target: 'orders', asset_name: $t('订单库 MySQL'), result: 'approved',
+        detail: $t('模拟审计：只读查询已放行'), created_at: nowS - 3600 },
+      { id: 'mock-audit-2', project: '', entrypoint: 'terminal', source: 'ai-agent',
+        target: 'rm -rf /var/log/old', asset_name: $t('应用服务器 SSH'),
+        result: 'blocked', detail: $t('模拟审计：危险命令已拦截'), created_at: nowS - 7200 },
+      { id: 'mock-audit-3', project: '', entrypoint: 'automation', source: 'worker',
+        target: $t('订单库每日备份'), asset_name: $t('订单库 MySQL'),
+        result: 'failed', detail: $t('模拟审计：备份因磁盘不足失败'), created_at: nowS - 18000 },
+    ],
+    tasks: [
+      { id: 'mock-task-1', kind: 'backup', title: $t('订单库每日备份（模拟）'),
+        source: 'schedule', project: '', asset_id: '1', target: 'order_db',
+        status: 'failed', progress: 62, started_at: nowS - 18000,
+        finished_at: nowS - 17400, error: $t('磁盘空间不足（模拟）'),
+        detail: '', supports_pause: false, supports_cancel: true,
+        supports_retry: true, is_write: true, resume_offset: null },
+      { id: 'mock-task-2', kind: 'patrol', title: $t('生产巡检（模拟）'),
+        source: 'schedule', project: '', asset_id: '1', target: '',
+        status: 'completed', progress: 100, started_at: nowS - 7200,
+        finished_at: nowS - 7140, error: '', detail: $t('3 个连接正常（模拟）'),
+        supports_pause: false, supports_cancel: true, supports_retry: true,
+        is_write: false, resume_offset: null },
+      { id: 'mock-task-3', kind: 'export', title: $t('导出订单报表（模拟）'),
+        source: 'manual', project: '', asset_id: '1', target: 'orders',
+        status: 'running', progress: 45, started_at: nowS - 600,
+        finished_at: 0, error: '', detail: '', supports_pause: true,
+        supports_cancel: true, supports_retry: false, is_write: false,
+        resume_offset: null },
+    ],
+    schedules: [],
+  }
+  localSave(seed)
+  return seed
 }
 function localSave(v) { try { localStorage.setItem(LS_KEY, JSON.stringify(v)) } catch {} }
 const uid = () => `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -93,7 +133,11 @@ export async function auditExport(format = 'json', filter = {}) {
   return { format, count: rows.length, content: JSON.stringify(rows, null, 2), mock: true }
 }
 export async function auditPrune(beforeTs) {
-  if (!inTauriEnv()) throw new Error($t('浏览器预览不能清理审计记录'))
+  if (!inTauriEnv()) { // 浏览器模拟清理本地示例记录
+    const db = localLoad(); const before = db.audit.length
+    db.audit = db.audit.filter(e => (e.created_at || 0) >= (beforeTs || 0))
+    localSave(db); return { pruned: before - db.audit.length, mock: true }
+  }
   return invoke('audit_prune', { cutoff: beforeTs, confirm: true })
 }
 export async function taskGet(id) {
@@ -101,15 +145,28 @@ export async function taskGet(id) {
   return localLoad().tasks.find(t => t.id === id) || null
 }
 export async function taskAction(id, action) {
-  if (!inTauriEnv()) throw new Error($t('浏览器预览不能对任务执行暂停/取消/重试'))
+  if (!inTauriEnv()) { // 浏览器模拟状态流转，不真正执行
+    const db = localLoad()
+    const t = db.tasks.find(x => x.id === id)
+    if (t) {
+      t.status = { pause: 'paused', resume: 'running', cancel: 'cancelled',
+        retry: 'queued' }[action] || t.status
+      if (action === 'retry') { t.progress = 0; t.error = '' }
+      localSave(db)
+    }
+    return { ok: true, mock: true, status: t?.status || '' }
+  }
   return invoke('task_action', { id, action })
 }
 export async function scheduleRunNow(id) {
-  if (!inTauriEnv()) throw new Error($t('浏览器预览不能立即执行自动化'))
+  if (!inTauriEnv())
+    return { ok: true, mock: true, message: $t('浏览器模拟执行，未真正运行自动化') }
   return invoke('schedule_run_now', { id })
 }
 export async function webhookTest(payload = null) {
-  if (!inTauriEnv()) throw new Error($t('浏览器预览不能发送 Webhook'))
+  if (!inTauriEnv())
+    return { ok: true, mock: true, status: 200,
+      message: $t('浏览器模拟发送，未真正发出 Webhook') }
   return invoke('webhook_test', { payload })
 }
 export async function redactPreview(text, rules = null) {
@@ -117,10 +174,13 @@ export async function redactPreview(text, rules = null) {
   return { redacted: text, hits: {}, exits: [], mock: true }
 }
 export async function snapshotRestorePlan(id, current) {
-  if (!inTauriEnv()) throw new Error($t('浏览器预览不能生成恢复计划'))
+  if (!inTauriEnv())
+    return { mock: true, id, steps: [$t('模拟恢复计划：校验快照'), $t('模拟恢复计划：逐表恢复')],
+      warnings: [$t('浏览器模拟，未真正生成恢复计划')] }
   return invoke('snapshot_restore_plan', { id, current })
 }
 export async function snapshotRestoreExecute(id, assetId, current, force = false) {
-  if (!inTauriEnv()) throw new Error($t('浏览器预览不能执行快照恢复'))
+  if (!inTauriEnv())
+    return { ok: true, mock: true, message: $t('浏览器模拟恢复，未真正写回数据') }
   return invoke('snapshot_restore_execute', { id, assetId, current, force })
 }

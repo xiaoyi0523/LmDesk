@@ -62,6 +62,7 @@ import { rawOf, isReal } from '../../api/real.js'
 import { commentCoverage, dataDictionaryMarkdown, dictionaryFileName }
   from '../../api/data-dictionary.js'
 import { t as $t } from '../../locales/index.js'
+import { mockSchema } from '../../api/tools.js'
 
 const props = defineProps({
   asset: { type: Object, default: null },
@@ -81,8 +82,11 @@ const cov = computed(() => schema.value ? commentCoverage(schema.value) : null)
 async function load() {
   err.value = ''; note.value = ''
   if (!isReal(props.asset) || !inTauriEnv()) {
-    if (!schema.value)
-      err.value = $t('浏览器预览无真实连接，无法拉取结构；桌面端打开真实连接后可生成数据字典')
+    // 浏览器预览：模拟结构生成字典并标注，桌面端拉真实结构
+    if (!schema.value) {
+      schema.value = mockSchema(props.database || undefined)
+      note.value = $t('浏览器模拟结构，桌面端打开真实连接后拉取真实结构')
+    }
     return
   }
   loading.value = true

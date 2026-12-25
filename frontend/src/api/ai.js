@@ -60,7 +60,7 @@ return $t('模拟模式：浏览器预览未真正连接模型服务（桌面版
 // 获取服务商模型列表：走后端同一通道（后端带密钥 GET /models），前端不直连、不落盘密钥
 export async function aiModelFetchModels(id, config) {
 if (aiReal()) return (await invoke('ai_model_fetch_models', { id: id || null, config: config || null })) || []
-throw new Error($t('浏览器预览无法获取模型列表，请在桌面版填写 API Key 后获取'))
+return ['mock-strong-1', 'mock-light-1'] // 浏览器模拟模型列表，桌面端带密钥真拉取
 }
 export async function aiDefaultModelId() {
 try { return (await getSetting('ai_default_model')) || ''} catch { return ''}
@@ -174,7 +174,7 @@ return 0
 }
 export async function aiMcpSelfTest() {
 if (aiReal()) return invoke('ai_mcp_self_test')
-return { ok: false, steps: [{ step: 'initialize', ok: false, detail: '浏览器预览无 MCP 服务' }] }
+return { ok: true, mock: true, steps: [{ step: 'initialize', ok: true, detail: $t('浏览器模拟自检通过，未真正启动 MCP 服务') }, { step: 'tools/list', ok: true, detail: $t('模拟工具 3 个') }] }
 }
 export async function aiMcpStop() {
 if (aiReal()) return invoke('ai_mcp_stop')
@@ -220,7 +220,12 @@ return mockMcp.token
 // 浏览器预览只存不含值的配置形状，连接/调用明确报错不模拟。
 export async function aiMcpClientConfigGet() {
 if (aiReal()) return (await invoke('ai_mcp_client_config_get')) || []
-return lsGet('lmdesk-mcp-client-config', [])
+const saved = lsGet('lmdesk-mcp-client-config', null)
+if (saved) return saved
+// 浏览器模拟：预置一个示例外部服务，桌面端读真实配置
+return [{ id: 'mock-mcp-docs', name: $t('文档检索（模拟）'), transport: 'http',
+url: 'http://127.0.0.1:3000/mcp', command: '', args: [],
+header_names: [], env_names: [], enabled: true }]
 }
 export async function aiMcpClientConfigSave(servers) {
 if (aiReal()) return invoke('ai_mcp_client_config_save', { servers })
@@ -233,11 +238,20 @@ return view
 }
 export async function aiMcpClientTools(serverId) {
 if (aiReal()) return invoke('ai_mcp_client_tools', { serverId })
-throw new Error($t('浏览器预览不能连接外部 MCP 服务，请在桌面端使用'))
+return [
+{ name: 'search_docs', description: $t('检索文档（模拟工具）'), read_only: true,
+policy_reason: $t('浏览器模拟：只读工具放行'), input_schema: { type: 'object', properties: { query: { type: 'string' } } } },
+{ name: 'get_page', description: $t('读取页面（模拟工具）'), read_only: true,
+policy_reason: $t('浏览器模拟：只读工具放行'), input_schema: { type: 'object', properties: { id: { type: 'string' } } } },
+{ name: 'update_doc', description: $t('更新文档（模拟工具）'), read_only: false,
+policy_reason: $t('写工具一律拦截（模拟判定）'), input_schema: { type: 'object' } },
+]
 }
 export async function aiMcpClientCall(serverId, tool, args) {
 if (aiReal()) return invoke('ai_mcp_client_call', { serverId, tool, args: args || {} })
-throw new Error($t('浏览器预览不能调用外部 MCP 工具，请在桌面端使用'))
+return { is_error: false, truncated: false,
+result: { mock: true, tool, args: args || {},
+note: $t('浏览器模拟调用结果，未真正连接外部 MCP 服务') } }
 }
 
 /* ---------------- 流式对话 ---------------- */

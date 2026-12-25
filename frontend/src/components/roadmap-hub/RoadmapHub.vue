@@ -110,7 +110,12 @@ async function collectAiData() {
   const kind = String(raw?.kind || props.asset?.type || '').toLowerCase()
   aiSlowSamples.value = []; aiIndexes.value = []
   if (!inTauriEnv()) {
-    notes.push($t('浏览器预览不采集真实慢查询/索引'))
+    // 浏览器模拟慢查询/索引，标注模拟不冒充真实采集
+    const diag = await diagCollect(raw, 'slow').catch(() => null)
+    if (diag) aiSlowSamples.value = slowSamplesFromDiag(diag).samples
+    aiIndexes.value = ['orders:user_id,status', 'orders:status',
+      'users:username', 'payments:order_id']
+    notes.push($t('浏览器模拟慢查询/索引，桌面端采集真实数据'))
   } else if (!raw) {
     notes.push($t('未选中连接，慢查询/索引无数据源'))
   } else if (!['mysql', 'mariadb', 'postgres', 'postgresql'].includes(kind)) {

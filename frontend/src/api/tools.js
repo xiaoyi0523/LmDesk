@@ -52,7 +52,7 @@ const col = (name, data_type, o = {}) => ({ name, data_type, nullable: true, def
 export function mockSchema(database) {
   if (inTauriEnv()) return { database: database || '', tables: [] }
   return { database: database || 'order_db', tables: [
-    { name: 'users', columns: [
+    { name: 'users', comment: $t('用户表'), columns: [
         col('id', 'bigint', { nullable: false, primary_key: true, auto_increment: true, comment: $t('主键') }),
         col('username', 'varchar(64)', { nullable: false, comment: $t('用户名') }),
         col('email', 'varchar(128)', { comment: $t('邮箱') }),
@@ -60,13 +60,13 @@ export function mockSchema(database) {
         col('created_at', 'datetime', { nullable: false, default: 'CURRENT_TIMESTAMP' }) ],
       indexes: [{ name: 'PRIMARY', columns: ['id'], unique: true }, { name: 'uk_username', columns: ['username'], unique: true }],
       foreign_keys: [] },
-    { name: 'products', columns: [
+    { name: 'products', comment: $t('商品表'), columns: [
         col('id', 'bigint', { nullable: false, primary_key: true, auto_increment: true }),
         col('name', 'varchar(128)', { nullable: false, comment: $t('商品名') }),
         col('price', 'decimal(12,2)', { nullable: false, default: '0.00' }),
         col('stock', 'int', { nullable: false, default: '0' }) ],
       indexes: [{ name: 'PRIMARY', columns: ['id'], unique: true }], foreign_keys: [] },
-    { name: 'orders', columns: [
+    { name: 'orders', comment: $t('订单表'), columns: [
         col('id', 'bigint', { nullable: false, primary_key: true, auto_increment: true }),
         col('order_no', 'varchar(32)', { nullable: false, comment: $t('订单号') }),
         col('user_id', 'bigint', { nullable: false, comment: $t('用户ID') }),
@@ -75,7 +75,7 @@ export function mockSchema(database) {
         col('created_at', 'datetime', { nullable: false, default: 'CURRENT_TIMESTAMP' }) ],
       indexes: [{ name: 'PRIMARY', columns: ['id'], unique: true }, { name: 'idx_user_status', columns: ['user_id', 'status'], unique: false }],
       foreign_keys: [{ name: 'fk_orders_user', columns: ['user_id'], ref_table: 'users', ref_columns: ['id'], on_delete: 'RESTRICT', on_update: 'CASCADE' }] },
-    { name: 'order_items', columns: [
+    { name: 'order_items', comment: $t('订单明细'), columns: [
         col('id', 'bigint', { nullable: false, primary_key: true, auto_increment: true }),
         col('order_id', 'bigint', { nullable: false }),
         col('product_id', 'bigint', { nullable: false }),
@@ -85,7 +85,7 @@ export function mockSchema(database) {
       foreign_keys: [
         { name: 'fk_items_order', columns: ['order_id'], ref_table: 'orders', ref_columns: ['id'], on_delete: 'CASCADE', on_update: 'CASCADE' },
         { name: 'fk_items_product', columns: ['product_id'], ref_table: 'products', ref_columns: ['id'], on_delete: 'RESTRICT', on_update: 'CASCADE' }] },
-    { name: 'payments', columns: [
+    { name: 'payments', comment: $t('支付流水'), columns: [
         col('id', 'bigint', { nullable: false, primary_key: true, auto_increment: true }),
         col('order_id', 'bigint', { nullable: false }),
         col('channel', 'varchar(32)', { nullable: false, comment: $t('支付渠道') }),

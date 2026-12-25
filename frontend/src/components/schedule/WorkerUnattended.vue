@@ -22,10 +22,10 @@
           {{ install.install_verified ? $t('已验证心跳') : $t('未验证心跳') }}</span>
         <span class="sp"></span>
         <button v-if="!install.installed" class="lm-btn primary"
-          :disabled="busy || !inTauri" @click="installWorker">
+          :disabled="busy" @click="installWorker">
           {{ $t('开启无人值守 Worker') }}</button>
         <button v-else class="lm-btn ghost danger"
-          :disabled="busy || !inTauri" @click="uninstallWorker">
+          :disabled="busy" @click="uninstallWorker">
           {{ $t('关闭并卸载 Worker') }}</button>
       </div>
       <div class="ac-row wu-meta">
@@ -38,8 +38,8 @@
       <p v-if="install.last_error" class="wu-err">{{ install.last_error }}</p>
       <p class="sc-hint">{{ installHint }}</p>
     </div>
-    <p v-if="!inTauri" class="sc-hint wu-warn">
-      {{ $t('当前为浏览器预览，未连接桌面后端，无人值守状态与授权操作不可用') }}</p>
+    <p v-if="isMock" class="sc-hint wu-warn">
+      {{ $t('浏览器模拟数据：状态/任务/结果为示例，安装与授权仅模拟，桌面端真执行') }}</p>
     <p v-if="error" class="wu-err">{{ error }}</p>
 
     <!-- 状态卡 -->
@@ -89,14 +89,14 @@
           <span v-if="task.grant?.expires_at_ms" class="muted">
             {{ $t('授权到期 {0}', [fmtMs(task.grant.expires_at_ms)]) }}</span>
           <span class="sp"></span>
-          <button class="lm-btn ghost" :disabled="busy || !inTauri || task.source !== 'schedule'"
+          <button class="lm-btn ghost" :disabled="busy || task.source !== 'schedule'"
             @click="publish(task)">{{ $t('发布版本') }}</button>
-          <button class="lm-btn ghost" :disabled="busy || !inTauri || task.source !== 'schedule'"
+          <button class="lm-btn ghost" :disabled="busy || task.source !== 'schedule'"
             @click="openCheck(task)">{{ $t('差异预览') }}</button>
-          <button class="lm-btn primary" :disabled="busy || !inTauri || !canAuthorize(task)"
+          <button class="lm-btn primary" :disabled="busy || !canAuthorize(task)"
             @click="authorize(task)">{{ $t('授权无人值守') }}</button>
           <button v-if="task.grant" class="lm-btn ghost danger"
-            :disabled="busy || !inTauri" @click="revoke(task)">{{ $t('吊销') }}</button>
+            :disabled="busy" @click="revoke(task)">{{ $t('吊销') }}</button>
         </div>
         <div class="ac-row wu-meta">
           <span class="muted">{{ $t('动作') }}</span>
@@ -206,7 +206,7 @@
           <input v-model="remote.username" class="lm-input"></label>
         <label>{{ $t('远端安装目录') }}
           <input v-model="remote.remoteDir" class="lm-input"></label>
-        <button class="lm-btn primary" :disabled="busy || !inTauri" @click="makeRemotePlan">
+        <button class="lm-btn primary" :disabled="busy" @click="makeRemotePlan">
           {{ $t('一键生成部署计划') }}</button>
       </div>
       <div v-if="remotePlan" class="wu-plan">
@@ -309,11 +309,13 @@
 // 预览如实标注未连接，不编造状态。
 import { computed, onMounted, reactive, ref } from 'vue'
 import { invoke, inTauriEnv } from '../../api/invoke.js'
+import { mockWorkerCall } from '../../mock/worker.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ assets: { type: Array, default: () => [] } })
 const emit = defineEmits(['toast'])
 const inTauri = inTauriEnv()
+const isMock = !inTauri
 const busy = ref(false)
 const error = ref('')
 const status = ref({ tasks: [] })
@@ -329,7 +331,7 @@ const RECAP_KEYS = ['ok', 'changed', 'failed', 'skipped', 'unknown', 'unauthoriz
 
 const install = computed(() => status.value.install || {})
 const installHint = computed(() => {
-  if (!inTauri) return $t('浏览器预览不能安装 Worker')
+  if (isMock) return $t('浏览器模拟：开关仅模拟安装状态，桌面端真写系统单元')
   if (install.value.install_verified) {
     return $t('Worker 已由系统单元常驻拉起；桌面应用开着时已发布任务让位 Worker 调度，不会双跑')
   }
@@ -435,7 +437,7 @@ async function call(cmd, args) {
   error.value = ''
   busy.value = true
   try {
-    return await invoke(cmd, args)
+    return isMock ? await mockWorkerCall(cmd, args) : await invoke(cmd, args)
   } catch (e) {
     error.value = String(e?.message || e)
     emit('toast', error.value)
@@ -445,10 +447,10 @@ async function call(cmd, args) {
   }
 }
 async function refresh() {
-  if (!inTauri) return
+  const run = isMock ? mockWorkerCall : invoke
   const [s, r] = await Promise.all([
-    invoke('worker_status').catch(() => null),
-    invoke('worker_results', { limit: 50 }).catch(() => null),
+    run('worker_status').catch(() => null),
+    run('worker_results', { limit: 50 }).catch(() => null),
   ])
   if (s) status.value = s
   if (r) results.value = r

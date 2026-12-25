@@ -7,6 +7,7 @@
           @click="tab = t.key">
           <v-icon size="14">{{ t.icon }}</v-icon>{{ $t(t.label) }}</button>
       </nav>
+      <span v-if="fusionIsMock()" class="af-chip">{{ $t('浏览器模拟') }}</span>
       <span style="flex:1"></span>
       <label class="af-row"><v-icon size="15" class="muted">mdi-link-variant</v-icon>
         <select v-model="selectedId" class="lm-input" style="width:190px" :title="$t('上下文连接')">
@@ -36,7 +37,7 @@
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { t as $t } from '../../locales/index.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
-import { buildContext, contextLines } from '../../api/ai-fusion.js'
+import { buildContext, contextLines, fusionIsMock } from '../../api/ai-fusion.js'
 import './ai-fusion.css'
 
 const FusionBriefing = defineAsyncComponent(() => import('./FusionBriefing.vue'))

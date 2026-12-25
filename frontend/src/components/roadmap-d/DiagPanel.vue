@@ -16,7 +16,7 @@
           <v-icon size="14">mdi-play</v-icon>{{ loading ? $t('采集中…') : $t('采集') }}
         </button>
         <span v-if="sampledAt" class="rh-sub">{{ $t('采样时间') }} {{ fmtTime(sampledAt) }}</span>
-        <span v-if="!inTauri()" class="rh-tag warn">{{ $t('浏览器预览：不采集真实数据') }}</span>
+        <span v-if="!inTauri()" class="rh-tag warn">{{ $t('浏览器模拟数据') }}</span>
       </div>
       <div v-if="error" class="rh-note" style="margin-top:8px">{{ error }}</div>
     </div>
@@ -198,7 +198,7 @@ async function collect() {
   loading.value = true; error.value = ''
   try {
     const result = await diagCollect(props.asset, section.value)
-    if (!result) { error.value = $t('浏览器预览不能采集真实数据库，请在桌面端打开'); return }
+    if (!result) { error.value = $t('采集无结果'); return }
     queries.value = result.queries
     sampledAt.value = result.sampled_at_ms
     emit('collected', result)

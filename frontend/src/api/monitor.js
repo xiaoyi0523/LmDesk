@@ -596,7 +596,7 @@ export function stopSampler(subscriber = 'panel') {
   })
 }
 export async function samplerStatus() {
-  if (!inTauriEnv()) return null
+  if (!inTauriEnv()) return { running: true, mock: true, config: { tray_enabled: false, retention_days: 7, interval_ms: 1000 } }
   return invoke('monitor_sampler_status')
 }
 export async function historyConfig(retentionDays = null) {
@@ -604,35 +604,46 @@ export async function historyConfig(retentionDays = null) {
   return invoke('monitor_history_config', { enabled: null, retentionDays })
 }
 export async function historyStats() {
-  if (!inTauriEnv()) return null
+  if (!inTauriEnv()) return { rows: 120960, bytes: 48 * 1024 * 1024, mock: true }
   return invoke('monitor_history_stats')
 }
 export async function historyPrunePreview(retentionDays) {
-  if (!inTauriEnv()) return 0
+  if (!inTauriEnv()) return Math.max(0, 30 - (retentionDays || 7)) * 17280
   return invoke('monitor_history_prune_preview', { retentionDays })
 }
 export async function historyPrune(retentionDays) {
-  if (!inTauriEnv()) throw new Error('浏览器预览不能清理历史')
+  if (!inTauriEnv()) return Math.max(0, 30 - (retentionDays || 7)) * 17280 // 浏览器模拟清理
   return invoke('monitor_history_prune', { retentionDays })
 }
 export async function smartRefresh() {
-  if (!inTauriEnv()) return null
+  if (!inTauriEnv()) return { ok: true, mock: true }
   return invoke('monitor_smart_refresh')
 }
 export async function capabilities() {
-  if (!inTauriEnv()) return null
+  if (!inTauriEnv()) return { mock: true, cpu: true, memory: true, disk: true, network: true, gpu: true, temps: true, processes: true, ports: true }
   return invoke('monitor_capabilities')
 }
 export async function processesPage({ search = '', sortBy = 'cpu', limit = 100 } = {}) {
-  if (!inTauriEnv()) return { total: 0, truncated: false, processes: [] }
+  if (!inTauriEnv()) {
+    const all = mockSnapshot({ id: 'local', kind: 'local' }).processes
+      .filter(p => !search || p.name.toLowerCase().includes(search.toLowerCase()))
+    const key = sortBy === 'mem' ? 'memBytes' : 'cpu'
+    all.sort((a, b) => (b[key] || 0) - (a[key] || 0))
+    return { total: all.length, truncated: all.length > limit,
+      processes: all.slice(0, limit), mock: true }
+  }
   return invoke('monitor_processes_page', { search, sortBy, limit })
 }
 export async function processTree() {
-  if (!inTauriEnv()) return []
+  if (!inTauriEnv()) {
+    const procs = mockSnapshot({ id: 'local', kind: 'local' }).processes
+    return procs.map((p, i) => ({ ...p, ppid: i === 0 ? 1 : procs[0].pid,
+      children: [] }))
+  }
   return invoke('monitor_process_tree')
 }
 export async function setProcessPriority(pid, nice) {
-  if (!inTauriEnv()) throw new Error('浏览器预览不能调整进程优先级')
+  if (!inTauriEnv()) return { ok: true, mock: true, pid, nice } // 浏览器模拟调整
   return invoke('monitor_process_priority', { pid, nice })
 }
 export function traySetEnabled(enabled, intervalMs = null) {

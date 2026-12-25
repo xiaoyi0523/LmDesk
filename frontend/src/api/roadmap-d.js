@@ -16,11 +16,47 @@ export const redactText = (text) => maskText(text)
 
 // ---------- DIAG ----------
 export async function diagCollect(asset, section) {
-  if (!inTauriEnv()) return null
-  return invoke('roadmap_diag_collect', { asset, section })
+  if (inTauriEnv()) return invoke('roadmap_diag_collect', { asset, section })
+  // 浏览器模拟采集：同形状示例数据，组件标注模拟，桌面端真采集
+  await new Promise((r) => setTimeout(r, 300))
+  const q = (name, note, columns, rows) => ({
+    name, title: name, section, status: 'ok',
+    required_privilege: 'SELECT（模拟）', note, error: '',
+    result: [{ columns, rows }],
+  })
+  const bySection = {
+    slow: [q($t('慢 SQL 排名（模拟）'), $t('浏览器模拟数据，桌面端采集真实慢查询'),
+      ['digest', 'digest_text', 'exec_count', 'avg_ms', 'total_ms', 'rows_examined', 'last_seen_ms'],
+      [
+        ['a1b2c3d4', 'SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC', 38, 4200, 159600, 982310, Date.now() - 3600e3],
+        ['e5f6a7b8', 'SELECT COUNT(*) FROM payments WHERE channel = ?', 12, 1800, 21600, 763204, Date.now() - 7200e3],
+        ['c9d0e1f2', 'UPDATE products SET stock = stock - ? WHERE id = ?', 64, 320, 20480, 64, Date.now() - 1800e3],
+      ])],
+    sessions: [q($t('连接与阻塞（模拟）'), $t('浏览器模拟数据，桌面端采集真实会话'),
+      ['session_id', 'user_name', 'host', 'db', 'command', 'time_s', 'state'],
+      [
+        [101, 'root', '192.168.1.20', 'order_db', 'Query', 12, 'executing'],
+        [102, 'pay', '192.168.1.21', 'payment_db', 'Sleep', 340, ''],
+        [103, 'root', '192.168.1.20', 'order_db', 'Query', 3, 'waiting for lock'],
+      ])],
+    metrics: [q($t('指标采样（模拟）'), $t('浏览器模拟数据，桌面端采集真实指标'),
+      ['metric', 'value', 'unit'],
+      [['qps', 1240, '/s'], ['tps', 318, '/s'], ['cache_hit_percent', 98.6, '%'],
+       ['connections', 86, ''], ['host_cpu_percent', 42, '%'], ['disk_latency_ms', 6.5, 'ms']])],
+    space: [q($t('空间与索引（模拟）'), $t('浏览器模拟数据，桌面端采集真实空间'),
+      ['table_name', 'data_mb', 'index_mb', 'rows_est', 'unused_indexes'],
+      [
+        ['orders', 386, 96, 982310, 'idx_status_old'],
+        ['order_items', 512, 128, 2410880, ''],
+        ['payments', 210, 64, 763204, ''],
+        ['users', 48, 13, 128450, ''],
+      ])],
+  }
+  return { queries: bySection[section] || bySection.slow,
+    sampled_at_ms: Date.now(), mock: true }
 }
 export async function diagKill(asset, sessionId, mode, expectedUser, expectedHost) {
-  if (!inTauriEnv()) throw new Error('浏览器预览不能终止真实会话')
+  if (!inTauriEnv()) return $t('浏览器模拟：已模拟终止会话 {0}，未真正执行', [sessionId])
   if (!(await confirmTerminalCommand(asset, `kill session ${sessionId} (${mode})`))) {
     throw new Error('已取消，未执行')
   }

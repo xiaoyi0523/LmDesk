@@ -7,6 +7,7 @@
 // top},runs_by_status,budget,scenes,availability_notes}。Tauri 参数名按
 // camelCase 传（run_id -> runId）。拿不到数据如实抛错，绝不造假数据兜底。
 import { invoke, inTauriEnv } from './invoke.js'
+import { mockFusionCall } from '../mock/ai-fusion.js'
 import { t as $t } from '../locales/index.js'
 
 export const FUSION_COMMANDS = [
@@ -16,9 +17,15 @@ export const FUSION_COMMANDS = [
   'ai_fusion_plan_validate', 'ai_fusion_plan_execute',
 ]
 
+export const fusionIsMock = () => !inTauriEnv()
 async function call(cmd, args = {}) {
-  if (!inTauriEnv())
-    throw new Error($t('浏览器预览没有后端数据，请在桌面端查看'))
+  // 浏览器预览走同形状模拟数据（mock/ai-fusion.js，界面标注模拟）；
+  // 桌面端走真命令，拿不到如实抛错，绝不造假兜底。
+  if (!inTauriEnv()) {
+    const res = await mockFusionCall(cmd, args)
+    if (res == null) throw new Error($t('后端未返回数据（{0}）', [cmd]))
+    return res
+  }
   const res = await invoke(cmd, args)
   if (res == null) throw new Error($t('后端未返回数据（{0}）', [cmd]))
   return res

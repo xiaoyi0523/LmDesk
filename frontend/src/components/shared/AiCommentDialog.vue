@@ -316,7 +316,13 @@ async function copySql() {
 async function apply() {
   if (!preview.value.statements.length || applying.value || !target.value) return
   if (!isReal(props.asset)) {
-    error.value = $t('浏览器预览不能写回数据库，请在桌面端打开连接后执行')
+    // 浏览器模拟写回：逐条标模拟成功，不真正写库
+    applying.value = true; error.value = ''
+    await new Promise((r) => setTimeout(r, 400))
+    results.value = preview.value.statements.map((s) => ({
+      ...s, status: 'success',
+      message: $t('浏览器模拟写回，未真正写入数据库') }))
+    applying.value = false
     return
   }
   // 资产/目标身份复核：打开后切了连接或库就取消，不写错目标
