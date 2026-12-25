@@ -10,7 +10,7 @@
 .sel-info{font-size:12px;color:var(--text)}
 .list-search{width:175px;height:24px;font-size:12px;background:var(--input-light-bg)}
 .qsel{width:170px;height:28px;font-size:12px;background:var(--input-light-bg)}
-.toolbar.query-bar{height:48px}
+.toolbar.query-bar{height:auto;min-height:48px;padding-top:5px;padding-bottom:5px;row-gap:4px}
 .pagerbar.sql-info{height:30px;font-size:12px}
 .seg{display:inline-flex;height:24px;border:1px solid var(--input-border);border-radius:4px;background:var(--input-bg);overflow:hidden}
 .seg button{padding:0 7px;display:inline-flex;align-items:center;color:var(--muted);background:var(--surface-2)}

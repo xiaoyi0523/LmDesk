@@ -67,7 +67,6 @@
       <button v-if="!cfg.queryKind" class="tbtn plain" :title="adv.lintError.value || $t('问题')" @click="adv.showProblems.value=!adv.showProblems.value"><v-icon size="15">mdi-alert-circle-outline</v-icon>{{ $t('问题') }}<span v-if="adv.problems.value.length" style="margin-left:3px;padding:0 5px;border-radius:8px;background:var(--danger,#c62828);color:#fff;font-size:10.5px">{{ adv.problems.value.length }}</span></button>
       <span class="sp"></span><span class="muted">{{ runMsg }}</span>
     </div>
-    <SqlProblemsPanel v-if="adv.showProblems.value && !cfg.queryKind" :problems="adv.problems.value" :sql="sql" @jump="adv.jumpToProblem" @apply-fix="adv.applyProblemFix" @close="adv.showProblems.value=false" />
     <div class="split">
       <div class="editor-wrap" :style="{flex:resultRows.length||queryError?1.1:1}"><div class="gutter"><div v-for="i in lines" :key="i">{{ i }}</div></div>
         <textarea ref="sqlEditor" v-model="sql" class="code" spellcheck="false" @input="complete.refresh" @keydown="complete.onKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div>
@@ -78,6 +77,7 @@
         <div v-else class="grid-wrap" style="flex:1"><CanvasGrid :columns="resultGridCols" :rows="resultRows" :table-ui="tableUi" :hidden-keys="resultHiddenCols" /></div>
       </template>
     </div>
+    <SqlProblemsPanel v-if="adv.showProblems.value && !cfg.queryKind" :problems="adv.problems.value" :sql="sql" @jump="adv.jumpToProblem" @apply-fix="adv.applyProblemFix" @close="adv.showProblems.value=false" />
     <div class="pagerbar sql-info">
       <button class="lm-icon-btn" :title="$t('查询历史')" @click="mode='history'"><v-icon size="14">mdi-history</v-icon></button>
       <span class="sp"></span>

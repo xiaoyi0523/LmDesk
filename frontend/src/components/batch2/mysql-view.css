@@ -53,7 +53,7 @@ select.lm-input.full{width:100%}
 .toolbar .tbtn.red{color:#D64545}.toolbar .tbtn.plain{color:var(--text-2)}
 .toolbar .tbtn.plain.on{background:var(--hover);color:var(--text)}
 .toolbar .tbtn:disabled{opacity:.45;cursor:default;background:transparent}
-.toolbar.query-bar{height:48px}
+.toolbar.query-bar{height:auto;min-height:48px;padding-top:5px;padding-bottom:5px;row-gap:4px}
 .qsel{width:170px;height:28px;font-size:12px;background:var(--input-light-bg)}
 .pagerbar.sql-info{height:30px;font-size:12px}
 .hotkey{font-size:9px;opacity:.75}
