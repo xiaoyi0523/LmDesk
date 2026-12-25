@@ -35,6 +35,7 @@ pub(crate) mod commands {
     pub(crate) mod mcp;
     pub(crate) mod ai_fusion;
     pub(crate) mod ai_fusion_collect;
+    pub(crate) mod ai_fusion_plan;
     pub(crate) mod mcp_client;
     pub(crate) mod mcp_tools;
     pub(crate) mod monitor;
@@ -443,6 +444,7 @@ pub fn run() {
             commands::ai_fusion::ai_fusion_incident_list, commands::ai_fusion::ai_fusion_knowledge_search, commands::ai_fusion::ai_fusion_knowledge_add,
             commands::ai_fusion::ai_fusion_model_console, commands::ai_fusion::ai_fusion_diagnose, commands::ai_fusion::ai_fusion_plan_validate,
             commands::ai_fusion::ai_fusion_tools_list, commands::ai_fusion::ai_fusion_outbound_preview,
+            commands::ai_fusion_plan::ai_fusion_plan_execute,
             local_service_scan,
             monitor_local_sample, monitor_processes, monitor_processes_page, monitor_process_tree, monitor_docker_containers, monitor_process_kill, monitor_process_priority, monitor_capabilities,
             monitor_remote_sample, monitor_remote_connections, monitor_remote_file_holders, monitor_remote_gpu, monitor_remote_smart,

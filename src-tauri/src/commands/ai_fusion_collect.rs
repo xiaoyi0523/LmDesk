@@ -1,10 +1,17 @@
 //! AI 全域融合证据采集：feed/audit/health/task/asset 真实聚合、
 //! 规则诊断、事故去重聚合（命令层 ai_fusion.rs 调用）。
+//!
+//! 时间口径：audit/health/task 落库为秒，feed/窗口为毫秒，采集时
+//! 统一换算到毫秒再比较与落证据（此前混用导致审计/任务证据恒空、
+//! 健康时间 1970）。feed 由直采数据派生，同资产离线/同一任务失败
+//! 去重只计一次。所有证据 title/detail/资产名/错误串先脱敏，
+//! redaction_level 如实标注 redacted。
 
 use crate::commands::ai_fusion::now_ms;
 use crate::commands::feed::{feed_store, gather};
 use crate::*;
 use lm_ai::orchestrator::*;
+use std::collections::HashSet;
 
 // ------------------------------------------------------------ 证据采集
 
@@ -14,10 +21,22 @@ pub(crate) struct Collected {
     pub(crate) store_locked: bool,
     pub(crate) asset_count: usize,
     pub(crate) offline_count: usize,
+    /// feed 与直采同源重复被去掉的条数（诊断事件里明示）。
+    pub(crate) deduplicated: usize,
 }
 
 fn asset_filter(ctx: &ContextEnvelope, asset_id: &str) -> bool {
     ctx.asset_ids.is_empty() || ctx.asset_ids.iter().any(|id| id == asset_id)
+}
+
+/// 证据收尾：title/detail 脱敏、redaction_level 如实标 redacted、
+/// 刷新哈希。所有采集证据统一走这里，不留未脱敏的标题/资产名/错误串。
+fn finish_evidence(mut ev: Evidence) -> Evidence {
+    ev.title = redact_outbound(&ev.title).0;
+    ev.detail = redact_outbound(&ev.detail).0;
+    ev.redaction_level = "redacted".to_string();
+    ev.refresh_hash();
+    ev
 }
 
 /// 真实证据组装：asset/health/audit 失败/task 失败/feed 告警。
@@ -29,6 +48,7 @@ pub(crate) fn collect_evidence(state: &AppState, ctx: &ContextEnvelope) -> Colle
     } else {
         now - 24 * 3600 * 1000
     };
+    let window_to = ctx.time_range.to_ms;
     let mut evidence: Vec<Evidence> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let mut asset_count = 0usize;
@@ -66,11 +86,11 @@ pub(crate) fn collect_evidence(state: &AppState, ctx: &ContextEnvelope) -> Colle
                     .take(20)
                     .map(|a| format!("{}({:?})", a.name, a.kind))
                     .collect();
-                evidence.push(Evidence::new(
+                evidence.push(finish_evidence(Evidence::new(
                     "ev-assets", "asset", "inventory",
                     format!("范围内资产 {} 个", live.len()),
                     names.join("、"), now,
-                ));
+                )));
             }
 
             let mut offline = 0usize;
@@ -80,17 +100,16 @@ pub(crate) fn collect_evidence(state: &AppState, ctx: &ContextEnvelope) -> Colle
                     let mut ev = Evidence::new(
                         format!("ev-health-{}", h.asset_id), "health", "offline",
                         "资产离线",
-                        redact_outbound(&format!(
+                        format!(
                             "status=offline error={}",
                             h.error.clone().unwrap_or_default()
-                        ))
-                        .0,
-                        if h.checked_at > 0 { h.checked_at } else { now },
+                        ),
+                        // checked_at 为秒，换算毫秒（此前直接当毫秒显示 1970）
+                        if h.checked_at > 0 { secs_to_ms(h.checked_at) } else { now },
                     );
                     ev.asset_id = h.asset_id.clone();
                     ev.jump_ref = h.asset_id.clone();
-                    ev.refresh_hash();
-                    evidence.push(ev);
+                    evidence.push(finish_evidence(ev));
                 }
             }
             offline_count = offline;
@@ -102,7 +121,7 @@ pub(crate) fn collect_evidence(state: &AppState, ctx: &ContextEnvelope) -> Colle
                 .iter()
                 .filter(|a| {
                     matches!(a.result, lm_core::AuditResult::Failed)
-                        && a.created_at >= window_from
+                        && epoch_in_window_ms(a.created_at, window_from, window_to)
                         && asset_filter(ctx, &a.asset_id)
                 })
                 .take(20)
@@ -118,39 +137,39 @@ pub(crate) fn collect_evidence(state: &AppState, ctx: &ContextEnvelope) -> Colle
                     format!("ev-audit-{}", if a.id.is_empty() { i.to_string() } else { a.id.clone() }),
                     "audit", "failure",
                     format!("{} {} 失败", a.entrypoint, a.action),
-                    redact_outbound(&a.detail).0,
-                    a.created_at,
+                    a.detail.clone(),
+                    secs_to_ms(a.created_at),
                 );
                 ev.asset_id = a.asset_id.clone();
                 ev.jump_ref = a.id.clone();
-                ev.refresh_hash();
-                evidence.push(ev);
+                evidence.push(finish_evidence(ev));
             }
 
             let failed_tasks: Vec<_> = tasks
                 .iter()
                 .filter(|t| {
                     matches!(t.status.as_str(), "failed" | "partial" | "unknown")
-                        && (t.started_at == 0 || t.started_at >= window_from)
+                        && (t.started_at == 0
+                            || epoch_in_window_ms(t.started_at, window_from, window_to))
                         && asset_filter(ctx, &t.asset_id)
                 })
                 .take(20)
                 .collect();
             for t in failed_tasks {
+                let ts = if t.finished_at > 0 { t.finished_at } else { t.started_at };
                 let mut ev = Evidence::new(
                     format!("ev-task-{}", t.id), "task", t.status.as_str(),
                     format!("任务{}：{}", t.status.label(), t.title),
-                    redact_outbound(&t.error).0,
-                    if t.finished_at > 0 { t.finished_at } else { t.started_at },
+                    t.error.clone(),
+                    if ts > 0 { secs_to_ms(ts) } else { now },
                 );
                 ev.asset_id = t.asset_id.clone();
                 ev.jump_ref = t.id.clone();
-                ev.refresh_hash();
-                evidence.push(ev);
+                evidence.push(finish_evidence(ev));
             }
         }
         Err(e) => {
-            missing.push(format!("连接库不可用：{e}"));
+            missing.push(format!("连接库不可用：{}", redact_outbound(&e).0));
             let mut ev = empty_evidence(
                 "ev-unavailable-store", "asset", "store_locked",
                 "连接库未解锁", &e, now,
@@ -160,7 +179,8 @@ pub(crate) fn collect_evidence(state: &AppState, ctx: &ContextEnvelope) -> Colle
         }
     }
 
-    // feed 告警（真实聚合；失败如实标注，不编造）
+    // feed 告警（真实聚合；失败如实标注，不编造）。
+    // feed 由 health/task/audit 派生，与直采同源的条目在下面去重。
     match feed_store() {
         Ok(store) => {
             let result = store.generate(&gather(state));
@@ -181,17 +201,20 @@ pub(crate) fn collect_evidence(state: &AppState, ctx: &ContextEnvelope) -> Colle
                 let mut ev = Evidence::new(
                     format!("ev-feed-{}", item.id), "feed", &item.kind,
                     item.title.clone(),
-                    redact_outbound(&format!("{} {}", item.body, item.evidence)).0,
-                    item.created_at_ms,
+                    format!("{} {}", item.body, item.evidence),
+                    if item.created_at_ms > 0 {
+                        normalize_epoch_ms(item.created_at_ms)
+                    } else {
+                        now
+                    },
                 );
                 ev.asset_id = item.asset_id.clone();
                 ev.jump_ref = item.asset_id.clone();
-                ev.refresh_hash();
-                evidence.push(ev);
+                evidence.push(finish_evidence(ev));
             }
         }
         Err(e) => {
-            missing.push(format!("feed 不可用：{e}"));
+            missing.push(format!("feed 不可用：{}", redact_outbound(&e).0));
             let mut ev = empty_evidence(
                 "ev-unavailable-feed", "feed", "unavailable",
                 "动态流不可用", &e, now,
@@ -201,6 +224,7 @@ pub(crate) fn collect_evidence(state: &AppState, ctx: &ContextEnvelope) -> Colle
         }
     }
 
+    let (mut evidence, deduplicated) = dedup_evidence(evidence);
     evidence.truncate(60);
     Collected {
         evidence,
@@ -208,6 +232,7 @@ pub(crate) fn collect_evidence(state: &AppState, ctx: &ContextEnvelope) -> Colle
         store_locked,
         asset_count,
         offline_count,
+        deduplicated,
     }
 }
 
@@ -221,7 +246,7 @@ fn empty_evidence(
 ) -> Evidence {
     let mut ev = Evidence::new(id, source, kind, title, detail, now);
     ev.status = "empty".to_string();
-    ev
+    finish_evidence(ev)
 }
 
 // ------------------------------------------------------------ 规则诊断
@@ -357,6 +382,11 @@ pub(crate) fn rule_diagnosis(
 
 // ------------------------------------------------------------ 事故聚合
 
+/// 事故聚合：直采（audit/health/task）先入注册表，feed 派生条目
+/// 与直采同源（同资产离线/同一任务失败/同资产审计聚合）只计
+/// raw 不重复建事故。evidence_refs 与 collect_evidence 的
+/// Evidence.id 同命名空间（ev-health-/ev-audit-/ev-task-/ev-feed-），
+/// 前端可直接 join 证据。时间统一毫秒。
 pub(crate) fn aggregate_incidents(
     state: &AppState,
     window_hours: i64,
@@ -366,36 +396,9 @@ pub(crate) fn aggregate_incidents(
     let mut registry = IncidentRegistry::new(6 * 3600 * 1000);
     let mut raw = 0usize;
     let mut notes: Vec<String> = Vec::new();
-
-    match feed_store() {
-        Ok(store) => {
-            let result = store.generate(&gather(state));
-            for item in result
-                .items
-                .iter()
-                .filter(|i| matches!(i.level.as_str(), "critical" | "warning"))
-            {
-                raw += 1;
-                registry.ingest(
-                    "incident",
-                    &item.kind,
-                    &item.asset_id,
-                    &item.asset_name,
-                    if item.level == "critical" {
-                        RiskLevel::Critical
-                    } else {
-                        RiskLevel::Medium
-                    },
-                    &item.title,
-                    &redact_outbound(&item.body).0,
-                    "feed",
-                    &format!("ev-feed-{}", item.id),
-                    if item.created_at_ms > 0 { item.created_at_ms } else { now },
-                );
-            }
-        }
-        Err(e) => notes.push(format!("feed 不可用：{e}")),
-    }
+    // 已由直采覆盖的规范键与直采审计资产，feed 同源条目据此去重
+    let mut direct_keys: HashSet<String> = HashSet::new();
+    let mut direct_audit_assets: HashSet<String> = HashSet::new();
 
     match with_store_state(state, |store| {
         let filter = lm_core::AuditFilter { limit: 1000, ..Default::default() };
@@ -406,24 +409,33 @@ pub(crate) fn aggregate_incidents(
     }) {
         Ok((audits, health, tasks)) => {
             for a in audits.iter().filter(|a| {
-                matches!(a.result, lm_core::AuditResult::Failed) && a.created_at >= from
+                matches!(a.result, lm_core::AuditResult::Failed)
+                    && epoch_in_window_ms(a.created_at, from, 0)
             }) {
                 raw += 1;
+                if !a.asset_id.is_empty() {
+                    direct_audit_assets.insert(a.asset_id.clone());
+                }
                 registry.ingest(
                     "incident",
                     &format!("audit:{}", a.entrypoint),
                     &a.asset_id,
-                    &a.asset_name,
+                    &redact_outbound(&a.asset_name).0,
                     RiskLevel::Medium,
-                    &format!("{} {} 失败", a.entrypoint, a.action),
+                    &redact_outbound(&format!("{} {} 失败", a.entrypoint, a.action)).0,
                     &redact_outbound(&a.detail).0,
                     "audit",
-                    &a.id,
-                    a.created_at,
+                    &format!("ev-audit-{}", a.id),
+                    secs_to_ms(a.created_at),
                 );
             }
             for h in health.iter().filter(|h| h.status == "offline") {
                 raw += 1;
+                if let Some(key) =
+                    canonical_problem_key("health", "offline", &h.asset_id, &h.asset_id, "")
+                {
+                    direct_keys.insert(key);
+                }
                 registry.ingest(
                     "incident",
                     "health:offline",
@@ -433,34 +445,91 @@ pub(crate) fn aggregate_incidents(
                     "资产离线",
                     &redact_outbound(h.error.as_deref().unwrap_or("")).0,
                     "health",
-                    &h.asset_id,
-                    if h.checked_at > 0 { h.checked_at } else { now },
+                    &format!("ev-health-{}", h.asset_id),
+                    if h.checked_at > 0 { secs_to_ms(h.checked_at) } else { now },
                 );
             }
             for t in tasks.iter().filter(|t| {
                 matches!(t.status.as_str(), "failed" | "unknown")
-                    && (t.started_at == 0 || t.started_at >= from)
+                    && (t.started_at == 0 || epoch_in_window_ms(t.started_at, from, 0))
             }) {
                 raw += 1;
+                if let Some(key) =
+                    canonical_problem_key("task", t.status.as_str(), &t.asset_id, &t.id, "")
+                {
+                    direct_keys.insert(key);
+                }
                 registry.ingest(
                     "incident",
                     &format!("task:{}", t.kind),
                     &t.asset_id,
                     "",
                     RiskLevel::Medium,
-                    &format!("任务{}：{}", t.status.label(), t.title),
+                    &redact_outbound(&format!("任务{}：{}", t.status.label(), t.title)).0,
                     &redact_outbound(&t.error).0,
                     "task",
-                    &t.id,
-                    if t.finished_at > 0 { t.finished_at } else { now },
+                    &format!("ev-task-{}", t.id),
+                    if t.finished_at > 0 { secs_to_ms(t.finished_at) } else { now },
                 );
             }
         }
-        Err(e) => notes.push(format!("连接库不可用，audit/health/task 未聚合：{e}")),
+        Err(e) => notes.push(format!(
+            "连接库不可用，audit/health/task 未聚合：{}",
+            redact_outbound(&e).0
+        )),
+    }
+
+    match feed_store() {
+        Ok(store) => {
+            let result = store.generate(&gather(state));
+            for item in result
+                .items
+                .iter()
+                .filter(|i| matches!(i.level.as_str(), "critical" | "warning"))
+            {
+                raw += 1;
+                let evidence_id = format!("ev-feed-{}", item.id);
+                // 与直采同源只计 raw，不重复建事故
+                if let Some(key) = canonical_problem_key(
+                    "feed",
+                    &item.kind,
+                    &item.asset_id,
+                    &item.id,
+                    &evidence_id,
+                ) {
+                    if direct_keys.contains(&key) {
+                        continue;
+                    }
+                    if item.kind == "audit" && direct_audit_assets.contains(&item.asset_id) {
+                        continue;
+                    }
+                }
+                registry.ingest(
+                    "incident",
+                    &item.kind,
+                    &item.asset_id,
+                    &redact_outbound(&item.asset_name).0,
+                    if item.level == "critical" {
+                        RiskLevel::Critical
+                    } else {
+                        RiskLevel::Medium
+                    },
+                    &redact_outbound(&item.title).0,
+                    &redact_outbound(&item.body).0,
+                    "feed",
+                    &evidence_id,
+                    if item.created_at_ms > 0 {
+                        normalize_epoch_ms(item.created_at_ms)
+                    } else {
+                        now
+                    },
+                );
+            }
+        }
+        Err(e) => notes.push(format!("feed 不可用：{}", redact_outbound(&e).0)),
     }
 
     let incidents = registry.open_sorted();
     let deduplicated = raw.saturating_sub(incidents.len());
     (incidents, raw, deduplicated, notes)
 }
-
