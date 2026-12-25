@@ -20,6 +20,7 @@ pub(crate) mod commands {
     pub(crate) mod state;
     pub(crate) mod app;
     pub(crate) mod db;
+    pub(crate) mod db_advanced;
     pub(crate) mod ssh;
     pub(crate) mod docker;
     pub(crate) mod assets;
@@ -51,6 +52,7 @@ pub(crate) mod commands {
 pub(crate) use commands::state::*;
 pub(crate) use commands::app::*;
 pub(crate) use commands::db::*;
+pub(crate) use commands::db_advanced::*;
 pub(crate) use commands::ssh::*;
 pub(crate) use commands::docker::*;
 pub(crate) use commands::assets::*;
@@ -411,7 +413,10 @@ pub fn run() {
             serial_open, serial_write, serial_set_signals, serial_signals, serial_close,
             docker_task_cancel, docker_long_task, docker_logs_stream, docker_cleanup_helpers,
             system_notify_send, system_notify_permission,
-            redis_scan_mode, redis_ping, redis_key_meta, redis_collection_page, redis_get_bytes, redis_set_bytes, redis_export_progress, redis_big_keys_chunk
+            redis_scan_mode, redis_ping, redis_key_meta, redis_collection_page, redis_get_bytes, redis_set_bytes, redis_export_progress, redis_big_keys_chunk,
+            db_model_export, db_model_read, db_model_diff, db_model_version_save, db_model_versions,
+            git_status, git_diff, git_commit, git_log, git_branches, git_checkout, git_push, git_pull, git_init,
+            sql_files_scan, sql_files_apply
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

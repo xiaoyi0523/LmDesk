@@ -24,6 +24,13 @@ pub mod conn_config;
 /// 代理本地转发（HTTP CONNECT / SOCKS5）。
 pub mod transport;
 
+/// 系统 Git 白名单封装（status/diff/add/commit/log/branch/checkout/
+/// push/pull/init），供可版本化模型目录使用。
+pub mod git_ops;
+
+/// SQL 文件递归扫描与回写（保存前备份 `.bak-lmdesk`）。
+pub mod sql_files;
+
 pub use conn_config::{ProxyConfig, ProxyMode, SslConfig, SslVerify};
 
 // 按功能拆分的子模块（单文件 ≤1000 行规范）；公开 API 经此处原样再导出，路径不变。
