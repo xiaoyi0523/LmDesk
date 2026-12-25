@@ -14,6 +14,8 @@ function blankState(source) {
     path: source?.kind === 'ssh' ? '/' : '',
     scan: null,
     scanning: false,
+    scanId: '', // M01：本次扫描 id，进度/取消/完成全程带
+    cancelling: false,
     progress: { scanned: 0, bytes: 0 },
     error: '',
     mock: false,
@@ -51,22 +53,36 @@ export function isScanStale(state, now = Date.now(), maxAgeMs = 5 * 60 * 1000) {
  * 同源已有扫描在跑时直接返回在途 Promise，不重复启动、不重置进度；
  * Promise 与结果都落 store，调用方组件卸载后扫描照常完成并落页面。
  */
+let scanSeq = 0
+export function newScanId(sourceId) {
+  scanSeq++
+  return `scan-${sourceId}-${Date.now()}-${scanSeq}`
+}
+
 export function runDiskScan(source, executor, { persist = false } = {}) {
   const id = source?.id || 'local'
   const state = diskScanState(source)
   if (inflight.has(id)) return inflight.get(id)
+  const scanId = newScanId(id)
+  state.scanId = scanId
+  state.cancelling = false
   state.scanning = true
   state.error = ''
   state.resultMsg = ''
   state.progress = { scanned: 0, bytes: 0 }
   state.startedAt = Date.now()
   const onProgress = (p) => {
-    if (p && typeof p === 'object')
-      state.progress = { scanned: p.scanned || 0, bytes: p.bytes || 0 }
+    // M01：只收本源本次 scan_id 的进度，迟到事件不覆盖新任务
+    if (!p || typeof p !== 'object') return
+    if (p.scanId && p.scanId !== scanId) return
+    if (p.sourceId && p.sourceId !== id) return
+    if (state.scanId !== scanId) return
+    state.progress = { scanned: p.scanned || 0, bytes: p.bytes || 0 }
   }
   const promise = (async () => {
     try {
-      const scan = await executor(onProgress)
+      const scan = await executor(onProgress, scanId)
+      if (state.scanId !== scanId) return null // 已取消/被新扫描取代
       state.scan = scan
       state.path = scan.root
       state.scanRoot = scan.root
@@ -75,8 +91,6 @@ export function runDiskScan(source, executor, { persist = false } = {}) {
       state.view = null
       state.viewCache = {}
       state.scannedAt = Date.now()
-      // 只持久化真实扫描（persist 由调用方按 Tauri 环境给），
-      // 浏览器 mock 结果绝不冒充真实历史
       if (persist) {
         const summary = scanSummary(scan, state.scannedAt)
         if (summary) state.history = saveScanHistory(id, summary)
@@ -87,15 +101,30 @@ export function runDiskScan(source, executor, { persist = false } = {}) {
       state.detail = scan.children?.[0] || null
       return scan
     } catch (e) {
-      state.error = String(e?.message || e)
+      if (state.scanId !== scanId) return null
+      state.error = state.cancelling
+        ? '扫描已取消' : String(e?.message || e)
       return null
     } finally {
-      state.scanning = false
-      inflight.delete(id)
+      if (state.scanId === scanId) {
+        state.scanning = false
+        state.cancelling = false
+      }
+      if (inflight.get(id) === promise) inflight.delete(id)
     }
   })()
   inflight.set(id, promise)
   return promise
+}
+
+/** M01 取消当前源在途扫描：返回要发给后端的 {sourceId, scanId}，
+ *  无在途扫描返回 null。只标记本源，不影响其他源的扫描/进度。 */
+export function beginCancelDiskScan(source) {
+  const id = source?.id || 'local'
+  const state = diskScanState(source)
+  if (!state.scanning || !state.scanId) return null
+  state.cancelling = true
+  return { sourceId: id, scanId: state.scanId }
 }
 
 /** 当前扫描与上一次真实扫描的对比（增长排行+清理候选）。
@@ -131,9 +160,11 @@ export function bindDiskScanProgress() {
   progressBound = true
   import('@tauri-apps/api/event')
     .then(({ listen }) => listen('disk-scan-progress', (e) => {
-      for (const state of Object.values(bySource))
-        if (state.scanning && e.payload)
-          state.progress = { scanned: e.payload.scanned || 0, bytes: e.payload.bytes || 0 }
+      const p = e.payload
+      if (!p?.sourceId || !p?.scanId) return
+      const state = bySource[p.sourceId]
+      if (state?.scanning && state.scanId === p.scanId)
+        state.progress = { scanned: p.scanned || 0, bytes: p.bytes || 0 }
     }))
     .catch(() => { progressBound = false })
 }
@@ -181,9 +212,48 @@ export function crumbsFor(root, current) {
 }
 
 /** 把索引查到的一级子项视图落到状态（下钻/返回共用，缓存复用）。 */
+// M02 viewCache 留存上限：单源条数/估算字节 + 跨源总字节，
+// 超限淘汰最旧视图（当前视图永不淘汰），长期浏览多源不无限涨。
+export const VIEW_CACHE_PER_SOURCE = 32
+export const VIEW_CACHE_PER_SOURCE_BYTES = 8 * 1024 * 1024
+export const VIEW_CACHE_TOTAL_BYTES = 24 * 1024 * 1024
+export function estimateViewBytes(view) {
+  return 1024 + (view?.children?.length || 0) * 512
+    + (view?.categories?.length || 0) * 64
+}
+function trimViewCache(state, keepPath) {
+  const entries = Object.entries(state.viewCache)
+  let bytes = entries.reduce((n, [, v]) => n + estimateViewBytes(v), 0)
+  while (entries.length > VIEW_CACHE_PER_SOURCE
+      || bytes > VIEW_CACHE_PER_SOURCE_BYTES) {
+    const idx = entries.findIndex(([path]) => path !== keepPath)
+    if (idx < 0) break
+    bytes -= estimateViewBytes(entries[idx][1])
+    entries.splice(idx, 1)
+  }
+  state.viewCache = Object.fromEntries(entries)
+}
+function trimCrossSourceViewCache(keepState, keepPath) {
+  let total = Object.values(bySource).reduce((n, st) => n
+    + Object.values(st.viewCache || {})
+      .reduce((m, v) => m + estimateViewBytes(v), 0), 0)
+  if (total <= VIEW_CACHE_TOTAL_BYTES) return
+  for (const st of Object.values(bySource)) {
+    if (total <= VIEW_CACHE_TOTAL_BYTES) break
+    for (const [path, view] of Object.entries(st.viewCache || {})) {
+      if (total <= VIEW_CACHE_TOTAL_BYTES) break
+      if (st === keepState && path === keepPath) continue
+      total -= estimateViewBytes(view)
+      delete st.viewCache[path]
+    }
+  }
+}
+
 export function applyDiskView(state, view) {
   if (!state || !view?.path) return null
   state.viewCache = { ...state.viewCache, [view.path]: view }
+  trimViewCache(state, view.path)
+  trimCrossSourceViewCache(state, view.path)
   state.currentPath = view.path
   state.path = view.path
   state.view = view.path === state.scanRoot ? null : view

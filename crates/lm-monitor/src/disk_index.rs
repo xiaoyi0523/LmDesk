@@ -40,6 +40,11 @@ pub struct DiskIndex {
     names: Vec<u8>,
     cats: Vec<&'static str>,
     pub complete: bool,
+    /// M02：finish 时增量聚合的每目录子树分类合计（稀疏），
+    /// view 不再遍历子树。下标与 nodes 对齐，文件节点为空。
+    dir_cats: Vec<Vec<(u16, u64)>>,
+    /// M02：宽目录（子项 >64）的名字->子项索引，find 不再逐个扫兄弟。
+    wide_children: HashMap<u32, HashMap<Box<str>, u32>>,
 }
 
 /// 下钻一层的结果：当前目录合计 + 一级子项 + 子树分类合计。
@@ -54,6 +59,9 @@ pub struct DiskDirView {
     pub file_count: u64,
     pub children: Vec<DiskEntry>,
     pub categories: Vec<(String, u64)>,
+    /// M02 分页/top-K：一级子项总数与是否还有未返回项。
+    pub total_children: u64,
+    pub has_more: bool,
 }
 
 pub struct DiskIndexBuilder {
@@ -74,6 +82,8 @@ impl DiskIndexBuilder {
                 names: Vec::new(),
                 cats: Vec::new(),
                 complete: true,
+                dir_cats: Vec::new(),
+                wide_children: HashMap::new(),
             },
             dir_map: HashMap::new(),
         };
@@ -231,18 +241,64 @@ impl DiskIndexBuilder {
     }
 
     /// 逆序把子项大小/文件数累加到父目录（父必先于子创建）。
+    /// M02：同遍增量聚合每目录子树分类合计（稀疏合并，分类种数
+    /// 有界），并给宽目录建名字索引，下钻不再遍历子树/扫兄弟。
     pub fn finish(mut self) -> DiskIndex {
-        for i in (1..self.index.nodes.len()).rev() {
-            let (parent, alloc, app, count) = {
-                let n = &self.index.nodes[i];
-                (n.parent, n.allocated, n.apparent, n.file_count)
+        let n = self.index.nodes.len();
+        let mut dir_cats: Vec<Vec<(u16, u64)>> = vec![Vec::new(); n];
+        for i in (1..n).rev() {
+            let (parent, alloc, app, count, cat, is_dir) = {
+                let node = &self.index.nodes[i];
+                (node.parent, node.allocated, node.apparent,
+                 node.file_count, node.cat, node.is_dir)
             };
-            if parent != NONE {
+            if parent == NONE { continue; }
+            {
                 let p = &mut self.index.nodes[parent as usize];
                 p.allocated += alloc;
                 p.apparent += app;
                 p.file_count += count;
             }
+            // 分类上卷：克隆本级聚合向上合并（本级保留供 view 读），
+            // 文件则以自身分类为起点
+            let mut entries = if is_dir { dir_cats[i].clone() } else { Vec::new() };
+            if !is_dir && cat != u16::MAX && alloc > 0 {
+                match entries.iter_mut().find(|(c, _)| *c == cat) {
+                    Some(e) => e.1 += alloc,
+                    None => entries.push((cat, alloc)),
+                }
+            }
+            for (c, v) in entries {
+                match dir_cats[parent as usize].iter_mut().find(|(pc, _)| *pc == c) {
+                    Some(e) => e.1 += v,
+                    None => dir_cats[parent as usize].push((c, v)),
+                }
+            }
+        }
+        self.index.dir_cats = dir_cats;
+        // 宽目录名字索引（总条目封顶，超限的目录回退线性扫，不爆内存）
+        const WIDE_THRESHOLD: usize = 64;
+        const WIDE_INDEX_CAP: usize = 4_000_000;
+        let mut indexed = 0usize;
+        for i in 0..n {
+            if !self.index.nodes[i].is_dir { continue; }
+            let mut count = 0usize;
+            let mut child = self.index.nodes[i].first_child;
+            while child != NONE {
+                count += 1;
+                child = self.index.nodes[child as usize].next_sibling;
+            }
+            if count <= WIDE_THRESHOLD || indexed + count > WIDE_INDEX_CAP {
+                continue;
+            }
+            let mut map = HashMap::with_capacity(count);
+            let mut child = self.index.nodes[i].first_child;
+            while child != NONE {
+                map.insert(self.index.name(child).into(), child);
+                child = self.index.nodes[child as usize].next_sibling;
+            }
+            indexed += count;
+            self.index.wide_children.insert(i as u32, map);
         }
         self.index
     }
@@ -281,6 +337,12 @@ impl DiskIndex {
         for comp in rel.components() {
             let Component::Normal(name) = comp else { continue };
             let name = name.to_string_lossy();
+            if let Some(map) = self.wide_children.get(&cur) {
+                match map.get(name.as_ref()) {
+                    Some(&idx) => { cur = idx; continue; }
+                    None => return None,
+                }
+            }
             let mut child = self.nodes[cur as usize].first_child;
             let mut found = NONE;
             while child != NONE {
@@ -300,8 +362,29 @@ impl DiskIndex {
         self.find(path).map(|i| self.nodes[i as usize].file_count)
     }
 
+    /// M02：索引常驻字节估算（节点+名字池+分类聚合+宽目录索引），
+    /// 命令层据此做跨源留存上限与淘汰。
+    pub fn estimated_bytes(&self) -> u64 {
+        let nodes = self.nodes.len() as u64 * std::mem::size_of::<Node>() as u64;
+        let names = self.names.len() as u64;
+        let cats: u64 = self.dir_cats.iter()
+            .map(|v| (v.len() * 16 + 24) as u64).sum();
+        let wide: u64 = self.wide_children.values()
+            .map(|m| m.iter().map(|(k, _)| (k.len() + 48) as u64).sum::<u64>())
+            .sum();
+        nodes + names + cats + wide + self.root.len() as u64
+    }
+
     /// 查某目录的一级子项（下钻/返回都走这里，不碰磁盘）。
     pub fn view(&self, path: &str) -> Result<DiskDirView, String> {
+        self.view_paged(path, 0, usize::MAX)
+    }
+
+    /// M02 分页/top-K 下钻：只对本页子项生成 DiskEntry（宽目录
+    /// 先按大小部分选择，不全量展开/排序），分类合计读 finish 时
+    /// 的增量聚合，不遍历子树。
+    pub fn view_paged(&self, path: &str, offset: usize, limit: usize)
+        -> Result<DiskDirView, String> {
         let idx = self.find(path)
             .ok_or_else(|| format!("目录不在本次扫描索引中：{path}"))?;
         let node = &self.nodes[idx as usize];
@@ -314,9 +397,31 @@ impl DiskIndex {
         } else {
             Some(self.path_of(node.parent))
         };
-        let mut children = Vec::new();
+        // 一级子项下标（只收集 u32，不先生成全部 DiskEntry）
+        let mut child_ids: Vec<u32> = Vec::new();
         let mut child = node.first_child;
         while child != NONE {
+            child_ids.push(child);
+            child = self.nodes[child as usize].next_sibling;
+        }
+        let total_children = child_ids.len() as u64;
+        // 按 allocated 降序取 [offset, offset+limit)：页外不排序
+        let want = offset.saturating_add(limit).min(child_ids.len());
+        if want > 0 && want < child_ids.len() {
+            child_ids.select_nth_unstable_by(want - 1, |a, b| {
+                self.nodes[*b as usize].allocated
+                    .cmp(&self.nodes[*a as usize].allocated)
+            });
+            child_ids.truncate(want);
+        }
+        child_ids.sort_by(|a, b| {
+            self.nodes[*b as usize].allocated
+                .cmp(&self.nodes[*a as usize].allocated)
+        });
+        let page: Vec<u32> = child_ids.into_iter().skip(offset).collect();
+        let has_more = (offset + page.len()) < total_children as usize;
+        let mut children = Vec::with_capacity(page.len());
+        for child in page {
             let c = &self.nodes[child as usize];
             let child_path = self.path_of(child);
             let mut e = entry(Path::new(&child_path), c.is_dir,
@@ -324,26 +429,13 @@ impl DiskIndex {
             e.name = self.name(child).to_string();
             e.file_count = c.file_count;
             children.push(e);
-            child = c.next_sibling;
         }
-        children.sort_by_key(|c| std::cmp::Reverse(c.allocated));
-        // 子树分类合计：只遍历索引内存，不读磁盘
-        let mut cat_sums = vec![0u64; self.cats.len()];
-        let mut stack = vec![idx];
-        while let Some(i) = stack.pop() {
-            let n = &self.nodes[i as usize];
-            if !n.is_dir && n.cat != u16::MAX {
-                cat_sums[n.cat as usize] += n.allocated;
-            }
-            let mut ch = n.first_child;
-            while ch != NONE {
-                stack.push(ch);
-                ch = self.nodes[ch as usize].next_sibling;
-            }
-        }
-        let mut categories: Vec<(String, u64)> = cat_sums.into_iter().enumerate()
-            .filter(|(_, v)| *v > 0)
-            .map(|(i, v)| (self.cats[i].to_string(), v)).collect();
+        // 子树分类合计：读增量聚合（旧索引无聚合时回退空表）
+        let mut categories: Vec<(String, u64)> = self.dir_cats
+            .get(idx as usize).map(|v| v.iter()
+                .filter(|(_, val)| *val > 0)
+                .map(|(c, val)| (self.cats[*c as usize].to_string(), *val))
+                .collect()).unwrap_or_default();
         categories.sort_by_key(|c| std::cmp::Reverse(c.1));
         Ok(DiskDirView {
             root: self.root.clone(),
@@ -354,6 +446,61 @@ impl DiskIndex {
             file_count: node.file_count,
             children,
             categories,
+            total_children,
+            has_more,
         })
+    }
+}
+
+#[cfg(test)]
+mod index_paging_tests {
+    use super::*;
+    fn build_wide(files: usize) -> DiskIndex {
+        let mut b = DiskIndexBuilder::new(Path::new("/scan"));
+        for i in 0..files {
+            b.add_file(&PathBuf::from(format!("/scan/f{i:06}.bin")),
+                (i as u64 + 1) * 10, (i as u64 + 1) * 10, 0, 1,
+                if i % 2 == 0 { "日志" } else { "缓存" });
+        }
+        b.add_file(Path::new("/scan/sub/deep.bin"), 999, 999, 0, 1, "日志");
+        b.finish()
+    }
+    #[test]
+    fn wide_dir_top_k_and_categories() {
+        let ix = build_wide(10_000);
+        let page = ix.view_paged("/scan", 0, 5).unwrap();
+        assert_eq!(page.total_children, 10_001);
+        assert!(page.has_more);
+        assert_eq!(page.children.len(), 5);
+        // 最大文件在前（f009999 = 100000 字节）
+        assert_eq!(page.children[0].allocated, 100_000);
+        assert!(page.children.windows(2)
+            .all(|w| w[0].allocated >= w[1].allocated));
+        let page2 = ix.view_paged("/scan", 5, 5).unwrap();
+        assert!(page2.children[0].allocated <= page.children[4].allocated);
+        // 分类聚合与全量 view 一致且含子树
+        let full = ix.view("/scan").unwrap();
+        assert_eq!(full.children.len(), 10_001);
+        assert!(!full.has_more);
+        assert_eq!(page.categories, full.categories);
+        let cat_total: u64 = page.categories.iter().map(|c| c.1).sum();
+        assert_eq!(cat_total, page.total_allocated);
+        // 宽目录 find 走名字索引仍能定位
+        assert_eq!(ix.file_count_of("/scan/f000123.bin"), Some(1));
+        assert_eq!(ix.file_count_of("/scan/sub"), Some(1));
+        assert!(ix.estimated_bytes() > 0);
+    }
+    #[test]
+    fn deep_tree_categories_roll_up() {
+        let mut b = DiskIndexBuilder::new(Path::new("/r"));
+        let mut path = PathBuf::from("/r");
+        for i in 0..200 {
+            path.push(format!("d{i}"));
+            b.add_file(&path.join("x.log"), 10, 10, 0, 1, "日志");
+        }
+        let ix = b.finish();
+        let v = ix.view("/r").unwrap();
+        assert_eq!(v.categories, vec![("日志".to_string(), 2000)]);
+        assert_eq!(v.total_allocated, 2000);
     }
 }

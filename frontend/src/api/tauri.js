@@ -231,12 +231,12 @@ export async function sshExec(asset, command, opts = {}) {
 }
 export const sshMetrics = (asset) => invoke('ssh_metrics', { asset: withMfaPrompt(asset) })
 export const sshSftpList = (asset, remoteDir) => invoke('ssh_sftp_list', { asset: withMfaPrompt(asset), remoteDir })
-export const sshTerminalOpen = (asset, cols, rows) => invoke('ssh_terminal_open', { asset, cols, rows })
+export const sshTerminalOpen = (asset, cols, rows, clientSessionId) => invoke('ssh_terminal_open', { asset, cols, rows, clientSessionId })
 export const sshTerminalWrite = (sessionId, data) => invoke('ssh_terminal_write', { sessionId, data })
 export const sshTerminalResize = (sessionId, cols, rows) => invoke('ssh_terminal_resize', { sessionId, cols, rows })
 export const sshTerminalClose = (sessionId) => invoke('ssh_terminal_close', { sessionId })
 // ---- 本地终端真 PTY ----
-export const localTerminalOpen = (asset, cols, rows) => invoke('local_terminal_open', { asset, cols, rows })
+export const localTerminalOpen = (asset, cols, rows, clientSessionId) => invoke('local_terminal_open', { asset, cols, rows, clientSessionId })
 export const localTerminalWrite = (sessionId, data) => invoke('local_terminal_write', { sessionId, data })
 export const localTerminalResize = (sessionId, cols, rows) => invoke('local_terminal_resize', { sessionId, cols, rows })
 export const localTerminalClose = (sessionId) => invoke('local_terminal_close', { sessionId })
@@ -280,6 +280,61 @@ export async function telnetExec(asset, command, opts = {}) {
 export const ftpList = (asset, path) => invoke('ftp_list', { asset, path: path || null })
 export const serialPorts = () => invoke('serial_ports')
 export const serialSend = (asset, data) => invoke('serial_send', { asset, data })
+
+// ---- R02/R03 终端打开代号与有界待处理缓冲 ----
+// 每次打开分配递增代号；关闭/卸载/切换资产先使代号失效，await
+// 返回后核对，迟到的 listener/session 由调用方立刻解除/关闭，
+// 不触发 connected/重连/自动命令。
+export function createOpenGuard() {
+  let gen = 0
+  return {
+    begin() { return ++gen },
+    invalidate() { gen++ },
+    isCurrent(g) { return g === gen },
+    current() { return gen },
+  }
+}
+let clientSeq = 0
+export function newClientSessionId(prefix = 'term') {
+  clientSeq++
+  return `${prefix}-${Date.now()}-${clientSeq}-${Math.random().toString(36).slice(2, 8)}`
+}
+// open 返回前到达的本会话输出缓冲：只收 clientSessionId 匹配的
+// 事件，按字节与时间双上限，超限丢最旧并标记 truncated；
+// 关闭/失败 clear 后恒为零，其他会话事件永不入缓冲。
+export function createPendingBuffer({ maxBytes = 256 * 1024, maxAgeMs = 10_000 } = {}) {
+  let items = [] // {data, bytes, at}
+  let bytes = 0
+  let truncated = false
+  const prune = (now) => {
+    while (items.length && now - items[0].at > maxAgeMs) {
+      bytes -= items[0].bytes; items.shift(); truncated = true
+    }
+  }
+  return {
+    push(data, now = Date.now()) {
+      prune(now)
+      const size = new TextEncoder().encode(String(data ?? '')).length
+      if (size > maxBytes) { truncated = true; return false }
+      while (bytes + size > maxBytes && items.length) {
+        bytes -= items[0].bytes; items.shift(); truncated = true
+      }
+      items.push({ data, bytes: size, at: now }); bytes += size
+      return true
+    },
+    drain(now = Date.now()) {
+      prune(now)
+      const out = items.map(i => i.data)
+      items = []; bytes = 0
+      return out
+    },
+    clear() { items = []; bytes = 0; truncated = false },
+    get size() { return items.length },
+    get bytes() { return bytes },
+    get truncated() { return truncated },
+  }
+}
+
 export async function onTerminalData(handler) {
   if (!inTauri) return () => {}
   const { listen } = await import('@tauri-apps/api/event')

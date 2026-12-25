@@ -107,3 +107,45 @@ test('索引导航：根内判定、上一级、面包屑不越过扫描根', as
   assert.equal(st.view, null)
   assert.equal(currentDiskView(st).fileCount, 9)
 })
+
+test('M01 进度/取消按 source+scan 路由，迟到事件不串扰', async () => {
+  const { beginCancelDiskScan } = await import('./disk-scan-store.js')
+  const a = { id: 'ssh:a', kind: 'ssh' }
+  const b = { id: 'ssh:b', kind: 'ssh' }
+  forgetDiskScan('ssh:a'); forgetDiskScan('ssh:b')
+  let releaseA, releaseB, scanIdA, scanIdB
+  const pa = runDiskScan(a, (onProgress, scanId) => {
+    scanIdA = scanId
+    onProgress({ sourceId: 'ssh:b', scanId, scanned: 999, bytes: 1 })
+    onProgress({ sourceId: 'ssh:a', scanId: 'stale', scanned: 888, bytes: 1 })
+    onProgress({ sourceId: 'ssh:a', scanId, scanned: 10, bytes: 20 })
+    return new Promise((res) => { releaseA = () => res(fakeScan('/a')) })
+  })
+  const pb = runDiskScan(b, (_p, scanId) => {
+    scanIdB = scanId
+    return new Promise((res) => { releaseB = () => res(fakeScan('/b')) })
+  })
+  const sta = diskScanState(a), stb = diskScanState(b)
+  assert.deepEqual({ ...sta.progress }, { scanned: 10, bytes: 20 })
+  assert.notEqual(scanIdA, scanIdB)
+  // 取消 A 只标记 A，B 不受影响
+  assert.deepEqual(beginCancelDiskScan(a), { sourceId: 'ssh:a', scanId: scanIdA })
+  assert.equal(sta.cancelling, true)
+  assert.equal(stb.cancelling, false)
+  releaseB(); await pb
+  assert.equal(stb.scan.root, '/b')
+  releaseA(); await pa
+})
+
+test('M02 viewCache 单源条数上限淘汰最旧', async () => {
+  const { applyDiskView, VIEW_CACHE_PER_SOURCE } =
+    await import('./disk-scan-store.js')
+  forgetDiskScan('local')
+  const st = diskScanState(local)
+  for (let i = 0; i < VIEW_CACHE_PER_SOURCE + 10; i++) {
+    applyDiskView(st, { path: `/r/d${i}`, totalAllocated: 1,
+      totalApparent: 1, fileCount: 1, children: [], categories: [] })
+  }
+  assert.ok(Object.keys(st.viewCache).length <= VIEW_CACHE_PER_SOURCE)
+  assert.ok(st.viewCache[`/r/d${VIEW_CACHE_PER_SOURCE + 9}`])
+})

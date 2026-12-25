@@ -164,9 +164,9 @@ pub(crate) async fn docker_exec_open(app: tauri::AppHandle, state: State<'_, App
         let w = session.writer(); let _ = w.resize(cols.max(1), rows.max(1)).await; drop(w);
         loop {
             match session.read().await {
-                Ok(Some(bytes)) => { let _ = app.emit("docker-exec-data", TerminalData { session_id: sid.clone(), data: String::from_utf8_lossy(&bytes).into_owned() }); }
+                Ok(Some(bytes)) => { let _ = app.emit("docker-exec-data", TerminalData { session_id: sid.clone(), client_session_id: String::new(), data: String::from_utf8_lossy(&bytes).into_owned() }); }
                 _ => {
-                    let _ = app.emit("docker-exec-data", TerminalData { session_id: sid.clone(), data: "\r\n[控制台已结束]\r\n".into() });
+                    let _ = app.emit("docker-exec-data", TerminalData { session_id: sid.clone(), client_session_id: String::new(), data: "\r\n[控制台已结束]\r\n".into() });
                     if let Ok(mut map) = state_for_cleanup.execs.lock() { map.remove(&sid); }
                     break;
                 }

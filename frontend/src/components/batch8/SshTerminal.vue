@@ -85,7 +85,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { createRendererManager } from '../../api/term-renderer.js'
 import '@xterm/xterm/css/xterm.css'
 import { isReal, rawOf } from '../../api/real.js'
-import { invoke, sshTerminalWrite, sshTerminalResize, sshTerminalClose, onTerminalData,
+import { invoke, sshTerminalWrite, sshTerminalResize, sshTerminalClose, onTerminalData, createOpenGuard, createPendingBuffer, newClientSessionId,
   inTauriEnv, tunnelList, tunnelCreate, tunnelStart, tunnelStatus, withMfaPrompt, clearMfaCache } from '../../api/tauri.js'
 import { errText } from '../../utils/errors.js'
 import { sshAgentIdentitiesDetailed, sshAgentTestSign, hostKeyList, hostKeyRevoke, hostKeyExport, hostKeyImport } from '../../api/remote-ext.js'
@@ -126,7 +126,9 @@ customSearchEngine().then(e=>customEngine.value=e).catch(()=>{})
 const showSearch = ref(false), keyword = ref(''), hits = ref([]), hitIdx = ref(0)
 const cols = ref(80), rows = ref(24), menu = ref(null), notice = ref(''), selText = ref('')
 let term=null, fit=null, ro=null, line='', hist=[], histIdx=-1, cwd='/home/deploy'
-let sessionId='', unlisten=null, pendingData=[]
+let sessionId='', unlisten=null
+const openGuard = createOpenGuard(), pending = createPendingBuffer() // R02/R03 代号+有界缓冲
+let clientSessionId = ''
 const prompt = ()=>`\x1b[32m${user.value}@lmdesk\x1b[0m:\x1b[34m${cwd.replace('/home/deploy','~')}\x1b[0m$ `
 function writePrompt(){ term?.write(prompt()) }
 function banner(){
@@ -235,41 +237,52 @@ async function onRealData(d){
 }
 async function openReal(){
   if(connecting.value) return
-  connecting.value=true
+  const gen = openGuard.begin(), myClientId = newClientSessionId('ssh')
+  clientSessionId = myClientId; pending.clear(); connecting.value=true
   try{
-    if(!unlisten) unlisten = await onTerminalData(p=>{
-      if(p.session_id===sessionId){
-        for(const mark of parseOsc133(p.data)){
+    if(!unlisten){
+      const off = await onTerminalData(p=>{
+        // 只认本次 clientSessionId/已确认 sessionId，其他会话事件丢弃不缓冲
+        if(p.client_session_id && p.client_session_id!==clientSessionId) return
+        if(sessionId && p.session_id!==sessionId) return
+        if(!sessionId){ if(p.client_session_id===clientSessionId) pending.push(p.data); return }
+        for(const mark of parseOsc133(p.data))
           if(mark.kind==='A'||mark.kind==='B') lineTracker.promptStart()
-        }
         term?.write(p.data); logOutput(p.data)
         // B17: 仅识别读循环尾部结束标记，避免普通输出中的同名文字误清会话
         if(/(?:^|[\r\n])\[会话已结束\](?:[\r\n]|$)/.test(p.data) && p.data.trimEnd().endsWith('[会话已结束]')){
-          connected.value=false; sessionId=''; emit('disconnect'); flushLog(); scheduleReconnect()
+          connected.value=false; sessionId=''; clientSessionId=''; pending.clear()
+          emit('disconnect'); flushLog(); scheduleReconnect()
         }
-      }
-      else if(!sessionId) pendingData.push(p) // open 返回前到达的事件先缓冲
-    })
+      })
+      if(!openGuard.isCurrent(gen)){ off(); return } // 迟到 listener 立刻解除
+      unlisten = off
+    }
     term?.writeln($t('\x1b[36mLmDesk SSH\x1b[0m  正在连接 {0}@{1}:{2} …', [user.value, host.value, port.value]))
-    sessionId = await invoke('ssh_terminal_open', { asset: withMfaPrompt(rawOf(props.asset)), cols: term?.cols||80, rows: term?.rows||24, charset: charset.value })
-    pendingData.filter(p=>p.session_id===sessionId).forEach(p=>{ term?.write(p.data); logOutput(p.data) }); pendingData=[]
+    const lateId = await invoke('ssh_terminal_open', { asset: withMfaPrompt(rawOf(props.asset)), cols: term?.cols||80, rows: term?.rows||24, charset: charset.value, clientSessionId: myClientId })
+    if(!openGuard.isCurrent(gen)){ try{ await sshTerminalClose(lateId) }catch{} return } // 迟到会话主动关闭
+    sessionId = lateId
+    for(const data of pending.drain()){ term?.write(data); logOutput(data) }
+    if(pending.truncated) term?.writeln($t('\r\n[连接初期输出过多，已截断部分缓冲]'))
     connected.value=true; reconnectAttempts=0; emit('connected'); term?.focus()
-    runAutoCommands()
+    runAutoCommands(gen)
   }catch(e){
+    if(!openGuard.isCurrent(gen)) return // 已关闭：不报错、不重连
     clearMfaCache(rawOf(props.asset))
-    sessionId=''; connected.value=false
+    sessionId=''; clientSessionId=''; pending.clear(); connected.value=false
     term?.writeln($t('\r\n\x1b[31m连接失败：{0}\x1b[0m', [e])); flash($t('连接失败：')+e); scheduleReconnect()
-  }finally{ connecting.value=false }
+  }finally{ if(openGuard.isCurrent(gen)) connecting.value=false }
 }
-async function runAutoCommands(){
+async function runAutoCommands(gen=openGuard.current()){
   const cfg = rawOf(props.asset)?.extra?.config || {}
   const raw = cfg.autoCommands ?? cfg.initCommands ?? ''
   const cmds = (Array.isArray(raw) ? raw : String(raw).split(/\r?\n/))
     .map(c=>String(c).trim()).filter(Boolean)
   for(const cmd of cmds){
-    if(!sessionId) break
+    if(!sessionId || !openGuard.isCurrent(gen)) break
     // 自动命令同样过危险确认，取消只跳过该条
     if(!(await confirmTerminalCommand(rawOf(props.asset), cmd, 'terminal-auto'))){
+      if(!openGuard.isCurrent(gen)) break
       flash($t('自动命令已取消：') + cmd); continue
     }
     try{ await sshTerminalWrite(sessionId, cmd + '\r') }
@@ -294,6 +307,7 @@ function onData(d){
 }
 function disconnect(){
   manualClose=true; clearTimeout(reconnectTimer); flushLog()
+  openGuard.invalidate(); clientSessionId=''; pending.clear(); connecting.value=false
   if(real.value){ if(!connected.value && !sessionId) return; connected.value=false; closeReal(); term?.writeln($t('\r\n\x1b[33m连接已断开\x1b[0m')); emit('disconnect'); return }
   if(!connected.value)return; connected.value=false; term?.writeln($t('\r\n\x1b[33m连接已断开\x1b[0m')); emit('disconnect')
 }
@@ -665,7 +679,7 @@ async function openMenu(e){
 }
 function scan(){ hits.value=[]; if(!term||!keyword.value) return; const buf=term.buffer.active; for(let i=0;i<buf.length;i++){ const s=buf.getLine(i)?.translateToString()||''; if(s.includes(keyword.value)) hits.value.push(i) } hitIdx.value=0 }
 function findNext(){ scan(); if(hits.value.length){ term.scrollToLine(hits.value[hitIdx.value]); hitIdx.value=(hitIdx.value+1)%hits.value.length } }
-function findPrev(){ scan(); if(hits.value.length){ hitIdx.value=(hitIdx.value-1+hits.value.length)%hits.value.length; term.scrollToLine(hits.value[hitIdx.value]) } }
+function findPrev(){ scan(); if(hits.value.length){ hitIdx.value=(hitIdx.value-1+hits.value.length)%hits.value.length; term.scrollToLine(hits.value[hitIdx.value]) } } // 查找导航
 watch(fontSize,v=>{ if(term){ term.options.fontSize=v; fit?.fit() } })
 watch(showSearch,v=>{ if(v) nextTick(()=>searchRef.value?.focus()) })
 onMounted(()=>{
@@ -726,11 +740,12 @@ onMounted(()=>{
 function closeMenu(){ menu.value=null }
 watch(()=>props.asset?.raw?.id, async (id, oldId)=>{
   if(id===oldId || !term) return
+  openGuard.invalidate(); clientSessionId=''; pending.clear(); connecting.value=false
   await closeReal(); connected.value=false; line=''; hist=[]; term.clear()
   charset.value=normCharset(props.asset?.raw?.extra?.config?.encoding || props.asset?.raw?.extra?.encoding || getAppSetting('ssh/终端/字符编码'))
   if(real.value) openReal(); else { connected.value=true; banner(); emit('connected') }
 })
-onUnmounted(()=>{ manualClose=true; clearTimeout(reconnectTimer); flushLog(); offSettings?.(); ro?.disconnect(); if(unlisten) unlisten(); closeReal(); renderer.dispose(); term?.dispose(); removeEventListener('click',closeMenu); removeEventListener('lmdesk:hotkey',onSshHotkey); removeEventListener('keydown',onTermKey,true); removeEventListener('lmdesk:theme', applyTermSettings); removeEventListener('lmdesk:cli-send',onCliSend) })
+onUnmounted(()=>{ manualClose=true; openGuard.invalidate(); clientSessionId=''; pending.clear(); clearTimeout(reconnectTimer); flushLog(); offSettings?.(); ro?.disconnect(); if(unlisten) unlisten(); closeReal(); renderer.dispose(); term?.dispose(); removeEventListener('click',closeMenu); removeEventListener('lmdesk:hotkey',onSshHotkey); removeEventListener('keydown',onTermKey,true); removeEventListener('lmdesk:theme', applyTermSettings); removeEventListener('lmdesk:cli-send',onCliSend) })
 defineExpose({ execCmd, prefillCmd, clearTerm, disconnect, reconnect, connected, focus:()=>term?.focus() })
 </script>
 <style scoped>

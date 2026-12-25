@@ -3,6 +3,158 @@
 use super::*;
 use tokio::io::{AsyncSeekExt, SeekFrom};
 
+
+// ---- R01 续传来源验证 ----
+// 半成品只有在元数据绑定（连接/源/目标/大小/mtime）不冲突、且已传
+// 前缀与当前源逐字节一致时才续传；元数据缺失/损坏或前缀不一致时把
+// 旧半成品隔离改名保留、另起新文件，绝不把孤立半成品拼进新文件。
+// 元数据明确指向别的源/大小/mtime 时拒绝并保留原文件，请用户处理。
+#[derive(Debug, PartialEq, Eq)]
+enum ResumeDecision { Isolate(String), VerifyPrefix, Reject(String) }
+
+fn resume_decision(meta: Option<&serde_json::Value>, size: u64, mtime: u64,
+                   source: &str, dest: &str, conn: &str) -> ResumeDecision {
+    let Some(v) = meta.filter(|v| v.is_object()) else {
+        return ResumeDecision::Isolate("续传元数据缺失或损坏".into());
+    };
+    let Some(sz) = v["size"].as_u64() else {
+        return ResumeDecision::Isolate("续传元数据缺少大小记录".into());
+    };
+    if sz != size {
+        return ResumeDecision::Reject(format!(
+            "源文件已变化（续传记录大小 {sz}，当前 {size}），拒绝拼接；请删除半成品后重新传输或另存"));
+    }
+    let mt = v["mtime"].as_u64().unwrap_or(0);
+    if mt != 0 && mtime != 0 && mt != mtime {
+        return ResumeDecision::Reject(format!(
+            "源文件已变化（续传记录 mtime {mt}，当前 {mtime}），拒绝拼接；请删除半成品后重新传输或另存"));
+    }
+    for (field, expect, label) in [("source", source, "源路径"), ("dest", dest, "目标路径"),
+                                   ("conn", conn, "连接")] {
+        if let Some(got) = v[field].as_str().filter(|t| !t.is_empty()) {
+            if got != expect {
+                return ResumeDecision::Reject(format!(
+                    "半成品属于其他{label}（记录 {got}，当前 {expect}），拒绝拼接；请删除半成品后重新传输或另存"));
+            }
+        }
+    }
+    ResumeDecision::VerifyPrefix
+}
+
+/// 同进程同目标并发守卫：第二个传输直接报错，避免两边写同一 .part。
+struct TargetGuard(String);
+fn target_locks() -> &'static Mutex<std::collections::HashSet<String>> {
+    static LOCKS: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    LOCKS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+impl TargetGuard {
+    fn acquire(key: String) -> Result<Self> {
+        let mut set = target_locks().lock()
+            .map_err(|_| SshError::Sftp("传输目标锁损坏".into()))?;
+        if !set.insert(key.clone()) {
+            return Err(SshError::InvalidParams(format!(
+                "已有传输正在写同一目标（{key}），请等其完成或取消后再试")));
+        }
+        Ok(Self(key))
+    }
+}
+impl Drop for TargetGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = target_locks().lock() { set.remove(&self.0); }
+    }
+}
+
+fn orphan_suffix() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    format!("orphan-{ms}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
+/// 逐字节比对两条流的前 len 字节，返回 (是否一致, 前缀摘要)。
+/// 摘要为 FNV-1a 64（仅作记录/排查，续传证明靠逐字节一致本身）。
+async fn prefix_matches<A, B>(a: &mut A, b: &mut B, len: u64) -> Result<(bool, String)>
+where A: tokio::io::AsyncRead + Unpin, B: tokio::io::AsyncRead + Unpin {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut left = len;
+    let (mut ba, mut bb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    while left > 0 {
+        let want = left.min(64 * 1024) as usize;
+        let na = read_exact_up_to(a, &mut ba[..want]).await?;
+        let nb = read_exact_up_to(b, &mut bb[..want]).await?;
+        if na != want || nb != want || ba[..want] != bb[..want] {
+            return Ok((false, format!("{hash:016x}")));
+        }
+        for &byte in &ba[..want] {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        left -= want as u64;
+    }
+    Ok((true, format!("{hash:016x}")))
+}
+async fn read_exact_up_to<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R, buf: &mut [u8]) -> Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = r.read(&mut buf[filled..]).await?;
+        if n == 0 { break; }
+        filled += n;
+    }
+    Ok(filled)
+}
+
+impl SshConnection {
+    fn conn_identity(&self) -> String {
+        let fp = self.fingerprint.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+        if fp.is_empty() { self.params_host.clone() }
+        else { format!("{}|{fp}", self.params_host) }
+    }
+    /// 隔离远端半成品：改名为 .part.orphan-* 保留，元数据随迁。
+    /// 改名失败直接报错，绝不覆盖/删除无法验证的旧文件。
+    async fn isolate_remote_part(
+        &self, sftp: &russh_sftp::client::SftpSession, part: &str, meta_path: &str,
+    ) -> Result<String> {
+        for _ in 0..8 {
+            let orphan = format!("{part}.{}", orphan_suffix());
+            if sftp.metadata(orphan.clone()).await.is_ok() { continue; }
+            sftp.rename(part.to_string(), orphan.clone()).await
+                .map_err(|e| SshError::Sftp(format!(
+                    "无法验证半成品 {part} 来源且隔离改名失败: {e}；请手动处理该文件后重试")))?;
+            let _ = sftp.rename(meta_path.to_string(),
+                format!("{orphan}.lmmeta")).await;
+            return Ok(orphan);
+        }
+        Err(SshError::Sftp(format!("隔离半成品 {part} 失败：找不到空闲隔离名")))
+    }
+    /// 提交远端 .part 为目标：先试直接改名；目标存在时先把旧目标
+    /// 隔离备份、改名成功才删备份，失败恢复旧目标，不丢原文件。
+    async fn commit_remote_part(
+        &self, sftp: &russh_sftp::client::SftpSession, part: &str, dest: &str,
+    ) -> Result<()> {
+        if sftp.rename(part.to_string(), dest.to_string()).await.is_ok() {
+            return Ok(());
+        }
+        if sftp.metadata(dest.to_string()).await.is_err() {
+            // 目标不存在仍改名失败：如实报错，.part 保留可续传
+            return Err(SshError::Sftp(format!(
+                "传输完成改名失败：{part} -> {dest}（半成品已保留）")));
+        }
+        let backup = format!("{dest}.{}", orphan_suffix());
+        sftp.rename(dest.to_string(), backup.clone()).await
+            .map_err(|e| SshError::Sftp(format!("备份旧目标 {dest} 失败: {e}")))?;
+        match sftp.rename(part.to_string(), dest.to_string()).await {
+            Ok(()) => { let _ = sftp.remove_file(backup).await; Ok(()) }
+            Err(e) => {
+                let _ = sftp.rename(backup.clone(), dest.to_string()).await;
+                Err(SshError::Sftp(format!(
+                    "传输完成改名失败: {e}；旧目标已恢复，半成品保留在 {part}")))
+            }
+        }
+    }
+}
+
 impl SshConnection {
     async fn sftp(&self) -> Result<russh_sftp::client::SftpSession> {
         let channel = self
@@ -96,31 +248,58 @@ impl SshConnection {
         let mtime = metadata.modified().ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs()).unwrap_or(0);
-        // 真断点续传：写远端 `<remote>.part`，完成校验大小后改名。
-        // 续传元数据 `<remote>.part.lmmeta` 记录源大小+mtime，源变化时拒绝拼接。
+        // 真断点续传（R01）：写远端 `<remote>.part`，完成校验后改名。
+        // 元数据绑定连接/源/目标/大小/mtime；续传前已传前缀须与本地源
+        // 逐字节一致。无法验证来源的半成品隔离保留、另起新文件。
+        let conn_id = self.conn_identity();
+        let _target_guard = TargetGuard::acquire(format!("upload:{conn_id}:{remote}"))?;
         let part = format!("{remote}.part");
         let meta_path = format!("{part}.lmmeta");
         let existing = sftp.metadata(part.clone()).await.ok()
             .and_then(|md| md.size).unwrap_or(0);
+        let fresh_meta = |prefix_len: u64, digest: &str| serde_json::json!({
+            "v": 2, "size": total, "mtime": mtime, "source": local.to_string_lossy(),
+            "dest": remote, "conn": conn_id, "prefixLen": prefix_len,
+            "prefixDigest": digest,
+        }).to_string();
+        let mut offset = 0u64;
         if existing > 0 {
-            if let Ok(text) = sftp.read(meta_path.clone()).await {
-                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&text) {
-                    let (sz, mt) = (v["size"].as_u64().unwrap_or(0), v["mtime"].as_u64().unwrap_or(0));
-                    if sz != total || (mt != 0 && mtime != 0 && mt != mtime) {
-                        return Err(SshError::InvalidParams(format!(
-                            "源文件已变化（续传记录大小 {sz}/mtime {mt}，当前 {total}/{mtime}），拒绝拼接；请删除远端 {part} 后重新上传或另存")));
-                    }
-                }
-            }
             if existing > total {
                 return Err(SshError::InvalidParams(format!(
                     "远端半成品 {part} 大小 {existing} 超过源文件 {total}，拒绝续传；请删除半成品后重试")));
             }
+            let meta = sftp.read(meta_path.clone()).await.ok()
+                .and_then(|t| serde_json::from_slice::<serde_json::Value>(&t).ok());
+            match resume_decision(meta.as_ref(), total, mtime,
+                                  &local.to_string_lossy(), remote, &conn_id) {
+                ResumeDecision::Reject(msg) =>
+                    return Err(SshError::InvalidParams(msg)),
+                ResumeDecision::Isolate(_) => {
+                    self.isolate_remote_part(sftp, &part, &meta_path).await?;
+                    let _ = sftp.write(meta_path.clone(),
+                        fresh_meta(0, "").as_bytes()).await;
+                }
+                ResumeDecision::VerifyPrefix => {
+                    let mut part_file = sftp.open(part.clone()).await
+                        .map_err(|e| SshError::Sftp(e.to_string()))?;
+                    file.seek(SeekFrom::Start(0)).await?;
+                    let (same, digest) =
+                        prefix_matches(&mut file, &mut part_file, existing).await?;
+                    drop(part_file);
+                    if same {
+                        offset = existing;
+                        let _ = sftp.write(meta_path.clone(),
+                            fresh_meta(existing, &digest).as_bytes()).await;
+                    } else {
+                        self.isolate_remote_part(sftp, &part, &meta_path).await?;
+                        let _ = sftp.write(meta_path.clone(),
+                            fresh_meta(0, "").as_bytes()).await;
+                    }
+                }
+            }
         } else {
-            let meta = serde_json::json!({"size": total, "mtime": mtime, "source": local.to_string_lossy()});
-            let _ = sftp.write(meta_path.clone(), meta.to_string().as_bytes()).await;
+            let _ = sftp.write(meta_path.clone(), fresh_meta(0, "").as_bytes()).await;
         }
-        let offset = existing;
         file.seek(SeekFrom::Start(offset)).await?;
         let mut remote_file = sftp
             .open_with_flags(part.clone(),
@@ -143,11 +322,7 @@ impl SshConnection {
                     return Err(SshError::Sftp(format!(
                         "上传校验失败：{part} 大小 {part_size} != 源文件 {total}，半成品已保留可续传")));
                 }
-                if sftp.rename(part.clone(), remote.to_string()).await.is_err() {
-                    let _ = sftp.remove_file(remote.to_string()).await;
-                    sftp.rename(part.clone(), remote.to_string()).await
-                        .map_err(|e| SshError::Sftp(format!("上传完成改名失败: {e}")))?;
-                }
+                self.commit_remote_part(sftp, &part, remote).await?;
                 let _ = sftp.remove_file(meta_path).await;
                 Ok(n)
             }
@@ -217,34 +392,85 @@ impl SshConnection {
                 tokio::fs::create_dir_all(parent).await?;
             }
         }
-        // 真断点续传：本地 `<local>.part` + sidecar 元数据，校验后改名。
+        // 真断点续传（R01）：本地 `<local>.part` + sidecar 元数据。
+        // 绑定/前缀逐字节验证同上传；无法验证的半成品隔离保留另起。
+        let conn_id = self.conn_identity();
+        let _target_guard = TargetGuard::acquire(
+            format!("download:{conn_id}:{}", local.display()))?;
         let part = PathBuf::from(format!("{}.part", local.display()));
         let meta_path = PathBuf::from(format!("{}.lmmeta", part.display()));
         let existing = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
-        if existing > 0 && total > 0 {
-            if let Ok(text) = tokio::fs::read_to_string(&meta_path).await {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                    let (sz, mt) = (v["size"].as_u64().unwrap_or(0), v["mtime"].as_u64().unwrap_or(0));
-                    if (sz != 0 && sz != total) || (mt != 0 && remote_mtime != 0 && mt != remote_mtime) {
-                        return Err(SshError::InvalidParams(format!(
-                            "远端源文件已变化（续传记录大小 {sz}/mtime {mt}，当前 {total}/{remote_mtime}），拒绝拼接；请删除本地 {} 后重新下载或另存",
-                            part.display())));
-                    }
+        let fresh_meta = |prefix_len: u64, digest: &str| serde_json::json!({
+            "v": 2, "size": total, "mtime": remote_mtime, "source": remote,
+            "dest": local.to_string_lossy(), "conn": conn_id,
+            "prefixLen": prefix_len, "prefixDigest": digest,
+        }).to_string();
+        let isolate_local = |part: &PathBuf, meta_path: &PathBuf| {
+            let part = part.clone(); let meta_path = meta_path.clone();
+            async move {
+                for _ in 0..8 {
+                    let orphan = PathBuf::from(
+                        format!("{}.{}", part.display(), orphan_suffix()));
+                    if tokio::fs::metadata(&orphan).await.is_ok() { continue; }
+                    tokio::fs::rename(&part, &orphan).await.map_err(|e|
+                        SshError::Io(std::io::Error::new(e.kind(), format!(
+                            "无法验证半成品 {} 来源且隔离改名失败: {e}；请手动处理该文件后重试",
+                            part.display()))))?;
+                    let _ = tokio::fs::rename(&meta_path,
+                        format!("{}.lmmeta", orphan.display())).await;
+                    return Ok::<(), SshError>(());
                 }
+                Err(SshError::Sftp("隔离本地半成品失败：找不到空闲隔离名".into()))
             }
-            if existing > total {
+        };
+        let mut offset = 0u64;
+        if existing > 0 {
+            if total == 0 {
+                // 远端大小未知，无法验证半成品来源：隔离另起，不覆盖
+                isolate_local(&part, &meta_path).await?;
+            } else if existing > total {
                 return Err(SshError::InvalidParams(format!(
                     "本地半成品 {} 大小 {existing} 超过远端文件 {total}，拒绝续传；请删除半成品后重试",
                     part.display())));
+            } else {
+                let meta = tokio::fs::read_to_string(&meta_path).await.ok()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+                match resume_decision(meta.as_ref(), total, remote_mtime,
+                                      remote, &local.to_string_lossy(), &conn_id) {
+                    ResumeDecision::Reject(msg) =>
+                        return Err(SshError::InvalidParams(msg)),
+                    ResumeDecision::Isolate(_) => {
+                        isolate_local(&part, &meta_path).await?;
+                        let _ = tokio::fs::write(&meta_path, fresh_meta(0, "")).await;
+                    }
+                    ResumeDecision::VerifyPrefix => {
+                        let mut part_file = tokio::fs::File::open(&part).await?;
+                        remote_file.seek(SeekFrom::Start(0)).await
+                            .map_err(|e| SshError::Sftp(format!("远端 seek 失败: {e}")))?;
+                        let (same, digest) = prefix_matches(
+                            &mut remote_file, &mut part_file, existing).await?;
+                        drop(part_file);
+                        if same {
+                            offset = existing;
+                            let _ = tokio::fs::write(&meta_path,
+                                fresh_meta(existing, &digest)).await;
+                        } else {
+                            isolate_local(&part, &meta_path).await?;
+                            let _ = tokio::fs::write(&meta_path,
+                                fresh_meta(0, "")).await;
+                        }
+                    }
+                }
             }
         } else if total > 0 {
-            let meta = serde_json::json!({"size": total, "mtime": remote_mtime, "source": remote});
-            let _ = tokio::fs::write(&meta_path, meta.to_string()).await;
+            let _ = tokio::fs::write(&meta_path, fresh_meta(0, "")).await;
         }
-        let offset = if total > 0 { existing } else { 0 };
         if offset > 0 {
             remote_file.seek(SeekFrom::Start(offset)).await
                 .map_err(|e| SshError::Sftp(format!("远端 seek 到 {offset} 失败: {e}")))?;
+        } else {
+            remote_file.seek(SeekFrom::Start(0)).await
+                .map_err(|e| SshError::Sftp(format!("远端 seek 失败: {e}")))?;
         }
         let mut file = tokio::fs::OpenOptions::new()
             .create(true).write(true).open(&part).await?;
@@ -260,8 +486,22 @@ impl SshConnection {
                     return Err(SshError::Sftp(format!(
                         "下载校验失败：已传 {n} != 远端大小 {total}，半成品已保留可续传")));
                 }
-                // 原子改名（同目录 rename 覆盖目标）
-                tokio::fs::rename(&part, local).await?;
+                // 提交改名：直接改名优先；目标占用/已存在导致失败时
+                // 先备份旧目标、成功才删备份，失败恢复旧目标。
+                if tokio::fs::rename(&part, local).await.is_err() {
+                    let backup = PathBuf::from(
+                        format!("{}.{}", local.display(), orphan_suffix()));
+                    tokio::fs::rename(local, &backup).await?;
+                    match tokio::fs::rename(&part, local).await {
+                        Ok(()) => { let _ = tokio::fs::remove_file(&backup).await; }
+                        Err(e) => {
+                            let _ = tokio::fs::rename(&backup, local).await;
+                            return Err(SshError::Io(std::io::Error::new(e.kind(),
+                                format!("下载完成改名失败: {e}；旧目标已恢复，半成品保留在 {}",
+                                    part.display()))));
+                        }
+                    }
+                }
                 let _ = tokio::fs::remove_file(&meta_path).await;
                 Ok(n)
             }
@@ -624,11 +864,28 @@ impl SshConnection {
         let sftp = self.sftp().await?;
         let mut src = sftp.open(from).await.map_err(|e| SshError::Sftp(e.to_string()))?;
         let total = src.metadata().await.ok().and_then(|m| m.size).unwrap_or(0);
+        let conn_id = self.conn_identity();
+        let _target_guard = TargetGuard::acquire(format!("copy:{conn_id}:{to}"))?;
         let part = format!("{to}.part");
+        let meta_path = format!("{part}.lmmeta");
         let existing = sftp.metadata(part.clone()).await.ok()
             .and_then(|md| md.size).unwrap_or(0);
-        let offset = if total > 0 && existing <= total { existing } else { 0 };
-        if offset > 0 { src.seek(SeekFrom::Start(offset)).await?; }
+        // R01：远端复制同样不拼孤立半成品，前缀逐字节一致才续
+        let mut offset = 0u64;
+        if existing > 0 {
+            if total == 0 || existing > total {
+                self.isolate_remote_part(&sftp, &part, &meta_path).await?;
+            } else {
+                let mut part_file = sftp.open(part.clone()).await
+                    .map_err(|e| SshError::Sftp(e.to_string()))?;
+                src.seek(SeekFrom::Start(0)).await?;
+                let (same, _) = prefix_matches(&mut src, &mut part_file, existing).await?;
+                drop(part_file);
+                if same { offset = existing; }
+                else { self.isolate_remote_part(&sftp, &part, &meta_path).await?; }
+            }
+        }
+        src.seek(SeekFrom::Start(offset)).await?;
         let mut dst = sftp.open_with_flags(part.clone(),
             russh_sftp::protocol::OpenFlags::CREATE | russh_sftp::protocol::OpenFlags::WRITE)
             .await.map_err(|e| SshError::Sftp(e.to_string()))?;
@@ -638,11 +895,11 @@ impl SshConnection {
         let _ = dst.shutdown().await;
         match copied {
             Ok(n) => {
-                if sftp.rename(part.clone(), to.to_string()).await.is_err() {
-                    let _ = sftp.remove_file(to.to_string()).await;
-                    sftp.rename(part, to.to_string()).await
-                        .map_err(|e| SshError::Sftp(e.to_string()))?;
+                if total > 0 && n != total {
+                    return Err(SshError::Sftp(format!(
+                        "远端复制校验失败：已传 {n} != 源大小 {total}，半成品已保留")));
                 }
+                self.commit_remote_part(&sftp, &part, to).await?;
                 Ok(n)
             }
             Err(e) => Err(map_copy_err(e)),
@@ -658,5 +915,66 @@ pub fn join_remote_path_os(base: &str, name: &str, windows: bool) -> String {
         format!("{}\\{}", base.trim_end_matches('\\'), name.replace('/', "\\"))
     } else {
         join_remote_path(base, name)
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+    fn meta(v: serde_json::Value) -> serde_json::Value { v }
+    #[test]
+    fn orphan_without_meta_is_isolated_not_spliced() {
+        assert!(matches!(resume_decision(None, 8, 1, "src", "dst", "c"),
+            ResumeDecision::Isolate(_)));
+        let corrupt = meta(serde_json::json!("junk"));
+        assert!(matches!(resume_decision(Some(&corrupt), 8, 1, "src", "dst", "c"),
+            ResumeDecision::Isolate(_)));
+        let no_size = meta(serde_json::json!({"mtime": 1}));
+        assert!(matches!(resume_decision(Some(&no_size), 8, 1, "src", "dst", "c"),
+            ResumeDecision::Isolate(_)));
+    }
+    #[test]
+    fn mismatched_binding_is_rejected() {
+        for v in [
+            serde_json::json!({"size": 9, "mtime": 1}),
+            serde_json::json!({"size": 8, "mtime": 2}),
+            serde_json::json!({"size": 8, "mtime": 1, "source": "other"}),
+            serde_json::json!({"size": 8, "mtime": 1, "dest": "other"}),
+            serde_json::json!({"size": 8, "mtime": 1, "conn": "other-host"}),
+        ] {
+            assert!(matches!(resume_decision(Some(&v), 8, 1, "src", "dst", "c"),
+                ResumeDecision::Reject(_)), "{v}");
+        }
+    }
+    #[test]
+    fn matching_or_legacy_meta_requires_prefix_check() {
+        let v = meta(serde_json::json!({"v":2,"size":8,"mtime":1,
+            "source":"src","dest":"dst","conn":"c"}));
+        assert_eq!(resume_decision(Some(&v), 8, 1, "src", "dst", "c"),
+            ResumeDecision::VerifyPrefix);
+        // 旧格式只有 size/mtime：不直接信任，仍须前缀逐字节一致
+        let legacy = meta(serde_json::json!({"size":8,"mtime":1}));
+        assert_eq!(resume_decision(Some(&legacy), 8, 1, "src", "dst", "c"),
+            ResumeDecision::VerifyPrefix);
+    }
+    #[tokio::test]
+    async fn prefix_compare_is_byte_exact() {
+        let mut a = std::io::Cursor::new(b"BBBBBBBB".to_vec());
+        let mut b = std::io::Cursor::new(b"AAAA".to_vec());
+        assert!(!prefix_matches(&mut a, &mut b, 4).await.unwrap().0);
+        let mut a = std::io::Cursor::new(b"BBBBBBBB".to_vec());
+        let mut b = std::io::Cursor::new(b"BBBB".to_vec());
+        assert!(prefix_matches(&mut a, &mut b, 4).await.unwrap().0);
+        // 半成品比声明短（并发截断）也不续
+        let mut a = std::io::Cursor::new(b"BBBBBBBB".to_vec());
+        let mut b = std::io::Cursor::new(b"BB".to_vec());
+        assert!(!prefix_matches(&mut a, &mut b, 4).await.unwrap().0);
+    }
+    #[test]
+    fn concurrent_same_target_rejected() {
+        let g = TargetGuard::acquire("test:target".into()).unwrap();
+        assert!(TargetGuard::acquire("test:target".into()).is_err());
+        drop(g);
+        assert!(TargetGuard::acquire("test:target".into()).is_ok());
     }
 }

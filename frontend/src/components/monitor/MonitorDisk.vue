@@ -11,8 +11,8 @@
              @keydown.enter="startScan()">
       <button v-if="!scanning" class="lm-btn primary" @click="startScan()">
         <v-icon size="14">mdi-magnify</v-icon>{{ scan ? $t('重新扫描') : $t('开始扫描') }}</button>
-      <button v-else class="lm-btn" @click="cancelScan">
-        <v-icon size="14">mdi-stop-circle-outline</v-icon>{{ $t('取消') }}</button>
+      <button v-else class="lm-btn" :disabled="st.cancelling" @click="cancelScan">
+        <v-icon size="14">mdi-stop-circle-outline</v-icon>{{ st.cancelling ? $t('取消中…') : $t('取消') }}</button>
       <span style="flex:1"></span>
       <button class="lm-btn" :disabled="!collector.length" @click="confirmOpen = true">
         <v-icon size="14">mdi-delete-outline</v-icon>
@@ -52,6 +52,7 @@
           <v-icon size="14">mdi-arrow-up</v-icon>{{ $t('返回上一级') }}</button>
         <button v-for="(c, i) in crumbs" :key="c.path" class="dk-crumb" @click="goto(c.path)">
           {{ c.name }}<v-icon v-if="i < crumbs.length - 1" size="12">mdi-chevron-right</v-icon></button>
+        <span v-if="viewData.hasMore" class="mon-chip warn">{{ $t('仅显示最大 {0} 项（共 {1} 项）', [viewData.children.length, viewData.totalChildren]) }}</span>
         <span style="flex:1"></span>
         <span v-for="[cat, bytes] in viewData.categories.slice(0, 5)" :key="cat" class="mon-chip">
           <i class="dk-dot" :style="{ background: catColor(cat) }"></i>{{ cat }} {{ fmtBytes(bytes) }}</span>
@@ -175,7 +176,7 @@ import CanvasGrid from '../shared/CanvasGrid.vue'
 import DiskTreemap from './DiskTreemap.vue'
 import { invoke, inTauriEnv } from '../../api/invoke.js'
 import { fmtBytes, fmtClock } from '../../api/monitor.js'
-import { diskScanState, runDiskScan, bindDiskScanProgress, isScanStale,
+import { diskScanState, runDiskScan, bindDiskScanProgress, isScanStale, beginCancelDiskScan,
   scanComparison, isPathWithin, parentWithinRoot, crumbsFor,
   applyDiskView, currentDiskView } from '../../api/disk-scan-store.js'
 import { t as $t } from '../../locales/index.js'
@@ -355,7 +356,7 @@ async function startScan(targetRoot, stayPath) {
   const rootToScan = targetRoot
     || (scan.value && path.value === currentPath.value ? scanRoot.value : path.value)
   const stay = stayPath || (rootToScan === scanRoot.value ? currentPath.value : '')
-  const result = await runDiskScan(props.source, async () => {
+  const result = await runDiskScan(props.source, async (_onProgress, scanId) => {
     if (!inTauriEnv()) {
       mock.value = true
       await new Promise(r => setTimeout(r, 500))
@@ -364,9 +365,9 @@ async function startScan(targetRoot, stayPath) {
     mock.value = false
     return props.source.kind === 'ssh'
       ? await invoke('disk_scan_ssh', { asset: props.source.asset,
-          path: rootToScan || '/', sourceId: props.source.id || 'ssh' })
+          path: rootToScan || '/', sourceId: props.source.id || 'ssh', scanId })
       : await invoke('disk_scan_local', { path: rootToScan || defaultPath(),
-          sourceId: props.source.id || 'local' })
+          sourceId: props.source.id || 'local', scanId })
   }, { persist: inTauriEnv() })
   if (result && stay && stay !== result.root && isPathWithin(result.root, stay))
     await navigate(stay, true)
@@ -376,7 +377,11 @@ function defaultPath() {
   return navigator.platform?.startsWith('Win') ? 'C:\\' : '/'
 }
 async function cancelScan() {
-  if (inTauriEnv()) await invoke('disk_scan_cancel').catch(() => {})
+  // M01：按 sourceId+scanId 精确取消本源本次扫描（SSH 远端关流），
+  // 不影响其他源在途扫描
+  const target = beginCancelDiskScan(props.source)
+  if (target && inTauriEnv())
+    await invoke('disk_scan_cancel', target).catch(() => {})
 }
 async function doDelete() {
   deleting.value = true

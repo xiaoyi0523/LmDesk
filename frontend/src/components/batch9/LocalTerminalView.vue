@@ -67,6 +67,7 @@ import { rawOf } from '../../api/real.js'
 import {
   localTerminalOpen, localTerminalWrite, localTerminalResize,
   localTerminalClose, localTerminalOpenDir, localListDir, onLocalTerminalData, inTauriEnv,
+  createOpenGuard, createPendingBuffer, newClientSessionId,
 } from '../../api/tauri.js'
 import { getAppSetting, settingBool, settingNum, onSettingsChange, fontStack } from '../../api/app-settings.js'
 import { createRendererManager } from '../../api/term-renderer.js'
@@ -89,6 +90,8 @@ const ctxMenu = ref(null), splitDir = ref(''), inputBox = ref(false), boxDraft =
 const stripedOn = ref(settingBool('appearance-terminal/终端显示/条纹背景'))
 let term = null, fit = null, ro = null, unlisten = null, offSettings = null
 let sessionId = '', shellName = '', noteTimer = null
+const openGuard = createOpenGuard(), pending = createPendingBuffer() // R02/R03
+let clientSessionId = ''
 // 模拟模式（浏览器预览）行编辑状态
 let line = '', hist = [], histIdx = -1, mockCwd = '~'
 const prompt = () => `user@MacBook-Pro ${mockCwd} % `
@@ -236,33 +239,51 @@ async function pasteText() {
 // ---- 真 PTY 会话 ----
 async function openReal() {
   if (connecting.value) return
-  connecting.value = true
+  const gen = openGuard.begin(), myClientId = newClientSessionId('local')
+  clientSessionId = myClientId; pending.clear(); connecting.value = true
   try {
     if (!unlisten) {
-      unlisten = await onLocalTerminalData(p => {
-        if (p.session_id !== sessionId) return
+      const off = await onLocalTerminalData(p => {
+        if (p.client_session_id && p.client_session_id !== clientSessionId) return
+        if (sessionId && p.session_id !== sessionId) return
+        if (!sessionId) {
+          if (p.client_session_id === clientSessionId) pending.push(p.data)
+          return
+        }
         term?.write(p.data)
-        if (p.data.includes('[进程已完成]')) { connected.value = false; sessionId = '' }
+        if (p.data.includes('[进程已完成]')) {
+          connected.value = false; sessionId = ''; clientSessionId = ''; pending.clear()
+        }
       })
+      if (!openGuard.isCurrent(gen)) { off(); return } // 迟到 listener 立刻解除
+      unlisten = off
     }
-    const opened = await localTerminalOpen(rawOf(props.asset), term?.cols || 80, term?.rows || 24)
+    const opened = await localTerminalOpen(rawOf(props.asset), term?.cols || 80, term?.rows || 24, myClientId)
+    if (!openGuard.isCurrent(gen)) {
+      // 打开前立即关闭/切资产：迟到 PTY 主动关闭，不接纳
+      try { await localTerminalClose(opened.session_id) } catch {}
+      return
+    }
     sessionId = opened.session_id
+    for (const data of pending.drain()) term?.write(data)
     shellName = opened.shell || cfg.value.shell || ''
     if (opened.work_dir && !panelDir.value) panelDir.value = opened.work_dir
     connected.value = true
     term?.focus()
   } catch (e) {
-    sessionId = ''; connected.value = false
+    if (!openGuard.isCurrent(gen)) return
+    sessionId = ''; clientSessionId = ''; pending.clear(); connected.value = false
     term?.writeln($t('\x1b[31m本地终端启动失败：{0}\x1b[0m', [e]))
     term?.writeln($t('按任意键重试…'))
     flash($t('本地终端启动失败：') + e)
-  } finally { connecting.value = false }
+  } finally { if (openGuard.isCurrent(gen)) connecting.value = false }
 }
 async function closeReal() {
   const id = sessionId; sessionId = ''
   if (id) { try { await localTerminalClose(id) } catch {} }
 }
 function disconnect() {
+  openGuard.invalidate(); clientSessionId = ''; pending.clear(); connecting.value = false
   if (!connected.value && !sessionId) return
   connected.value = false
   if (real.value) closeReal()
@@ -417,6 +438,7 @@ onMounted(() => {
 })
 watch(() => props.asset?.raw?.id || props.asset?.id, async (id, oldId) => {
   if (id === oldId || !term) return
+  openGuard.invalidate(); clientSessionId = ''; pending.clear(); connecting.value = false
   await closeReal(); connected.value = false; line = ''; hist = []; term.clear()
   panelDir.value = cfg.value.workDir || ''; files.value = []
   emitState()
@@ -463,6 +485,7 @@ onMounted(() => {
 })
 onUnmounted(() => removeEventListener('lmdesk:intent', onTerminalIntent))
 onUnmounted(() => {
+  openGuard.invalidate(); clientSessionId = ''; pending.clear()
   removeEventListener('lmdesk:theme', applyTermSettings)
   removeEventListener('click', onDocClick)
   offSettings?.(); ro?.disconnect()
