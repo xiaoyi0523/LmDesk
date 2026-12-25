@@ -445,7 +445,8 @@ pub(crate) async fn ai_fusion_diagnose(
                 ChatMessage::new("user", prompt),
             ];
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let call = lm_ai::AiClient::new().chat_stream(&config, &messages, cancel, |_| {});
+            let client = lm_ai::AiClient::new();
+            let call = client.chat_stream(&config, &messages, cancel, |_| {});
             match tokio::time::timeout(
                 std::time::Duration::from_millis(routing.timeout_ms.max(1)),
                 call,

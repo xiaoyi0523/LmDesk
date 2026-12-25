@@ -57,7 +57,7 @@ pub(crate) fn collect_evidence(state: &AppState, ctx: &ContextEnvelope) -> Colle
             if live.is_empty() {
                 missing.push("范围内没有连接资产".to_string());
                 evidence.push(empty_evidence(
-                    "ev-empty-assets", "asset", "无资产",
+                    "ev-empty-assets", "asset", "inventory", "无资产",
                     "当前范围内没有连接资产，无法做资产级诊断", now,
                 ));
             } else {
