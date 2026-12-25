@@ -7,28 +7,20 @@
 //!   结果未知/审计失败/数据增长/Redis 大 key/Docker 重启/证书到期
 //!   （后三者只在审计、任务或连接配置里有实据时才生成，不编造）。
 //! - 落库去重冷却：同一动态冷却期内只更新不重复推；忽略后 7 天不再推。
-
 use std::collections::HashMap;
 use std::path::Path;
-
 use rusqlite::{params, Connection};
-
 pub use super::feed_tune::{FeedQuick, FeedQuiet};
 use super::feed_baseline::Baseline;
 use serde::{Deserialize, Serialize};
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FeedAction {
     /// conn 打开连接 / monitor 资源监控 / hub 任务枢纽 / setting 设置 / list 连接列表
     pub kind: String,
-    #[serde(default)]
-    pub target: String,
-    #[serde(default)]
-    pub tab: String,
-    #[serde(default)]
-    pub label: String,
+    #[serde(default)] pub target: String,
+    #[serde(default)] pub tab: String,
+    #[serde(default)] pub label: String,
 }
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FeedItem {
     pub id: String,
@@ -38,37 +30,32 @@ pub struct FeedItem {
     pub title: String,
     pub body: String,
     pub score: f64,
+    /// 动态生成/刷新时刻，禁止当作事发时刻（A01）。
     pub created_at_ms: i64,
-    #[serde(default)]
-    pub asset_id: String,
-    #[serde(default)]
-    pub asset_name: String,
-    #[serde(default)]
-    pub icon: String,
-    #[serde(default)]
-    pub metric_label: String,
-    #[serde(default)]
-    pub metric_value: String,
-    #[serde(default)]
-    pub spark: Vec<f64>,
+    /// 原始事件时间（毫秒）：任务失败=finished/started、健康=
+    /// checked_at、审计聚合=最近失败 created_at；0=当前快照/未知，
+    /// 历史窗诊断不得用 created_at_ms 代替。
+    #[serde(default)] pub event_at_ms: i64,
+    /// 原始记录 id（任务 id 等），证据跳转定位用（A04）。
+    #[serde(default)] pub source_id: String,
+    #[serde(default)] pub asset_id: String,
+    #[serde(default)] pub asset_name: String,
+    #[serde(default)] pub icon: String,
+    #[serde(default)] pub metric_label: String,
+    #[serde(default)] pub metric_value: String,
+    #[serde(default)] pub spark: Vec<f64>,
     /// 深层分析依据（数据来源与统计口径）
-    #[serde(default)]
-    pub evidence: String,
+    #[serde(default)] pub evidence: String,
     /// 趋势外推预测（时间 + 置信度）
-    #[serde(default)]
-    pub prediction: String,
+    #[serde(default)] pub prediction: String,
     /// 0..=1 置信度，0 表示无预测
-    #[serde(default)]
-    pub confidence: f64,
+    #[serde(default)] pub confidence: f64,
     /// 预测历史准确率文案（回头验证后才有）
-    #[serde(default)]
-    pub accuracy: String,
+    #[serde(default)] pub accuracy: String,
     pub action: FeedAction,
     /// 一键处理动作
-    #[serde(default)]
-    pub quick: FeedQuick,
+    #[serde(default)] pub quick: FeedQuick,
 }
-
 #[derive(Debug, Clone, Default)]
 pub struct FeedAsset {
     pub id: String,
@@ -79,7 +66,6 @@ pub struct FeedAsset {
     pub last_connected_at: i64, // 秒，0 未知
     pub cert_expires_at: i64,   // 秒，0 未知（连接配置里有才填）
 }
-
 #[derive(Debug, Clone, Default)]
 pub struct FeedHealth {
     pub asset_id: String,
@@ -89,7 +75,6 @@ pub struct FeedHealth {
     pub checked_at: i64,
     pub last_success_at: i64,
 }
-
 #[derive(Debug, Clone, Default)]
 pub struct FeedTask {
     pub id: String,
@@ -101,7 +86,6 @@ pub struct FeedTask {
     pub finished_at: i64,
     pub error: String,
 }
-
 #[derive(Debug, Clone, Default)]
 pub struct FeedAudit {
     pub created_at: i64,
@@ -112,7 +96,6 @@ pub struct FeedAudit {
     pub failed: bool,
     pub detail: String,
 }
-
 #[derive(Debug, Clone, Default)]
 pub struct FeedQuery {
     pub asset_id: String,
@@ -125,7 +108,6 @@ pub struct FeedQuery {
     pub verb: String,
     pub tables: Vec<String>,
 }
-
 #[derive(Debug, Clone, Default)]
 pub struct FeedLocal {
     pub cpu_percent: f64,
@@ -134,7 +116,6 @@ pub struct FeedLocal {
     pub disk_used_percent: f64,
     pub disk_available_bytes: u64,
 }
-
 #[derive(Debug, Clone, Default)]
 pub struct FeedHistPoint {
     pub ts_ms: i64,
@@ -145,7 +126,6 @@ pub struct FeedHistPoint {
     pub net_rx_bps: f64,
     pub net_tx_bps: f64,
 }
-
 #[derive(Debug, Clone, Default)]
 pub struct FeedInput {
     pub now_ms: i64,
@@ -158,7 +138,6 @@ pub struct FeedInput {
     pub history: Vec<FeedHistPoint>,
     pub quiet: FeedQuiet,
 }
-
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct FeedSummary {
     pub critical: usize,
@@ -171,34 +150,28 @@ pub struct FeedSummary {
     pub learned_metrics: usize,
     pub headline: String,
     /// 安静时段中（只推要紧，其余暂缓）
-    #[serde(default)]
-    pub quiet_active: bool,
-    #[serde(default)]
-    pub quiet_text: String,
-    #[serde(default)]
-    pub held_count: usize,
+    #[serde(default)] pub quiet_active: bool,
+    #[serde(default)] pub quiet_text: String,
+    #[serde(default)] pub held_count: usize,
     /// 预测总体历史准确率文案
-    #[serde(default)]
-    pub accuracy_text: String,
+    #[serde(default)] pub accuracy_text: String,
 }
-
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct FeedResult {
     pub items: Vec<FeedItem>,
     pub summary: FeedSummary,
     pub generated_at_ms: i64,
 }
-
 /* ---------------- 落库 ---------------- */
-
 pub struct FeedStore {
     conn: Connection,
+    /// A05：false=只读构造（诊断复盘），不学习基线/不落动态/
+    /// 不写序列与预测；true=首页刷新学习路径。
+    learning: std::cell::Cell<bool>,
 }
-
 const COOLDOWN_MS: i64 = 6 * 3600 * 1000;
 const DISMISS_MS: i64 = 7 * 24 * 3600 * 1000;
 const OBSERVE_GAP_MS: i64 = 10 * 60 * 1000;
-
 impl FeedStore {
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
@@ -225,13 +198,11 @@ impl FeedStore {
         for col in ["evidence TEXT DEFAULT ''", "prediction TEXT DEFAULT ''", "confidence REAL DEFAULT 0"] {
             let _ = conn.execute(&format!("ALTER TABLE feed_items ADD COLUMN {}", col), []);
         }
-        Ok(Self { conn })
+        Ok(Self { conn, learning: std::cell::Cell::new(true) })
     }
-
     pub fn conn(&self) -> &Connection {
         &self.conn
     }
-
     fn load_baseline(&self, key: &str) -> Baseline {
         let raw: Option<String> = self
             .conn
@@ -240,7 +211,6 @@ impl FeedStore {
         raw.and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(Baseline::new)
     }
-
     fn save_baseline(&self, key: &str, b: &Baseline) {
         if let Ok(json) = serde_json::to_string(b) {
             let _ = self.conn.execute(
@@ -250,13 +220,12 @@ impl FeedStore {
             );
         }
     }
-
     /// 观察一个指标：距上次观察太近不重复学（刷新首页不刷基线）。
     /// 返回观察前的 z 分数与期望值（先判异常再学习，避免异常污染基线）。
     fn observe_metric(&self, key: &str, x: f64, now_ms: i64) -> Option<(f64, f64)> {
         let mut b = self.load_baseline(key);
         let z = b.zscore(x, now_ms);
-        if now_ms - b.updated_ms >= OBSERVE_GAP_MS {
+        if self.learning.get() && now_ms - b.updated_ms >= OBSERVE_GAP_MS {
             // 异常值降权学习：只学一半距离，防基线被故障带跑
             let learn = match z {
                 Some((zv, mean)) if zv.abs() > 3.0 => mean + (x - mean) * 0.3,
@@ -267,7 +236,6 @@ impl FeedStore {
         }
         z
     }
-
     fn feedback_weight(&self, kind: &str) -> f64 {
         let row: Option<(i64, i64)> = self
             .conn
@@ -282,7 +250,6 @@ impl FeedStore {
             None => 1.0,
         }
     }
-
     pub fn feedback(&self, id: &str, kind: &str, action: &str, now_ms: i64) -> Result<(), String> {
         match action {
             "dismiss" => {
@@ -313,7 +280,6 @@ impl FeedStore {
         }
         Ok(())
     }
-
     fn upsert_items(&self, items: &[FeedItem], now_ms: i64) -> Vec<FeedItem> {
         let mut out = Vec::new();
         for it in items {
@@ -337,6 +303,11 @@ impl FeedStore {
             };
             let mut item = it.clone();
             item.created_at_ms = created;
+            if !self.learning.get() {
+                // A05 只读构造：只借已有冷却/忽略状态过滤，不落库
+                out.push(item);
+                continue;
+            }
             let _ = self.conn.execute(
                 "INSERT INTO feed_items(id,kind,level,title,body,score,created_at_ms,asset_id,
                    asset_name,icon,metric_label,metric_value,spark_json,action_json,dismissed_until_ms,evidence,prediction,confidence)
@@ -357,22 +328,38 @@ impl FeedStore {
         }
         out
     }
-
     fn learned_metrics(&self) -> usize {
         self.conn
             .query_row("SELECT COUNT(*) FROM feed_baselines", [], |r| r.get::<_, i64>(0))
             .unwrap_or(0) as usize
     }
-
+    pub fn is_learning(&self) -> bool {
+        self.learning.get()
+    }
     /// 生成一轮动态：学习 + 规则/异常检测 + 去重冷却 + 排序。
+    /// 首页刷新走此路径（会更新基线/序列/预测/动态落库）。
     pub fn generate(&self, input: &FeedInput) -> FeedResult {
+        self.generate_inner(input, true)
+    }
+    /// A05 只读构造：诊断/历史复盘专用。只读已有基线与冷却状态
+    /// 构造结果，不更新学习基线、不写 feed_items/序列/预测，
+    /// 重复回放不改变输入证据与表计数。
+    pub fn generate_readonly(&self, input: &FeedInput) -> FeedResult {
+        self.generate_inner(input, false)
+    }
+    fn generate_inner(&self, input: &FeedInput, learn: bool) -> FeedResult {
+        let prev = self.learning.replace(learn);
+        let result = self.generate_body(input);
+        self.learning.set(prev);
+        result
+    }
+    fn generate_body(&self, input: &FeedInput) -> FeedResult {
         let now = input.now_ms;
         let now_s = now / 1000;
         let asset_by_id: HashMap<&str, &FeedAsset> =
             input.assets.iter().map(|a| (a.id.as_str(), a)).collect();
         let mut items: Vec<FeedItem> = Vec::new();
         let mut push = |it: FeedItem| items.push(it);
-
         /* ---- 本机指标：阈值 + 基线偏离 ---- */
         if let Some(local) = &input.local {
             let spark_cpu: Vec<f64> = tail(&input.history.iter().map(|p| p.cpu_percent).collect::<Vec<_>>(), 24);
@@ -439,7 +426,6 @@ impl FeedStore {
                 }
             }
         }
-
         /* ---- 连接健康 ---- */
         let (mut online, mut offline) = (0usize, 0usize);
         for h in &input.health {
@@ -460,6 +446,8 @@ impl FeedStore {
                         body: format!("{}{}", if h.error.is_empty() { "健康检查失败".into() } else { h.error.clone() }, since),
                         score: if prod { 98.0 } else { 85.0 },
                         created_at_ms: now,
+                        event_at_ms: if h.checked_at > 0 { h.checked_at * 1000 } else { 0 },
+                        source_id: asset.id.clone(),
                         asset_id: asset.id.clone(), asset_name: asset.name.clone(),
                         icon: "mdi-lan-disconnect".into(),
                         metric_label: "状态".into(), metric_value: "离线".into(),
@@ -479,6 +467,8 @@ impl FeedStore {
                         title: format!("「{}」延迟 {}ms", asset.name, lat),
                         body: "连接延迟偏高，查询和终端都会变慢".into(),
                         score: 60.0, created_at_ms: now,
+                        event_at_ms: if h.checked_at > 0 { h.checked_at * 1000 } else { 0 },
+                        source_id: asset.id.clone(),
                         asset_id: asset.id.clone(), asset_name: asset.name.clone(),
                         icon: "mdi-speedometer-slow".into(),
                         metric_label: "延迟".into(), metric_value: format!("{}ms", lat),
@@ -520,7 +510,6 @@ impl FeedStore {
                 }
             }
         }
-
         /* ---- 任务：失败/未知/未完成/备份 ---- */
         for t in &input.tasks {
             let age_s = now_s - t.finished_at.max(t.started_at);
@@ -532,6 +521,8 @@ impl FeedStore {
                     title: format!("任务「{}」结果未知", t.title),
                     body: "写入可能已生效也可能没有，先核对再决定是否重试".into(),
                     score: 96.0, created_at_ms: now,
+                    event_at_ms: t.finished_at.max(t.started_at) * 1000,
+                    source_id: t.id.clone(),
                     asset_id: t.asset_id.clone(), asset_name: name,
                     icon: "mdi-help-circle-outline".into(),
                     metric_label: "状态".into(), metric_value: "待核对".into(),
@@ -550,6 +541,8 @@ impl FeedStore {
                               else { t.error.chars().take(80).collect() },
                         score: if backup { 88.0 } else { 76.0 },
                         created_at_ms: now,
+                        event_at_ms: t.finished_at.max(t.started_at) * 1000,
+                        source_id: t.id.clone(),
                         asset_id: t.asset_id.clone(), asset_name: name,
                         icon: if backup { "mdi-backup-restore".into() } else { "mdi-alert-circle-outline".into() },
                         metric_label: "状态".into(), metric_value: "失败".into(),
@@ -591,9 +584,8 @@ impl FeedStore {
                 _ => {}
             }
         }
-
         /* ---- 审计失败聚合 + Docker 重启 / Redis 大 key（有实据才报） ---- */
-        let mut fail_by_asset: HashMap<String, (usize, String, String)> = HashMap::new();
+        let mut fail_by_asset: HashMap<String, (usize, String, String, i64)> = HashMap::new();
         for a in &input.audits {
             if now_s - a.created_at > 86400 {
                 continue;
@@ -629,11 +621,15 @@ impl FeedStore {
             }
             if a.failed {
                 let e = fail_by_asset.entry(a.asset_id.clone())
-                    .or_insert((0, a.asset_name.clone(), a.action.clone()));
+                    .or_insert((0, a.asset_name.clone(), a.action.clone(), 0));
                 e.0 += 1;
+                if a.created_at >= e.3 {
+                    e.3 = a.created_at;
+                    e.2 = a.action.clone();
+                }
             }
         }
-        for (asset_id, (count, name, last_action)) in fail_by_asset {
+        for (asset_id, (count, name, last_action, last_at)) in fail_by_asset {
             if count >= 3 {
                 push(FeedItem {
                     id: format!("audit-fail:{}", asset_id), kind: "audit".into(),
@@ -641,6 +637,7 @@ impl FeedStore {
                     title: format!("「{}」今天失败了 {} 次操作", name, count),
                     body: format!("最近一次：{}", last_action),
                     score: 65.0, created_at_ms: now,
+                    event_at_ms: last_at * 1000,
                     asset_id: asset_id.clone(), asset_name: name,
                     icon: "mdi-shield-alert-outline".into(),
                     metric_label: "失败".into(), metric_value: format!("{}次", count),
@@ -649,7 +646,6 @@ impl FeedStore {
                 });
             }
         }
-
         /* ---- 慢查询：计数 + 时长基线偏离 ---- */
         let recent_q: Vec<&FeedQuery> = input.queries.iter()
             .filter(|q| now_s - q.created_at < 7 * 86400).collect();
@@ -696,7 +692,6 @@ impl FeedStore {
                 });
             }
         }
-
         /* ---- 习惯：常连 / 最近 ---- */
         let mut habit_score: HashMap<String, f64> = HashMap::new();
         for q in &input.queries {
@@ -735,16 +730,12 @@ impl FeedStore {
                 ..Default::default()
             });
         }
-
         super::feed_tune::verify_from_input(self, input, online);
-
         /* ---- 深层分析：各模块底层信号 + 趋势外推预测 ---- */
         items.extend(super::feed_deep::deep_items(self, input));
-
         /* ---- 一键处理 + 安静时段（半夜只推要紧，其余暂缓） ---- */
         super::feed_tune::assign_quick(&mut items);
         let (quiet, held_count) = super::feed_tune::apply_quiet(&mut items, input, now);
-
         /* ---- 反馈降权 + 去重冷却 + 排序 ---- */
         for it in &mut items {
             it.score *= self.feedback_weight(&it.kind);
@@ -756,7 +747,6 @@ impl FeedStore {
                 .then(y.created_at_ms.cmp(&x.created_at_ms))
         });
         items.truncate(30);
-
         let count = |lv: &str| items.iter().filter(|i| i.level == lv).count();
         let summary = FeedSummary {
             critical: count("critical"),
@@ -780,11 +770,9 @@ impl FeedStore {
         FeedResult { items, summary, generated_at_ms: now }
     }
 }
-
 fn level_rank(l: &str) -> i32 {
     match l { "critical" => 4, "warning" => 3, "info" => 2, "habit" => 1, _ => 0 }
 }
-
 fn headline(critical: usize, warning: usize, offline: usize) -> String {
     if critical > 0 {
         format!("有 {} 件要紧的事，先看最上面", critical)
@@ -796,13 +784,11 @@ fn headline(critical: usize, warning: usize, offline: usize) -> String {
         "一切正常，没什么要操心的".into()
     }
 }
-
 fn act(kind: &str, target: &str, tab: &str, label: &str) -> FeedAction {
     FeedAction {
         kind: kind.into(), target: target.into(), tab: tab.into(), label: label.into(),
     }
 }
-
 fn anomaly_item(
     id: &str, kind: &str, title: &str, value: f64, mean: f64, z: f64, unit: &str,
     spark: Vec<f64>, now: i64, action: FeedAction,
@@ -820,11 +806,9 @@ fn anomaly_item(
         ..Default::default()
     }
 }
-
 fn tail(v: &[f64], n: usize) -> Vec<f64> {
     if v.len() <= n { v.to_vec() } else { v[v.len() - n..].to_vec() }
 }
-
 /// 最小二乘斜率（每帧变化量），样本太少返回 None。
 fn trend_slope(v: &[f64]) -> Option<f64> {
     if v.len() < 8 {
@@ -840,7 +824,6 @@ fn trend_slope(v: &[f64]) -> Option<f64> {
     }
     if den == 0.0 { None } else { Some(num / den) }
 }
-
 fn ago(secs: i64) -> String {
     if secs < 60 {
         "刚刚".into()
@@ -852,7 +835,6 @@ fn ago(secs: i64) -> String {
         format!("{} 天", secs / 86400)
     }
 }
-
 fn fmt_bytes(b: u64) -> String {
     const GB: f64 = 1024.0 * 1024.0 * 1024.0;
     if b as f64 >= GB {
@@ -861,15 +843,12 @@ fn fmt_bytes(b: u64) -> String {
         format!("{:.0} MB", b as f64 / 1024.0 / 1024.0)
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn store() -> FeedStore {
         FeedStore::open(Path::new(":memory:")).unwrap()
     }
-
     #[test]
     fn baseline_learns_and_detects_anomaly() {
         let s = store();
@@ -883,7 +862,6 @@ mod tests {
         // 样本不足不报
         assert!(s.observe_metric("new", 999.0, base).is_none());
     }
-
     #[test]
     fn generate_offline_disk_and_dedupe_dismiss() {
         let s = store();
@@ -917,7 +895,63 @@ mod tests {
         // 反馈降权
         assert!(s.feedback_weight("offline") < 1.0);
     }
-
+    #[test]
+    fn generate_readonly_does_not_learn_or_persist() {
+        // A05：两轮只读构造后基线/动态/序列表计数不变，
+        // 且任务告警带原始事件时间而非刷新时刻（A01）。
+        let s = store();
+        let now = 1_700_000_000_000i64;
+        let input = FeedInput {
+            now_ms: now,
+            assets: vec![FeedAsset {
+                id: "a1".into(), name: "生产库".into(), kind: "MySQL".into(),
+                env: "生产".into(), favorite: true,
+                last_connected_at: now / 1000 - 3600, cert_expires_at: 0,
+            }],
+            health: vec![FeedHealth {
+                asset_id: "a1".into(), status: "offline".into(), latency_ms: Some(900),
+                error: "连接超时".into(), checked_at: now / 1000 - 600,
+                last_success_at: now / 1000 - 7200,
+            }],
+            tasks: vec![FeedTask {
+                id: "t1".into(), kind: "backup".into(), title: "夜间备份".into(),
+                status: "failed".into(), asset_id: "a1".into(),
+                started_at: now / 1000 - 7200, finished_at: now / 1000 - 3600,
+                error: "磁盘满".into(),
+            }],
+            local: Some(FeedLocal {
+                cpu_percent: 95.0, memory_percent: 95.0, disk_mount: "/".into(),
+                disk_used_percent: 93.0, disk_available_bytes: 5 << 30,
+            }),
+            ..Default::default()
+        };
+        let counts = |s: &FeedStore| -> (i64, i64, i64) {
+            let q = |sql: &str| {
+                s.conn().query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(-1)
+            };
+            (
+                q("SELECT COUNT(*) FROM feed_baselines"),
+                q("SELECT COUNT(*) FROM feed_items"),
+                q("SELECT COUNT(*) FROM feed_series"),
+            )
+        };
+        let before = counts(&s);
+        let r1 = s.generate_readonly(&input);
+        let r2 = s.generate_readonly(&input);
+        assert_eq!(counts(&s), before, "只读构造不得写基线/动态/序列");
+        // 重复回放结果一致（不改变输入证据）
+        let ids1: Vec<&str> = r1.items.iter().map(|i| i.id.as_str()).collect();
+        let ids2: Vec<&str> = r2.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids1, ids2);
+        let backup = r1.items.iter().find(|i| i.id == "task-failed:t1").unwrap();
+        assert_eq!(backup.event_at_ms, now - 3600_000);
+        assert_eq!(backup.source_id, "t1");
+        let offline = r1.items.iter().find(|i| i.id == "offline:a1").unwrap();
+        assert_eq!(offline.event_at_ms, now - 600_000);
+        // 刷新路径仍学习（对照）
+        s.generate(&input);
+        assert!(counts(&s).0 > before.0 || counts(&s).1 > before.1);
+    }
     #[test]
     fn seasonal_bucket_separates_hours() {
         let mut b = Baseline::new();

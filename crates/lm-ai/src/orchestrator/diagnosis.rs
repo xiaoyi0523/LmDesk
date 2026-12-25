@@ -43,6 +43,25 @@ pub fn epoch_in_window_ms(raw: i64, from_ms: i64, to_ms: i64) -> bool {
     ts > 0 && ts >= from_ms && (to_ms <= 0 || ts <= to_ms)
 }
 
+/// 毫秒时间戳是否落在毫秒窗内（边界含起止，to_ms=0 无上限）。
+pub fn ms_in_window(ts_ms: i64, from_ms: i64, to_ms: i64) -> bool {
+    ts_ms > 0 && ts_ms >= from_ms && (to_ms <= 0 || ts_ms <= to_ms)
+}
+
+/// A01 时间类别判定：有真实事件时间且在窗内 -> historical；
+/// 当前状态采样（健康/动态刷新）-> current_snapshot，不冒充历史；
+/// 事件时间未知 -> unknown。事件在窗外同样归 current_snapshot
+/// 分区展示时由调用方标注窗外，绝不计入历史分值。
+pub fn classify_time_kind(event_at_ms: i64, is_current_snapshot: bool) -> &'static str {
+    if is_current_snapshot {
+        "current_snapshot"
+    } else if event_at_ms > 0 {
+        "historical"
+    } else {
+        "unknown"
+    }
+}
+
 // ---------------------------------------------------------------- 去重
 
 /// 同一问题的规范键：feed 是由 health/task/audit 直采数据派生的，
@@ -140,28 +159,36 @@ pub fn evidence_outbound_text(evidence: &[Evidence], data_scope: &str) -> String
         .iter()
         .map(|e| match data_scope {
             "evidence" => format!(
-                "[{}] source={} kind={} status={} asset={} title={} detail={}",
-                e.id, e.source, e.kind, e.status, e.asset_id, e.title, e.detail
+                "[{}] source={} kind={} status={} time_kind={} event_at_ms={}                  sampled_at_ms={} asset={} title={} detail={}",
+                e.id, e.source, e.kind, e.status, e.time_kind, e.event_at_ms,
+                e.sampled_at_ms, e.asset_id, e.title, e.detail
             ),
             "full" => format!(
-                "[{}] source={} kind={} status={} asset={} title={} detail={} \
-                 collected_at_ms={} jump_ref={} hash={} redaction_level={} ttl_ms={}",
+                "[{}] source={} kind={} status={} time_kind={} asset={} title={} detail={} \
+                 event_at_ms={} sampled_at_ms={} collected_at_ms={} \
+                 source_ref={}:{}@{} jump_ref={} hash={} redaction_level={} ttl_ms={}",
                 e.id,
                 e.source,
                 e.kind,
                 e.status,
+                e.time_kind,
                 e.asset_id,
                 e.title,
                 e.detail,
+                e.event_at_ms,
+                e.sampled_at_ms,
                 e.collected_at_ms,
+                e.source_ref.source,
+                e.source_ref.id,
+                e.source_ref.at_ms,
                 e.jump_ref,
                 e.hash,
                 e.redaction_level,
                 e.ttl_ms
             ),
             _ => format!(
-                "[{}] source={} kind={} status={} title={}",
-                e.id, e.source, e.kind, e.status, e.title
+                "[{}] source={} kind={} status={} time_kind={} title={}",
+                e.id, e.source, e.kind, e.status, e.time_kind, e.title
             ),
         })
         .collect::<Vec<_>>()
@@ -596,6 +623,28 @@ mod tests {
         let window_from = 1_700_000_000_000 - 24 * 3600 * 1000;
         assert!(epoch_in_window_ms(1_700_000_000, window_from, 0));
         assert!(!epoch_in_window_ms(1_600_000_000, window_from, 0));
+    }
+
+    #[test]
+    fn history_window_boundaries_and_snapshot_exclusion() {
+        // 窗口 [-7200,-3600]s 相对参考时刻：边界含起止
+        let (from, to) = (1_000_000, 2_000_000);
+        let mk = |event: i64, kind: &str| {
+            Evidence::new("e", "audit", "failure", "t", "d", 9_999_999)
+                .with_times(event, 0, 9_999_999, kind)
+        };
+        assert!(mk(from, "historical").counts_in_history(from, to));
+        assert!(mk(to, "historical").counts_in_history(from, to));
+        assert!(!mk(from - 1, "historical").counts_in_history(from, to));
+        assert!(!mk(to + 1, "historical").counts_in_history(from, to));
+        // 当前快照/时间未知永不计入历史分值，哪怕采集时刻在窗内
+        assert!(!mk(1_500_000, "current_snapshot").counts_in_history(from, to));
+        assert!(!mk(0, "unknown").counts_in_history(from, to));
+        assert_eq!(classify_time_kind(123, false), "historical");
+        assert_eq!(classify_time_kind(123, true), "current_snapshot");
+        assert_eq!(classify_time_kind(0, false), "unknown");
+        assert!(ms_in_window(from, from, to) && ms_in_window(to, from, to));
+        assert!(!ms_in_window(0, from, to));
     }
 
     #[test]

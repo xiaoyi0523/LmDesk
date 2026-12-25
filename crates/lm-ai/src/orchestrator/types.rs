@@ -58,14 +58,17 @@ pub struct Selection {
     pub scan_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_id: Option<String>,
+    /// 原位选区摘录（A03）：只放经同意范围裁剪后的短摘录，
+    /// 默认不发送整段 SQL/终端历史/文件内容；落盘前由 journal 清除。
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub excerpt: Option<String>,
+    /// sql|terminal|file|error|text：摘录来源类型。
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub excerpt_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TimeRange {
-    #[serde(default)]
-    pub from_ms: i64,
-    #[serde(default)]
-    pub to_ms: i64,
+    #[serde(default)] pub from_ms: i64,
+    #[serde(default)] pub to_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -73,8 +76,7 @@ pub struct Consent {
     /// read_only | propose | execute_approved
     #[serde(default = "default_scope")]
     pub scope: String,
-    #[serde(default)]
-    pub allow_write: bool,
+    #[serde(default)] pub allow_write: bool,
     /// 是否允许把（脱敏后）证据发给外部模型；false 时只走规则兜底。
     #[serde(default = "default_true")]
     pub allow_model: bool,
@@ -109,29 +111,19 @@ impl Default for Consent {
 pub struct ContextEnvelope {
     #[serde(default = "default_version")]
     pub version: u32,
-    #[serde(default)]
-    pub context_id: String,
+    #[serde(default)] pub context_id: String,
     /// home|incident|database|sql|host|docker|disk|file|transfer|automation|terminal
     pub scene: String,
-    #[serde(default)]
-    pub project_id: String,
-    #[serde(default)]
-    pub asset_ids: Vec<String>,
-    #[serde(default)]
-    pub environment: String,
-    #[serde(default)]
-    pub selection: Selection,
-    #[serde(default)]
-    pub time_range: TimeRange,
-    #[serde(default)]
-    pub evidence_refs: Vec<String>,
-    #[serde(default)]
-    pub consent: Consent,
+    #[serde(default)] pub project_id: String,
+    #[serde(default)] pub asset_ids: Vec<String>,
+    #[serde(default)] pub environment: String,
+    #[serde(default)] pub selection: Selection,
+    #[serde(default)] pub time_range: TimeRange,
+    #[serde(default)] pub evidence_refs: Vec<String>,
+    #[serde(default)] pub consent: Consent,
     /// 资源快照版本；计划绑定它，版本变化计划失效。
-    #[serde(default)]
-    pub snapshot_revision: String,
-    #[serde(default)]
-    pub created_at_ms: i64,
+    #[serde(default)] pub snapshot_revision: String,
+    #[serde(default)] pub created_at_ms: i64,
 }
 
 fn default_version() -> u32 {
@@ -189,6 +181,30 @@ impl ContextEnvelope {
 
 // ---------------------------------------------------------------- 证据
 
+/// 类型化源引用（A04）：证据跳转按 {source,id,asset_id,at_ms}
+/// 精确定位原行，不再只跳到枢纽页签丢行 ID。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SourceRef {
+    /// audit|task|health|feed|asset
+    #[serde(default)] pub source: String,
+    /// 原始记录 id（审计 id/任务 id/资产 id/feed 条目 id）。
+    #[serde(default)] pub id: String,
+    #[serde(default)] pub asset_id: String,
+    /// 原始事件时间（毫秒），0=未知。
+    #[serde(default)] pub at_ms: i64,
+}
+
+/// 每来源采集覆盖（A02）：total/returned/truncated/error 如实传递，
+/// 截断或出错时禁止得出「无失败」结论。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SourceCoverage {
+    pub source: String,
+    #[serde(default)] pub total: usize,
+    #[serde(default)] pub returned: usize,
+    #[serde(default)] pub truncated: bool,
+    #[serde(default)] pub error: String,
+}
+
 /// 一条证据：含来源、采集状态、哈希、脱敏级别、TTL，可跳转原页面。
 /// status=empty/unavailable 表示如实标注无数据，禁止据此编造结论。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -197,26 +213,35 @@ pub struct Evidence {
     /// feed|audit|health|task|asset|monitor|docker|disk|knowledge|manual
     pub source: String,
     pub kind: String,
-    #[serde(default)]
-    pub asset_id: String,
+    #[serde(default)] pub asset_id: String,
     pub title: String,
-    #[serde(default)]
-    pub detail: String,
-    #[serde(default)]
-    pub collected_at_ms: i64,
+    #[serde(default)] pub detail: String,
+    /// 事件时间（事发时刻，毫秒）；0=未知，禁止用采集/刷新时刻冒充。
+    #[serde(default)] pub event_at_ms: i64,
+    /// 采样时间（健康检查等样本时刻，毫秒）；0=无采样概念/未知。
+    #[serde(default)] pub sampled_at_ms: i64,
+    /// 采集时间（本次诊断取到证据的时刻，毫秒）。
+    #[serde(default)] pub collected_at_ms: i64,
+    /// historical|current_snapshot|unknown（A01）：历史分值只由
+    /// historical 且事件时间落在窗口内的证据贡献；当前快照只作
+    /// 辅助上下文单独分区展示，不混算进历史窗。
+    #[serde(default = "default_time_kind")] pub time_kind: String,
     /// ok|empty|unavailable|stale
     #[serde(default = "default_evidence_status")]
     pub status: String,
-    #[serde(default)]
-    pub hash: String,
+    #[serde(default)] pub hash: String,
     /// none|redacted|summary_only
     #[serde(default = "default_redaction")]
     pub redaction_level: String,
-    #[serde(default)]
-    pub ttl_ms: i64,
-    /// 跳转引用：asset_id/审计 id/任务 id 等原样透传。
-    #[serde(default)]
-    pub jump_ref: String,
+    #[serde(default)] pub ttl_ms: i64,
+    /// 跳转引用：asset_id/审计 id/任务 id 等原样透传（兼容旧前端）。
+    #[serde(default)] pub jump_ref: String,
+    /// 类型化源引用（A04），跳转定位以它为准。
+    #[serde(default)] pub source_ref: SourceRef,
+}
+
+fn default_time_kind() -> String {
+    "unknown".to_string()
 }
 
 fn default_evidence_status() -> String {
@@ -245,6 +270,7 @@ impl Evidence {
             // derive(Default) 不走 serde 默认值，必须显式给状态；
             // 此前 status 为空串导致 is_usable 恒假、证据全不可用。
             status: "ok".to_string(),
+            time_kind: "unknown".to_string(),
             // 尚未过脱敏器，如实标 none；采集层脱敏后改 redacted。
             redaction_level: "none".to_string(),
             ..Default::default()
@@ -263,6 +289,47 @@ impl Evidence {
     pub fn is_usable(&self) -> bool {
         self.status == "ok"
     }
+
+    /// 设置三时间与时间类别（A01）。kind 取
+    /// historical|current_snapshot|unknown，非法值按 unknown。
+    pub fn with_times(
+        mut self,
+        event_at_ms: i64,
+        sampled_at_ms: i64,
+        collected_at_ms: i64,
+        kind: &str,
+    ) -> Self {
+        self.event_at_ms = event_at_ms;
+        self.sampled_at_ms = sampled_at_ms;
+        self.collected_at_ms = collected_at_ms;
+        self.time_kind = match kind {
+            "historical" | "current_snapshot" => kind.to_string(),
+            _ => "unknown".to_string(),
+        };
+        self
+    }
+
+    pub fn with_source_ref(mut self, source: &str, id: &str, asset_id: &str, at_ms: i64) -> Self {
+        self.source_ref = SourceRef {
+            source: source.to_string(),
+            id: id.to_string(),
+            asset_id: asset_id.to_string(),
+            at_ms,
+        };
+        if self.jump_ref.is_empty() {
+            self.jump_ref = id.to_string();
+        }
+        self
+    }
+
+    /// 是否计入历史窗分值：仅历史事件且事件时间在窗内（to=0 无上限）。
+    pub fn counts_in_history(&self, from_ms: i64, to_ms: i64) -> bool {
+        self.is_usable()
+            && self.time_kind == "historical"
+            && self.event_at_ms > 0
+            && self.event_at_ms >= from_ms
+            && (to_ms <= 0 || self.event_at_ms <= to_ms)
+    }
 }
 
 // ---------------------------------------------------------------- 诊断 DTO
@@ -271,32 +338,24 @@ impl Evidence {
 pub struct Fact {
     pub text: String,
     /// 每条事实必须关联至少一条证据（validate 强制）。
-    #[serde(default)]
-    pub evidence_ids: Vec<String>,
+    #[serde(default)] pub evidence_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Hypothesis {
     pub text: String,
-    #[serde(default)]
-    pub evidence_ids: Vec<String>,
+    #[serde(default)] pub evidence_ids: Vec<String>,
     /// 假设的验证方式（路线 5.3：假设有验证方式）。
-    #[serde(default)]
-    pub verification: String,
+    #[serde(default)] pub verification: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Recommendation {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub rationale: String,
-    #[serde(default)]
-    pub evidence_ids: Vec<String>,
-    #[serde(default)]
-    pub risk: RiskLevel,
+    #[serde(default)] pub id: String,
+    #[serde(default)] pub title: String,
+    #[serde(default)] pub rationale: String,
+    #[serde(default)] pub evidence_ids: Vec<String>,
+    #[serde(default)] pub risk: RiskLevel,
     /// inspect|draft|execute_approved|manual
     #[serde(default = "default_action_kind")]
     pub action_kind: String,
@@ -308,30 +367,20 @@ fn default_action_kind() -> String {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Diagnosis {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub context_id: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub facts: Vec<Fact>,
-    #[serde(default)]
-    pub hypotheses: Vec<Hypothesis>,
-    #[serde(default)]
-    pub recommendations: Vec<Recommendation>,
+    #[serde(default)] pub id: String,
+    #[serde(default)] pub context_id: String,
+    #[serde(default)] pub summary: String,
+    #[serde(default)] pub facts: Vec<Fact>,
+    #[serde(default)] pub hypotheses: Vec<Hypothesis>,
+    #[serde(default)] pub recommendations: Vec<Recommendation>,
     /// 缺失/不可采集的证据，如实列出，不当作正常。
-    #[serde(default)]
-    pub missing_evidence: Vec<String>,
-    #[serde(default)]
-    pub severity: RiskLevel,
+    #[serde(default)] pub missing_evidence: Vec<String>,
+    #[serde(default)] pub severity: RiskLevel,
     /// model|rule
     #[serde(default = "default_generated_by")]
     pub generated_by: String,
-    #[serde(default)]
-    pub model_id: String,
-    #[serde(default)]
-    pub created_at_ms: i64,
+    #[serde(default)] pub model_id: String,
+    #[serde(default)] pub created_at_ms: i64,
 }
 
 fn default_generated_by() -> String {
@@ -447,16 +496,11 @@ pub struct Verification {
     /// check_tool|metric_compare|manual|none
     #[serde(default = "default_verification_kind")]
     pub kind: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub tool: String,
-    #[serde(default)]
-    pub params: Value,
-    #[serde(default)]
-    pub expected: String,
-    #[serde(default)]
-    pub timeout_ms: u64,
+    #[serde(default)] pub description: String,
+    #[serde(default)] pub tool: String,
+    #[serde(default)] pub params: Value,
+    #[serde(default)] pub expected: String,
+    #[serde(default)] pub timeout_ms: u64,
 }
 
 fn default_verification_kind() -> String {
@@ -468,47 +512,31 @@ pub struct VerificationResult {
     pub step_id: String,
     /// passed|failed|unknown|skipped
     pub status: String,
-    #[serde(default)]
-    pub detail: String,
-    #[serde(default)]
-    pub evidence_ids: Vec<String>,
-    #[serde(default)]
-    pub checked_at_ms: i64,
+    #[serde(default)] pub detail: String,
+    #[serde(default)] pub evidence_ids: Vec<String>,
+    #[serde(default)] pub checked_at_ms: i64,
 }
 
 /// 计划步骤：绑定 asset_id/resource_id/params 哈希/风险/前置/验证/回滚。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PlanStep {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub order: u32,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub tool: String,
-    #[serde(default)]
-    pub asset_id: String,
-    #[serde(default)]
-    pub resource_id: String,
-    #[serde(default)]
-    pub params: Value,
+    #[serde(default)] pub id: String,
+    #[serde(default)] pub order: u32,
+    #[serde(default)] pub title: String,
+    #[serde(default)] pub tool: String,
+    #[serde(default)] pub asset_id: String,
+    #[serde(default)] pub resource_id: String,
+    #[serde(default)] pub params: Value,
     /// bind() 计算；改目标/参数后与重算值不一致即失效。
-    #[serde(default)]
-    pub params_hash: String,
-    #[serde(default)]
-    pub expected_effect: String,
-    #[serde(default)]
-    pub risk: RiskLevel,
+    #[serde(default)] pub params_hash: String,
+    #[serde(default)] pub expected_effect: String,
+    #[serde(default)] pub risk: RiskLevel,
     /// none|read|write|destructive
     #[serde(default = "default_side_effect")]
     pub side_effect: String,
-    #[serde(default)]
-    pub preconditions: Vec<String>,
-    #[serde(default)]
-    pub verification: Verification,
-    #[serde(default)]
-    pub rollback: String,
+    #[serde(default)] pub preconditions: Vec<String>,
+    #[serde(default)] pub verification: Verification,
+    #[serde(default)] pub rollback: String,
     /// 真实批准 id；AI 输出里自带的 approval 不算批准（路线 5.3）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<String>,
@@ -545,27 +573,19 @@ impl PlanStep {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Proposal {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub diagnosis_id: String,
-    #[serde(default)]
-    pub context_id: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub steps: Vec<PlanStep>,
+    #[serde(default)] pub id: String,
+    #[serde(default)] pub diagnosis_id: String,
+    #[serde(default)] pub context_id: String,
+    #[serde(default)] pub title: String,
+    #[serde(default)] pub steps: Vec<PlanStep>,
     /// draft|validated|invalidated|approved|rejected|expired|
     /// waiting_approval|executed|partial|failed（执行闭环回写）
     #[serde(default = "default_proposal_status")]
     pub status: String,
     /// 绑定的资源快照版本，与 ContextEnvelope 不一致即失效。
-    #[serde(default)]
-    pub snapshot_revision: String,
-    #[serde(default)]
-    pub created_at_ms: i64,
-    #[serde(default)]
-    pub expires_at_ms: i64,
+    #[serde(default)] pub snapshot_revision: String,
+    #[serde(default)] pub created_at_ms: i64,
+    #[serde(default)] pub expires_at_ms: i64,
 }
 
 fn default_proposal_status() -> String {
@@ -716,60 +736,47 @@ pub struct RunEvent {
     pub ts_ms: i64,
     /// created|status|evidence|diagnosis|proposal|approval|execution|verification|note|error
     pub kind: String,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub message: String,
-    #[serde(default)]
-    pub payload: Value,
+    #[serde(default)] pub status: String,
+    #[serde(default)] pub message: String,
+    #[serde(default)] pub payload: Value,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct RunSummary {
     pub run_id: String,
     pub status: RunStatus,
-    #[serde(default)]
-    pub started_at_ms: i64,
-    #[serde(default)]
-    pub finished_at_ms: i64,
-    #[serde(default)]
-    pub diagnosis_id: String,
-    #[serde(default)]
-    pub proposal_id: String,
-    #[serde(default)]
-    pub evidence_count: usize,
-    #[serde(default)]
-    pub verifications: Vec<VerificationResult>,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub remaining_risks: Vec<String>,
+    #[serde(default)] pub started_at_ms: i64,
+    #[serde(default)] pub finished_at_ms: i64,
+    #[serde(default)] pub diagnosis_id: String,
+    #[serde(default)] pub proposal_id: String,
+    #[serde(default)] pub evidence_count: usize,
+    #[serde(default)] pub verifications: Vec<VerificationResult>,
+    #[serde(default)] pub summary: String,
+    #[serde(default)] pub remaining_risks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RunRecord {
     pub id: String,
-    #[serde(default)]
-    pub title: String,
+    #[serde(default)] pub title: String,
     pub context: ContextEnvelope,
-    #[serde(default)]
-    pub status: RunStatus,
-    #[serde(default)]
-    pub created_at_ms: i64,
-    #[serde(default)]
-    pub updated_at_ms: i64,
-    #[serde(default)]
-    pub events: Vec<RunEvent>,
-    #[serde(default)]
-    pub evidence: Vec<Evidence>,
+    #[serde(default)] pub status: RunStatus,
+    #[serde(default)] pub created_at_ms: i64,
+    #[serde(default)] pub updated_at_ms: i64,
+    #[serde(default)] pub events: Vec<RunEvent>,
+    #[serde(default)] pub evidence: Vec<Evidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnosis: Option<Diagnosis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal: Option<Proposal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<RunSummary>,
-    #[serde(default)]
-    pub next_seq: u64,
+    #[serde(default)] pub next_seq: u64,
+    /// 乐观并发版本（A06）：保存须带读到的 expected_revision，
+    /// journal 条件更新成功后 +1，过期写者被拒绝不覆盖。
+    #[serde(default)] pub revision: u64,
+    /// 幂等执行 ID（A06）：同一执行请求重复提交只认领一次。
+    #[serde(default)] pub execution_id: String,
 }
 
 impl RunRecord {
@@ -787,6 +794,8 @@ impl RunRecord {
             proposal: None,
             summary: None,
             next_seq: 1,
+            revision: 0,
+            execution_id: String::new(),
         };
         run.append_event(now_ms, "created", "run 已创建", Value::Null);
         run

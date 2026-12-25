@@ -124,19 +124,18 @@ async fn execute_read_step(
             if task_id.is_empty() {
                 return StepExec::Failed("task_run_evidence 缺少 run_id/resource_id".into());
             }
+            // 按 id 直查，不全局截取后查找（A02）
             match with_store_state(state, |store| {
-                store.task_list(None, None, 200).map_err(friendly)
+                store.task_get(&task_id).map_err(friendly)
             }) {
-                Ok(tasks) => match tasks.iter().find(|t| t.id == task_id) {
-                    Some(t) => StepExec::Done(truncate_detail(&format!(
-                        "任务 {} 状态 {}：{} {}",
-                        t.id,
-                        t.status.as_str(),
-                        t.title,
-                        t.error
-                    ))),
-                    None => StepExec::Failed(format!("任务不存在：{task_id}")),
-                },
+                Ok(Some(t)) => StepExec::Done(truncate_detail(&format!(
+                    "任务 {} 状态 {}：{} {}",
+                    t.id,
+                    t.status.as_str(),
+                    t.title,
+                    t.error
+                ))),
+                Ok(None) => StepExec::Failed(format!("任务不存在或已被清理：{task_id}")),
                 Err(e) => StepExec::Failed(format!("任务证据不可用：{e}")),
             }
         }
@@ -280,11 +279,16 @@ pub(crate) async fn ai_fusion_plan_execute(
             return Err("回传 proposal id 与 run 上计划不一致，拒绝执行".to_string());
         }
         if passed.steps.len() != stored.steps.len()
-            || passed
-                .steps
-                .iter()
-                .zip(stored.steps.iter())
-                .any(|(a, b)| a.id != b.id || a.params_hash != b.params_hash)
+            || passed.steps.iter().zip(stored.steps.iter()).any(|(a, b)| {
+                a.id != b.id
+                    || a.params_hash != b.params_hash
+                    || a.tool != b.tool
+                    || a.asset_id != b.asset_id
+                    || a.resource_id != b.resource_id
+                    || a.risk != b.risk
+                    || a.side_effect != b.side_effect
+                    || a.rollback != b.rollback
+            })
         {
             return Err("回传 proposal 步骤绑定与 run 上计划不一致，拒绝执行".to_string());
         }
@@ -309,7 +313,7 @@ pub(crate) async fn ai_fusion_plan_execute(
             format!("步骤 {} 参数绑定哈希失效，需重新生成并审批", invalid.join("、"))
         };
         run.append_event(now_ms(), "error", reason.clone(), json!({"proposal_id": stored.id}));
-        journal().save(&run)?;
+        journal().save(&mut run)?;
         audit(&state, "plan_execute_rejected", lm_core::AuditResult::Failed, &run.id, &reason);
         return Err(reason);
     }
@@ -320,7 +324,49 @@ pub(crate) async fn ai_fusion_plan_execute(
         .filter(|s| step_requires_approval(s))
         .map(|s| s.id.clone())
         .collect();
-    run.transition(RunStatus::Executing, now_ms(), "开始执行计划")?;
+    // A07 审批前重读关键状态：目标资产当前存在性，变化要求重预览
+    if let Ok(assets) = with_store_state(&state, |store| store.list(None).map_err(friendly)) {
+        for step in &stored.steps {
+            if step.asset_id.trim().is_empty() {
+                continue;
+            }
+            match assets.iter().find(|a| a.id == step.asset_id) {
+                None => {
+                    return Err(format!(
+                        "步骤 {} 目标资产 {} 当前不存在（可能已删除），状态已变化，请重新预览计划",
+                        step.id, step.asset_id
+                    ))
+                }
+                Some(a) if a.deleted_at.is_some() => {
+                    return Err(format!(
+                        "步骤 {} 目标资产 {} 已删除，状态已变化，请重新预览计划",
+                        step.id, a.name
+                    ))
+                }
+                _ => {}
+            }
+        }
+    }
+    // A06 原子认领：expected_revision 条件 + 幂等执行 ID，
+    // 双击/两窗口同时执行只认领一次，后到者明确报错不重复执行。
+    let mut confirmed_sorted: Vec<&String> = confirmed.iter().collect();
+    confirmed_sorted.sort();
+    let execution_id = format!(
+        "exec-{}",
+        fingerprint_hex(&format!(
+            "{}|{}|{}|{:?}",
+            run.id, stored.id, run.revision, confirmed_sorted
+        ))
+    );
+    let (claimed, fresh) =
+        journal().claim_execution(&run.id, run.revision, &execution_id, now_ms())?;
+    if !fresh {
+        return Err(format!(
+            "该执行请求已认领（execution_id={execution_id}，run 状态 {}），不重复执行",
+            claimed.status.as_str()
+        ));
+    }
+    run = claimed;
     if let Some(p) = run.proposal.as_mut() {
         if approval_step_ids.iter().all(|id| confirmed.contains(id)) && !approval_step_ids.is_empty() {
             p.status = "approved".to_string();
@@ -340,7 +386,7 @@ pub(crate) async fn ai_fusion_plan_execute(
             "approval_note": approval_note.clone().unwrap_or_default(),
         }),
     );
-    journal().save(&run)?;
+    journal().save(&mut run)?;
     audit(
         &state,
         "plan_execute_start",
@@ -451,7 +497,7 @@ pub(crate) async fn ai_fusion_plan_execute(
         );
         outcomes.push(outcome);
     }
-    journal().save(&run)?;
+    journal().save(&mut run)?;
 
     // 执行后复采证据验证
     run.transition(RunStatus::Verifying, now_ms(), "复采证据验证执行效果")?;
@@ -500,7 +546,7 @@ pub(crate) async fn ai_fusion_plan_execute(
         .map(|o| format!("步骤 {} {}：{}", o.step_id, o.status, o.detail))
         .collect();
     run.summary = Some(summary);
-    journal().save(&run)?;
+    journal().save(&mut run)?;
     audit(
         &state,
         "plan_execute_finish",
@@ -525,6 +571,7 @@ pub(crate) async fn ai_fusion_plan_execute(
         "step_outcomes": outcomes,
         "verifications": verifications,
         "evidence": after.evidence,
+        "coverage": after.coverage,
         "deduplicated": after.deduplicated,
         "approval_step_ids": approval_step_ids,
         "awaiting_approval_step_ids": awaiting_approval_step_ids,

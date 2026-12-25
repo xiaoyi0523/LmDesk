@@ -37,12 +37,15 @@ pub fn deep_items(store: &FeedStore, input: &FeedInput) -> Vec<FeedItem> {
     let conn = store.conn();
 
     /* ===== 序列记录：越用越长，预测的数据基础 ===== */
+    // A05：只读构造不写序列/预测（诊断复盘不改变学习状态）
+    let learn = store.is_learning();
+    let online = input.health.iter().filter(|h| h.status == "online").count();
+    if learn {
     if let Some(l) = &input.local {
         record(conn, "local:disk_pct", l.disk_used_percent, now);
         record(conn, "local:memory_pct", l.memory_percent, now);
         record(conn, "local:cpu_pct", l.cpu_percent, now);
     }
-    let online = input.health.iter().filter(|h| h.status == "online").count();
     if !input.health.is_empty() {
         record(conn, "conn:online_count", online as f64, now);
     }
@@ -50,6 +53,7 @@ pub fn deep_items(store: &FeedStore, input: &FeedInput) -> Vec<FeedItem> {
         if let Some(lat) = h.latency_ms {
             record(conn, &format!("latency:{}", h.asset_id), lat as f64, now);
         }
+    }
     }
 
     /* ===== 预测：磁盘多久满 ===== */
@@ -62,9 +66,9 @@ pub fn deep_items(store: &FeedStore, input: &FeedInput) -> Vec<FeedItem> {
                 if let Some(days) = f.days_to {
                     if days < 180.0 && l.disk_used_percent < 100.0 {
                         let level = if days < 14.0 { "critical" } else if days < 45.0 { "warning" } else { "info" };
-                        record_prediction(conn, &format!("predict:disk-full:{}", l.disk_mount),
+                        if learn { record_prediction(conn, &format!("predict:disk-full:{}", l.disk_mount),
                             "local:disk_pct", l.disk_used_percent, f.slope_per_day, 100.0,
-                            days, f.confidence, now);
+                            days, f.confidence, now); }
                         let mut it = item(
                             format!("predict:disk-full:{}", l.disk_mount), "predict", level,
                             format!("磁盘 {} 预计{}写满", l.disk_mount, eta_text(days, now)),
@@ -93,8 +97,8 @@ pub fn deep_items(store: &FeedStore, input: &FeedInput) -> Vec<FeedItem> {
             if f.slope_per_day > 1.0 {
                 if let Some(days) = f.days_to {
                     if days < 30.0 && l.memory_percent < 95.0 {
-                        record_prediction(conn, "predict:memory-top", "local:memory_pct",
-                            l.memory_percent, f.slope_per_day, 95.0, days, f.confidence, now);
+                        if learn { record_prediction(conn, "predict:memory-top", "local:memory_pct",
+                            l.memory_percent, f.slope_per_day, 95.0, days, f.confidence, now); }
                         let mut it = item(
                             "predict:memory-top".into(), "predict",
                             if days < 3.0 { "warning" } else { "info" },
@@ -250,9 +254,9 @@ pub fn deep_items(store: &FeedStore, input: &FeedInput) -> Vec<FeedItem> {
             if f.slope_per_day > 0.05 {
                 if let Some(days) = f.days_to {
                     if days < 90.0 {
-                        record_prediction(conn, "predict:conn-full", "conn:online_count",
+                        if learn { record_prediction(conn, "predict:conn-full", "conn:online_count",
                             online as f64, f.slope_per_day, input.assets.len() as f64,
-                            days, f.confidence, now);
+                            days, f.confidence, now); }
                         let mut it = item(
                             "predict:conn-full".into(), "predict", "info",
                             format!("在线连接预计{}打满", eta_text(days, now)),
@@ -280,9 +284,9 @@ pub fn deep_items(store: &FeedStore, input: &FeedInput) -> Vec<FeedItem> {
             if f.slope_per_day > 1.0 && f.current < 1000.0 {
                 if let Some(days) = f.days_to {
                     if days < 60.0 {
-                        record_prediction(conn, &format!("predict:latency:{}", asset.id),
+                        if learn { record_prediction(conn, &format!("predict:latency:{}", asset.id),
                             &format!("latency:{}", asset.id), f.current, f.slope_per_day,
-                            1000.0, days, f.confidence, now);
+                            1000.0, days, f.confidence, now); }
                         let mut it = item(
                             format!("predict:latency:{}", asset.id), "predict", "warning",
                             format!("「{}」延迟预计{}破 1 秒", asset.name, eta_text(days, now)),
@@ -405,7 +409,7 @@ pub fn deep_items(store: &FeedStore, input: &FeedInput) -> Vec<FeedItem> {
                 if let Some(last) = dur_pts.last() {
                     actuals.insert(format!("task-duration:{}", kind), last.1);
                 }
-                verify_due(conn, &actuals, now);
+                if learn { verify_due(conn, &actuals, now); }
             }
             if let Some(mut f) = forecast(&dur_pts, first * 2.0) {
                 tune_forecast(conn, &format!("task-duration:{}", kind), &mut f);
@@ -413,9 +417,9 @@ pub fn deep_items(store: &FeedStore, input: &FeedInput) -> Vec<FeedItem> {
                     if let Some(days) = f.days_to {
                         if days < 120.0 {
                             let label = kind_label(kind);
-                            record_prediction(conn, &format!("predict:task-duration:{}", kind),
+                            if learn { record_prediction(conn, &format!("predict:task-duration:{}", kind),
                                 &format!("task-duration:{}", kind), f.current,
-                                f.slope_per_day, first * 2.0, days, f.confidence, now);
+                                f.slope_per_day, first * 2.0, days, f.confidence, now); }
                             let mut it = item(
                                 format!("predict:task-duration:{}", kind), "predict", "info",
                                 format!("{}时长预计{}翻倍", label, eta_text(days, now)),

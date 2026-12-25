@@ -3,7 +3,7 @@
 import { reactive } from 'vue'
 import * as rules from './ai-rules.js'
 import * as p1 from './ai-p1-rules.js'
-import { buildContext, fusionDiagnose, errText } from '../../api/ai-fusion.js'
+import { buildContext, fusionDiagnose, errText, makeExcerpt } from '../../api/ai-fusion.js'
 import { inTauriEnv } from '../../api/invoke.js'
 import { t as $t } from '../../locales/index.js'
 
@@ -40,7 +40,10 @@ export function closeInspector() { inspector.open = false }
 
 // payload: {title, objectName, scene, asset, selection, evidence:[{label,value}],
 //   result:{findings,draft,prefill}, applyLabel, onApply(draftAfter), askModel}
+// A04：请求代号，切换对象后旧诊断结果丢弃不落新对象
+let inspectorGen = 0
 export async function openInspector(payload = {}) {
+  const gen = ++inspectorGen
   const result = payload.result || { findings: [] }
   Object.assign(inspector, {
     open: true, title: payload.title || 'AI', objectName: payload.objectName || '',
@@ -51,23 +54,41 @@ export async function openInspector(payload = {}) {
     anchor: captureAnchor(payload.anchor || payload.event),
   })
   if (payload.askModel === false) return
+  if (payload.allowModel === false) {
+    inspector.modelNote = $t('已禁止发送模型：规则层结果'); return
+  }
   if (!inTauriEnv()) { inspector.modelNote = $t('浏览器预览：规则层结果'); return }
   inspector.busy = true
   try {
+    // A03：选区按同意范围构造摘录（字符串选区截断为 excerpt，
+    // 证据条目拼成短摘录），错误摘要不再塞进 evidence_refs；
+    // 本地规则草稿与模型实际读到的摘录在界面明示区分。
+    const evidenceText = (payload.evidence || [])
+      .map(e => `${e.label}: ${String(e.value ?? '')}`).join('\n')
+    const selection = typeof payload.selection === 'string'
+      ? makeExcerpt(payload.selection,
+          payload.scene === 'terminal' ? 'terminal' : 'sql')
+      : (payload.selection || (evidenceText
+          ? makeExcerpt(evidenceText, 'error') : null))
     const context = buildContext({
       scene: payload.scene || 'incident', asset: payload.asset || null,
-      selection: payload.selection || null, scope: 'read_only',
-      evidenceRefs: (payload.evidence || []).map(e => `${e.label}:${String(e.value).slice(0, 120)}`),
+      selection, scope: 'read_only',
+      timeRange: payload.timeRange || null,
+      allowModel: payload.allowModel !== false,
+      dataScope: payload.dataScope || 'evidence',
+      evidenceRefs: payload.evidenceRefs || [],
     })
     const res = await fusionDiagnose({ context })
+    if (gen !== inspectorGen) return // 已切换对象，丢弃过期结果
     const diag = res?.diagnosis || res
     const summary = diag?.summary || diag?.conclusion || ''
     if (summary) inspector.findings = [...inspector.findings,
       { level: 'info', text: summary }]
     if (res?.fallback_reason) inspector.modelNote = $t('无模型：规则层结果')
   } catch (e) {
-    inspector.modelNote = $t('模型未返回：{0}（规则层结果）', [errText(e).slice(0, 120)])
-  } finally { inspector.busy = false }
+    if (gen === inspectorGen)
+      inspector.modelNote = $t('模型未返回：{0}（规则层结果）', [errText(e).slice(0, 120)])
+  } finally { if (gen === inspectorGen) inspector.busy = false }
 }
 
 // 动作注册表：id / 适用对象 / 形态 / 风险 / 规则实现
@@ -131,7 +152,10 @@ export function runAiAction(id, ctx = {}) {
     scene: ctx.scene, asset: ctx.asset, selection: ctx.selection,
     evidence: ctx.evidence || [], result,
     applyLabel: ctx.applyLabel, onApply: ctx.onApply,
-    askModel: ctx.askModel, anchor: ctx.anchor, event: ctx.event,
+    askModel: ctx.askModel, allowModel: ctx.allowModel,
+    dataScope: ctx.dataScope, timeRange: ctx.timeRange,
+    evidenceRefs: ctx.evidenceRefs,
+    anchor: ctx.anchor, event: ctx.event,
   })
 }
 

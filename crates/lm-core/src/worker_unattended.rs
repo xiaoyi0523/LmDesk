@@ -733,9 +733,19 @@ pub fn write_key_file(path: &Path, key: &[u8; 32]) -> Result<()> {
     {
         use std::io::Write as _;
         use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        // A07：创建时即 0600；已存在文件先收紧权限并复核，
+        // 再写入密钥，权限失败明确报错不静默降级。
         let mut f = std::fs::OpenOptions::new() .write(true) .create(true) .truncate(true) .mode(KEY_FILE_MODE) .open(path)?;
+        f.set_permissions(std::fs::Permissions::from_mode(KEY_FILE_MODE))
+            .map_err(|e| CoreError::Invalid(format!("设置 Worker 密钥文件私有权限失败：{e}")))?;
+        let mode = f.metadata()?.permissions().mode();
+        if !key_file_mode_ok(mode) {
+            return Err(CoreError::Invalid(format!(
+                "Worker 密钥文件权限应为 0600，当前 {:o}，拒绝写入",
+                mode & 0o777
+            )));
+        }
         f.write_all(key)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(KEY_FILE_MODE))?;
     }
     #[cfg(not(unix))]
     {
@@ -926,6 +936,17 @@ mod tests {
         let path = dir.join("worker.key");
         write_key_file(&path, &key).unwrap();
         assert_eq!(read_key_file(&path).unwrap(), key);
+        // A07：已存在宽权限文件重写时先收紧到 0600 再写入
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(read_key_file(&path).is_err());
+            write_key_file(&path, &key).unwrap();
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert!(key_file_mode_ok(mode), "{:o}", mode & 0o777);
+            assert_eq!(read_key_file(&path).unwrap(), key);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;

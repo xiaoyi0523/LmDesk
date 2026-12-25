@@ -4,7 +4,8 @@ import {
   buildContext, buildProposal, contextLines, normalizeOverview,
   normalizeIncident, normalizeIncidentList, normalizeRun, normalizeDiagnosis,
   normalizeKnowledge, normalizeModelConsole, normalizePlanValidation,
-  FUSION_COMMANDS,
+  FUSION_COMMANDS, makeExcerpt, sanitizeEvidenceRefs, normalizeEvidence,
+  requestSourceLocate, consumeSourceLocate,
 } from './ai-fusion.js'
 import { FUSION_MODULES, FUSION_GROUPS, pickAssetForModule }
   from '../components/ai-fusion/modules.js'
@@ -31,7 +32,8 @@ test('buildContext 产出后端 ContextEnvelope 形状', () => {
   assert.equal('asset_id' in ctx, false)
   // selection 只留后端结构体字段，incident_id 进 evidence_refs
   assert.deepEqual(ctx.selection, { table: 'orders' })
-  assert.deepEqual(ctx.evidence_refs, ['ev-1', 'incident:inc-1'])
+  // A03：evidence_refs 只保留类型化引用，裸 id/自由文本丢弃
+  assert.deepEqual(ctx.evidence_refs, ['incident:inc-1'])
   assert.deepEqual(ctx.consent, { scope: 'read_only', allow_write: false,
     allow_model: true, data_scope: 'evidence' })
   assert.deepEqual(ctx.time_range, { from_ms: 0, to_ms: 0 })
@@ -320,4 +322,60 @@ test('模块目标连接按类型匹配，优先已选', () => {
   assert.equal(pickAssetForModule(sql, assets, assets[1]).id, 2)
   const docker = FUSION_MODULES.find(m => m.no === 19)
   assert.equal(pickAssetForModule(docker, assets, null), null)
+})
+
+test('A03 选区字符串按摘录截断，错误摘要不进 evidence_refs', () => {
+  const longSql = 'SELECT ' + 'x'.repeat(5000)
+  const ctx = buildContext({ scene: 'sql', selection: longSql,
+    evidenceRefs: ['报错: syntax error near SELECT', 'task:t-1'] })
+  assert.equal(ctx.selection.excerpt.length, 2000)
+  assert.equal(ctx.selection.excerpt_kind, 'sql')
+  assert.deepEqual(ctx.evidence_refs, ['task:t-1'])
+  assert.equal(makeExcerpt('  '), null)
+  assert.deepEqual(sanitizeEvidenceRefs(['a:1', '自由 文本', 'b:2', 'a:1']),
+    ['a:1', 'b:2'])
+  // 历史范围传递（A03 入口不再缺 timeRange）
+  const ranged = buildContext({ timeRange: { fromMs: 1000, toMs: 2000 },
+    allowModel: false })
+  assert.deepEqual(ranged.time_range, { from_ms: 1000, to_ms: 2000 })
+  assert.equal(ranged.consent.allow_model, false)
+  assert.match(contextLines(ranged), /time_range_ms: 1000\.\.2000/)
+})
+
+test('A01/A02/A04 证据三时间、源引用与覆盖率归一化', () => {
+  const e = normalizeEvidence({
+    id: 'ev-audit-log123', source: 'audit', kind: 'failure',
+    asset_id: 'a1', title: '失败', detail: 'd',
+    event_at_ms: 1000, sampled_at_ms: 0, collected_at_ms: 9000,
+    time_kind: 'historical', status: 'ok',
+    source_ref: { source: 'audit', id: 'log123', asset_id: 'a1', at_ms: 1000 },
+    jump_ref: 'log123',
+  })
+  assert.equal(e.eventAtMs, 1000)
+  assert.equal(e.collectedAtMs, 9000)
+  assert.equal(e.timeKind, 'historical')
+  assert.deepEqual(e.sourceRef,
+    { source: 'audit', id: 'log123', assetId: 'a1', atMs: 1000 })
+  const diag = normalizeDiagnosis({
+    diagnosis: { summary: 's', facts: [], hypotheses: [],
+      recommendations: [], missing_evidence: [] },
+    evidence: [], coverage: [
+      { source: 'audit', total: 501, returned: 20, truncated: true, error: '' },
+      { source: 'task', total: 0, returned: 0, truncated: false, error: 'boom' },
+    ],
+    window: { from_ms: 100, to_ms: 200 },
+  })
+  assert.equal(diag.coverage[0].truncated, true)
+  assert.equal(diag.coverage[1].error, 'boom')
+  assert.deepEqual(diag.window, { fromMs: 100, toMs: 200 })
+})
+
+test('A04 源定位请求带行 ID 且只消费一次', () => {
+  assert.equal(requestSourceLocate({ source: 'task', id: 'task456',
+    assetId: 'a1', atMs: 5 }), true)
+  assert.equal(consumeSourceLocate('audit'), null)
+  assert.deepEqual(consumeSourceLocate('task'),
+    { source: 'task', id: 'task456', assetId: 'a1', atMs: 5 })
+  assert.equal(consumeSourceLocate('task'), null)
+  assert.equal(requestSourceLocate({ source: 'task' }), false)
 })

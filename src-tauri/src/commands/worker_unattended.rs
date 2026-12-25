@@ -65,11 +65,32 @@ fn write_json_atomic(path: &Path, value: &Value, private: bool) -> Result<(), St
     }
     let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_string_pretty(value).map_err(friendly)?;
-    std::fs::write(&tmp, body).map_err(friendly)?;
-    #[cfg(unix)]
-    if private {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    // A07：私有文件创建时即 0600，已存在先收紧复核再写内容，
+    // 权限失败明确报错（不再写后尝试设权限且忽略失败）。
+    {
+        use std::io::Write as _;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp).map_err(friendly)?;
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::PermissionsExt as _;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("设置授权文件私有权限失败：{e}"))?;
+            let mode = f.metadata().map_err(friendly)?.permissions().mode();
+            if mode & 0o777 != 0o600 {
+                return Err(format!(
+                    "授权文件权限应为 0600，当前 {:o}，拒绝写入",
+                    mode & 0o777
+                ));
+            }
+        }
+        f.write_all(body.as_bytes()).map_err(friendly)?;
     }
     std::fs::rename(&tmp, path).map_err(friendly)
 }

@@ -89,7 +89,8 @@
         <thead><tr><th>{{ $t('时间') }}</th><th>{{ $t('项目') }}</th><th>{{ $t('目标') }}</th>
           <th>{{ $t('入口') }}</th><th>{{ $t('动作') }}</th><th>{{ $t('结果') }}</th><th>{{ $t('任务 ID') }}</th><th>{{ $t('来源') }}</th></tr></thead>
         <tbody>
-          <tr v-for="e in rows" :key="e.id">
+          <tr v-for="e in rows" :key="e.id" :data-source-id="e.id"
+            :class="{ 'lm-locate-hit': e.id === locateId }">
             <td>{{ fmtTime(e.created_at) }}</td><td>{{ e.project }}</td>
             <td :title="maskedText(e.detail)">{{ maskedText(e.target || e.asset_name) }}</td>
             <td>{{ $t(e.entrypoint || '') }}</td><td>{{ e.action }}</td>
@@ -127,6 +128,7 @@ import { verifyTargetIdentity, targetLabelOf } from '../../api/target-identity.j
 import { restorePlanOf, checkRestoreCounts, restoreTxSql, verifyRestoreAffected,
   isRestoreConflictError } from '../batch2/table-write-safety.js'
 import '../roadmap-d/roadmap-d.css'
+import { consumeSourceLocate, SOURCE_LOCATE_EVENT } from '../../api/ai-fusion.js'
 
 const ENTRYPOINTS = ['sql', 'table', 'sync', 'redis', 'file', 'docker', 'ai', 'terminal', 'schedule', 'scene']
 const RESULTS = { completed: '已完成', partial: '部分成功', failed: '失败', cancelled: '已取消', unknown: '结果未知' }
@@ -155,6 +157,7 @@ async function onPrivacyChange() {
     task_id: '', detail: JSON.stringify(privacy) }).catch(() => {})
 }
 const rows = ref([]); const error = ref(''); const notice = ref('')
+const locateId = ref('')
 const snapshots = ref([]); const restoring = ref('')
 const fmtTime = (s) => s ? new Date(s * 1000).toLocaleString() : ''
 const maskedText = (v) => maskForCurrentExit(v ?? '', 'screen')
@@ -416,12 +419,36 @@ async function restore(snap) {
     error.value = $t('恢复失败：') + String(e?.message || e)
   } finally { restoring.value = '' }
 }
+// A04 证据跳转定位：按审计行 ID 查询并高亮，查不到说明已过期/清理
+async function locateAudit(ref) {
+  if (!ref?.id) return
+  locateId.value = ref.id
+  try {
+    const found = await auditList({ id: ref.id, limit: 1, offset: 0 }) || []
+    if (!found.length) {
+      notice.value = $t('源审计记录 {0} 已不存在（可能已被清理），无法定位', [ref.id])
+      return
+    }
+    rows.value = found; total.value = 1; page.value = 0
+    notice.value = $t('已定位到源审计记录 {0}', [ref.id])
+    requestAnimationFrame(() => document
+      .querySelector(`[data-source-id="${CSS.escape(ref.id)}"]`)
+      ?.scrollIntoView({ block: 'center' }))
+  } catch (e) { error.value = String(e?.message || e) }
+}
+const onLocate = (e) => { if (e.detail?.source === 'audit') locateAudit(consumeSourceLocate('audit') || e.detail) }
 onMounted(async () => {
   Object.assign(privacy, await warmPrivacy().catch(() => loadPrivacy()))
   customRules.value = await guardGet('redact_custom_rules', []).catch(() => []) || []
   load(); addEventListener('lmdesk:snapshots-changed', refreshSnapshots)
+  addEventListener(SOURCE_LOCATE_EVENT, onLocate)
+  const pending = consumeSourceLocate('audit')
+  if (pending) locateAudit(pending)
 })
-onUnmounted(() => removeEventListener('lmdesk:snapshots-changed', refreshSnapshots))
+onUnmounted(() => {
+  removeEventListener('lmdesk:snapshots-changed', refreshSnapshots)
+  removeEventListener(SOURCE_LOCATE_EVENT, onLocate)
+})
 </script>
 <style scoped>
 .lm-snap-head{display:flex;align-items:center;gap:8px;margin:8px 0 6px}
@@ -432,4 +459,5 @@ onUnmounted(() => removeEventListener('lmdesk:snapshots-changed', refreshSnapsho
 .lm-snap-detail{margin-top:4px;word-break:break-all;color:var(--text-2)}
 .lm-snap-actions{display:flex;gap:8px;margin-top:6px}
 .lm-snap-notice{margin:6px 0;color:var(--success,#2e9e5b)}
+.lm-locate-hit{outline:2px solid var(--accent,#3671e8);outline-offset:-2px}
 </style>

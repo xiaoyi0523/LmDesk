@@ -63,7 +63,10 @@ pub fn verify_from_input(store: &FeedStore, input: &FeedInput, online: usize) {
             actuals.insert(format!("latency:{}", h.asset_id), lat as f64);
         }
     }
-    super::feed_learn::verify_due(store.conn(), &actuals, input.now_ms);
+    // A05：只读构造不回写预测验证/校准
+    if store.is_learning() {
+        super::feed_learn::verify_due(store.conn(), &actuals, input.now_ms);
+    }
 }
 
 /// 安静时段过滤：安静期内只留要紧动态，返回 (状态, 暂缓条数)。

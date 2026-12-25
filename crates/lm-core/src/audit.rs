@@ -55,6 +55,8 @@ pub struct AuditFilter {
     #[serde(default)] pub task_id: String, #[serde(default)] pub limit: usize,
     #[serde(default)] pub offset: usize, #[serde(default)] pub asset_id: String,
     #[serde(default)] pub source: String,
+    /// 按审计行 id 精确定位（A04 证据跳转）。
+    #[serde(default)] pub id: String,
 }
 
 const SECRET_KEYS: &[&str] = &["password","passwd","pwd","token","secret","api_key",
@@ -171,6 +173,12 @@ pub(crate) fn ensure_safety_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_schedule_queue_schedule \
          ON schedule_queue(schedule_id, queued_at);")?;
+    // A02：诊断按资产/结果/时间下推查询的复合索引，避免全局截取后过滤
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_audit_asset_result_time \
+         ON audit_log(asset_id, result, created_at DESC);\
+         CREATE INDEX IF NOT EXISTS idx_tasks_asset_status_event \
+         ON task_records(asset_id, status, finished_at DESC, started_at DESC);")?;
     Ok(())
 }
 
@@ -227,7 +235,8 @@ impl AssetStore {
         if let Some(t) = filter.to { add(&mut sql, " AND created_at<=?", t.into()); }
         for (col, v) in [("project",&filter.project),("entrypoint",&filter.entrypoint),
                          ("result",&filter.result),("task_id",&filter.task_id),
-                         ("asset_id",&filter.asset_id),("source",&filter.source)] {
+                         ("asset_id",&filter.asset_id),("source",&filter.source),
+                         ("id",&filter.id)] {
             if !v.trim().is_empty() {
                 add(&mut sql, &format!(" AND {col}=?"), v.trim().to_string().into());
             }
@@ -259,7 +268,8 @@ impl AssetStore {
         if let Some(t) = filter.to { sql.push_str(" AND created_at<=?"); vals.push(t.into()); }
         for (col, v) in [("project",&filter.project),("entrypoint",&filter.entrypoint),
                          ("result",&filter.result),("task_id",&filter.task_id),
-                         ("asset_id",&filter.asset_id),("source",&filter.source)] {
+                         ("asset_id",&filter.asset_id),("source",&filter.source),
+                         ("id",&filter.id)] {
             if !v.trim().is_empty() {
                 sql.push_str(&format!(" AND {col}=?"));
                 vals.push(v.trim().to_string().into());
@@ -300,5 +310,109 @@ impl AssetStore {
     pub fn audit_prune(&self, cutoff: i64) -> Result<usize> {
         ensure_safety_tables(&self.conn)?;
         Ok(self.conn.execute("DELETE FROM audit_log WHERE created_at<?1", params![cutoff])?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task_center::{TaskRecord, TaskStatus};
+    use std::path::Path;
+
+    fn store() -> AssetStore {
+        AssetStore::open(Path::new(":memory:"), "pw").unwrap()
+    }
+
+    fn audit(id: &str, asset: &str, at: i64, result: AuditResult) -> AuditEntry {
+        AuditEntry {
+            id: id.into(),
+            created_at: at,
+            asset_id: asset.into(),
+            entrypoint: "sql".into(),
+            action: "query".into(),
+            result,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn audit_pushdown_ignores_noisy_neighbor() {
+        // A02：B 的 501 条较新成功记录不得挤掉 A 窗内失败审计
+        let store = store();
+        store.audit_append(audit("a-fail", "A", 1_000, AuditResult::Failed)).unwrap();
+        // 噪声行直插（绕过逐条脱敏/链哈希，查询口径不变，避免测试过慢）
+        ensure_safety_tables(&store.conn).unwrap();
+        for i in 0..501 {
+            store.conn.execute(
+                "INSERT INTO audit_log(id,created_at,asset_id,entrypoint,action,result) \
+                 VALUES(?1,?2,'B','sql','query','completed')",
+                params![format!("b-{i}"), 2_000 + i],
+            ).unwrap();
+        }
+        let filter = AuditFilter {
+            from: Some(500),
+            to: Some(1_500),
+            result: "failed".into(),
+            asset_id: "A".into(),
+            limit: 21,
+            ..Default::default()
+        };
+        let rows = store.audit_list(&filter).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "a-fail");
+        assert_eq!(store.audit_count(&filter).unwrap(), 1);
+        // 按 id 精确定位（A04）
+        let by_id = AuditFilter { id: "a-fail".into(), limit: 1, ..Default::default() };
+        assert_eq!(store.audit_list(&by_id).unwrap()[0].asset_id, "A");
+        // 边界：499/500/501 条同条件时 count 如实、limit 截断可判
+        for i in 0..500 {
+            store.conn.execute(
+                "INSERT INTO audit_log(id,created_at,asset_id,entrypoint,action,result) \
+                 VALUES(?1,1100,'A','sql','query','failed')",
+                params![format!("a-{i}")],
+            ).unwrap();
+        }
+        assert_eq!(store.audit_count(&filter).unwrap(), 501);
+        assert_eq!(store.audit_list(&filter).unwrap().len(), 21);
+    }
+
+    #[test]
+    fn task_window_pushdown_and_unknown_time() {
+        // A01/A02：跨窗任务按结束时刻入窗；时间未知单独返回；
+        // B 的 201 条较新任务不改变 A 的事实。
+        let store = store();
+        let mut past = TaskRecord::new("backup", "past");
+        past.id = "past".into();
+        past.asset_id = "A".into();
+        past.status = TaskStatus::Failed;
+        past.started_at = 100; // 窗外开始
+        past.finished_at = 1_000; // 窗内结束
+        store.task_upsert(past).unwrap();
+        let mut unknown = TaskRecord::new("backup", "unknown-time");
+        unknown.id = "unknown-time".into();
+        unknown.asset_id = "A".into();
+        unknown.status = TaskStatus::Failed;
+        store.task_upsert(unknown).unwrap();
+        for i in 0..201 {
+            let mut t = TaskRecord::new("backup", "noise");
+            t.id = format!("b-{i}");
+            t.asset_id = "B".into();
+            t.status = TaskStatus::Failed;
+            t.started_at = 5_000 + i;
+            t.finished_at = 5_100 + i;
+            store.task_upsert(t).unwrap();
+        }
+        let (rows, total, unknown_rows, unknown_total) = store
+            .task_query_window(&["A".into()], &["failed", "partial", "unknown"], 500, 1_500, 21)
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(rows[0].id, "past");
+        assert_eq!(unknown_total, 1);
+        assert_eq!(unknown_rows[0].id, "unknown-time");
+        // 窗口边界含起止
+        let (_, total, _, _) = store
+            .task_query_window(&["A".into()], &["failed"], 1_000, 1_000, 21)
+            .unwrap();
+        assert_eq!(total, 1);
     }
 }

@@ -575,6 +575,66 @@ impl AssetStore {
             task_row)?.collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+    /// A02 诊断任务查询下推：按资产集合 + 状态集合 + 事件时间窗
+    /// 在存储层过滤（事件时间=finished_at，缺失时 started_at，
+    /// 与失败发生口径一致），不再全局取最新 N 条后内存过滤产生
+    /// 假阴性。返回 (窗内行, 窗内总数, 时间未知行, 时间未知总数)；
+    /// 时间未知（started/finished 均为 0）单独返回，由调用方标
+    /// time_kind=unknown，不混入历史窗。from/to 为秒，0=不限。
+    pub fn task_query_window(&self, asset_ids: &[String], statuses: &[&str],
+        from_secs: i64, to_secs: i64, limit: usize)
+        -> Result<(Vec<TaskRecord>, usize, Vec<TaskRecord>, usize)> {
+        self.migrate_legacy_secrets()?;
+        crate::audit::ensure_safety_tables(&self.conn)?;
+        let limit = if limit == 0 { 20 } else { limit.min(1000) };
+        let event = "CASE WHEN finished_at>0 THEN finished_at ELSE started_at END";
+        let mut base = String::from(" FROM task_records WHERE 1=1");
+        let mut vals: Vec<rusqlite::types::Value> = Vec::new();
+        if !asset_ids.is_empty() {
+            base.push_str(&format!(" AND asset_id IN ({})",
+                vec!["?"; asset_ids.len()].join(",")));
+            vals.extend(asset_ids.iter().map(|a| a.clone().into()));
+        }
+        if !statuses.is_empty() {
+            base.push_str(&format!(" AND status IN ({})",
+                vec!["?"; statuses.len()].join(",")));
+            vals.extend(statuses.iter().map(|a| a.to_string().into()));
+        }
+        // 窗内：事件时间已知且落在 [from,to]
+        let mut window_sql = base.clone();
+        let mut window_vals = vals.clone();
+        window_sql.push_str(&format!(" AND {event}>0"));
+        if from_secs > 0 {
+            window_sql.push_str(&format!(" AND {event}>=?"));
+            window_vals.push(from_secs.into());
+        }
+        if to_secs > 0 {
+            window_sql.push_str(&format!(" AND {event}<=?"));
+            window_vals.push(to_secs.into());
+        }
+        let total: i64 = self.conn.query_row(
+            &format!("SELECT COUNT(*){window_sql}"),
+            rusqlite::params_from_iter(window_vals.iter()), |r| r.get(0))?;
+        let mut page_vals = window_vals.clone();
+        page_vals.push((limit as i64).into());
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {TASK_COLS}{window_sql} ORDER BY {event} DESC, rowid DESC LIMIT ?"))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(page_vals.iter()),
+            task_row)?.collect::<std::result::Result<Vec<_>, _>>()?;
+        // 时间未知单独查，不与窗内混算
+        let unknown_sql = format!("{base} AND started_at=0 AND finished_at=0");
+        let unknown_total: i64 = self.conn.query_row(
+            &format!("SELECT COUNT(*){unknown_sql}"),
+            rusqlite::params_from_iter(vals.iter()), |r| r.get(0))?;
+        let mut unknown_vals = vals;
+        unknown_vals.push((limit as i64).into());
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {TASK_COLS}{unknown_sql} ORDER BY rowid DESC LIMIT ?"))?;
+        let unknown_rows = stmt.query_map(
+            rusqlite::params_from_iter(unknown_vals.iter()),
+            task_row)?.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok((rows, total as usize, unknown_rows, unknown_total as usize))
+    }
     /// R11 运行中心分页下推：source/schedule_id/status 在 SQL 里
     /// 过滤 + LIMIT/OFFSET + 总数，低频任务不被高频同状态记录挤掉
     /// （旧 all_schedule_runs 每状态取最近 1000 再内存过滤有此病）。
