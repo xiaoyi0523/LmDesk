@@ -47,7 +47,6 @@ export default {
  "已撤销信任 ": "Trust revoked ",
  "主机密钥操作失败：": "Host key operation failed:",
  "测试签名": "Test signature",
- "全局限速 KB/s": "Global rate limit KB/s",
  "单任务限速 KB/s（0 不限）": "Per-task rate limit KB/s (0 = unlimited)",
  "继续（.part 续传）": "Resume (.part resume)",
  "取消（询问半成品去留）": "Cancel (ask about partial file)",

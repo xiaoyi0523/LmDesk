@@ -5,7 +5,7 @@ import { onEvent, transferCancel, assetList,
   scpUpload, scpDownload } from './tauri.js'
 import {
   transferPause as backendPause, transferResume as backendResume,
-  transferSetRate as backendSetRate, transferSetGlobalRate,
+  transferSetRate as backendSetRate,
   transferCancel2, transferTasksPersisted, transferTaskUpsert,
   transferTasksClearFinished,
 } from './remote-ext.js'
@@ -421,9 +421,6 @@ export async function setTransferRate(task, rateBps) {
   const persisted = task.status === 'queued' ? 'pending' : task.status
   await persistTask(task, persisted)
   try { return !!(await backendSetRate(task.transferId, task.rateBps)) } catch { return false }
-}
-export async function setGlobalTransferRate(rateBps) {
-  try { return await transferSetGlobalRate(Math.max(0, rateBps || 0)) } catch { return 0 }
 }
 // 启动恢复：把后端持久化任务并入面板，状态原样区分
 // （cancelled 不再伪装 paused、interrupted 单独展示），

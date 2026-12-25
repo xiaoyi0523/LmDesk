@@ -25,7 +25,6 @@ export const compressMulti = (asset, paths, dest, format, level, dirs) =>
 export const transferPause = (transferId) => invoke('transfer_pause', { transferId })
 export const transferResume = (transferId) => invoke('transfer_resume', { transferId })
 export const transferSetRate = (transferId, rateBps) => invoke('transfer_set_rate', { transferId, rateBps })
-export const transferSetGlobalRate = (rateBps) => invoke('transfer_set_global_rate', { rateBps })
 export const transferCancel2 = (transferId, deletePart) =>
   invoke('transfer_cancel2', { transferId, deletePart: !!deletePart })
 export const transferTasksPersisted = () => invoke('transfer_tasks')
