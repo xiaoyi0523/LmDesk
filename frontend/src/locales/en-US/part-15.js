@@ -587,4 +587,7 @@ export default {
   "含真实 token，请勿外发": "Contains the real token — do not share",
   "只存本机、已脱敏、不会自动上传": "Stored locally, redacted, never uploaded automatically",
   "下载包经签名校验后才安装": "Packages are signature-verified before install",
+  "数据读取": "Data access",
+  "终端与文件": "Terminal & files",
+  "文件列表": "file listing",
 }

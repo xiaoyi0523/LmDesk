@@ -158,154 +158,119 @@
       </div>
     </template>
 
-    <!-- MCP 服务 -->
+    <!-- MCP 服务：紧凑布局——状态条 + 权限双列 + 合并卡片，说明收悬停 -->
     <template v-else-if="section==='mcp'">
-      <div class="items-wrapper">
-        <div class="sec-title"><span class="mdi mdi-lan-connect sec-ico" aria-hidden="true"></span>{{ $t('MCP 服务') }}</div>
-        <div class="item-group">
-          <div class="item-col">
-            <div class="item stack">
-              <div class="item-head">
-                <span class="name" :title="$t('供外部 AI 客户端调用本机工具；仅监听本机。端口、权限与开关都会保存，重启后解锁连接库自动恢复；改端口或权限前请先停用')">{{ $t('启用 MCP 服务') }}
-                  <span class="tm-status" :class="mcp.running ? 'on' : 'off'"><i class="dot"></i>{{ mcp.running ? $t('运行中 · 端口 ') + mcp.port : $t('已停止') }}</span>
-                </span>
+      <div class="mcp">
+        <div class="mcp-card mcp-hero">
+          <span class="mdi mdi-lan-connect sec-ico" aria-hidden="true"></span>
+          <span class="mcp-title" :title="$t('供外部 AI 客户端调用本机工具；仅监听本机。端口、权限与开关都会保存，重启后解锁连接库自动恢复；改端口或权限前请先停用')">{{ $t('MCP 服务') }}</span>
+          <span class="tm-status" :class="mcp.running ? 'on' : 'off'"><i class="dot"></i>{{ mcp.running ? $t('运行中 · 端口 ') + mcp.port : $t('已停止') }}</span>
+          <span v-if="mcp.session_count" class="mcp-muted">{{ $t('当前会话') }} {{ mcp.session_count }}<template v-if="(mcp.sessions || []).length"> · {{ (mcp.sessions || []).map(x => x.client || x.id_prefix).join('、') }}</template></span>
+          <span class="mcp-spacer"></span>
+          <label class="mcp-port"><span>{{ $t('监听端口') }}</span>
+            <input v-model.number="mcpPort" type="number" min="1" max="65535" class="lm-input mono mcp-port-input" :disabled="mcp.running" @change="saveMcpConfig">
+          </label>
+          <button class="lm-icon-btn" :title="$t('刷新状态')" :disabled="busy" @click="loadMcp"><v-icon size="15">mdi-refresh</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('测试连接')" :disabled="busy || !mcp.running" @click="selfTestMcp"><v-icon size="15">mdi-play-circle-outline</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('权限解读')" @click="aiMcpExposure"><v-icon size="15">mdi-creation-outline</v-icon></button>
+          <button v-if="mcp.session_count" class="lm-icon-btn danger-text" :title="$t('清空会话')" :disabled="busy" @click="clearSessions"><v-icon size="15">mdi-lan-disconnect</v-icon></button>
+          <label class="switch" :title="$t('启用 MCP 服务')"><input type="checkbox" :checked="mcp.running" :disabled="busy" @change="toggleMcp($event.target.checked)"><span class="track"></span></label>
+        </div>
+        <div v-if="mcpSelfTest" class="mcp-note">{{ mcpSelfTest }}</div>
 
-              </div>
-              <div class="item-body" style="justify-content:flex-end">
-                <label class="switch"><input type="checkbox" :checked="mcp.running" :disabled="busy" @change="toggleMcp($event.target.checked)"><span class="track"></span></label>
-              </div>
-            </div>
-            <div class="item">
-              <span class="name">{{ $t('监听端口') }}</span>
-              <span class="value"><input v-model.number="mcpPort" type="number" min="1" max="65535" class="lm-input ctl-input-sm mono" :disabled="mcp.running" @change="saveMcpConfig"></span>
-            </div>
-            <div class="item">
-              <span class="name">{{ $t('允许数据读取（SQL / Redis / Docker，高风险）') }}</span>
-              <span class="value"><label class="switch"><input type="checkbox" v-model="mcpAllowSql" :disabled="mcp.running" @change="saveMcpConfig"><span class="track"></span></label></span>
-            </div>
-            <div class="item">
-              <span class="name">{{ $t('允许终端与文件（SSH 命令 / 文件列表，高风险）') }}</span>
-              <span class="value"><label class="switch"><input type="checkbox" v-model="mcpAllowTerminal" :disabled="mcp.running" @change="saveMcpConfig"><span class="track"></span></label></span>
-            </div>
-            <div class="item">
-              <span class="name">{{ $t('SSH 命令模式') }}</span>
-              <span class="value">
-                <select v-model="mcpSshMode" class="lm-input ctl-input-sm" :disabled="mcp.running" @change="saveMcpConfig">
-                  <option value="approval">{{ $t('弹窗审批') }}</option>
-                  <option value="allowlist">{{ $t('命令白名单') }}</option>
-                </select>
+        <div class="mcp-card">
+          <div class="mcp-grid2">
+            <label class="mcp-perm" :class="{on:mcpAllowSql}">
+              <span class="mdi mdi-database-outline mcp-perm-ico" aria-hidden="true"></span>
+              <span class="mcp-perm-main">
+                <span class="mcp-perm-name">{{ $t('数据读取') }}<span class="mcp-risk">{{ $t('高风险') }}</span></span>
+                <span class="mcp-perm-sub mono">SQL · Redis · Docker</span>
               </span>
-            </div>
-            <div v-if="mcpSshMode==='allowlist'" class="item stack">
-              <div class="item-head"><span class="setting-tip">{{ $t('命令前缀白名单（每行一条，如 ls / df -h / systemctl status；含 ; | & 等符号的命令一律拒绝）') }}</span></div>
-              <div class="item-body"><textarea v-model="mcpCmdAllow" class="lm-input area mono" rows="3" :disabled="mcp.running" @change="saveMcpConfig" placeholder="ls&#10;df -h"></textarea></div>
-            </div>
-            <div class="item stack">
-              <div class="item-head">
-                <span class="name">{{ $t('连接白名单') }}</span>
-                <span class="setting-tip">{{ $t('不勾选任何连接 = 全部暴露；勾选后仅勾选的连接对 MCP 可见') }}</span>
-              </div>
-              <div class="item-body" style="flex-wrap:wrap;gap:6px;justify-content:flex-start">
-                <label v-for="a in mcpAssets" :key="a.id" class="lm-tag" style="cursor:pointer">
-                  <input type="checkbox" :checked="mcpAllowlist.includes(a.id)" :disabled="mcp.running" @change="toggleAllowAsset(a.id, $event.target.checked)"> {{ a.name }}
-                </label>
-                <span v-if="!mcpAssets.length" class="muted">{{ $t('暂无连接') }}</span>
-              </div>
-            </div>
-            <div class="item stack">
-              <div class="item-head"><span class="name" :title="$t('数据工具只读，写操作请回应用内。')">{{ $t('当前暴露工具') }}</span>
-                <span class="tool-chips"><span v-for="tool in (mcp.tools || [])" :key="tool" class="lm-tag mono">{{ tool }}</span></span></div>
-              <div class="item-body" style="gap:6px;flex-wrap:wrap">
-                <button class="lm-btn ghost" :disabled="busy" @click="loadMcp"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新状态') }}</button>
-                <button class="lm-icon-btn" :title="$t('权限解读')" @click="aiMcpExposure">
-                  <v-icon size="15">mdi-creation-outline</v-icon>
-                </button>
-                <button class="lm-btn ghost" :disabled="busy || !mcp.running" @click="selfTestMcp">{{ $t('测试连接') }}</button>
-                <span v-if="mcpSelfTest" class="setting-tip">{{ mcpSelfTest }}</span>
-              </div>
-            </div>
-            <div class="item stack">
-              <div class="item-head">
-                <span class="name">{{ $t('当前会话') }}（{{ mcp.session_count || 0 }}）</span>
-                <span class="setting-tip">{{ (mcp.sessions || []).map(x => x.client || x.id_prefix).join('、') || $t('暂无客户端连接') }}</span>
-              </div>
-              <div class="item-body">
-                <button class="lm-btn ghost sm danger-text" :disabled="busy || !mcp.session_count" @click="clearSessions">{{ $t('清空会话') }}</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="items-wrapper">
-        <div class="sec-title"><span class="mdi mdi-key-variant sec-ico" aria-hidden="true"></span>{{ $t('鉴权 Token') }}</div>
-        <div class="item-group">
-          <div class="item-col">
-            <div class="item stack">
-              <div class="item-head">
-                <span class="name mono">{{ mcpToken ? (showToken ? mcpToken : mcpToken.slice(0, 8) + '••••••••' + mcpToken.slice(-4)) : $t('连接库解锁后生成') }}</span>
-                <span class="setting-tip">{{ $t('重置后旧 token 立即失效') }}</span>
-              </div>
-              <div class="item-body">
-                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="showToken = !showToken">{{ showToken ? $t('隐藏') : $t('显示') }}</button>
-                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copyToken">{{ $t('复制') }}</button>
-                <button class="lm-btn ghost sm danger-text" :disabled="busy" @click="resetToken">{{ $t('重置') }}</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="items-wrapper">
-        <div class="sec-title"><span class="mdi mdi-code-json sec-ico" aria-hidden="true"></span>{{ $t('客户端配置片段') }}</div>
-        <div class="item-group">
-          <div class="item-col">
-            <div class="item stack">
-              <div class="item-head"><span class="setting-tip">{{ $t('含真实 token，请勿外发') }}</span></div>
-              <div class="item-body">
-                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('claude')">{{ $t('Claude Code') }}</button>
-                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('cursor')">{{ $t('Cursor') }}</button>
-                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('vscode')">{{ $t('VS Code') }}</button>
-                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('codex')">{{ $t('Codex') }}</button>
-                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('json')">{{ $t('通用 JSON') }}</button>
-                <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('curl')">{{ $t('curl 示例') }}</button>
-              </div>
-            </div>
-            <div class="item stack">
-              <div class="item-body"><pre class="lm-sql mono snippet">{{ mcpSnippetPreview }}</pre></div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="items-wrapper">
-        <div class="sec-title"><span class="mdi mdi-history sec-ico" aria-hidden="true"></span>{{ $t('调用记录') }}</div>
-        <div class="item-group">
-          <div class="item-col">
-            <div class="item">
-              <span class="value">
-                <input v-model="mcpLogKw" class="lm-input ctl-input-sm" :placeholder="$t('筛选工具/连接/客户端')">
-                <select v-model="mcpLogOk" class="lm-input ctl-input-sm">
-                  <option value="">{{ $t('全部') }}</option><option value="ok">{{ $t('成功') }}</option><option value="bad">{{ $t('失败') }}</option>
-                </select>
-                <button class="lm-btn ghost" :disabled="busy" @click="loadMcpLogs"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新记录') }}</button>
-                <button class="lm-btn ghost" :disabled="!filteredLogs.length" @click="exportLogs">{{ $t('导出') }}</button>
-                <button class="lm-btn ghost danger-text" :disabled="busy || !mcpLogs.length" @click="clearMcpLogs">{{ $t('清空记录') }}</button>
+              <span class="switch"><input type="checkbox" v-model="mcpAllowSql" :disabled="mcp.running" @change="saveMcpConfig"><span class="track"></span></span>
+            </label>
+            <label class="mcp-perm" :class="{on:mcpAllowTerminal}">
+              <span class="mdi mdi-console mcp-perm-ico" aria-hidden="true"></span>
+              <span class="mcp-perm-main">
+                <span class="mcp-perm-name">{{ $t('终端与文件') }}<span class="mcp-risk">{{ $t('高风险') }}</span></span>
+                <span class="mcp-perm-sub mono">SSH · {{ $t('文件列表') }}</span>
               </span>
+              <span class="switch"><input type="checkbox" v-model="mcpAllowTerminal" :disabled="mcp.running" @change="saveMcpConfig"><span class="track"></span></span>
+            </label>
+          </div>
+          <div class="mcp-row">
+            <span class="mcp-label">{{ $t('SSH 命令模式') }}</span>
+            <div class="mcp-seg">
+              <button :class="{on:mcpSshMode==='approval'}" :disabled="mcp.running" @click="setSshMode('approval')">{{ $t('弹窗审批') }}</button>
+              <button :class="{on:mcpSshMode==='allowlist'}" :disabled="mcp.running" @click="setSshMode('allowlist')">{{ $t('命令白名单') }}</button>
             </div>
-            <div v-if="!mcpLogs.length" class="item"><span class="muted">{{ $t('暂无调用记录，外部客户端调用工具后会出现在这里。') }}</span></div>
-            <div v-for="log in filteredLogs" :key="log.id" class="item log-item">
-              <span class="lm-tag" :class="{ok:log.ok, bad:!log.ok}">{{ log.ok ? $t('成功') : $t('失败') }}</span>
-              <div class="model-main">
-                <span class="name mono">{{ log.tool || log.method }}<span v-if="log.asset_name" class="muted"> · {{ log.asset_name }}</span><span v-if="log.client" class="muted"> · {{ log.client }}</span></span>
-                <span v-if="log.summary" class="setting-tip mono">{{ log.summary }}</span>
-              </div>
-              <span class="value muted mono hint">{{ fmtLogTime(log.ts_ms) }} · {{ log.duration_ms }}ms</span>
-            </div>
+            <span class="mcp-spacer"></span>
+            <span class="mcp-label" :title="$t('数据工具只读，写操作请回应用内。')">{{ $t('当前暴露工具') }}</span>
+            <span class="tool-chips"><span v-for="tool in (mcp.tools || [])" :key="tool" class="lm-tag mono">{{ tool }}</span></span>
+          </div>
+          <textarea v-if="mcpSshMode==='allowlist'" v-model="mcpCmdAllow" class="lm-input area mono mcp-allow" rows="3" :disabled="mcp.running" @change="saveMcpConfig"
+            :title="$t('命令前缀白名单（每行一条，如 ls / df -h / systemctl status；含 ; | & 等符号的命令一律拒绝）')" placeholder="ls&#10;df -h"></textarea>
+          <div class="mcp-row wrap">
+            <span class="mcp-label">{{ $t('连接白名单') }}</span>
+            <label v-for="a in mcpAssets" :key="a.id" class="lm-tag mcp-asset" :class="{on:mcpAllowlist.includes(a.id)}">
+              <input type="checkbox" :checked="mcpAllowlist.includes(a.id)" :disabled="mcp.running" @change="toggleAllowAsset(a.id, $event.target.checked)"> {{ a.name }}
+            </label>
+            <span v-if="!mcpAssets.length" class="mcp-muted">{{ $t('暂无连接') }}</span>
+            <span class="mcp-muted">{{ $t('不勾选任何连接 = 全部暴露；勾选后仅勾选的连接对 MCP 可见') }}</span>
           </div>
         </div>
+
+        <div class="mcp-card">
+          <div class="mcp-row">
+            <span class="mdi mdi-key-variant mcp-ico" aria-hidden="true"></span>
+            <span class="mcp-label">{{ $t('鉴权 Token') }}</span>
+            <span class="mono mcp-token">{{ mcpToken ? (showToken ? mcpToken : mcpToken.slice(0, 8) + '••••••••' + mcpToken.slice(-4)) : $t('连接库解锁后生成') }}</span>
+            <span class="mcp-spacer"></span>
+            <button class="lm-icon-btn" :title="showToken ? $t('隐藏') : $t('显示')" :disabled="!mcpToken" @click="showToken = !showToken"><v-icon size="15">{{ showToken ? 'mdi-eye-off-outline' : 'mdi-eye-outline' }}</v-icon></button>
+            <button class="lm-icon-btn" :title="$t('复制')" :disabled="!mcpToken" @click="copyToken"><v-icon size="15">mdi-content-copy</v-icon></button>
+            <button class="lm-btn ghost sm danger-text" :title="$t('重置后旧 token 立即失效')" :disabled="busy" @click="resetToken">{{ $t('重置') }}</button>
+          </div>
+          <div class="mcp-row wrap">
+            <span class="mdi mdi-code-json mcp-ico" aria-hidden="true"></span>
+            <span class="mcp-label" :title="$t('含真实 token，请勿外发')">{{ $t('客户端配置片段') }}</span>
+            <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('claude')">Claude Code</button>
+            <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('cursor')">Cursor</button>
+            <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('vscode')">VS Code</button>
+            <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('codex')">Codex</button>
+            <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('json')">{{ $t('通用 JSON') }}</button>
+            <button class="lm-btn ghost sm" :disabled="!mcpToken" @click="copySnippet('curl')">{{ $t('curl 示例') }}</button>
+            <span class="mcp-spacer"></span>
+            <button class="lm-btn ghost sm" @click="showSnippet = !showSnippet">{{ showSnippet ? $t('收起') : $t('展开') }}</button>
+          </div>
+          <pre v-if="showSnippet" class="lm-sql mono snippet">{{ mcpSnippetPreview }}</pre>
+        </div>
+
+        <div class="mcp-card">
+          <div class="mcp-row">
+            <span class="mdi mdi-history mcp-ico" aria-hidden="true"></span>
+            <span class="mcp-label">{{ $t('调用记录') }}</span>
+            <span v-if="mcpLogs.length" class="mcp-muted">{{ mcpLogs.length }}</span>
+            <span class="mcp-spacer"></span>
+            <input v-model="mcpLogKw" class="lm-input mcp-filter" :placeholder="$t('筛选工具/连接/客户端')">
+            <select v-model="mcpLogOk" class="lm-input mcp-filter-sel">
+              <option value="">{{ $t('全部') }}</option><option value="ok">{{ $t('成功') }}</option><option value="bad">{{ $t('失败') }}</option>
+            </select>
+            <button class="lm-icon-btn" :title="$t('刷新记录')" :disabled="busy" @click="loadMcpLogs"><v-icon size="15">mdi-refresh</v-icon></button>
+            <button class="lm-icon-btn" :title="$t('导出')" :disabled="!filteredLogs.length" @click="exportLogs"><v-icon size="15">mdi-download-outline</v-icon></button>
+            <button class="lm-icon-btn danger-text" :title="$t('清空记录')" :disabled="busy || !mcpLogs.length" @click="clearMcpLogs"><v-icon size="15">mdi-delete-outline</v-icon></button>
+          </div>
+          <div v-if="!mcpLogs.length" class="mcp-empty">{{ $t('暂无调用记录，外部客户端调用工具后会出现在这里。') }}</div>
+          <div v-for="log in filteredLogs" :key="log.id" class="mcp-log">
+            <span class="lm-tag" :class="{ok:log.ok, bad:!log.ok}">{{ log.ok ? $t('成功') : $t('失败') }}</span>
+            <span class="mono mcp-log-tool">{{ log.tool || log.method }}</span>
+            <span v-if="log.asset_name" class="mcp-muted">{{ log.asset_name }}</span>
+            <span v-if="log.client" class="mcp-muted">{{ log.client }}</span>
+            <span v-if="log.summary" class="mcp-muted mono mcp-log-sum">{{ log.summary }}</span>
+            <span class="mcp-spacer"></span>
+            <span class="mcp-muted mono">{{ fmtLogTime(log.ts_ms) }} · {{ log.duration_ms }}ms</span>
+          </div>
+        </div>
+        <McpClientSettings @message="show" />
       </div>
-      <McpClientSettings @message="show" />
     </template>
   </div>
 </template>
@@ -337,6 +302,7 @@ const mcpToken = ref(''), showToken = ref(false)
 const mcpLogs = ref([])
 const mcpSshMode = ref('approval'), mcpCmdAllow = ref(''), mcpAllowlist = ref([]), mcpAssets = ref([])
 const mcpSelfTest = ref(''), mcpLogKw = ref(''), mcpLogOk = ref('')
+const showSnippet = ref(false)
 const filteredLogs = computed(() => mcpLogs.value.filter(l => {
   if (mcpLogOk.value === 'ok' && !l.ok) return false
   if (mcpLogOk.value === 'bad' && l.ok) return false
@@ -567,6 +533,7 @@ function mcpExtra() {
     commandAllowlist: mcpCmdAllow.value.split('\n').map(x => x.trim()).filter(Boolean),
   }
 }
+function setSshMode(mode) { if (mcp.value.running || mcpSshMode.value === mode) return; mcpSshMode.value = mode; saveMcpConfig() }
 function toggleAllowAsset(id, on) {
   mcpAllowlist.value = on ? [...new Set([...mcpAllowlist.value, id])] : mcpAllowlist.value.filter(x => x !== id)
   saveMcpConfig()
@@ -705,4 +672,44 @@ onMounted(() => { loadModels(); loadPresets(); loadMcp() })
   .preset-list{width:100%}
   .ctl-input{width:100%}
 }
+/* MCP 页紧凑布局 */
+.mcp{display:flex;flex-direction:column;gap:12px;min-width:0}
+.mcp-card{border:1px solid var(--border-soft);border-radius:12px;background:var(--surface-2);padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.mcp-hero{flex-direction:row;align-items:center;gap:10px;padding:10px 14px;flex-wrap:wrap}
+.mcp-title{font-size:14px;font-weight:600}
+.mcp-label{font-size:12.5px;font-weight:500;white-space:nowrap}
+.mcp-muted{color:var(--muted);font-size:11.5px;white-space:nowrap}
+.mcp-spacer{flex:1;min-width:8px}
+.mcp-ico{font-size:16px;color:var(--muted);flex:none}
+.mcp-port{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted)}
+.mcp-port-input{width:84px;height:30px;text-align:right}
+.mcp-note{color:var(--muted);font-size:11.5px;padding:0 4px;word-break:break-all}
+.mcp-grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.mcp-perm{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--border-soft);border-radius:10px;background:var(--surface);cursor:pointer;min-width:0;transition:border-color .15s,background .15s}
+.mcp-perm:hover{border-color:var(--primary)}
+.mcp-perm.on{border-color:var(--primary);background:var(--primary-soft)}
+.mcp-perm-ico{font-size:20px;color:var(--muted);flex:none}
+.mcp-perm.on .mcp-perm-ico{color:var(--primary)}
+.mcp-perm-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.mcp-perm-name{font-size:13px;font-weight:550;display:inline-flex;align-items:center;gap:6px}
+.mcp-risk{font-size:10.5px;font-weight:600;color:var(--danger);border:1px solid var(--danger);border-radius:4px;padding:0 4px;line-height:1.5;opacity:.85}
+.mcp-perm-sub{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mcp-row{display:flex;align-items:center;gap:8px;min-width:0}
+.mcp-row.wrap{flex-wrap:wrap}
+.mcp-seg{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--border-soft);border-radius:9px;background:var(--surface)}
+.mcp-seg button{padding:4px 12px;border:none;border-radius:7px;background:transparent;color:var(--muted);font-size:12px;cursor:pointer;white-space:nowrap}
+.mcp-seg button:hover:not(:disabled){color:var(--text)}
+.mcp-seg button.on{background:var(--primary);color:#fff;font-weight:600}
+.mcp-seg button:disabled{opacity:.5;cursor:default}
+.mcp-allow{width:100%}
+.mcp-asset{cursor:pointer;padding:3px 9px}
+.mcp-asset.on{border-color:var(--primary);color:var(--primary);background:var(--primary-soft)}
+.mcp-token{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.mcp-filter{width:170px;height:30px}
+.mcp-filter-sel{width:76px;height:30px}
+.mcp-empty{color:var(--muted);font-size:12px;padding:2px 0}
+.mcp-log{display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid var(--border-soft);font-size:12px;min-width:0}
+.mcp-log-tool{font-weight:550;white-space:nowrap}
+.mcp-log-sum{overflow:hidden;text-overflow:ellipsis;min-width:0}
+@media (max-width:900px){.mcp-grid2{grid-template-columns:1fr}}
 </style>

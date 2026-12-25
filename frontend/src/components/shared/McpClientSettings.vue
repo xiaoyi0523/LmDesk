@@ -1,118 +1,89 @@
 <template>
-  <!-- 外部 MCP client（只读限权）：配置外部服务、列工具看策略判定、
-       只读调用；写工具由后端同一权限策略拦截，前端不绕过。 -->
-  <div class="items-wrapper">
-    <div class="sec-title"><span class="mdi mdi-lan-connect sec-ico" aria-hidden="true"></span>{{ $t('外部 MCP 服务（只读）') }}</div>
-    <div class="item-group">
-      <div class="item-col">
-        <div class="item stack">
-          <div class="item-body" style="justify-content:flex-start;flex-wrap:wrap;gap:6px">
-            <button class="lm-btn" :disabled="busy" @click="addServer"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加外部服务') }}</button>
-            <button class="lm-btn ghost" :disabled="busy" @click="load"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
-          </div>
-        </div>
-        <div v-if="!servers.length" class="item"><span class="muted">{{ $t('尚未配置外部 MCP 服务') }}</span></div>
-        <div v-for="s in servers" :key="s.id || s._key" class="item stack">
-          <div class="item-head">
-            <span class="name">{{ s.name || $t('未命名服务') }}
-              <span class="lm-tag">{{ s.transport === 'stdio' ? 'stdio' : 'HTTP' }}</span>
-              <span v-if="!s.enabled" class="lm-tag">{{ $t('已停用') }}</span>
-            </span>
-            <span class="setting-tip mono">{{ s.transport === 'stdio' ? [s.command, ...(s.args || [])].join(' ') : s.url }}</span>
-          </div>
-          <div class="item-body" style="justify-content:flex-start;flex-wrap:wrap;gap:6px">
-            <button class="lm-btn ghost sm" :disabled="busy" @click="editServer(s)">{{ $t('编辑') }}</button>
-            <button class="lm-btn ghost sm" :disabled="busy || !s.id" @click="listTools(s)">{{ $t('连接并列工具') }}</button>
-            <button class="lm-btn ghost sm danger-text" :disabled="busy" @click="removeServer(s)">{{ $t('删除') }}</button>
-          </div>
-          <template v-if="toolsOf[s.id]">
-            <div v-if="!toolsOf[s.id].length" class="setting-tip">{{ $t('该服务未返回任何工具') }}</div>
-            <div v-for="tool in toolsOf[s.id]" :key="tool.name" class="tool-row">
-              <span class="lm-tag" :class="tool.read_only ? 'ok' : 'bad'">
-                {{ tool.read_only ? $t('只读可调用') : $t('已拦截') }}</span>
-              <div class="tool-main">
-                <span class="name mono">{{ tool.name }}</span>
-                <span class="setting-tip">{{ tool.description || tool.policy_reason }}</span>
-                <span class="setting-tip">{{ tool.policy_reason }}</span>
-              </div>
-              <button class="lm-icon-btn" :title="$t('权限解读')" @click="aiPermission(s, tool)">
-                <v-icon size="15">mdi-creation-outline</v-icon>
-              </button>
-              <button class="lm-btn ghost sm" :disabled="busy || !tool.read_only"
-                @click="pickTool(s, tool)">{{ $t('调用') }}</button>
-            </div>
-          </template>
-        </div>
+  <!-- 外部 MCP client（只读限权）：紧凑卡片，写工具由后端同一权限策略拦截 -->
+  <div class="ext-card">
+    <div class="ext-row">
+      <span class="mdi mdi-lan-connect ext-ico" aria-hidden="true"></span>
+      <span class="ext-title">{{ $t('外部 MCP 服务（只读）') }}</span>
+      <span v-if="servers.length" class="ext-muted">{{ servers.length }}</span>
+      <span class="ext-spacer"></span>
+      <button class="lm-icon-btn" :title="$t('刷新')" :disabled="busy" @click="load"><v-icon size="15">mdi-refresh</v-icon></button>
+      <button class="lm-btn ghost sm" :disabled="busy" @click="addServer"><v-icon size="14">mdi-plus</v-icon>{{ $t('添加外部服务') }}</button>
+    </div>
+    <div v-if="!servers.length" class="ext-empty">{{ $t('尚未配置外部 MCP 服务') }}</div>
+    <div v-for="s in servers" :key="s.id || s._key" class="ext-server">
+      <div class="ext-row">
+        <span class="ext-name">{{ s.name || $t('未命名服务') }}</span>
+        <span class="lm-tag">{{ s.transport === 'stdio' ? 'stdio' : 'HTTP' }}</span>
+        <span v-if="!s.enabled" class="lm-tag">{{ $t('已停用') }}</span>
+        <span class="ext-muted mono ext-addr">{{ s.transport === 'stdio' ? [s.command, ...(s.args || [])].join(' ') : s.url }}</span>
+        <span class="ext-spacer"></span>
+        <button class="lm-btn ghost sm" :disabled="busy || !s.id" @click="listTools(s)">{{ $t('连接并列工具') }}</button>
+        <button class="lm-icon-btn" :title="$t('编辑')" :disabled="busy" @click="editServer(s)"><v-icon size="15">mdi-pencil-outline</v-icon></button>
+        <button class="lm-icon-btn danger-text" :title="$t('删除')" :disabled="busy" @click="removeServer(s)"><v-icon size="15">mdi-delete-outline</v-icon></button>
       </div>
+      <template v-if="toolsOf[s.id]">
+        <div v-if="!toolsOf[s.id].length" class="ext-empty">{{ $t('该服务未返回任何工具') }}</div>
+        <div v-for="tool in toolsOf[s.id]" :key="tool.name" class="ext-tool">
+          <span class="lm-tag" :class="tool.read_only ? 'ok' : 'bad'">{{ tool.read_only ? $t('只读可调用') : $t('已拦截') }}</span>
+          <span class="mono ext-tool-name" :title="tool.description || tool.policy_reason">{{ tool.name }}</span>
+          <span class="ext-muted ext-tool-desc">{{ tool.description || tool.policy_reason }}</span>
+          <span class="ext-spacer"></span>
+          <button class="lm-icon-btn" :title="$t('权限解读')" @click="aiPermission(s, tool)"><v-icon size="15">mdi-creation-outline</v-icon></button>
+          <button class="lm-btn ghost sm" :disabled="busy || !tool.read_only" @click="pickTool(s, tool)">{{ $t('调用') }}</button>
+        </div>
+      </template>
     </div>
   </div>
 
-  <div v-if="form" class="items-wrapper">
-    <div class="sec-title"><span class="mdi mdi-pencil-outline sec-ico" aria-hidden="true"></span>{{ form.id ? $t('编辑外部服务') : $t('添加外部服务') }}</div>
-    <div class="item-group">
-      <div class="item-col">
-        <div class="item"><span class="name">{{ $t('名称') }}</span>
-          <span class="value"><input v-model="form.name" class="lm-input ctl-input" :placeholder="$t('例如：文档检索')"></span></div>
-        <div class="item"><span class="name">{{ $t('传输方式') }}</span>
-          <span class="value">
-            <select v-model="form.transport" class="lm-input ctl-input-sm">
-              <option value="http">HTTP</option>
-              <option value="stdio">stdio</option>
-            </select>
-          </span></div>
-        <div v-if="form.transport === 'http'" class="item stack">
-          <div class="item-head"><span class="name">{{ $t('服务地址（Streamable HTTP）') }}</span></div>
-          <div class="item-body"><input v-model="form.url" class="lm-input mono" placeholder="http://127.0.0.1:3000/mcp"></div>
-        </div>
-        <template v-else>
-          <div class="item stack">
-            <div class="item-head"><span class="name">{{ $t('启动命令') }}</span>
-              <span class="setting-tip">{{ $t('直接执行该程序，不经 shell；参数逐行填写') }}</span></div>
-            <div class="item-body"><input v-model="form.command" class="lm-input mono" placeholder="npx"></div>
-          </div>
-          <div class="item stack">
-            <div class="item-head"><span class="name">{{ $t('命令参数（每行一个）') }}</span></div>
-            <div class="item-body"><textarea v-model="form.args_text" class="lm-input area mono" rows="3"
-              placeholder="-y&#10;@modelcontextprotocol/server-filesystem&#10;/path"></textarea></div>
-          </div>
-        </template>
-        <div class="item stack">
-          <div class="item-head"><span class="name">{{ form.transport === 'http' ? $t('请求头（一行一个「名称: 值」，值留空保留已存值）') : $t('环境变量（一行一个「名称=值」，值留空保留已存值）') }}</span></div>
-          <div class="item-body"><textarea v-model="form.secrets_text" class="lm-input area mono" rows="3"
-            :placeholder="form.transport === 'http' ? 'Authorization: Bearer …' : 'API_KEY='"></textarea></div>
-        </div>
-        <div class="item"><span class="name">{{ $t('启用') }}</span>
-          <span class="value"><label class="switch"><input type="checkbox" v-model="form.enabled"><span class="track"></span></label></span></div>
-        <div class="item">
-          <span class="value" style="justify-content:flex-start">
-            <button class="lm-btn primary" :disabled="busy" @click="saveServer">{{ $t('保存') }}</button>
-            <button class="lm-btn ghost" @click="form = null">{{ $t('取消') }}</button>
-          </span>
-        </div>
-      </div>
+  <div v-if="form" class="ext-card">
+    <div class="ext-row">
+      <span class="mdi mdi-pencil-outline ext-ico" aria-hidden="true"></span>
+      <span class="ext-title">{{ form.id ? $t('编辑外部服务') : $t('添加外部服务') }}</span>
+    </div>
+    <div class="ext-form-grid">
+      <label class="ext-field"><span>{{ $t('名称') }}</span>
+        <input v-model="form.name" class="lm-input" :placeholder="$t('例如：文档检索')"></label>
+      <label class="ext-field"><span>{{ $t('传输方式') }}</span>
+        <span class="ext-seg">
+          <button :class="{on:form.transport==='http'}" @click="form.transport='http'">HTTP</button>
+          <button :class="{on:form.transport==='stdio'}" @click="form.transport='stdio'">stdio</button>
+        </span></label>
+      <label v-if="form.transport === 'http'" class="ext-field wide"><span>{{ $t('服务地址（Streamable HTTP）') }}</span>
+        <input v-model="form.url" class="lm-input mono" placeholder="http://127.0.0.1:3000/mcp"></label>
+      <template v-else>
+        <label class="ext-field wide"><span :title="$t('直接执行该程序，不经 shell；参数逐行填写')">{{ $t('启动命令') }}</span>
+          <input v-model="form.command" class="lm-input mono" placeholder="npx"></label>
+        <label class="ext-field wide"><span>{{ $t('命令参数（每行一个）') }}</span>
+          <textarea v-model="form.args_text" class="lm-input area mono" rows="3"
+            placeholder="-y&#10;@modelcontextprotocol/server-filesystem&#10;/path"></textarea></label>
+      </template>
+      <label class="ext-field wide"><span>{{ form.transport === 'http' ? $t('请求头（一行一个「名称: 值」，值留空保留已存值）') : $t('环境变量（一行一个「名称=值」，值留空保留已存值）') }}</span>
+        <textarea v-model="form.secrets_text" class="lm-input area mono" rows="3"
+          :placeholder="form.transport === 'http' ? 'Authorization: Bearer …' : 'API_KEY='"></textarea></label>
+    </div>
+    <div class="ext-row">
+      <span class="ext-label">{{ $t('启用') }}</span>
+      <label class="switch"><input type="checkbox" v-model="form.enabled"><span class="track"></span></label>
+      <span class="ext-spacer"></span>
+      <button class="lm-btn ghost" @click="form = null">{{ $t('取消') }}</button>
+      <button class="lm-btn primary" :disabled="busy" @click="saveServer">{{ $t('保存') }}</button>
     </div>
   </div>
 
-  <div v-if="callTarget" class="items-wrapper">
-    <div class="sec-title"><span class="mdi mdi-play-circle-outline" aria-hidden="true"></span>{{ $t('只读调用') }} · {{ callTarget.server.name }} / {{ callTarget.tool.name }}</div>
-    <div class="item-group">
-      <div class="item-col">
-        <div class="item stack">
-          <div class="item-head"><span class="name">{{ $t('参数（JSON）') }}</span>
-            <span class="setting-tip mono">{{ JSON.stringify(callTarget.tool.input_schema || {}) }}</span></div>
-          <div class="item-body"><textarea v-model="callArgs" class="lm-input area mono" rows="4" placeholder="{}"></textarea></div>
-        </div>
-        <div class="item">
-          <span class="value" style="justify-content:flex-start">
-            <button class="lm-btn primary" :disabled="busy" @click="doCall">{{ busy ? $t('调用中…') : $t('调用（只读）') }}</button>
-            <button class="lm-btn ghost" @click="callTarget = null; callResult = ''">{{ $t('关闭') }}</button>
-          </span>
-        </div>
-        <div v-if="callResult" class="item stack">
-          <div class="item-body"><pre class="lm-sql mono result">{{ callResult }}</pre></div>
-        </div>
-      </div>
+  <div v-if="callTarget" class="ext-card">
+    <div class="ext-row">
+      <span class="mdi mdi-play-circle-outline ext-ico" aria-hidden="true"></span>
+      <span class="ext-title">{{ $t('只读调用') }} · {{ callTarget.server.name }} / {{ callTarget.tool.name }}</span>
+      <span class="ext-spacer"></span>
+      <button class="lm-btn ghost sm" @click="callTarget = null; callResult = ''">{{ $t('关闭') }}</button>
     </div>
+    <label class="ext-field"><span :title="JSON.stringify(callTarget.tool.input_schema || {})">{{ $t('参数（JSON）') }}</span>
+      <textarea v-model="callArgs" class="lm-input area mono" rows="4" placeholder="{}"></textarea></label>
+    <div class="ext-row">
+      <span class="ext-spacer"></span>
+      <button class="lm-btn primary" :disabled="busy" @click="doCall">{{ busy ? $t('调用中…') : $t('调用（只读）') }}</button>
+    </div>
+    <pre v-if="callResult" class="lm-sql mono result">{{ callResult }}</pre>
   </div>
 </template>
 <script setup>
@@ -255,4 +226,26 @@ onMounted(load)
 .tool-row{display:flex;align-items:flex-start;gap:8px;padding:6px 0;border-top:1px solid var(--border-soft)}
 .tool-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;align-items:flex-start}
 .result{width:100%;max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+
+.ext-card{border:1px solid var(--border-soft);border-radius:12px;background:var(--surface-2);padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.ext-row{display:flex;align-items:center;gap:8px;min-width:0}
+.ext-title{font-size:13px;font-weight:600;white-space:nowrap}
+.ext-label{font-size:12.5px;font-weight:500}
+.ext-ico{font-size:16px;color:var(--muted);flex:none}
+.ext-muted{color:var(--muted);font-size:11.5px;white-space:nowrap}
+.ext-spacer{flex:1;min-width:8px}
+.ext-empty{color:var(--muted);font-size:12px;padding:2px 0}
+.ext-server{display:flex;flex-direction:column;gap:6px;padding-top:10px;border-top:1px solid var(--border-soft)}
+.ext-name{font-size:13px;font-weight:550;white-space:nowrap}
+.ext-addr{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ext-tool{display:flex;align-items:center;gap:8px;padding:5px 0 5px 4px;border-top:1px solid var(--border-soft);font-size:12px;min-width:0}
+.ext-tool-name{font-weight:550;white-space:nowrap}
+.ext-tool-desc{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ext-form-grid{display:grid;grid-template-columns:1fr auto;gap:10px 14px;align-items:end}
+.ext-field{display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:500;min-width:0}
+.ext-field.wide{grid-column:1/-1}
+.ext-seg{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--border-soft);border-radius:9px;background:var(--surface)}
+.ext-seg button{padding:4px 14px;border:none;border-radius:7px;background:transparent;color:var(--muted);font-size:12px;cursor:pointer}
+.ext-seg button:hover{color:var(--text)}
+.ext-seg button.on{background:var(--primary);color:#fff;font-weight:600}
 </style>
