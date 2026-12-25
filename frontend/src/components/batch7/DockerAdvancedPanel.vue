@@ -393,10 +393,10 @@ async function selectNode(node) {
 <style scoped>
 .docker-adv{flex:1;display:flex;flex-direction:column;gap:14px;font-size:12.5px;padding:16px;overflow:auto;min-height:0}
 .head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.seg{display:inline-flex;flex-wrap:wrap;gap:2px;background:var(--surface);border:1px solid var(--border-soft);border-radius:100px;padding:3px}
-.seg button{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 16px;border-radius:100px;background:transparent;color:var(--muted);font-size:12.5px;cursor:pointer;transition:background-color .15s,color .15s}
+.seg{display:flex;gap:2px;flex-wrap:wrap;padding:3px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border-soft)}
+.seg button{display:inline-flex;align-items:center;gap:5px;height:27px;padding:0 12px;border:0;border-radius:6px;background:transparent;color:var(--muted);font-size:12.5px;cursor:pointer;transition:background .15s,color .15s}
 .seg button:hover{color:var(--text)}
-.seg button.on{background:var(--text);color:var(--surface);font-weight:600}
+.seg button.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 4px rgba(20,30,50,.10)}
 .note-chip{display:inline-flex;align-items:center;gap:5px;background:rgba(217,147,13,.12);color:var(--warning);border-radius:100px;padding:5px 13px;font-size:11.5px;font-weight:550;cursor:help}
 .banner{display:flex;align-items:center;gap:9px;border-radius:12px;padding:11px 15px;font-size:12.5px;word-break:break-all}
 .banner.err{background:rgba(214,69,69,.08);color:var(--danger);border:1px solid rgba(214,69,69,.25)}
