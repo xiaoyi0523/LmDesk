@@ -11,6 +11,10 @@
 # 平台与产物：
 #   macOS arm64 / x64（.dmg + .app）、Windows x64（.msi + .exe NSIS）、
 #   Linux x64（.AppImage + .deb）
+# 无人值守 Worker：crates/lm-worker 存在时先构建 lm-worker 二进制，
+# 以 Tauri externalBin sidecar 打进四端安装包（随 GUI 同版本更新），
+# 并另附一份 LmDesk-lm-worker_<版本>_<target> 独立资产供远程部署；
+# crate 尚未入库时跳过并警告，不拖垮现有四端发布（构建失败则报错）。
 # macOS 无 Developer ID 证书，走 ad-hoc 临时签名（tauri.conf.json
 # signingIdentity="-" 内置打包），不再提示「已损坏」；未公证，首次打开
 # 仍可能需右键 → 打开，或去系统设置 → 隐私与安全性点「仍要打开」。
@@ -251,6 +255,61 @@ jobs:
             if [ -n "${!v}" ]; then echo "$v=${!v}" >> "$GITHUB_ENV"; fi
           done
 
+      # 无人值守 Worker sidecar：先构建 lm-worker 并按 Tauri externalBin
+      # 命名（binaries/lm-worker-<target>[.exe]）放好，CI 内注入
+      # bundle.externalBin 后随安装包一起打包、随 updater 整包更新，
+      # 系统单元指向的 sidecar 路径更新后自检修复（见 docs/guide/
+      # unattended-worker.md）。crates/lm-worker 未入库时跳过并警告，
+      # 不让现有四端发布因 Worker 缺席而失败；crate 在但构建失败则
+      # 直接报错，不静默发缺 Worker 的包。
+      - name: 构建 lm-worker 并准备 sidecar
+        id: worker
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          DUCKDB_LIB_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
+          DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
+          LD_LIBRARY_PATH: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
+        run: |
+          set -euo pipefail
+          if [ ! -f crates/lm-worker/Cargo.toml ]; then
+            echo "::warning::crates/lm-worker 不存在，跳过 lm-worker sidecar，本次只发 GUI 四端包"
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if grep -q 'crates/lm-worker' Cargo.toml; then
+            cargo build --release --target "$TARGET" \
+              --target-dir "$GITHUB_WORKSPACE/target" -p lm-worker
+          else
+            cargo build --release --target "$TARGET" \
+              --target-dir "$GITHUB_WORKSPACE/target" \
+              --manifest-path crates/lm-worker/Cargo.toml
+          fi
+          ext=""
+          if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
+          src="target/$TARGET/release/lm-worker$ext"
+          test -f "$src" || { echo "::error::lm-worker 构建产物不存在: $src"; ls "target/$TARGET/release" | head -50; exit 1; }
+          mkdir -p src-tauri/binaries
+          cp "$src" "src-tauri/binaries/lm-worker-$TARGET$ext"
+          # 独立资产（远程部署/手动安装用）：放 bundle 目录随
+          # Artifacts 与 Release 一起上传，命名不与 updater 产物
+          # （*-setup.exe/*.AppImage/*.app.tar.gz）冲突
+          version=$(python3 -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          mkdir -p "target/$TARGET/release/bundle/worker"
+          cp "$src" "target/$TARGET/release/bundle/worker/LmDesk-lm-worker_${version}_${TARGET}$ext"
+          # CI 内注入 externalBin（不改仓库里的 tauri.conf.json）
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path('src-tauri/tauri.conf.json')
+          conf = json.loads(p.read_text())
+          conf.setdefault('bundle', {})['externalBin'] = ['binaries/lm-worker']
+          p.write_text(json.dumps(conf, ensure_ascii=False, indent=2) + '\n')
+          print('bundle.externalBin 已注入:', conf['bundle']['externalBin'])
+          PY
+          ls -la src-tauri/binaries "target/$TARGET/release/bundle/worker"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
       - name: 打包（Tauri 2）
         uses: tauri-apps/tauri-action@v0
         env:
@@ -319,6 +378,34 @@ jobs:
               echo "OK Linux: libduckdb.so in $deb" ;;
           esac
 
+      # lm-worker sidecar 必须真打进安装包：缺了无人值守就无从谈起，
+      # 打包后当场验，验不过不许发（crate 缺席跳过时不验）
+      - name: 校验 lm-worker sidecar 已打进产物
+        if: steps.worker.outputs.built == 'true'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bundle="target/$TARGET/release/bundle"
+          ls "$bundle"/worker/LmDesk-lm-worker_* >/dev/null || { echo "::error::缺 lm-worker 独立资产"; exit 1; }
+          case "$RUNNER_OS" in
+            macOS)
+              app=$(find "$bundle" -maxdepth 2 -name '*.app' -type d | head -n 1)
+              test -n "$app" && test -f "$app/Contents/MacOS/lm-worker" || { echo "::error::app 内缺 Contents/MacOS/lm-worker sidecar"; find "$bundle" -name '*lm-worker*'; exit 1; }
+              echo "OK macOS sidecar: $app/Contents/MacOS/lm-worker" ;;
+            Windows)
+              exe=$(find "$bundle" -name '*-setup.exe' -type f | head -n 1)
+              test -n "$exe"
+              7z l "$exe" > /tmp/nsis-worker-list.txt && grep -qi 'lm-worker\.exe' /tmp/nsis-worker-list.txt || { echo "::error::NSIS 包内缺 lm-worker.exe sidecar"; exit 1; }
+              echo "OK Windows sidecar: lm-worker.exe in $exe" ;;
+            Linux)
+              deb=$(find "$bundle" -name '*.deb' -type f | head -n 1)
+              test -n "$deb"
+              dpkg-deb -c "$deb" > /tmp/deb-worker-list.txt && grep -q 'lm-worker' /tmp/deb-worker-list.txt || { echo "::error::deb 内缺 lm-worker sidecar"; dpkg-deb -c "$deb" | head -50; exit 1; }
+              echo "OK Linux sidecar: lm-worker in $deb" ;;
+          esac
+
       # Tauri 的 macOS updater 产物固定叫 LmDesk.app.tar.gz，两个架构同名，
       # 上传到同一个 Release 时后者会覆盖前者，latest.json 两架构指向同一文件、
       # 其中一个架构必然验签失败。按 dmg 的命名惯例改成带版本+架构的名字，
@@ -370,8 +457,7 @@ jobs:
             target/${{ matrix.target }}/release/bundle/**/LmDesk*.deb
             target/${{ matrix.target }}/release/bundle/**/LmDesk*.app.tar.gz
             target/${{ matrix.target }}/release/bundle/**/LmDesk*.sig
-
-      # 崩溃符号（审计四-28）：strip 后靠符号文件还原栈，单独保存不进 Release
+            target/${{ matrix.target }}/release/bundle/**/LmDesk-lm-worker*
       - name: 保存崩溃符号（dSYM/PDB/分离符号）
         if: always()
         uses: actions/upload-artifact@v4
@@ -477,6 +563,38 @@ jobs:
             --out "$(grep '^manifest=' "$GITHUB_OUTPUT" | cut -d= -f2)"
           cat dist/latest*.json
 
+      # 上传清单动态展开：lm-worker 独立资产只在 crate 已入库、确实
+      # 构建出来时才带上。写死通配符的话 crate 缺席时匹配不到，
+      # fail_on_unmatched_files 会让整个四端 Release 失败。
+      - name: 展开 Release 上传清单
+        id: release_files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, os
+          patterns = [
+              'dist/**/LmDesk*.dmg',
+              'dist/**/LmDesk*.msi',
+              'dist/**/LmDesk*.exe',
+              'dist/**/LmDesk*.AppImage',
+              'dist/**/LmDesk*.deb',
+              'dist/**/LmDesk*.app.tar.gz',
+              'dist/**/LmDesk*.sig',
+              'dist/**/LmDesk-lm-worker*',
+              'dist/latest*.json',
+          ]
+          # 同样只收 LmDesk 前缀，排除 linuxdeploy 工具文件混入 Release
+          files = sorted({f for p in patterns for f in glob.glob(p, recursive=True)})
+          assert files, 'Release 上传清单为空'
+          worker = [f for f in files if 'LmDesk-lm-worker' in f]
+          print(f'上传 {len(files)} 个文件，其中 lm-worker 独立资产 {len(worker)} 个')
+          for f in files:
+              print(' ', f)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as fh:
+              fh.write('files<<EOF\n' + '\n'.join(files) + '\nEOF\n')
+          PY
+
       - name: 创建 Release 并上传安装包
         uses: softprops/action-gh-release@v2
         with:
@@ -486,13 +604,4 @@ jobs:
           body_path: ${{ steps.notes.outputs.from_changelog == 'true' && '/tmp/release-notes.md' || '' }}
           generate_release_notes: ${{ steps.notes.outputs.from_changelog != 'true' }}
           fail_on_unmatched_files: true
-          # 同样只收 LmDesk 前缀，排除 linuxdeploy 工具文件混入 Release
-          files: |
-            dist/**/LmDesk*.dmg
-            dist/**/LmDesk*.msi
-            dist/**/LmDesk*.exe
-            dist/**/LmDesk*.AppImage
-            dist/**/LmDesk*.deb
-            dist/**/LmDesk*.app.tar.gz
-            dist/**/LmDesk*.sig
-            dist/latest*.json
+          files: ${{ steps.release_files.outputs.files }}

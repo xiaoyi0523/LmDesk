@@ -46,6 +46,7 @@ pub(crate) mod commands {
     pub(crate) mod schedule_retry;
     pub(crate) mod schedule_url;
     pub(crate) mod automation;
+    pub(crate) mod worker_unattended;
     pub(crate) mod remote_ext;
     pub(crate) mod notify;
 }
@@ -76,6 +77,7 @@ pub(crate) use commands::schedule_gate::*;
 pub(crate) use commands::schedule_retry::*;
 pub(crate) use commands::schedule_url::*;
 pub(crate) use commands::automation::*;
+pub(crate) use commands::worker_unattended::*;
 pub(crate) use commands::remote_ext::*;
 pub(crate) use commands::notify::*;
 
@@ -390,6 +392,8 @@ pub fn run() {
             automation_run_center, automation_worker_plan, automation_backup_verify,
             automation_alert_eval, automation_agent_draft, automation_model_draft, automation_team_export,
             automation_learning,
+            worker_status, worker_publish, worker_authorize, worker_revoke,
+            worker_results, worker_check, worker_remote_plan,
             ssh_admin, file_roadmap, docker_roadmap,
             wb_query_start, wb_query_status, wb_query_stop, wb_query_abandon, wb_query_export_result,
             wb_tx_action, wb_tx_state, wb_session_close, wb_table_filter,

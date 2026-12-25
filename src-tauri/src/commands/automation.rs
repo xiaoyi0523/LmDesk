@@ -212,9 +212,22 @@ pub(crate) fn automation_worker_plan(state: State<'_, AppState>,
     let cfg = worker::WorkerConfig {
         label: "com.lmdesk.worker".into(),
         program: std::env::current_exe()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| "LmDesk".into()),
-        args: vec!["--worker".into()],
+            .map(|p| {
+                // 独立 Worker sidecar 与 GUI 同目录（externalBin 落点）；
+                // 开发环境未打包 sidecar 时回退 GUI exe，计划里如实可见。
+                let sidecar = p.with_file_name(if cfg!(windows) {
+                    "lm-worker.exe"
+                } else {
+                    "lm-worker"
+                });
+                if sidecar.exists() {
+                    sidecar.to_string_lossy().into_owned()
+                } else {
+                    p.to_string_lossy().into_owned()
+                }
+            })
+            .unwrap_or_else(|_| "lm-worker".into()),
+        args: vec!["daemon".into()],
         workdir: workdir.clone(),
         log_path: log_path.clone(),
         schedule: worker::WorkerSchedule::Interval { secs: 60 },

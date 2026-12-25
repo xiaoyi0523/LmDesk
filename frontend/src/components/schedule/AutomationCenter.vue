@@ -534,6 +534,7 @@
             <p class="sc-hint">{{ $t(p.note) }}</p>
           </div>
         </div>
+        <WorkerUnattended :assets="assets" @toast="emit('toast', $event)" />
       </section>
     </div>
   </div>
@@ -552,6 +553,7 @@ import { automationRegistry, automationRunCenter, automationValidateDag,
   validateDagLocal, failureAdviceLocal, TARGET_TYPES } from '../../api/automation.js'
 import { statusOf } from './schedule-meta.js'
 import FailureNextSteps from './FailureNextSteps.vue'
+import WorkerUnattended from './WorkerUnattended.vue'
 import AlertNextSteps from '../monitor/AlertNextSteps.vue'
 import { dispatchSceneIntent, takePendingDraft }
   from '../../app-intent.js'

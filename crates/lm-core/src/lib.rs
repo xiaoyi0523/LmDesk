@@ -127,6 +127,8 @@ pub mod automation_team;
 pub mod automation_worker;
 /// 自动化动态学习（成功率/耗时/失败模式/习惯、预测与校准、优化建议）。
 pub mod automation_learn;
+/// 无人值守 Worker 纯逻辑（授权包/C 档/版本/recap/check 声明/diff/远程计划/学习租约）。
+pub mod worker_unattended;
 
 // ---------------------------------------------------------------------------
 // 测试

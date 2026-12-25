@@ -3763,7 +3763,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lm-ai"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "libc",
  "lm-core",
@@ -3776,7 +3776,7 @@ dependencies = [
 
 [[package]]
 name = "lm-cli"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "chrono",
  "serde_json",
@@ -3785,7 +3785,7 @@ dependencies = [
 
 [[package]]
 name = "lm-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -3803,7 +3803,7 @@ dependencies = [
 
 [[package]]
 name = "lm-db"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "encoding_rs",
@@ -3816,7 +3816,7 @@ dependencies = [
 
 [[package]]
 name = "lm-docker"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bollard",
  "bytes",
@@ -3837,7 +3837,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-cassandra"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3852,7 +3852,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-clickhouse"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "lm-db",
@@ -3869,7 +3869,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-doris"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "lm-db",
@@ -3881,7 +3881,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-duckdb"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3894,7 +3894,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-elasticsearch"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "lm-db",
@@ -3905,7 +3905,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-mongo"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -3918,7 +3918,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-mysql"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3934,7 +3934,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-mysql-compat"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "bigdecimal",
@@ -3948,7 +3948,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-postgres"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3965,7 +3965,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-redis"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "lm-db",
@@ -3976,7 +3976,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-sqlite"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -3989,7 +3989,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-sqlserver"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4003,7 +4003,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-starrocks"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "lm-db",
@@ -4015,7 +4015,7 @@ dependencies = [
 
 [[package]]
 name = "lm-driver-tdengine"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "lm-db",
@@ -4026,7 +4026,7 @@ dependencies = [
 
 [[package]]
 name = "lm-monitor"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "lm-core",
  "rusqlite",
@@ -4037,7 +4037,7 @@ dependencies = [
 
 [[package]]
 name = "lm-remote"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -4053,7 +4053,7 @@ dependencies = [
 
 [[package]]
 name = "lm-ssh"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "lm-monitor",
  "rand_core 0.6.4",
@@ -4067,7 +4067,7 @@ dependencies = [
 
 [[package]]
 name = "lm-transfer"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "encoding_rs",
  "lm-ssh",
@@ -4086,8 +4086,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lm-worker"
+version = "0.1.6"
+dependencies = [
+ "chrono",
+ "lm-core",
+ "lm-monitor",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "lmdesk-app"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "argon2",
  "chrono",

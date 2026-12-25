@@ -24,6 +24,7 @@ members = [
     "crates/lm-ai",
     "crates/lm-monitor",
     "crates/lm-cli",
+    "crates/lm-worker",
     "src-tauri",
 ]
 

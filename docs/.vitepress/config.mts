@@ -53,6 +53,7 @@ export default defineConfig({
         text: '自动化',
         items: [
           { text: '自动化', link: '/guide/schedule' },
+          { text: '无人值守 Worker', link: '/guide/unattended-worker' },
           { text: '磁盘分析', link: '/guide/disk' },
           { text: '智能动态首页', link: '/guide/home-feed' },
           { text: '场景链互通', link: '/guide/scene-chain' },

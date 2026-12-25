@@ -1,0 +1,18 @@
+[package]
+name = "lm-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "LmDesk 无人值守 Worker：独立无界面二进制，GUI 关闭后执行已授权/C 档任务并后台学习"
+
+[dependencies]
+lm-core = { path = "../lm-core" }
+lm-monitor = { path = "../lm-monitor" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+
+[[bin]]
+name = "lm-worker"
+path = "src/main.rs"
