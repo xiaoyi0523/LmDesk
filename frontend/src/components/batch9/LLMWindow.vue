@@ -70,6 +70,9 @@
                   <div v-else class="message-row msg ai">
                     <div class="card-assistant ai-body">
                       <AgentProcess v-if="m.agent" :state="m.agent"
+                        :approval="currentApproval?._runId === m.runId ? currentApproval : null"
+                        :approval-busy="approvalBusy" :approval-error="approvalError"
+                        @decide="onApprovalDecide" @retry="retryMessage(m)"
                         @revert-file="onRevertFile" @revert-all="onRevertAll" @redo-file="onRedoFile">
                         <template #text="{ block }">
                           <AgentText :content="block.text" @fill="fillCode" />
@@ -216,8 +219,6 @@
         </div>
       </section>
     </div>
-    <AgentApprovalDialog :approval="currentApproval" :busy="approvalBusy" :error="approvalError"
-      @decide="onApprovalDecide" />
   </div>
 </template>
 <script setup>
@@ -238,15 +239,14 @@ import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 import AgentProcess from './agent/AgentProcess.vue'
 import AgentText from './agent/AgentText.vue'
-import AgentApprovalDialog from './agent/AgentApprovalDialog.vue'
 import AgentSkillsBar from './agent/AgentSkillsBar.vue'
 import UsageRing from './UsageRing.vue'
 import ChatSessionList from './ChatSessionList.vue'
 import { createAgentState, applyAgentEvent, resolveApproval } from './agent/agent-events.js'
-import { fileToDataUrl, computeUsageTotal, computeUsageRing } from './llm-window-utils.js'
+import { fileToDataUrl, computeUsageTotal, computeUsageRing, buildContextItems } from './llm-window-utils.js'
 import { takeAiAsk, aiContextSummary, buildAiContext } from '../../ai-context.js'
+import { loadSkillsState, activeSkillList } from '../../api/agent-skills.js'
 import { AI_DROP_EVENT, dragRefKey, dragKindLabel, takeQueuedAiDrops, loadDropRefs, saveDropRefs } from '../../api/ai-drag.js'
-
 const props = defineProps({ asset: { type: Object, default: null }, preview: Boolean, panel: Boolean, home: Boolean, panelList: Boolean, assets: { type: Array, default: () => [] } })
 const histCollapsed = ref(false), histOpen = ref(false), attachments = ref([])
 const findOpen = ref(false), findKw = ref(''), findCase = ref(false), findWord = ref(false), findRegex = ref(false), findIndex = ref(0), findInput = ref(null), fileInput = ref(null)
@@ -303,8 +303,7 @@ function pickMention(a) {
   ensureMention(a)
   nextTick(() => ta.value?.focus())
 }
-// 长按拖入：对象变引用 chip，所属连接自动 @（拉表结构/连接信息），
-// 只预填不自动发送，用户补一句要 AI 干什么
+// 长按拖入：对象变引用 chip，所属连接自动 @（拉表结构/连接信息）， 只预填不自动发送，用户补一句要 AI 干什么
 function onAiDrop(payload) {
   if (!payload?.asset_id) return
   const key = dragRefKey(payload)
@@ -316,8 +315,7 @@ const onAiDropEvent = (e) => onAiDrop(e.detail)
 const removeDropRef = (key) => { dropRefs.value = dropRefs.value.filter(r => r.key !== key) }
 const removeMention = (id) => { mentionAssets.value = mentionAssets.value.filter(e => e.asset.id !== id) }
 const clearMentions = () => { mentionAssets.value = [] }
-// @ 引用真拉表结构：数据库连接走 db_schema，失败明确标注不假装带上；
-// 非数据库连接只带连接信息。结果缓存于条目，发送时拼进 context。
+// @ 引用真拉表结构：数据库连接走 db_schema，失败明确标注不假装带上； 非数据库连接只带连接信息。结果缓存于条目，发送时拼进 context。
 async function fetchMentionSchema(entry) {
   const a = entry.asset
   const head = $t('引用连接：{0}（{1}{2}）', [a.name, a.type || a.kind || '', a.host ? ' ' + a.host + (a.port ? ':' + a.port : '') : ''])
@@ -454,9 +452,7 @@ const loading = ref(true), generating = ref(false), isMock = ref(false)
 const copied = ref(''), flow = ref(null), ta = ref(null)
 const currentApproval = ref(null), approvalBusy = ref(false), approvalError = ref('')
 let mid = 0
-// A17：run token 从发送点击起创建（含引用准备期），绑定 session/aiMsg/handle；
-// 切会话先取消并等待收尾，超时则隔离（旧 run 回调只写自己的 aiMsg，
-// 审批不弹到新会话、finally 不清新 run 状态）。
+// A17：run token 从发送点击起创建（含引用准备期），绑定 session/aiMsg/handle； 切会话先取消并等待收尾，超时则隔离（旧 run 回调只写自己的 aiMsg， 审批不弹到新会话、finally 不清新 run 状态）。
 let activeRun = null, runSeq = 0
 const runsById = new Map() // approval 只存 _runId，避免 reactive proxy 身份比较失效
 const isActiveRun = (run) => activeRun === run && activeId.value === run.sessionId
@@ -473,8 +469,7 @@ async function stopAndWaitRun(timeoutMs = 3000) {
   if (activeRun === run) { activeRun = null; generating.value = false }
 }
 const activeSession = computed(() => sessions.value.find(s => s.id === activeId.value))
-// 首页融合：当前会话无消息=居中动态+悬浮输入框；有消息=中间聊天+右动态，
-// 会话列表占左侧面板位（histOpen 驱动 App 切 panelMode='chat'，与连接列表互斥）
+// 首页融合：当前会话无消息=居中动态+悬浮输入框；有消息=中间聊天+右动态， 会话列表占左侧面板位（histOpen 驱动 App 切 panelMode='chat'，与连接列表互斥）
 const homeEmpty = computed(() => props.home && !messages.value.length && !generating.value)
 let prevHasMessages = false
 watch([() => messages.value.length, generating, activeId, histOpen], () => {
@@ -495,7 +490,6 @@ const usageTotal = computed(() => computeUsageTotal(messages.value, activeSessio
 const usageRing = computed(() => computeUsageRing(messages.value, models.value, modelId.value))
 function scrollBottom() { nextTick(() => { if (flow.value) flow.value.scrollTop = flow.value.scrollHeight }) }
 function goSettings() { goAiSettings() }
-
 async function loadMessages(sessionId) {
   messages.value = []
   if (!sessionId) return
@@ -551,23 +545,22 @@ async function removeSession(s) {
     }
   } catch (e) { error.value = $t('删除会话失败：') + errText(e) }
 }
-
 async function renameSession(s, title) {
   const prev = s.title
   s.title = title
   try { await aiSessionUpdate(s.id, { title }) }
   catch (e) { s.title = prev; error.value = $t('重命名会话失败：') + errText(e) }
 }
-
-async function send() {
-  const text = draft.value.trim()
+async function send() { return doSend(null) }
+async function doSend(retryText) {
+  const text = (retryText ?? draft.value).trim()
   const images = attachments.value.map(a => a.url).filter(Boolean)
   if ((!text && !images.length) || generating.value) return
   error.value = ''
   if (!activeId.value) await newSession()
   if (!activeId.value) return
   const sessionId = activeId.value
-  draft.value = ''; attachments.value = []
+  if (retryText == null) { draft.value = ''; attachments.value = [] }
   messages.value.push({ id: ++mid, role: 'user', content: text, images })
   let title = null
   if (activeSession.value && (!activeSession.value.title || activeSession.value.title === '未命名会话' || activeSession.value.title === '新对话')) {
@@ -585,13 +578,22 @@ async function send() {
   // run token 在引用准备前创建，准备期点停止/切会话都能取消且不启动
   const run = { id: ++runSeq, sessionId, aiMsg, handle: null, cancelled: false, promise: null, _resolve: null }
   run.promise = new Promise(r => { run._resolve = r }) // 准备期切会话也能等它收尾
-  activeRun = run; runsById.set(run.id, run)
+  activeRun = run; runsById.set(run.id, run); aiMsg.runId = run.id
+  // 过程展示：一开始就显示上下文注入中与已调用技能（真实注入内容，不编造）
+  const skillList = activeSkillList(loadSkillsState())
+  const contextItems = () => buildContextItems({ mentionAssets: mentionAssets.value,
+    dropRefs: dropRefs.value, pendingContext: pendingContext.value, asset: props.asset, t: $t })
+  applyAgentEvent(aiMsg.agent, { kind: 'context', status: 'running', items: contextItems() }, { t: $t })
+  if (skillList.length)
+    applyAgentEvent(aiMsg.agent, { kind: 'skill', skills: skillList }, { t: $t })
+  scrollBottom()
   const preset = presets.value.find(p => p.id === presetId.value)
   const history = messages.value.filter(m => !m.streaming)
     .map(m => ({ role: m.role, content: m.content, ...(m.images?.length ? { images: m.images } : {}) }))
   // @ 引用：等表结构拉取完成再拼 context（失败条目带失败说明，不阻塞发送）
   await Promise.allSettled(mentionAssets.value.map(e => e.promise).filter(Boolean))
   const mentionContext = mentionAssets.value.map(e => e.context).filter(Boolean).join('\n\n')
+  applyAgentEvent(aiMsg.agent, { kind: 'context', status: 'done', items: contextItems() }, { t: $t })
   const failed = mentionAssets.value.filter(e => e.status === 'error')
   if (failed.length && isActiveRun(run)) error.value = $t('引用连接表结构拉取失败：') + failed.map(e => e.asset.name).join('、') + $t('（已在上下文中标注）')
   const runPromise = (async () => {
@@ -620,8 +622,7 @@ async function send() {
         pendingContext.value?.asset_id].filter(Boolean))],
       maxSteps: agentSettings.value.max_steps || null,
       approvalTimeoutSecs: agentSettings.value.approval_timeout_secs || null,
-      // 工具证据回流（A16）：后端按 sessionId 读已落库证据，
-      // 并直传本会话内存中的已完成工具记录，防下一轮重复执行
+      // 工具证据回流（A16）：后端按 sessionId 读已落库证据， 并直传本会话内存中的已完成工具记录，防下一轮重复执行
       sessionId,
       toolEvidence: messages.value.flatMap(m => m.tool_calls || []),
       onDelta: (d, full) => { aiMsg.content = full; applyAgentEvent(aiMsg.agent, { kind: 'text', text: d }, { t: $t }); scrollBottom() },
@@ -630,8 +631,7 @@ async function send() {
         const ev = applyAgentEvent(aiMsg.agent, raw, { t: $t })
         if (ev?.kind === 'approval' && ev.approval) {
           const approval = ev.approval
-          // 审批绑定 session/run/aiMsg（A17）：只在所属会话为当前会话时弹窗；
-          // 已切走的 run 自动拒绝，不让工具悬挂、也不弹到新会话上
+          // 审批绑定 session/run/aiMsg（A17）：只在所属会话为当前会话时弹窗； 已切走的 run 自动拒绝，不让工具悬挂、也不弹到新会话上
           approval._runId = run.id; approval._sessionId = sessionId
           if (isActiveRun(run) && !run.cancelled) {
             approvalError.value = ''
@@ -689,6 +689,12 @@ async function send() {
   })()
   try { await runPromise } finally { run._resolve?.() }
 }
+function retryMessage(aiMsg) {
+  if (generating.value) return
+  const idx = messages.value.indexOf(aiMsg)
+  const prev = [...messages.value.slice(0, idx)].reverse().find(m => m.role === 'user')
+  if (prev?.content) doSend(prev.content)
+}
 function stop() {
   if (!activeRun) return
   activeRun.cancelled = true
@@ -745,7 +751,6 @@ async function onRevertAll(block) {
   if (failures.length) notes.push($t('撤销失败：') + failures.join('；'))
   if (notes.length) error.value = notes.join('；')
 }
-
 // 场景/动态「问 AI」预填：只填输入框不自动发送；asset_id 对上连接时自动 @ 引用
 function applyAsk(ask) {
   draft.value = ask.text; pendingContext.value = ask
@@ -773,8 +778,7 @@ onMounted(async () => {
     isMock.value = !real || !models.value.length
     if (!props.home && sessions.value.length) { activeId.value = sessions.value[0].id; await loadMessages(activeId.value) }
   } finally { loading.value = false }
-  // 场景「问 AI」预填入口：类型化信封只填输入框，不自动发送；
-  // asset_id 能对上连接时自动 @ 引用（按 id 精确匹配，不按名称猜）
+  // 场景「问 AI」预填入口：类型化信封只填输入框，不自动发送； asset_id 能对上连接时自动 @ 引用（按 id 精确匹配，不按名称猜）
   const ask = takeAiAsk()
   if (ask) applyAsk(ask)
   // 连接标签页里拖拽落空切回首页时排队的引用，挂载即取走

@@ -66,3 +66,19 @@ export function computeUsageRing(messages, models, modelId) {
   return { pct: Math.min(100, Math.round(used / window_ * 100)), used, window: window_,
     estimated: true, lastPrompt: null, lastCompletion: null, cumPrompt, cumCompletion }
 }
+
+/** 过程展示的上下文注入项：@ 连接（含表结构状态）、拖入引用、场景信封、当前连接。 */
+export function buildContextItems({ mentionAssets = [], dropRefs = [], pendingContext = null, asset = null, t }) {
+  const fmt = (k, params) => (t ? t(k, params) : k)
+  return [
+    ...mentionAssets.map(e => ({ kind: 'database', source: e.asset.name,
+      label: e.asset.name + (e.status === 'ready' ? fmt('（{0} 张表结构）', [e.tables])
+        : e.status === 'error' ? fmt('（表结构拉取失败）') : '') })),
+    ...dropRefs.map(r => ({ kind: r.kind, label: r.label, source: r.label })),
+    ...(pendingContext ? [{ kind: 'context',
+      label: [pendingContext.asset_name, pendingContext.selection?.table].filter(Boolean).join(' · ') || fmt('场景上下文'),
+      source: pendingContext.selection?.table ? pendingContext.selection.table + ' 表' : '' }] : []),
+    ...(!mentionAssets.length && asset
+      ? [{ kind: 'database', label: asset.name, source: asset.name }] : []),
+  ].filter(i => i.label)
+}

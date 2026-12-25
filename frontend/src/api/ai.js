@@ -369,12 +369,27 @@ function mockAgentScript(messages) {
         args: { local: '127.0.0.1:13306', remote: '127.0.0.1:3306' } } },
       { delay: 550, event: { kind: 'tool_result', id: 'mock-tunnel', tool: 'ssh_tunnel',
         args: { local: '127.0.0.1:13306', remote: '127.0.0.1:3306' }, output: $t('隧道已建立：127.0.0.1:13306 → 127.0.0.1:3306') } },
+      { event: { kind: 'tool_start', id: 'mock-logs', tool: 'docker_logs', args: { container: 'lmdesk-web' } } },
+      { delay: 550, event: { kind: 'tool_result', id: 'mock-logs', tool: 'docker_logs', args: { container: 'lmdesk-web' },
+        output: 'GET /api/health 200 3ms\nERROR upstream timeout after 10s\nGET / 200 12ms\nERROR connection reset by peer\nWARN slow query 2.1s' } },
       { event: { kind: 'tool_start', id: 'mock-upload', tool: 'upload', summary: 'app.tar.gz → /opt/app/' } },
-      { delay: 500, event: { kind: 'tool_result', id: 'mock-upload', tool: 'upload', summary: 'app.tar.gz → /opt/app/', output: $t('已上传 app.tar.gz（12.4 MB）到 /opt/app/') } },
+      { delay: 450, event: { kind: 'tool_update', id: 'mock-upload', tool: 'upload', summary: 'app.tar.gz → /opt/app/', progress: 68 } },
+      { delay: 550, event: { kind: 'tool_result', id: 'mock-upload', tool: 'upload', summary: 'app.tar.gz → /opt/app/', output: $t('已上传 app.tar.gz（12.4 MB）到 /opt/app/') } },
       { event: { kind: 'chart', id: 'mock-chart', title: $t('各进程 CPU 占用 %'), subtitle: $t('采样于排查时'),
         chart: { chart_type: 'bar', labels: ['mysqld', 'nginx', 'redis', 'java', 'node'],
           series: [{ name: 'CPU %', data: [68, 11, 8, 5, 3] }], x_name: $t('进程'), y_name: 'CPU %' } } },
       { text: $t('排查完了：mysqld 是负载大头，nginx 配置已改，图表在上面。') },
+    ]
+  }
+  if (/报错|失败|连不上|连接超时/.test(last)) {
+    return [
+      { event: { kind: 'thinking', text: $t('先试连目标库，确认是网络还是账号问题。') } },
+      { event: { kind: 'tool_start', id: 'mock-err', tool: 'execute_sql',
+        args: { sql: 'SELECT 1', database: 'shop' } } },
+      { delay: 700, event: { kind: 'tool_result', id: 'mock-err', tool: 'execute_sql',
+        args: { sql: 'SELECT 1', database: 'shop' },
+        error: $t('连接超时 10 秒（浏览器模拟）') } },
+      { text: $t('没连上：先确认主机端口可达，再看账号权限。点报错卡上的重试可再试一次。') },
     ]
   }
   const tableMatch = last.match(/\b(users|orders|[a-z_][\w]*)\s*表/i)

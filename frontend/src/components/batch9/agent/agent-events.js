@@ -29,6 +29,7 @@ const KIND_ALIASES = {
   approval: 'approval', approval_request: 'approval',
   confirm: 'approval', permission: 'approval', permission_request: 'approval',
   approval_resolved: 'approval_resolved', approval_result: 'approval_resolved',
+  context: 'context', context_inject: 'context', skill: 'skill', skills: 'skill',
   done: 'done', finish: 'done', complete: 'done', completed: 'done',
   error: 'error', cancelled: 'cancelled', canceled: 'cancelled', step: 'step',
 }
@@ -108,6 +109,57 @@ export function parseDiffLines(diff) {
       : text.startsWith('+++') || text.startsWith('---') || text.startsWith('diff ') || text.startsWith('index ') ? 'meta'
       : text.startsWith('+') ? 'add' : text.startsWith('-') ? 'del' : 'ctx',
   }))
+}
+
+
+/** 过程卡展示形态：数据库/数据表文件卡、日志卡、命令终端框、文件卡、进度条。 */
+export function toolDisplayKind(card) {
+  const n = String(card?.tool || '').toLowerCase()
+  if (card?.progress != null) return 'progress'
+  if (/docker_logs|_logs$|log_tail|tail_log|journal/.test(n)) return 'logs'
+  if (/execute_sql|db_table_ddl|list_db_objects|redis_command|mongo_query|^db_|get_table_ddl/.test(n)) return 'database'
+  if (card?.type === 'command' || /^(bash|shell|docker_exec|ssh_exec)$/.test(n)) return 'command'
+  if (card?.type === 'diff' || /^(read|write|edit|delete|move|copy|scp_upload|scp_download)$|_file$/.test(n)) return 'file'
+  return 'generic'
+}
+export function parseTableName(card) {
+  const args = card?.args || {}
+  const direct = pick(args, ['table', 'table_name', 'collection', 'key'])
+  if (direct) return String(direct)
+  const sql = String(pick(args, ['sql', 'query', 'statement']) || '')
+  return (sql.match(/\bfrom\s+[`"[]?([\w.]+)/i) || sql.match(/\b(?:into|update|table)\s+[`"[]?([\w.]+)/i) || [])[1] || ''
+}
+export function parseRowCount(card) {
+  if (card?.rowCount != null) return Number(card.rowCount)
+  const m = String(card?.output || '').match(/\((\d+) rows?\)|影响\s*(\d+)\s*行|(\d+)\s*rows? affected/i)
+  const v = m && (m[1] ?? m[2] ?? m[3])
+  return v == null ? null : Number(v)
+}
+export function countLogErrors(output) {
+  return String(output || '').split('\n').filter(l => /\b(error|exception|failed|fatal)\b|错误|失败/i.test(l)).length
+}
+export function countLogLines(output) {
+  const t = String(output || '').trim()
+  return t ? t.split('\n').length : 0
+}
+/** 引用来源：上下文注入项 + 已完成工具实际碰到的表/日志/文件，去重。 */
+export function deriveSources(state) {
+  const out = [], seen = new Set()
+  const push = (kind, label) => {
+    const text = String(label || '').trim()
+    if (!text || seen.has(kind + ':' + text)) return
+    seen.add(kind + ':' + text); out.push({ kind, label: text })
+  }
+  for (const b of state?.blocks || []) {
+    if (b.type === 'context' && b.status === 'done')
+      for (const it of b.items || []) if (it.source) push(it.kind || 'context', it.source)
+    if (!TOOL_CARD_TYPES.has(b.type) || b.status !== 'done') continue
+    const kind = toolDisplayKind(b)
+    if (kind === 'database') push('database', parseTableName(b) ? parseTableName(b) + ' 表' : (b.args?.database || b.args?.schema || b.summary))
+    else if (kind === 'logs') push('logs', (b.args?.container || b.args?.container_id || b.args?.name || '') + ' 日志')
+    else if (kind === 'file') push('file', String(b.args?.path || b.args?.file_path || b.summary || '').split('/').pop())
+  }
+  return out.slice(0, 8)
 }
 
 function deriveSummary(tool, cardType, args, raw) {
@@ -380,7 +432,7 @@ function upsertToolCard(state, ev, t, now, opts = {}) {
       step: state.currentStep ?? null, type: cardType, tool, args,
       summary: '', runningSummary: '', status: 'running',
       detail: '', input: '', output: '', error: '', endReason: '',
-      additions: null, deletions: null, diff: '', startedAt: now, endedAt: null }
+      additions: null, deletions: null, diff: '', progress: null, rowCount: null, startedAt: now, endedAt: null }
     state.blocks.push(card)
   }
   if (ev.index != null && card.pendingIndex == null) card.pendingIndex = ev.index
@@ -403,11 +455,11 @@ function upsertToolCard(state, ev, t, now, opts = {}) {
   return card
 }
 
-function appendTextBlock(state, type, text) {
+function appendTextBlock(state, type, text, now = Date.now()) {
   if (!text) return
   const last = state.blocks[state.blocks.length - 1]
-  if (last && last.type === type) last.text += text
-  else state.blocks.push({ id: nextId(type), type, text })
+  if (last && last.type === type) { last.text += text; last.endedAt = now }
+  else state.blocks.push({ id: nextId(type), type, text, startedAt: now, endedAt: now })
 }
 
 /**
@@ -422,8 +474,8 @@ export function applyAgentEvent(state, raw, opts = {}) {
   const t = opts.t
   const { src } = ev
   switch (ev.kind) {
-    case 'thinking': appendTextBlock(state, 'thinking', ev.text); break
-    case 'text': appendTextBlock(state, 'text', ev.text); break
+    case 'thinking': appendTextBlock(state, 'thinking', ev.text, now); break
+    case 'text': appendTextBlock(state, 'text', ev.text, now); break
     case 'step': {
       const step = Number(pick(src, ['step']))
       if (Number.isFinite(step)) state.currentStep = step
@@ -448,6 +500,10 @@ export function applyAgentEvent(state, raw, opts = {}) {
     case 'tool_update': {
       const card = upsertToolCard(state, ev, t, now, { reuseTerminal: true })
       if (ev.output) card.output = ev.output
+      const prog = pick(src, ['progress', 'percent', 'percentage']) ?? asObject(src.card).progress
+      if (prog != null && Number.isFinite(Number(prog)))
+        card.progress = Math.max(0, Math.min(100, Math.round(Number(prog))))
+      if (src.status === 'running' && !TERMINAL_CARD.has(card.status)) card.status = 'running'
       break
     }
     case 'tool_result': {
@@ -458,6 +514,9 @@ export function applyAgentEvent(state, raw, opts = {}) {
       const cardData = asObject(src.card)
       if (cardData.command && !card.input) card.input = String(cardData.command)
       if (cardData.exit_code != null) card.exitCode = cardData.exit_code
+      const rc = pick(src, ['row_count', 'rows']) ?? pick(cardData, ['row_count', 'rows'])
+      if (rc != null && Number.isFinite(Number(rc))) card.rowCount = Number(rc)
+      if (card.progress != null && card.status === 'done') card.progress = 100
       card.error = ev.error || card.error
       if (ev.output) card.output = ev.output
       card.detail = String(pick(src, ['detail']) || card.detail || '')
@@ -516,6 +575,7 @@ export function applyAgentEvent(state, raw, opts = {}) {
         const mark = o.status === 'completed' ? '☑' : o.status === 'in_progress' ? '◐' : '☐'
         return `${mark} ${o.content || ''}`
       }).join('\n')
+      card.progress = todos.length ? Math.round(doneCount / todos.length * 100) : null
       card.status = 'done'
       break
     }
@@ -566,6 +626,27 @@ export function applyAgentEvent(state, raw, opts = {}) {
       const block = existing || { id, type: 'chart', standalone: true }
       Object.assign(block, chart)
       if (!existing) state.blocks.push(block)
+      break
+    }
+    case 'context': {
+      const items = Array.isArray(src.items) ? src.items : []
+      let block = state.blocks.find((b) => b.type === 'context')
+      if (!block) { block = { id: 'context', type: 'context', status: 'running', items: [], startedAt: now, endedAt: null }; state.blocks.unshift(block) }
+      block.status = src.status === 'error' ? 'error' : src.status === 'done' ? 'done' : 'running'
+      if (items.length) block.items = items
+      if (src.detail) block.detail = String(src.detail)
+      if (block.status !== 'running') block.endedAt = now
+      break
+    }
+    case 'skill': {
+      const skills = Array.isArray(src.skills) ? src.skills : []
+      let block = state.blocks.find((b) => b.type === 'skill')
+      if (!block) {
+        block = { id: 'skill', type: 'skill', skills: [], startedAt: now }
+        const ci = state.blocks.findIndex((b) => b.type === 'context')
+        state.blocks.splice(ci + 1, 0, block)
+      }
+      if (skills.length) block.skills = skills
       break
     }
     case 'approval': {

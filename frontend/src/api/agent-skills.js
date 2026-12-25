@@ -102,3 +102,12 @@ export function removeCustomSkill(state, id) {
   s.custom = s.custom.filter(c => c.id !== id)
   return s
 }
+
+/** 已启用技能清单（过程展示用）：caveman 带档位，自定义带名称。 */
+export function activeSkillList(state) {
+  const s = sanitize(state)
+  const out = []
+  if (s.cavemanLevel !== 'off') out.push({ id: 'caveman', name: 'caveman', level: s.cavemanLevel })
+  for (const c of s.custom) if (c.enabled) out.push({ id: c.id, name: c.name, level: '' })
+  return out
+}

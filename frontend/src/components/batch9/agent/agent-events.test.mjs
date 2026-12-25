@@ -6,6 +6,7 @@ import {
   createAgentState, applyAgentEvent, normalizeAgentEvent, classifyTool,
   groupBlocks, opSummary, formatDurationParts, normalizeChart, diffStats,
   parseDiffLines, resolveApproval, fileChangeRevertable,
+  toolDisplayKind, parseTableName, parseRowCount, countLogErrors, deriveSources,
 } from './agent-events.js'
 
 test('SQL 工具链：思考→Table DDL→运行中蓝字摘要→结果详情→正文→完成', () => {
@@ -368,4 +369,44 @@ test('场景链建议工具结果出独立建议卡（折叠不藏）', () => {
   assert.equal(block.standalone, true)
   assert.equal(block.suggestion.table, 'orders')
   assert.ok(groupBlocks(s.blocks).some(g => g.kind === 'suggestion'))
+})
+
+test('过程展示：上下文注入→技能→表卡/日志/进度→来源去重', () => {
+  const s = createAgentState(1000)
+  applyAgentEvent(s, { kind: 'context', status: 'running',
+    items: [{ kind: 'database', label: '生产库', source: '生产库' }] }, { now: 1000 })
+  applyAgentEvent(s, { kind: 'skill', skills: [{ id: 'caveman', name: 'caveman', level: 'full' }] }, { now: 1000 })
+  applyAgentEvent(s, { kind: 'context', status: 'done',
+    items: [{ kind: 'database', label: '生产库（12 张表结构）', source: '生产库' }] }, { now: 1400 })
+  assert.equal(s.blocks[0].type, 'context')
+  assert.equal(s.blocks[0].status, 'done')
+  assert.equal(s.blocks[1].type, 'skill')
+  assert.equal(s.blocks[1].skills[0].level, 'full')
+
+  applyAgentEvent(s, { kind: 'tool_start', id: 'q1', tool: 'execute_sql',
+    args: { sql: 'SELECT * FROM orders LIMIT 5', database: 'shop' } }, { now: 1500 })
+  applyAgentEvent(s, { kind: 'tool_result', id: 'q1', tool: 'execute_sql',
+    args: { sql: 'SELECT * FROM orders LIMIT 5', database: 'shop' },
+    output: 'id | amount\n1 | 9\n(5 rows)' }, { now: 1900 })
+  const sql = s.blocks.find(b => b.id === 'q1')
+  assert.equal(toolDisplayKind(sql), 'database')
+  assert.equal(parseTableName(sql), 'orders')
+  assert.equal(parseRowCount(sql), 5)
+
+  applyAgentEvent(s, { kind: 'tool_result', id: 'l1', tool: 'docker_logs',
+    args: { container: 'lmdesk-web' }, output: 'ok\nERROR boom\nfailed x' }, { now: 2000 })
+  const logs = s.blocks.find(b => b.id === 'l1')
+  assert.equal(toolDisplayKind(logs), 'logs')
+  assert.equal(countLogErrors(logs.output), 2)
+
+  applyAgentEvent(s, { kind: 'tool_start', id: 'u1', tool: 'upload', summary: 'a.tgz' }, { now: 2100 })
+  applyAgentEvent(s, { kind: 'tool_update', id: 'u1', tool: 'upload', progress: 68 }, { now: 2200 })
+  const up = s.blocks.find(b => b.id === 'u1')
+  assert.equal(up.progress, 68)
+  assert.equal(toolDisplayKind(up), 'progress')
+  applyAgentEvent(s, { kind: 'tool_result', id: 'u1', tool: 'upload', output: 'done' }, { now: 2300 })
+  assert.equal(up.progress, 100)
+
+  assert.deepEqual(deriveSources(s).map(x => x.label),
+    ['生产库', 'orders 表', 'lmdesk-web 日志'])
 })
