@@ -196,7 +196,7 @@
             </template>
             <div v-else-if="activeTab" class="placeholder">{{ $t('{0} 视图组件尚未还原', [activeTab.asset.name]) }}</div>
             <ScheduleView v-else-if="scheduleOpen" :assets="allFlatAssets" :initial-task-id="scheduleTaskId" :initial-draft="scheduleDraft" @toast="showToast" />
-            <HomeFeed v-else-if="feedOpen && settingBool('general/基本/智能动态首页')" :assets="allFlatAssets" @open="onFeedOpen" @quick="onFeedQuick" />
+            <HomeChat v-else-if="feedOpen && settingBool('general/基本/智能动态首页')" :assets="allFlatAssets" :panel-ai="panelMode==='ai'" @open="onFeedOpen" @quick="onFeedQuick" />
             <div v-else class="home-empty">
               <div class="shortcuts">
                 <div v-for="s in shortcuts" :key="s.label" class="sc-row"><span class="sc-label">{{ s.label }}</span>
@@ -437,7 +437,7 @@ const QueryHistory = defineAsyncComponent(() => import('./components/shared/Quer
 const SyncDialog = defineAsyncComponent(() => import('./components/shared/SyncDialog.vue'))
 const LocalServiceScan = defineAsyncComponent(() => import('./components/shared/LocalServiceScan.vue'))
 const MonitorPanel = defineAsyncComponent(() => import('./components/monitor/MonitorPanel.vue'))
-const HomeFeed = defineAsyncComponent(() => import('./components/home/HomeFeed.vue'))
+const HomeChat = defineAsyncComponent(() => import('./components/home/HomeChat.vue'))
 const SchedulePanel = defineAsyncComponent(() => import('./components/schedule/SchedulePanel.vue'))
 const ScheduleView = defineAsyncComponent(() => import('./components/schedule/ScheduleView.vue'))
 const SafetyBadge = defineAsyncComponent(() => import('./components/safety/SafetyBadge.vue'))

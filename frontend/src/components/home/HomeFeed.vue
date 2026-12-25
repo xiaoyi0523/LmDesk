@@ -1,7 +1,7 @@
 <template>
-  <div class="feed-wrap" tabindex="0" @keydown="onKey">
-    <div class="feed-col" :class="{ centered: !expanded }">
-      <header class="feed-head">
+  <div class="feed-wrap" :class="{ compact }" tabindex="0" @keydown="onKey">
+    <div class="feed-col" :class="{ centered: !expanded && !compact, compact }">
+      <header v-if="!compact" class="feed-head">
         <div class="feed-greet">{{ greeting }}</div>
         <div class="feed-headline">
           <span v-if="loading" class="feed-spin"></span>
@@ -23,8 +23,45 @@
         <button class="lm-btn" @click="refresh(true)">{{ $t('重试') }}</button>
       </div>
 
+      <!-- 右侧边栏形态（聊天时）：动态收成列表，点卡预填到中间聊天 -->
+      <template v-if="compact">
+        <div class="side-head">
+          <span class="side-title">{{ $t('动态') }}</span>
+          <span class="deck-count">{{ items.length }}</span>
+          <span style="flex:1"></span>
+          <button class="lm-icon-btn" :title="$t('刷新')" @click="refresh(true)">
+            <v-icon size="15">mdi-refresh</v-icon></button>
+        </div>
+        <div class="side-list">
+          <article v-for="it in items" :key="it.id" class="side-card feed-card-item"
+                   :class="'lv-' + it.level" :style="{ '--lv': levelColor(it.level) }"
+                   @click="emit('ask', it)">
+            <div class="side-top">
+              <span class="side-icon"><v-icon size="16">{{ it.icon || 'mdi-pulse' }}</v-icon></span>
+              <span class="feed-level">{{ levelLabel(it.level) }}</span>
+              <span class="feed-time">{{ ago(it.created_at_ms) }}</span>
+            </div>
+            <div class="side-card-title">{{ it.title }}</div>
+            <div v-if="it.body" class="side-body">{{ it.body }}</div>
+            <div class="side-foot">
+              <span v-if="it.metric_value" class="feed-metric">{{ it.metric_label }} <b>{{ it.metric_value }}</b></span>
+              <span style="flex:1"></span>
+              <button class="feed-ignore" @click.stop="dismiss(it)">{{ $t('忽略') }}</button>
+              <button class="lm-btn feed-quick" :title="$t('诊断')" @click.stop="aiCard(it)">
+                <v-icon size="13">mdi-creation-outline</v-icon>{{ $t('诊断') }}</button>
+              <button class="lm-btn feed-act" @click.stop="open(it)">
+                {{ it.action?.label || $t('查看') }}<v-icon size="13">mdi-chevron-right</v-icon></button>
+            </div>
+          </article>
+          <div v-if="!loading && !items.length && !error" class="feed-empty side-empty">
+            <v-icon size="28">mdi-check-circle-outline</v-icon>
+            <div>{{ $t('一切正常') }}</div>
+          </div>
+        </div>
+      </template>
+
       <!-- 层叠卡堆 -->
-      <template v-if="items.length && !expanded">
+      <template v-if="items.length && !expanded && !compact">
         <div class="deck" :class="{ entered }">
           <article v-for="(it, i) in items" :key="it.id" class="deck-card feed-card-item"
                    :class="['lv-' + it.level, { front: i === active, leaving: it.id === leavingId }]"
@@ -110,7 +147,7 @@
       </template>
 
       <!-- 展开成流 -->
-      <template v-if="items.length && expanded">
+      <template v-if="items.length && expanded && !compact">
         <div class="flow-bar">
           <span class="deck-count">{{ items.length }}</span>
           <span style="flex:1"></span>
@@ -173,7 +210,7 @@
         </TransitionGroup>
       </template>
 
-      <div v-if="!loading && !items.length && !error" class="feed-empty">
+      <div v-if="!compact && !loading && !items.length && !error" class="feed-empty">
         <v-icon size="34">mdi-check-circle-outline</v-icon>
         <div>{{ $t('一切正常') }}</div>
         <div class="feed-empty-sub">{{ $t('连接、磁盘、任务都没有需要留意的，动态会随使用慢慢学你的习惯') }}</div>
@@ -199,8 +236,8 @@ import { runAiAction } from '../ai-inline/ai-inline.js'
 import { loadSceneUsage, recordSceneUsage, orderByUsage, usageBasisText,
   predictionNextStep, settingIntent } from '../../scene-actions2.js'
 
-const props = defineProps({ assets: { type: Array, default: () => [] } })
-const emit = defineEmits(['open', 'quick'])
+const props = defineProps({ assets: { type: Array, default: () => [] }, compact: Boolean })
+const emit = defineEmits(['open', 'quick', 'ask'])
 const items = ref([])
 const summary = ref(null)
 const loading = ref(true)
@@ -271,7 +308,7 @@ function collapseTo(i) {
   expanded.value = false
 }
 function onKey(e) {
-  if (expanded.value) return
+  if (expanded.value || props.compact) return
   if (e.key === 'ArrowRight') { go(active.value + 1); e.preventDefault() }
   if (e.key === 'ArrowLeft') { go(active.value - 1); e.preventDefault() }
 }
@@ -517,4 +554,25 @@ onUnmounted(() => {
 .feed-quick.danger{color:#D64545;border-color:rgba(214,69,69,.4);background:rgba(214,69,69,.07)}
 .feed-acc{display:flex;align-items:center;gap:4px}
 .feed-evidence{margin-top:4px;font-size:11.5px;line-height:1.6;color:var(--muted)}
+
+/* ---- 右侧边栏列表（聊天时动态收起形态） ---- */
+.feed-wrap.compact{padding:12px 12px 16px;justify-content:flex-start}
+.feed-col.compact{width:100%;gap:10px}
+.side-head{display:flex;align-items:center;gap:8px;padding:2px 2px 0}
+.side-title{font-size:14px;font-weight:700;color:var(--text)}
+.side-list{display:flex;flex-direction:column;gap:10px}
+.side-card{padding:13px 14px;border-radius:14px;cursor:pointer;
+  background:linear-gradient(155deg,color-mix(in srgb,var(--lv) 9%,var(--surface)),var(--surface) 55%);
+  border:1px solid color-mix(in srgb,var(--lv) 24%,var(--border-soft));
+  transition:transform .25s var(--ease),box-shadow .25s var(--ease);
+  animation:feed-in .4s var(--ease) both}
+.side-card:hover{transform:translateY(-1px);box-shadow:0 8px 20px -10px color-mix(in srgb,var(--lv) 40%,transparent)}
+.side-top{display:flex;align-items:center;gap:8px}
+.side-icon{width:30px;height:30px;border-radius:9px;flex:none;display:flex;align-items:center;justify-content:center;
+  background:color-mix(in srgb,var(--lv) 15%,var(--surface));color:var(--lv)}
+.side-card-title{margin-top:9px;font-size:13.5px;font-weight:700;line-height:1.45;color:var(--text)}
+.side-body{margin-top:4px;font-size:12px;line-height:1.6;color:var(--text-2);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.side-foot{display:flex;align-items:center;gap:6px;margin-top:9px;flex-wrap:wrap}
+.side-empty{padding:36px 12px}
 </style>

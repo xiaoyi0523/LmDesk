@@ -1,6 +1,6 @@
 <template>
   <!-- Agent 独立页面（参考实现 LLMWindow：左侧历史栏 220 + 右侧会话区，占主内容区，非弹窗） -->
-  <div class="llm-window" :class="{panel, 'hist-collapsed': panel && histCollapsed}">
+  <div class="llm-window" :class="{panel, home, 'home-empty': homeEmpty, 'hist-open': histOpen, 'hist-collapsed': panel && histCollapsed}">
     <div class="llm-split">
       <!-- 左：历史会话（参考实现 .llm-history 220px；面板态常显，收起用宽度过渡动画） -->
       <aside class="llm-history" :class="{collapsed: panel && histCollapsed}">
@@ -146,7 +146,8 @@
                 <select v-else v-model="modelId" class="toolbar-pill model-sel" :title="$t('选择模型')" @change="onModelChange">
                   <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name || m.model }}</option>
                 </select>
-                <button v-if="!panel" class="toolbar-icon" :title="$t('刷新模型与会话')" @click="reloadAll"><v-icon size="15">mdi-refresh</v-icon></button>
+                <button v-if="homeEmpty" class="toolbar-icon" :class="{on:histOpen}" :title="$t('历史会话')" @click="histOpen=!histOpen"><v-icon size="15">mdi-history</v-icon></button>
+                <button v-if="!panel && !home" class="toolbar-icon" :title="$t('刷新模型与会话')" @click="reloadAll"><v-icon size="15">mdi-refresh</v-icon></button>
                 <span class="silent-wrap">
                   <button ref="silentBtn" class="toolbar-icon" :class="{on:silentOpen||silentAnyOn}" :title="$t('静默权限')"
                           @click.stop="toggleSilentPanel"><v-icon size="15">mdi-shield-outline</v-icon></button>
@@ -211,41 +212,7 @@
                   <option v-for="p in presets" :key="p.id" :value="p.id">{{ $t(p.name) }}</option>
                 </select>
                 <span class="sp"></span>
-                <span class="usage-ring" :class="{open:usagePanelOpen}"
-                      @click.stop="toggleUsagePanel"
-                      @mouseenter="onUsageEnter" @mouseleave="onUsageLeave">
-                  <svg width="20" height="20" viewBox="0 0 20 20">
-                    <circle cx="10" cy="10" r="8" fill="none" stroke="var(--border)" stroke-width="2.5"/>
-                    <circle cx="10" cy="10" r="8" fill="none" :stroke="usageRing.pct>=90?'var(--danger)':usageRing.pct>=70?'var(--warning)':'var(--primary)'"
-                      stroke-width="2.5" stroke-linecap="round" transform="rotate(-90 10 10)"
-                      :stroke-dasharray="50.27" :stroke-dashoffset="50.27*(1-usageRing.pct/100)"/>
-                  </svg>
-                  <div v-if="usagePanelOpen" class="usage-panel" @click.stop @mouseenter="onUsageEnter" @mouseleave="onUsageLeave">
-                    <div class="usage-panel-title">{{ $t('上下文详情') }}</div>
-                    <div class="usage-panel-row">
-                      <span>{{ $t('上下文占用') }}{{ usageRing.estimated ? $t('（估算）') : '' }}</span>
-                      <b>{{ usageRing.used.toLocaleString() }} / {{ usageRing.window.toLocaleString() }}</b>
-                    </div>
-                    <div class="usage-bar"><i :style="{width:usageRing.pct+'%',background:usageRing.pct>=90?'var(--danger)':usageRing.pct>=70?'var(--warning)':'var(--primary)'}"></i></div>
-                    <div class="usage-panel-row muted">{{ $t('约占窗口 {0}%', [usageRing.pct]) }}</div>
-                    <template v-if="usageRing.lastPrompt!=null">
-                      <div class="usage-panel-sep"></div>
-                      <div class="usage-panel-row"><span>{{ $t('最近一轮输入') }}</span><b>{{ usageRing.lastPrompt.toLocaleString() }}</b></div>
-                      <div class="usage-panel-row"><span>{{ $t('最近一轮输出') }}</span><b>{{ usageRing.lastCompletion.toLocaleString() }}</b></div>
-                    </template>
-                    <template v-if="usageRing.cumPrompt!=null">
-                      <div class="usage-panel-sep"></div>
-                      <div class="usage-panel-row"><span>{{ $t('本轮累计输入（多轮合计）') }}</span><b>{{ usageRing.cumPrompt.toLocaleString() }}</b></div>
-                      <div class="usage-panel-row"><span>{{ $t('本轮累计输出（多轮合计）') }}</span><b>{{ usageRing.cumCompletion.toLocaleString() }}</b></div>
-                    </template>
-                    <template v-if="usageTotal">
-                      <div class="usage-panel-sep"></div>
-                      <div class="usage-panel-row"><span>{{ $t('本会话累计输入') }}</span><b>{{ usageTotal.prompt.toLocaleString() }}</b></div>
-                      <div class="usage-panel-row"><span>{{ $t('本会话累计输出') }}</span><b>{{ usageTotal.completion.toLocaleString() }}</b></div>
-                      <div class="usage-panel-row"><span>{{ $t('本会话累计合计') }}</span><b>{{ usageTotal.total.toLocaleString() }}</b></div>
-                    </template>
-                  </div>
-                </span>
+                <UsageRing :usage-ring="usageRing" :usage-total="usageTotal" />
                 <button v-if="generating" class="send-btn is-stop" :title="$t('停止生成')" @click="stop"><v-icon size="16">mdi-stop</v-icon></button>
                 <button v-else class="send-btn" :title="$t('发送（Enter）')" :disabled="!draft.trim()&&!attachments.length" @click="send"><v-icon size="16">mdi-arrow-up</v-icon></button>
               </div>
@@ -259,7 +226,7 @@
   </div>
 </template>
 <script setup>
-import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { aiReal, aiModelsList, aiPresetsList, pickModel, aiSessionsList, aiSessionCreate,
   aiSessionDelete, aiSessionUpdate, aiMessagesList, aiMessageAppend, createChatStream,
   fillSqlToEditor, goAiSettings, schemaToContext, revertAgentFiles, redoAgentFiles,
@@ -277,14 +244,14 @@ import { t as $t } from '../../locales/index.js'
 import AgentProcess from './agent/AgentProcess.vue'
 import AgentText from './agent/AgentText.vue'
 import AgentApprovalDialog from './agent/AgentApprovalDialog.vue'
+import UsageRing from './UsageRing.vue'
 import { createAgentState, applyAgentEvent, resolveApproval } from './agent/agent-events.js'
 import { fileToDataUrl, computeUsageTotal, computeUsageRing } from './llm-window-utils.js'
-import { takeAiAsk, aiContextSummary } from '../../ai-context.js'
+import { takeAiAsk, aiContextSummary, buildAiContext } from '../../ai-context.js'
 
-const props = defineProps({ asset: { type: Object, default: null }, preview: Boolean, panel: Boolean, assets: { type: Array, default: () => [] } })
-const histCollapsed = ref(false), attachments = ref([])
-const findOpen = ref(false), findKw = ref(''), findCase = ref(false), findWord = ref(false), findRegex = ref(false), findIndex = ref(0)
-const findInput = ref(null), fileInput = ref(null)
+const props = defineProps({ asset: { type: Object, default: null }, preview: Boolean, panel: Boolean, home: Boolean, assets: { type: Array, default: () => [] } })
+const histCollapsed = ref(false), histOpen = ref(false), attachments = ref([])
+const findOpen = ref(false), findKw = ref(''), findCase = ref(false), findWord = ref(false), findRegex = ref(false), findIndex = ref(0), findInput = ref(null), fileInput = ref(null)
 const mentionOpen = ref(false), mentionKw = ref(''), mentionIndex = ref(0)
 const mentionAssets = ref([]) // [{asset,status,tables,context,error,promise}] 多选引用，可逐个/全部清除
 const pendingContext = ref(null) // 场景问 AI 的类型化信封，发送时拼入并清除
@@ -464,7 +431,7 @@ async function reloadAll() {
     isMock.value = !real || !models.value.length
   } catch (e) { error.value = $t('刷新失败：') + errText(e) }
 }
-defineEmits(['close'])
+const emit = defineEmits(['close', 'chat-state'])
 const real = aiReal()
 const kw = ref(''), draft = ref(''), error = ref('')
 const models = ref([]), modelId = ref(''), presets = ref([]), presetId = ref('')
@@ -492,36 +459,20 @@ async function stopAndWaitRun(timeoutMs = 3000) {
   if (activeRun === run) { activeRun = null; generating.value = false }
 }
 const activeSession = computed(() => sessions.value.find(s => s.id === activeId.value))
+// 首页融合：当前会话无消息=居中动态+悬浮输入框；有消息=三栏（左列表/中聊天/右动态）
+const homeEmpty = computed(() => props.home && !messages.value.length && !generating.value)
+watch([() => messages.value.length, generating, activeId], () =>
+  emit('chat-state', { hasMessages: messages.value.length > 0 || generating.value, activeId: activeId.value }),
+  { immediate: true })
+// 右侧动态卡联动：预填问题+类型化上下文（连接自动 @），不自动发送
+function askAbout(text, ctx = {}) {
+  applyAsk(buildAiContext({ ...ctx, text }))
+  histOpen.value = false
+}
+defineExpose({ askAbout })
 const filteredSessions = computed(() => sessions.value.filter(s => (s.title || '').includes(kw.value)))
 const usageTotal = computed(() => computeUsageTotal(messages.value, activeSession.value))
 const usageRing = computed(() => computeUsageRing(messages.value, models.value, modelId.value))
-const usagePanelOpen = ref(false)
-let usageHoverTimer = null, usageLeaveTimer = null
-let usagePanelPinned = false // 点击打开则保持，直至再点或点外侧关闭
-function openUsagePanel(pin = false) { usagePanelOpen.value = true; if (pin) usagePanelPinned = true }
-function closeUsagePanel() {
-  usagePanelOpen.value = false
-  usagePanelPinned = false
-  clearTimeout(usageHoverTimer); usageHoverTimer = null
-  clearTimeout(usageLeaveTimer); usageLeaveTimer = null
-}
-function toggleUsagePanel() {
-  if (usagePanelOpen.value && usagePanelPinned) closeUsagePanel()
-  else { clearTimeout(usageLeaveTimer); usageLeaveTimer = null; openUsagePanel(true) }
-}
-function onUsageEnter() {
-  clearTimeout(usageLeaveTimer); usageLeaveTimer = null
-  clearTimeout(usageHoverTimer)
-  if (usagePanelOpen.value) return
-  usageHoverTimer = setTimeout(() => openUsagePanel(false), 1500)
-}
-function onUsageLeave() {
-  clearTimeout(usageHoverTimer); usageHoverTimer = null
-  if (usagePanelPinned) return
-  clearTimeout(usageLeaveTimer)
-  usageLeaveTimer = setTimeout(() => { if (!usagePanelPinned) usagePanelOpen.value = false }, 120)
-}
-function onUsageDocClick() { if (usagePanelOpen.value) closeUsagePanel() }
 function scrollBottom() { nextTick(() => { if (flow.value) flow.value.scrollTop = flow.value.scrollHeight }) }
 function goSettings() { goAiSettings() }
 
@@ -539,6 +490,7 @@ async function loadMessages(sessionId) {
   scrollBottom()
 }
 async function selectSession(s) {
+  histOpen.value = false
   if (s.id === activeId.value) return
   await stopAndWaitRun()
   currentApproval.value = null
@@ -555,6 +507,7 @@ function onModelChange() {
   }
 }
 async function newSession() {
+  histOpen.value = false
   await stopAndWaitRun()
   currentApproval.value = null
   error.value = ''
@@ -759,6 +712,18 @@ async function onRevertAll(block) {
   if (notes.length) error.value = notes.join('；')
 }
 
+// 场景/动态「问 AI」预填：只填输入框不自动发送；asset_id 对上连接时自动 @ 引用
+function applyAsk(ask) {
+  draft.value = ask.text; pendingContext.value = ask
+  const p = presets.value.find(x => x.scene === ask.scene)
+  if (p) presetId.value = p.id
+  const hit = (props.assets || []).find(a => String(a.raw?.id ?? a.id) === ask.asset_id)
+  if (hit && !mentionAssets.value.some(e => e.asset.id === hit.id)) {
+    const entry = { asset: hit, status: 'note', tables: 0, context: '', error: '', promise: null }
+    mentionAssets.value.push(entry); entry.promise = fetchMentionSchema(entry)
+  }
+  nextTick(() => ta.value?.focus())
+}
 onMounted(async () => {
   try {
     const [ms, ps, ss] = await Promise.all([
@@ -772,31 +737,18 @@ onMounted(async () => {
     modelId.value = (sessModel && ms.some(m => m.id === sessModel)) ? sessModel
       : await pickModel(ms) || ''
     isMock.value = !real || !models.value.length
-    if (sessions.value.length) { activeId.value = sessions.value[0].id; await loadMessages(activeId.value) }
+    if (!props.home && sessions.value.length) { activeId.value = sessions.value[0].id; await loadMessages(activeId.value) }
   } finally { loading.value = false }
   // 场景「问 AI」预填入口：类型化信封只填输入框，不自动发送；
   // asset_id 能对上连接时自动 @ 引用（按 id 精确匹配，不按名称猜）
   const ask = takeAiAsk()
-  if (ask) {
-    draft.value = ask.text; pendingContext.value = ask
-    const p = presets.value.find(x => x.scene === ask.scene)
-    if (p) presetId.value = p.id
-    const hit = (props.assets || []).find(a => String(a.raw?.id ?? a.id) === ask.asset_id)
-    if (hit && !mentionAssets.value.some(e => e.asset.id === hit.id)) {
-      const entry = { asset: hit, status: 'note', tables: 0, context: '', error: '', promise: null }
-      mentionAssets.value.push(entry); entry.promise = fetchMentionSchema(entry)
-    }
-  }
+  if (ask) applyAsk(ask)
   nextTick(() => ta.value?.focus())
-  document.addEventListener('click', onUsageDocClick)
   document.addEventListener('click', onSilentDocClick)
 })
 onUnmounted(() => {
   if (activeRun) { activeRun.cancelled = true; activeRun.handle?.cancel() }
-  document.removeEventListener('click', onUsageDocClick)
   document.removeEventListener('click', onSilentDocClick)
-  clearTimeout(usageHoverTimer)
-  clearTimeout(usageLeaveTimer)
 })
 </script>
 <style scoped src="./llm-window.css"></style>
