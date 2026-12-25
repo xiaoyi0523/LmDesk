@@ -8,6 +8,9 @@
       <button class="lm-icon-btn" :title="$t('下一个')" @click="findNext"><v-icon size="16">mdi-chevron-down</v-icon></button>
       <button class="lm-icon-btn" :title="$t('关闭查找')" @click="showSearch=false"><v-icon size="16">mdi-close</v-icon></button>
     </div>
+    <div v-if="selText" class="ai-term-bar" @mousedown.prevent>
+      <AiSelectionBar :actions="actionsFor('terminal')" @action="aiAnalyzeSel" />
+    </div>
     <div ref="hostRef" class="term-host" :class="{striped:stripedOn,bell:bellFlash}" :style="termHostStyle" @contextmenu.prevent="openMenu"></div>
     <div v-if="cmdInputOpen" class="cmd-mask" @click.self="cmdInputOpen=false">
       <div class="cmd-dialog">
@@ -90,6 +93,10 @@ import { openWebSearch, customSearchEngine } from '../../api/search-engines.js'
 import { getAppSetting, settingBool, settingNum, onSettingsChange, fontStack } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
+import AiSelectionBar from '../ai-inline/AiSelectionBar.vue'
+import { actionsFor, runAiAction } from '../ai-inline/ai-inline.js'
+import { suggestedCommand } from '../ai-inline/ai-rules.js'
+import { assetReadonly } from '../../api/tauri.js'
 import { pathFromSelection, terminalPathIntent } from '../../scene-actions2.js'
 import { createLineTracker, confirmTerminalCommand, copyMasked, parseOsc133 }
   from '../safety/safety-runtime.js'
@@ -117,7 +124,7 @@ const termHostStyle = computed(()=>({
 const customEngine = ref(null)
 customSearchEngine().then(e=>customEngine.value=e).catch(()=>{})
 const showSearch = ref(false), keyword = ref(''), hits = ref([]), hitIdx = ref(0)
-const cols = ref(80), rows = ref(24), menu = ref(null), notice = ref('')
+const cols = ref(80), rows = ref(24), menu = ref(null), notice = ref(''), selText = ref('')
 let term=null, fit=null, ro=null, line='', hist=[], histIdx=-1, cwd='/home/deploy'
 let sessionId='', unlisten=null, pendingData=[]
 const prompt = ()=>`\x1b[32m${user.value}@lmdesk\x1b[0m:\x1b[34m${cwd.replace('/home/deploy','~')}\x1b[0m$ `
@@ -174,6 +181,18 @@ async function prefillCmd(cmd){
   term.focus()
   flash($t('命令已预填，核对后回车执行'))
   return true
+}
+function aiAnalyzeSel() {
+  const text = selText.value; if (!text) return
+  const ro = assetReadonly(rawOf(props.asset))
+  const cmd = suggestedCommand(text)
+  runAiAction('terminal.analyze', { text, asset: props.asset,
+    objectName: props.asset?.name || host.value, selection: text,
+    evidence: [{ label: $t('选中输出'), value: text.slice(0, 300) },
+      ...(ro ? [{ label: $t('只读连接'), value: $t('预填已禁用') }] : [])],
+    prefillText: cmd, prefillLabel: $t('建议命令'),
+    applyLabel: ro ? '' : $t('预填到终端'),
+    onApply: ro || !cmd ? null : (v) => prefillCmd(v) })
 }
 async function execCmd(cmd){
   if(!term||!connected.value){ flash(real.value?$t('终端未连接，命令未发送'):$t('终端已断开')); return false }
@@ -677,6 +696,7 @@ onMounted(()=>{
   term.onBell(onBell)
   // 选中即复制（设置开启时）
   term.onSelectionChange(()=>{
+    selText.value = (term.getSelection() || '').trim()
     if(!settingBool('ssh/终端/选中即复制')) return
     const sel=term.getSelection()
     if(sel) copyMasked(sel).catch(()=>{})
@@ -753,6 +773,7 @@ defineExpose({ execCmd, prefillCmd, clearTerm, disconnect, reconnect, connected,
 .proxy-note{font-size:12px;line-height:1.6;margin:8px 0}
 .proxy-row{display:flex;align-items:center;gap:10px;margin:8px 0;font-size:12px}
 .proxy-row code{background:var(--surface-2);padding:4px 8px;border-radius:4px;flex:1;overflow:auto;white-space:nowrap}
+.ai-term-bar{position:absolute;top:8px;right:12px;z-index:60}
 .term-notice{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:var(--text);color:var(--bg);
   padding:7px 14px;border-radius:4px;font-size:12px;box-shadow:var(--shadow);z-index:50;white-space:nowrap}
 </style>

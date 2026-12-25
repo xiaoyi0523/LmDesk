@@ -50,6 +50,7 @@
           <button class="lm-icon-btn" :title="$t('容器日志')" @click="openLog(selected)"><v-icon size="16" color="#2E9E8B">mdi-text-box-outline</v-icon></button>
           <button class="lm-icon-btn" :title="$t('容器控制台')" @click="openConsole(selected)"><v-icon size="16" color="#3671E8">mdi-console</v-icon></button>
           <button class="lm-icon-btn" :title="$t('删除')" @click="askRemove(selected)"><v-icon size="16" color="#D64545">mdi-delete-outline</v-icon></button>
+          <button v-if="isAbnormalContainer(selected)" class="lm-btn ghost sm-btn" :title="$t('诊断')" @click="diagnoseContainer(selected)"><v-icon size="14">mdi-creation-outline</v-icon>{{ $t('诊断') }}</button>
           <button v-for="a in containerSceneActions" :key="a.key" class="lm-btn ghost sm-btn"
             :title="$t(a.label)" @click="dispatchSceneIntent(a.intent)">
             <v-icon size="14">{{ a.icon }}</v-icon>{{ $t(a.label) }}</button>
@@ -108,8 +109,9 @@
             <label><input type="checkbox" v-model="logLineNo"> {{ $t('显示行号') }}</label>
             <button class="lm-btn sm-btn" @click="downloadLogs"><v-icon size="13">mdi-download</v-icon>{{ $t('下载日志') }}</button>
             <button class="lm-btn sm-btn" @click="askAiLogs"><v-icon size="13">mdi-creation-outline</v-icon>{{ $t('问 AI 分析日志') }}</button>
+            <button v-if="logSel" class="lm-btn sm-btn" @click="explainLogSel"><v-icon size="13">mdi-auto-fix</v-icon>{{ $t('解释选中日志') }}</button>
           </div>
-          <div class="log-body mono" :class="{ wrap: logWrap }">
+          <div class="log-body mono" :class="{ wrap: logWrap }" @mouseup="logSel = String(window.getSelection() || '').trim()">
             <div v-for="(l, i) in filteredLogs" :key="i" class="log-row">
               <span v-if="logLineNo" class="log-linenum">{{ i + 1 }}</span>
               <span :class="{ err: l.includes('ERROR') || l.includes('WARN') }">{{ l }}</span>
@@ -326,6 +328,7 @@ import { mockDockerLists } from './docker-mock.js'
 import { parseStats } from './docker-stats.js'
 import { emitDockerState } from './docker-state.js'
 import ConnFailureNextSteps from '../shared/ConnFailureNextSteps.vue'
+import { runAiAction } from '../ai-inline/ai-inline.js'; import { isAbnormalContainer } from '../ai-inline/ai-rules.js'
 import { dockerContainerActions } from '../../scene-actions2.js'
 import { dispatchSceneIntent, takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 import { loadAssets } from '../../api/tools.js'
@@ -382,7 +385,7 @@ function onDockerHotkey(e) {
 // 详情（摘要/分区见 docker-detail.js，调用在 stats 定义之后）
 
 // 日志 / 控制台
-const logFilter = ref(''); const logWrap = ref(false); const logAuto = ref(false); const logTime = ref(false); const logLineNo = ref(true)
+const logSel = ref(''); const logFilter = ref(''); const logWrap = ref(false); const logAuto = ref(false); const logTime = ref(false); const logLineNo = ref(true)
 const logFollow = ref(false); const logStdout = ref(true); const logStderr = ref(true)
 const logTail = ref(200); const logSince = ref('')
 let logTaskId = null, logUnlisten = null, lastLogTs = ''
@@ -718,6 +721,17 @@ onUnmounted(() => { removeEventListener('lmdesk:hotkey', onDockerHotkey); closeE
 const containerSceneActions = computed(() => selected.value
   ? dockerContainerActions({ asset: props.asset, container: selected.value,
       logs: logs.value.join('\n') }) : [])
+function diagnoseContainer(c) {
+  runAiAction('docker.diagnose', { container: c, asset: props.asset, objectName: c.name,
+    selection: c.status, evidence: [{ label: $t('镜像'), value: c.image }, { label: $t('状态'), value: c.status },
+      ...(logs.value.length && selected.value?.id === c.id
+        ? [{ label: $t('日志尾部'), value: logs.value.slice(-5).join('\n') }] : [])] })
+}
+function explainLogSel() {
+  if (logSel.value) runAiAction('generic.analyze', { text: logSel.value, asset: props.asset,
+    objectName: selected.value?.name || '', selection: logSel.value,
+    evidence: [{ label: $t('选中日志'), value: logSel.value.slice(0, 300) }] })
+}
 function askAiLogs() {
   const a = containerSceneActions.value.find(x => x.key === 'ask-ai-logs')
   if (a) dispatchSceneIntent(a.intent)
@@ -779,7 +793,7 @@ onMounted(() => {
 })
 onUnmounted(() => removeEventListener('lmdesk:intent', onDockerIntent))
 // ---- Canvas 列表网格（列定义见 docker-grid.js） ----
-const { dockerGridRows, dockerSelIdx, dockerGridCols, onDockerRowClick, onDockerRowDblClick } = useDockerGrid({ sorted, tab, filteredContainers, filteredImages, filteredVolumes, filteredNetworks, checked, selectedImage, selRow, relatedCount, openMenu, ctxActionImage, rowClick, openContainerDetail, openImageDetail, openVolumeBrowse, inspectNetwork })
+const { dockerGridRows, dockerSelIdx, dockerGridCols, onDockerRowClick, onDockerRowDblClick } = useDockerGrid({ sorted, tab, filteredContainers, filteredImages, filteredVolumes, filteredNetworks, checked, selectedImage, selRow, relatedCount, openMenu, ctxActionImage, rowClick, openContainerDetail, openImageDetail, openVolumeBrowse, inspectNetwork, diagnoseContainer })
 
 </script>
 <style scoped src="./docker-view.css"></style>

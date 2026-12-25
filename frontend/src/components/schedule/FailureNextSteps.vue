@@ -3,6 +3,8 @@
     <button v-for="a in actions" :key="a.key" class="lm-btn ghost"
             :disabled="busy && a.key === 'retry'" @click="go(a)">
       <v-icon size="14">{{ ICONS[a.key] }}</v-icon>{{ $t(a.label) }}</button>
+    <button class="lm-btn ghost" :title="$t('修复草稿')" @click="fixDraft">
+      <v-icon size="14">mdi-auto-fix</v-icon>{{ $t('修复草稿') }}</button>
     <span v-if="basis" class="fns-basis">{{ $t(basis) }}</span>
     <TraceLinks :trace="runTrace" />
   </div>
@@ -20,6 +22,7 @@ import { dispatchSceneIntent } from '../../app-intent.js'
 import TraceLinks from '../shared/TraceLinks.vue'
 import { traceFromRun, mergeTrace } from '../../api/trace-chain.js'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const props = defineProps({
   run: { type: Object, required: true },
@@ -40,6 +43,20 @@ const actions = computed(() => orderByUsage(
 const basis = computed(() => usageBasisText(actions.value, usage.value, a => a.usageKey))
 const busy = ref(false)
 
+// 修复草稿：只读诊断 + 草稿清单；应用打开任务编辑，保存走现有差异预览确认
+function fixDraft() {
+  const run = props.run
+  const log = [run.error, run.summary,
+    ...(run.steps || []).map(st => st.error).filter(Boolean)]
+    .filter(Boolean).join('\n')
+  runAiAction('task.fix', { text: log, objectName: run.task_name || '',
+    selection: log,
+    evidence: [{ label: $t('状态'), value: run.status },
+      ...(run.error ? [{ label: $t('报错'), value: run.error }] : [])],
+    applyLabel: $t('打开任务草稿'),
+    onApply: () => { const a = rawActions.value.find(x => x.key === 'edit')
+      emit('edit-task', a?.intent); if (a) dispatchSceneIntent(a.intent) } })
+}
 function go(action) {
   recordSceneUsage('failure:' + action.key)
   usage.value = loadSceneUsage()

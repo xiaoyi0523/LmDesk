@@ -83,6 +83,8 @@
           <button v-if="detail.isDir" class="lm-btn" @click="goto(detail.path)">{{ $t('进入目录') }}</button>
           <button v-if="detail.level !== 'forbidden'" class="lm-btn"
             @click="toggleCollector(detail)">{{ inCollector(detail) ? $t('移出收集器') : $t('加入收集器') }}</button>
+          <button class="lm-btn" :title="$t('清理风险')" @click="aiDisk(detail)">
+            <v-icon size="14">mdi-creation-outline</v-icon>{{ $t('清理风险') }}</button>
           <button v-for="a in diskActions" :key="a.key" class="lm-btn"
             :disabled="a.disabled" :title="a.disabled ? $t(a.reason || '') : $t(a.label || '')"
             @click="!a.disabled && dispatchSceneIntent(a.intent)">
@@ -179,6 +181,8 @@ import { diskScanState, runDiskScan, bindDiskScanProgress, isScanStale,
 import { t as $t } from '../../locales/index.js'
 import { diskDirActions } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
+import { openInspector } from '../ai-inline/ai-inline.js'
+import { diskRisk } from '../ai-inline/ai-rules.js'
 
 const props = defineProps({ source: { type: Object, required: true } })
 // 状态活在 disk-scan-store（按源缓存）：切子页签/外层标签页回来，
@@ -206,6 +210,36 @@ const scannedAt = computed(() => st.value.scannedAt)
 const history = computed(() => st.value.history || [])
 const comparison = computed(() => scanComparison(st.value))
 // 清理候选只进收集器清单，删除仍走收集器人工确认，绝不自动删
+// 选中目录：风险分级（后端 level 为准）+ 历史增长（无历史如实标注）
+// + 清理草稿清单；应用只加入收集器，删除走收集器确认（审批）
+function aiDisk(d) {
+  const risk = diskRisk(d.path, fmtBytes(d.allocated))
+  const findings = [{ level: d.level === 'safe' ? 'ok'
+      : d.level === 'forbidden' ? 'bad' : 'warn',
+    text: $t('安全等级：{0}', [levelText(d.level)]) }, ...risk.findings]
+  if (d.impact) findings.push({ level: 'info', text: $t(d.impact) })
+  const g = comparison.value?.growth.find(x => x.path === d.path)
+  if (g) findings.push({ level: 'warn',
+    text: $t('与上次扫描比增长 {0}', [fmtBytes(g.delta)]) })
+  else findings.push({ level: 'info', text: comparison.value
+    ? $t('与上次扫描比未见该目录增长') : $t('暂无历史扫描，增长原因未知') })
+  const cands = (comparison.value?.candidates || [])
+    .filter(c => c.level === 'safe')
+  const draftItems = [...(d.level !== 'forbidden' ? [d] : []),
+    ...cands.filter(c => c.path !== d.path)]
+  openInspector({ title: '清理风险', objectName: d.path,
+    asset: props.source.asset || null, selection: d.path,
+    evidence: [{ label: $t('实际占用'), value: fmtBytes(d.allocated) },
+      { label: $t('这是什么'), value: $t(d.title || '') }],
+    result: { findings, draft: draftItems.length ? {
+      before: $t('收集器现有 {0} 项', [collector.value.length]),
+      after: draftItems.map(c => c.path + ' · ' + fmtBytes(c.allocated)).join('\n'),
+      label: $t('清理草稿清单') } : null },
+    applyLabel: $t('加入收集器'),
+    onApply: draftItems.length ? () => {
+      for (const c of draftItems) addCandidate(c)
+    } : null })
+}
 function addCandidate(c) {
   if (inCollector(c)) return
   const full = (viewData.value?.children || []).find(x => x.path === c.path)

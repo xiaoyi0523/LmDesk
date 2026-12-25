@@ -81,16 +81,16 @@
             <div class="muted mono" style="margin-top:8px">{{ dataSql }}</div>
           </template>
           <template v-else-if="tab===$t('SQL 查询')">
-            <div class="sql-complete-wrap"><textarea ref="sqlEditor" v-model="sql" class="sqlbox" spellcheck="false" @input="complete.refresh" @keydown="complete.onKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div>
+            <div class="sql-complete-wrap"><textarea ref="sqlEditor" v-model="sql" class="sqlbox" spellcheck="false" @input="complete.refresh" @keydown="complete.onKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div><AiSqlInline :get-sql="()=>sql" :get-error="()=>ran.includes($t('执行失败'))?ran:''" :get-editor="()=>sqlEditor" :apply-sql="v=>sql=v" :get-plan-text="()=>qCols[0]?.title==='QUERY PLAN'?qRows.map(r=>Object.values(r).join(' ')).join('\n'):''" :asset="props.asset" :object-name="props.asset?.name" />
             <div style="display:flex;gap:8px;margin:10px 0;align-items:center">
               <button class="lm-btn primary" @click="run()"><v-icon size="15">mdi-play</v-icon>{{ $t('运行') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
               <button class="lm-btn" @click="saveQuery"><v-icon size="15">mdi-content-save-outline</v-icon>{{ $t('保存查询') }} <span class="hotkey">({{ hotkeyLabel('saveQuery') }})</span></button>
               <button class="lm-btn" @click="openTransfer('export','query')"><v-icon size="15">mdi-export</v-icon>{{ $t('导出结果') }}</button>
               <button class="lm-btn" @click="formatSql"><v-icon size="15">mdi-format-align-left</v-icon>{{ $t('格式化') }}</button>
               <button class="lm-btn" @click="explainSql"><v-icon size="15">mdi-chart-tree</v-icon>{{ $t('执行计划') }}</button>
-              <span v-if="ran" class="muted">{{ ran }}</span>
+              <span v-if="ran" class="muted">{{ ran }}</span><button v-if="ran.includes($t('执行失败'))" class="lm-btn" @click="aiFixSql({sql,error:ran,asset:props.asset,objectName:props.asset?.name,apply:v=>sql=v})"><v-icon size="15">mdi-auto-fix</v-icon>{{ $t('修复') }}</button>
             </div>
-            <LmTable v-if="ran&&!real" :columns="cols" :rows="shownRows.slice(0,4)" />
+            <AiResultInline v-if="ran" :cols="qCols.length?qCols:cols" :rows="qRows.length?qRows:shownRows.slice(0,4)" :asset="props.asset" :object-name="props.asset?.name" /><LmTable v-if="ran&&!real" :columns="cols" :rows="shownRows.slice(0,4)" />
             <LmTable v-else-if="ran&&real&&qCols.length" :columns="qCols" :rows="qRows" />
             <div v-else-if="ran&&real" class="muted">{{ $t('无结果集（见上方执行信息）') }}</div>
           </template>
@@ -200,7 +200,7 @@ import TableContextMenu from '../shared/TableContextMenu.vue'
 import SyncDialog from '../shared/SyncDialog.vue'
 import QueryHistory from '../shared/QueryHistory.vue'
 import { takePendingFill } from '../../api/tools.js'
-import LmTable from '../shared/LmTable.vue'
+import LmTable from '../shared/LmTable.vue'; import AiSqlInline from '../ai-inline/AiSqlInline.vue'; import AiResultInline from '../ai-inline/AiResultInline.vue'; import { aiFixSql } from '../ai-inline/ai-inline.js'
 import LmDialog from '../shared/LmDialog.vue'
 import { t as $t } from '../../locales/index.js'
 import { tableMetaCells } from '../../utils/table-meta.js'

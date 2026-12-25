@@ -4,6 +4,7 @@ import { reactive } from 'vue'
 import * as rules from './ai-rules.js'
 import { buildContext, fusionDiagnose, errText } from '../../api/ai-fusion.js'
 import { inTauriEnv } from '../../api/invoke.js'
+import { t as $t } from '../../locales/index.js'
 
 export const inspector = reactive({
   open: false, title: '', objectName: '', findings: [], evidence: [],
@@ -25,7 +26,7 @@ export async function openInspector(payload = {}) {
     onApply: payload.onApply || null, checked: {},
   })
   if (payload.askModel === false) return
-  if (!inTauriEnv()) { inspector.modelNote = '浏览器预览：规则层结果'; return }
+  if (!inTauriEnv()) { inspector.modelNote = $t('浏览器预览：规则层结果'); return }
   inspector.busy = true
   try {
     const context = buildContext({
@@ -38,9 +39,9 @@ export async function openInspector(payload = {}) {
     const summary = diag?.summary || diag?.conclusion || ''
     if (summary) inspector.findings = [...inspector.findings,
       { level: 'info', text: summary }]
-    if (res?.fallback_reason) inspector.modelNote = '无模型：规则层结果'
+    if (res?.fallback_reason) inspector.modelNote = $t('无模型：规则层结果')
   } catch (e) {
-    inspector.modelNote = `模型未返回：${errText(e).slice(0, 120)}（规则层结果）`
+    inspector.modelNote = $t('模型未返回：{0}（规则层结果）', [errText(e).slice(0, 120)])
   } finally { inspector.busy = false }
 }
 
@@ -69,7 +70,7 @@ export function runAiAction(id, ctx = {}) {
   if (!action) return
   const result = action.run(ctx)
   if (ctx.prefillText) {
-    result.prefill = { text: ctx.prefillText, label: ctx.prefillLabel || '预填',
+    result.prefill = { text: ctx.prefillText, label: ctx.prefillLabel || $t('预填'),
       danger: rules.dangerousParts(ctx.prefillText) }
   }
   return openInspector({
@@ -79,4 +80,11 @@ export function runAiAction(id, ctx = {}) {
     applyLabel: ctx.applyLabel, onApply: ctx.onApply,
     askModel: ctx.askModel,
   })
+}
+
+// SQL 报错条修复：草稿应用只填回编辑器，不运行
+export function aiFixSql({ sql, error, asset, objectName, apply }) {
+  return runAiAction('sql.fix', { text: sql, error, asset, objectName,
+    selection: sql, evidence: error ? [{ label: $t('报错'), value: error }] : [],
+    applyLabel: $t('填回编辑器'), onApply: apply })
 }

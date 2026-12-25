@@ -25,6 +25,8 @@
         <button class="lm-btn" :disabled="running" @click="run('ps')">ps</button>
         <button class="lm-btn" :disabled="running" @click="run('logs')">logs</button>
         <button class="lm-btn" :disabled="running" @click="run('config')">{{ $t('校验') }}</button>
+        <button class="lm-btn" :title="$t('配置审查')" @click="reviewCompose">
+          <v-icon size="15">mdi-creation-outline</v-icon>{{ $t('配置审查') }}</button>
       </div>
     </div>
 
@@ -84,6 +86,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const props = defineProps({ asset: Object, preview: Boolean })
 const real = computed(() => inTauriEnv())
@@ -221,6 +224,13 @@ const editorTheme = EditorView.theme({
 
 const editorEl = ref(null)
 let view = null
+function reviewCompose() {
+  const doc = view?.state.doc.toString() || ''
+  const sel = view ? view.state.sliceDoc(view.state.selection.main.from,
+    view.state.selection.main.to).trim() : ''
+  runAiAction('docker.compose', { text: sel || doc, asset: props.asset,
+    objectName: real.value ? filePath.value : file.value, selection: sel || doc })
+}
 const dirty = ref(false)
 function createEditor(doc) {
   if (view) view.destroy()

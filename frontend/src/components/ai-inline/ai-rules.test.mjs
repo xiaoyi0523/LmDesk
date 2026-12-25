@@ -37,3 +37,17 @@ test('composeReview flags privileged and dup ports', () => {
 test('connFailure classifies refused', () => {
   assert.ok(r.connFailure('connection refused').findings[0].text.includes('端口'))
 })
+test('docker abnormal exit from status text', () => {
+  assert.equal(r.dockerExitCode({ status: 'Exited (137) 2 hours ago' }), 137)
+  assert.ok(r.isAbnormalContainer({ state: 'exited', status: 'Exited (1) x' }))
+  assert.ok(!r.isAbnormalContainer({ state: 'exited', status: 'Exited (0) x' }))
+  assert.ok(r.isAbnormalContainer({ state: 'restarting', status: 'Restarting' }))
+})
+test('suggestedCommand is read-only prefill candidate', () => {
+  assert.equal(r.suggestedCommand('No space left on device'), 'df -h')
+  assert.equal(r.suggestedCommand('something else'), '')
+})
+test('taskFailure returns fix draft checklist', () => {
+  const res = r.taskFailure('connection timeout')
+  assert.ok(res.draft.after.includes('- '))
+})

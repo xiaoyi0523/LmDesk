@@ -58,11 +58,11 @@
       <span class="sp"></span><span v-if="runMsg" class="muted">{{ runMsg }}</span></div>
     <div class="split">
       <div class="editor-wrap" :style="{flex:resultRows.length||queryError?1.1:1}"><div class="gutter"><div v-for="i in lines" :key="i">{{ i }}</div></div>
-        <textarea ref="sqlEditor" v-model="sql" class="code" spellcheck="false" @input="complete.refresh" @keydown="complete.onKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div>
+        <textarea ref="sqlEditor" v-model="sql" class="code" spellcheck="false" @input="complete.refresh" @keydown="complete.onKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div><AiSqlInline :get-sql="()=>sql" :get-error="()=>queryError" :get-editor="()=>sqlEditor" :apply-sql="v=>sql=v" :get-plan-text="()=>/explain/i.test(sql)?resultRows.map(r=>r.join(' ')).join('\n'):''" :asset="props.asset" :object-name="props.asset?.name" />
       <template v-if="resultRows.length||queryError">
         <div class="pane-h"><v-icon size="15">mdi-table</v-icon>{{ $t('结果') }} <span class="muted" style="font-weight:400">{{ resultRows.length }} {{ $t('行') }}{{ real?'':$t(' · 耗时 12 ms') }}</span>
-          <span style="flex:1"></span><TableUiPanel :conn-id="props.asset?.id || props.asset?.name" :columns="resultCols" :hidden="resultHiddenCols" @toggle-column="toggleResultCol" @show-all-columns="resultHiddenCols=[]" /><button class="lm-btn ghost" @click="openTransfer('export','query')">{{ $t('导出结果') }}</button></div>
-        <div v-if="queryError" class="msg warn" style="margin:8px 12px">{{ queryError }}</div>
+          <span style="flex:1"></span><TableUiPanel :conn-id="props.asset?.id || props.asset?.name" :columns="resultCols" :hidden="resultHiddenCols" @toggle-column="toggleResultCol" @show-all-columns="resultHiddenCols=[]" /><AiResultInline :cols="resultCols" :rows="resultRows" :asset="props.asset" :object-name="props.asset?.name" /><button class="lm-btn ghost" @click="openTransfer('export','query')">{{ $t('导出结果') }}</button></div>
+        <div v-if="queryError" class="msg warn" style="margin:8px 12px">{{ queryError }}<button class="lm-btn ghost" @click="aiFixSql({sql,error:queryError,asset:props.asset,objectName:props.asset?.name,apply:v=>sql=v})"><v-icon size="14">mdi-auto-fix</v-icon>{{ $t('修复') }}</button></div>
         <div v-else class="grid-wrap" style="flex:1"><CanvasGrid :columns="resultGridCols" :rows="resultRows" :table-ui="tableUi" :hidden-keys="resultHiddenCols" /></div>
       </template>
     </div>
@@ -263,6 +263,9 @@ import SyncDialog from '../shared/SyncDialog.vue'
 import QueryHistory from '../shared/QueryHistory.vue'
 import { takePendingFill, takePendingDbNav, clearPendingDbNav } from '../../api/tools.js'
 import AiSqlDialog from '../shared/AiSqlDialog.vue'
+import AiSqlInline from '../ai-inline/AiSqlInline.vue'
+import AiResultInline from '../ai-inline/AiResultInline.vue'
+import { aiFixSql } from '../ai-inline/ai-inline.js'
 import AiCommentDialog from '../shared/AiCommentDialog.vue'
 import SqlProblemsPanel from '../shared/SqlProblemsPanel.vue'
 import { useDbAdvanced } from '../../api/db-advanced.js'

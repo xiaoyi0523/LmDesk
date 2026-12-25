@@ -2,8 +2,9 @@
 // 原 DockerView.vue 内联拆出，数值逐字保留）。
 import { computed } from 'vue'
 import { t as $t } from '../../locales/index.js'
+import { isAbnormalContainer } from '../ai-inline/ai-rules.js'
 
-export function useDockerGrid({ sorted, tab, filteredContainers, filteredImages, filteredVolumes, filteredNetworks, checked, selectedImage, selRow, relatedCount, openMenu, ctxActionImage, rowClick, openContainerDetail, openImageDetail, openVolumeBrowse, inspectNetwork }) {
+export function useDockerGrid({ sorted, tab, filteredContainers, filteredImages, filteredVolumes, filteredNetworks, checked, selectedImage, selRow, relatedCount, openMenu, ctxActionImage, rowClick, openContainerDetail, openImageDetail, openVolumeBrowse, inspectNetwork, diagnoseContainer }) {
   const STATE_CHIP = { running: ['#E2F4E9', '#2E9E5B'], exited: ['#FBE7E7', '#D64545'],
     paused: ['#FBF0DC', '#C47B12'], restarting: ['#E3EEFC', '#3671E8'], created: ['#E3EEFC', '#3671E8'] }
   const greyChip = t => t === '-' || t == null ? { text: '-', muted: true }
@@ -26,7 +27,7 @@ export function useDockerGrid({ sorted, tab, filteredContainers, filteredImages,
           return { text: c.state, chip: { bg: ch[0], fg: ch[1], h: 22, pad: 10, mono: false } } } },
       { key: 'ip', title: 'IP', width: 130, align: 'center', sortable: false, format: c => greyChip(c.ip) },
       { key: 'ports', title: $t('端口'), width: 170, align: 'center', sortable: false, format: c => greyChip(c.ports === '-' ? '-' : (c.ports.includes('/') ? c.ports : 'tcp/' + c.ports)) },
-      { key: 'status', title: $t('运行状态'), width: 170, sortable: false, format: c => ({ text: c.status, muted: true }) },
+      { key: 'status', title: $t('运行状态'), width: 190, sortable: false, format: c => ({ text: c.status, muted: true, icons: isAbnormalContainer(c) ? [{ name: 'mdi-creation-outline', size: 14 }] : [] }) },
       { key: 'created', title: $t('创建时间'), width: 150, sortable: false, mono: true, format: c => ({ text: c.created, muted: true }) },
       { key: 'op', title: $t('操作'), width: 60, sortable: false, format: () => ({ text: '', icons: [{ name: 'mdi-dots-horizontal', size: 15 }] }) },
     ]
@@ -57,6 +58,7 @@ export function useDockerGrid({ sorted, tab, filteredContainers, filteredImages,
   })
   function onDockerRowClick(r, i, e, ci) {
     if (tab.value === 'containers' && ci === 10) { openMenu(e, 'containers', r); return }
+    if (tab.value === 'containers' && ci === 8 && isAbnormalContainer(r)) { diagnoseContainer?.(r); return }
     if (tab.value === 'containers' && ci === 2) { ctxActionImage(r); return }
     rowClick(e, tab.value, r)
   }

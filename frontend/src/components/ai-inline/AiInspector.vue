@@ -53,7 +53,7 @@ function apply() {
 </script>
 
 <style scoped>
-.ai-insp { position: fixed; top: 0; right: 0; bottom: 0; width: 360px; z-index: 1500;
+.ai-insp { position: fixed; top: 0; right: 0; bottom: 0; width: 360px; z-index: 2100;
   background: var(--lm-surface, #fff); border-left: 1px solid var(--lm-border, #e5e5e5);
   display: flex; flex-direction: column; box-shadow: -8px 0 24px rgba(0,0,0,.08); }
 header { display: flex; align-items: center; gap: 8px; padding: 12px 14px;

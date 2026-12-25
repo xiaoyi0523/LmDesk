@@ -68,6 +68,10 @@
       <textarea ref="editor" v-model="active.sql" class="wb-editor mono" spellcheck="false"
         :placeholder="sqlEditorPlaceholder"
         @input="onEdit" @click="saveCursor" @keyup="saveCursor"></textarea>
+      <AiSqlInline :get-sql="() => active.sql" :get-error="() => currentOutcome?.error || ''"
+        :get-editor="() => editor" :apply-sql="v => { active.sql = v; active.dirty = true }"
+        :get-plan-text="() => plan ? JSON.stringify(plan.roots) : ''"
+        :asset="asset" :object-name="assetName" />
 
       <div v-if="active.message" class="wb-msg" :class="{ err: active.taskState === 'failed' }">
         {{ active.message }}
@@ -82,12 +86,16 @@
             · {{ o.duration_ms }}ms{{ o.result?.truncated ? ' · ' + $t('已截断') : '' }}
           </button>
           <span style="flex:1"></span>
+          <AiResultInline v-if="currentOutcome?.result" :cols="currentOutcome.result.columns"
+            :rows="currentOutcome.result.rows" :asset="asset" :object-name="assetName" />
           <button class="lm-btn ghost" :disabled="!currentOutcome?.result" @click="exportOutcome('xlsx')">XLSX</button>
           <button class="lm-btn ghost" :disabled="!currentOutcome?.result" @click="exportOutcome('csv')">CSV</button>
         </div>
         <div v-if="currentOutcome?.error" class="wb-msg err">
           {{ currentOutcome.error }}
           <span v-if="currentOutcome.error_position">（{{ $t('位置') }} {{ currentOutcome.error_position }}）</span>
+          <button class="lm-btn ghost" @click="aiFixSql({ sql: active.sql, error: currentOutcome.error, asset, objectName: assetName, apply: v => { active.sql = v; active.dirty = true } })">
+            <v-icon size="14">mdi-auto-fix</v-icon>{{ $t('修复') }}</button>
         </div>
         <div v-else-if="currentOutcome?.result" class="wb-grid-wrap">
           <table class="wb-grid">
@@ -129,6 +137,9 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, defineComponent, h } from 'vue'
 import LmDialog from './LmDialog.vue'
+import AiSqlInline from '../ai-inline/AiSqlInline.vue'
+import AiResultInline from '../ai-inline/AiResultInline.vue'
+import { aiFixSql } from '../ai-inline/ai-inline.js'
 import DbWorkbenchFilter from './DbWorkbenchFilter.vue'
 import DbWorkbenchTools from './DbWorkbenchTools.vue'
 import { t as $t } from '../../locales/index.js'
