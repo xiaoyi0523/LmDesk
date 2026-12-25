@@ -64,6 +64,10 @@ concurrency:
 env:
   # 与 Cargo.lock 中 duckdb crate（1.20001.0）编码版本一致，升级 DuckDB 时同步改这里和 README
   DUCKDB_VERSION: v2.0.1
+  # 审计 F03：Tauri CLI 固定确切版本（与 Cargo.lock 中 tauri crate 2.13.1 对齐），
+  # 不用 @2 主版本范围，避免同一 commit 不同时间打出不同工具链的包；
+  # 升级 tauri crate 时同步改这里，并按 docs/发版验收.md 记录证据
+  TAURI_CLI_VERSION: 2.13.1
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -161,6 +165,32 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      # 审计 F03：每次打包在 Actions 摘要里留统一证据（commit/锁文件摘要/
+      # 确切工具版本），与 docs/发版验收.md 的手动安装验收记录配套，
+      # 不强开三平台自动测试（test.yml 按用户要求保持手动触发）
+      - name: 发版证据（commit/锁文件/确切工具版本）
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          LABEL: ${{ matrix.label }}
+        run: |
+          set -euo pipefail
+          node -v >/dev/null && rustc --version >/dev/null && cargo --version >/dev/null
+          {
+            echo "## 发版证据：${LABEL}"
+            echo ""
+            echo "- commit：\`${GITHUB_SHA}\`（ref \`${GITHUB_REF}\`，事件 ${GITHUB_EVENT_NAME}）"
+            echo "- target：\`${TARGET}\`，runner：${RUNNER_OS}/${RUNNER_ARCH}"
+            echo "- Node：$(node -v)，npm：$(npm -v)"
+            echo "- Rust：$(rustc --version)，Cargo：$(cargo --version)"
+            echo "- Tauri CLI：@tauri-apps/cli@${TAURI_CLI_VERSION}（固定确切版本）"
+            python3 - <<'PYEOF'
+          import hashlib
+          for f in ['Cargo.lock', 'frontend/package-lock.json']:
+              print(f'- 锁文件 `{f}` SHA-256：`{hashlib.sha256(open(f, "rb").read()).hexdigest()}`')
+          PYEOF
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: 下载 DuckDB 动态库（${{ env.DUCKDB_VERSION }}）
         shell: bash
         env:
@@ -171,8 +201,31 @@ jobs:
           mkdir -p "$DUCKDB_DIR"
           url="https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/${DUCKDB_ASSET}"
           echo "下载 $url"
-          curl -fL --retry 3 -o /tmp/duckdb.tar.gz "$url"
-          tar -xzf /tmp/duckdb.tar.gz -C "$DUCKDB_DIR"
+          curl -fL --retry 3 -o duckdb-download.tar.gz "$url"
+          # 审计 F03：原生库必须核对 SHA-256 再解压，摘要不对直接失败不打包。
+          # 下表为 DuckDB v2.0.1 官方 Release 资产实测摘要（linux 内含
+          # libduckdb.so 与仓库 vendor 现有库逐字节一致）；升级
+          # DUCKDB_VERSION 时必须同步更新三条摘要，ci.yml 里还有 linux 一条。
+          case "$DUCKDB_ASSET" in
+            duckdb-shared-libs-linux-amd64.tar.gz)
+              expected=e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e ;;
+            duckdb-shared-libs-osx-universal.tar.gz)
+              expected=9a4be5a2a31ad5bb8c92bf37f18d59b9c10a79b392d7848cabd6eb2e05837449 ;;
+            duckdb-shared-libs-windows-amd64.tar.gz)
+              expected=d51f23831423b82418ee1d5bae324484f9fbe4a2c2424fa5b6be3392453c62ce ;;
+            *)
+              echo "::error::未知 DuckDB 资产 $DUCKDB_ASSET，无登记摘要，拒绝打包"; exit 1 ;;
+          esac
+          python3 - "$expected" <<'PYEOF'
+          import hashlib, sys
+          digest = hashlib.sha256(open('duckdb-download.tar.gz', 'rb').read()).hexdigest()
+          print('DuckDB 资产 SHA-256:', digest)
+          if digest != sys.argv[1]:
+              raise SystemExit(f'::error::DuckDB 摘要不匹配，期望 {sys.argv[1]}')
+          print('DuckDB 摘要核对通过')
+          PYEOF
+          echo "- DuckDB ${DUCKDB_VERSION} \`$DUCKDB_ASSET\` SHA-256：\`$expected\`（核对通过）" >> "$GITHUB_STEP_SUMMARY"
+          tar -xzf duckdb-download.tar.gz -C "$DUCKDB_DIR"
           ls -la "$DUCKDB_DIR"
 
       - name: 安装前端依赖
@@ -189,11 +242,23 @@ jobs:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then
-            if [ -n "$APPLE_CERTIFICATE" ]; then echo "macOS: Developer ID 签名+公证已启用"
-            else echo "::warning::macOS 产物为 ad-hoc 临时签名、未公证（无 Developer ID 证书，见 docs/签名与公证.md）"; fi
+            if [ -n "$APPLE_CERTIFICATE" ]; then
+              echo "macOS: Developer ID 签名+公证已启用"
+              echo "- 签名/公证：macOS Developer ID 签名+公证已启用" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::macOS 产物为 ad-hoc 临时签名、未公证（无 Developer ID 证书，见 docs/签名与公证.md）"
+              echo "- 签名/公证：macOS ad-hoc 临时签名、未公证（无 Developer ID 证书）" >> "$GITHUB_STEP_SUMMARY"
+            fi
           elif [ "$RUNNER_OS" = "Windows" ]; then
-            if [ -n "$WINDOWS_CERTIFICATE" ]; then echo "Windows: 代码签名已启用"
-            else echo "::warning::Windows 产物未签名（无代码签名证书，见 docs/签名与公证.md）"; fi
+            if [ -n "$WINDOWS_CERTIFICATE" ]; then
+              echo "Windows: 代码签名已启用"
+              echo "- 签名/公证：Windows 代码签名已启用" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Windows 产物未签名（无代码签名证书，见 docs/签名与公证.md）"
+              echo "- 签名/公证：Windows 未签名（无代码签名证书）" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "- 签名/公证：Linux 无平台代码签名，靠 updater minisign 验签" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       # 从 icon.png 生成各平台图标；AppImage 要求 bundle.icon 含至少一张正方 PNG
@@ -201,7 +266,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npx --yes @tauri-apps/cli@2 icon src-tauri/icons/icon.png -o src-tauri/icons
+          npx --yes @tauri-apps/cli@${TAURI_CLI_VERSION} icon src-tauri/icons/icon.png -o src-tauri/icons
           for f in 32x32.png 128x128.png 128x128@2x.png icon.png icon.ico icon.icns; do
             test -f "src-tauri/icons/$f" || { echo "::error::缺少图标 src-tauri/icons/$f"; exit 1; }
           done
@@ -332,7 +397,7 @@ jobs:
           LD_LIBRARY_PATH: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
         with:
           projectPath: .
-          tauriScript: npx --yes @tauri-apps/cli@2
+          tauriScript: npx --yes @tauri-apps/cli@${{ env.TAURI_CLI_VERSION }}
           args: ${{ matrix.tauri_args }} --bundles ${{ matrix.bundles }} --verbose
 
       # ad-hoc 临时签名必须真落到产物上：签名缺失/损坏正是 macOS 报
@@ -442,6 +507,30 @@ jobs:
       # 路径一律 LmDesk 前缀：Linux 打包时 linuxdeploy 工具本身
       # （linuxdeploy-*.AppImage / linuxdeploy-plugin-appimage.AppImage）
       # 也落在 bundle 目录里，**/*.AppImage 会把工具误当产物上传。
+      # 审计 F03：产物清单与摘要进证据摘要；安装后验收 CI 里做不了真机
+      # 安装，按 docs/发版验收.md 手动执行后回填，未回填前不算验收通过
+      - name: 发版证据（产物清单与摘要，安装验收待手动）
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import glob, hashlib, os
+          bundle = f"target/{os.environ['TARGET']}/release/bundle"
+          files = sorted(f for f in glob.glob(bundle + '/**/LmDesk*', recursive=True)
+                         if os.path.isfile(f))
+          assert files, 'bundle 内没有 LmDesk 产物'
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as fh:
+              fh.write('\n产物文件（大小 / SHA-256）：\n\n')
+              for f in files:
+                  digest = hashlib.sha256(open(f, 'rb').read()).hexdigest()
+                  fh.write(f'- `{os.path.basename(f)}`：{os.path.getsize(f)} 字节，`{digest}`\n')
+              fh.write('\n- 安装后验收：待手动（见 docs/发版验收.md），未回填不算通过\n')
+          for f in files:
+              print(f, os.path.getsize(f))
+          PYEOF
+
       - name: 上传安装包到 Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -594,6 +683,20 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as fh:
               fh.write('files<<EOF\n' + '\n'.join(files) + '\nEOF\n')
           PY
+
+      - name: 发版证据（Release 汇总）
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## 发版证据：Release ${TAG}"
+            echo ""
+            echo "- commit：\`${GITHUB_SHA}\`（ref \`${GITHUB_REF}\`）"
+            echo "- Tauri CLI：@tauri-apps/cli@${TAURI_CLI_VERSION}，DuckDB：${DUCKDB_VERSION}（资产摘要见各平台 job 摘要）"
+            echo "- 安装后验收：待手动回填（docs/发版验收.md）"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 创建 Release 并上传安装包
         uses: softprops/action-gh-release@v2

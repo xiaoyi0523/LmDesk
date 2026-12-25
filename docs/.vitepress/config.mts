@@ -24,7 +24,7 @@ export default defineConfig({
     ['link', { rel: 'canonical', href: 'https://xiaoyi0523.github.io/LmDesk/' }],
     ['script', { type: 'application/ld+json' }, JSON.stringify({"@context":"https://schema.org","@type":"SoftwareApplication","name":"LmDesk","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Windows, Linux","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"},"description":"免费开源数据库与服务器客户端：MySQL、PostgreSQL、Redis、MongoDB、SSH、Docker、自动化、磁盘分析、AI 助手。","url":"https://xiaoyi0523.github.io/LmDesk/","downloadUrl":"https://github.com/xiaoyi0523/LmDesk/releases","license":"https://opensource.org/licenses/MIT"})]
   ],
-  srcExclude: ['打包防复发.md', '签名与公证.md', '自动更新与崩溃日志.md', 'images/**'],
+  srcExclude: ['打包防复发.md', '签名与公证.md', '自动更新与崩溃日志.md', '发版验收.md', 'images/**'],
   themeConfig: {
     logo: '/logo.png',
     nav: [

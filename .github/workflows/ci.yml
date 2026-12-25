@@ -35,6 +35,11 @@ jobs:
         run: node tools/check-packaging-guards.mjs
       - name: 版本号同步守卫
         run: node tools/check-version.mjs
+      # 审计 F02：part-15 曾有 73 个 no-dupe-keys（运行时保留最后一条，
+      # 键集守卫看不出），清零后由 lint 阻断新增重复键
+      - name: ESLint（重复键等，0 错误才过）
+        working-directory: frontend
+        run: npm run lint
       - name: i18n 守卫（中英键集/占位符/$t 全收录）
         working-directory: frontend
         run: node scripts/check-i18n.mjs
@@ -82,6 +87,9 @@ jobs:
           mkdir -p vendor/duckdb/linux-x64
           curl -fL --retry 3 -o /tmp/duckdb.tar.gz \
             "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/duckdb-shared-libs-linux-amd64.tar.gz"
+          # 审计 F03：原生库下载必须核对 SHA-256（v2.0.1 官方资产实测摘要，
+          # 升级 DUCKDB_VERSION 时同步更新 release.yml 里的三平台摘要表）
+          echo "e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e  /tmp/duckdb.tar.gz" | sha256sum -c -
           tar -xzf /tmp/duckdb.tar.gz -C vendor/duckdb/linux-x64
       # tauri generate_context! 编译期嵌入 frontendDist（../frontend/dist），
       # 本 job 不构建前端（guards job 已真构建），缺失会直接 panic，
