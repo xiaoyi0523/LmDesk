@@ -56,6 +56,10 @@ pub use tools::{
     ToolDef, TOOL_NAMES,
 };
 pub mod agent;
+/// 省 token 三招：工具输出压缩、重复去重、结构索引。
+pub mod tool_compact;
+/// 连接结构索引（省 token 第三招）。
+pub mod schema_index;
 pub use agent::{
     run_agent, AgentEvent, AgentOptions, AgentOutcome, Approver, ApprovalRequest,
     StaticApprover, ToolExecutor, ToolOutcome,

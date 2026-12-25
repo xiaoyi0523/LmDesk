@@ -621,4 +621,7 @@ export default {
   "连接超时 10 秒（浏览器模拟）": "Connection timed out after 10s (browser mock)",
   "（{0} 张表结构）": " ({0} table schemas)",
   "（表结构拉取失败）": " (schema fetch failed)",
+  '已省约 {0} 字': 'Saved ~{0} chars',
+  '数据库类型：{0}；当前库/模式：{1}；共 {2} 张表（结构索引，完整 DDL 用 db_table_ddl 按表取）。': 'DB type: {0}; database/schema: {1}; {2} tables (schema index; fetch full DDL per table via db_table_ddl).',
+  '其余表（仅列名，需要结构时用 schema_index 查）：{0}': 'Other tables (names only; query schema_index for structure): {0}',
 }

@@ -379,6 +379,7 @@ function mockAgentScript(messages) {
         chart: { chart_type: 'bar', labels: ['mysqld', 'nginx', 'redis', 'java', 'node'],
           series: [{ name: 'CPU %', data: [68, 11, 8, 5, 3] }], x_name: $t('进程'), y_name: 'CPU %' } } },
       { text: $t('排查完了：mysqld 是负载大头，nginx 配置已改，图表在上面。') },
+      { event: { kind: 'done', stopped_reason: 'stop', saved_chars: 18432 } },
     ]
   }
   if (/报错|失败|连不上|连接超时/.test(last)) {
@@ -419,6 +420,7 @@ function mockAgentScript(messages) {
       { text: isUsers
         ? $t('查到了，users 表最近注册的 5 个用户是：') + '\n\n| ID | 姓名 | 邮箱 | 注册时间 |\n| --- | --- | --- | --- |\n| 5 | 王小明 | wang@example.com | 2026-12-21 10:24 |\n| 4 | 李雷 | lilei@example.com | 2026-12-20 16:02 |\n| 3 | 韩梅梅 | han@example.com | 2026-12-19 09:41 |\n| 2 | 张三 | zhangsan@example.com | 2026-12-18 22:15 |\n| 1 | 李四 | lisi@example.com | 2026-12-17 08:30 |'
         : $t('查到了，orders 表最近 5 笔订单是：') + '\n\n| ID | 用户 | 金额 | 下单时间 |\n| --- | --- | --- | --- |\n| 105 | 5 | 299.00 | 2026-12-21 18:42 |\n| 104 | 3 | 129.50 | 2026-12-21 15:07 |\n| 103 | 5 | 59.90 | 2026-12-20 21:18 |\n| 102 | 2 | 899.00 | 2026-12-20 11:52 |\n| 101 | 1 | 39.00 | 2026-12-19 09:26 |' },
+      { event: { kind: 'done', stopped_reason: 'stop', saved_chars: 9264 } },
     ]
   }
   return null

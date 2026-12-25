@@ -268,7 +268,7 @@ pub async fn web_search(args: &Value) -> Result<ToolOutcome, String> {
         );
     }
     Ok(ToolOutcome::ok(
-        serde_json::to_string_pretty(&json!({"query": query, "results": results}))
+        serde_json::to_string(&json!({"query": query, "results": results}))
             .unwrap_or_default(),
     ))
 }

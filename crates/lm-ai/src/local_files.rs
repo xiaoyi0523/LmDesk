@@ -337,7 +337,7 @@ pub fn list_dir(args: &Value) -> Result<ToolOutcome, String> {
             .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
     });
     Ok(ToolOutcome::ok(
-        serde_json::to_string_pretty(&json!({
+        serde_json::to_string(&json!({
             "path": dir.display().to_string(),
             "entries": items,
         }))

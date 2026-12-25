@@ -225,7 +225,7 @@
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { aiReal, aiModelsList, aiPresetsList, pickModel, aiSessionsList, aiSessionCreate,
   aiSessionDelete, aiSessionUpdate, aiMessagesList, aiMessageAppend, createChatStream,
-  fillSqlToEditor, goAiSettings, schemaToContext, revertAgentFiles, redoAgentFiles,
+  fillSqlToEditor, goAiSettings, revertAgentFiles, redoAgentFiles,
   extractToolEvidence,
  } from '../../api/ai.js'
 import { getSilentPerms, setSilentPerm, warmSilentPerms, SILENT_PERM_ITEMS } from '../../api/ai-silent.js'
@@ -233,6 +233,7 @@ import { listAlwaysRules, removeAlwaysRule } from '../../api/ai.js'
 import { guardGet, guardSet } from '../../api/guard-state.js'
 import { mockSchema } from '../../api/tools.js'
 import { dbSchema } from '../../api/tauri.js'
+import { getSchemaIndex, formatSchemaIndex } from '../../api/schema-index.js'
 import { isReal, rawOf } from '../../api/real.js'
 import { typeIcon, typeColor } from '../../mock/data.js'
 import { errText } from '../../utils/errors.js'
@@ -324,17 +325,17 @@ async function fetchMentionSchema(entry) {
   }
   entry.status = 'loading'
   try {
-    let res, note = ''
-    if (isReal(a)) {
-      const raw = rawOf(a)
-      res = await dbSchema(raw, raw?.database || null)
-    } else {
-      res = mockSchema(rawOf(a)?.database || undefined); note = $t('（浏览器预览模拟表结构）')
-    }
-    entry.tables = (res?.tables || []).length
-    entry.context = head + note + '\n' + schemaToContext(res, {
-      dialect: a.type || a.kind || '', database: rawOf(a)?.database || res?.database || '',
-      maxChars: 9000 })
+    // 结构索引：拉一次缓存 10 分钟，注入紧凑行（聚焦表全列、其余列名）
+    let note = ''
+    const raw = rawOf(a)
+    const { index } = await getSchemaIndex(`${a.id}:${raw?.database || ''}`, async () => {
+      if (isReal(a)) return dbSchema(raw, raw?.database || null)
+      note = $t('（浏览器预览模拟表结构）')
+      return mockSchema(raw?.database || undefined)
+    })
+    entry.tables = index.tables.length
+    entry.context = head + note + '\n' + formatSchemaIndex(index, {
+      dialect: a.type || a.kind || '', focusText: draft.value, maxChars: 6000 })
     entry.status = 'ready'
   } catch (e) {
     entry.status = 'error'; entry.error = errText(e)

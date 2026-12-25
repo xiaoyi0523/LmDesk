@@ -583,6 +583,7 @@ pub fn classify_tool(name: &str, args: &Value) -> ApprovalDecision {
     match name {
         // 纯只读 / 无副作用
         "list_assets" | "list_db_objects" | "db_table_ddl" | "bashOutput"
+        | "fetch_tool_result" | "schema_index"
         | "glob" | "ls" | "webSearch" | "ssh_tunnel_status" | "docker_list"
         | "docker_logs" | "server_metrics" | "render_chart" | "todo_write"
         // 场景链建议工具只发意图卡（prefill），无副作用

@@ -19,8 +19,11 @@ use serde_json::{json, Value};
 use crate::tools::{
     classify_tool, tool_definitions, validate_tool_args, ApprovalDecision, ToolDef,
 };
+use crate::tool_compact::{
+    compact_history, internal_tool_defs, truncate_history, CompactState, FETCH_DEFAULT_CHARS,
+};
 use crate::{
-    build_request_payload_with_tools, build_tool_round_payload, estimate_tokens_text,
+    build_request_payload_with_tools, build_tool_round_payload,
     input_token_budget, tool_schema_tokens, AiClient, AiError, ChatDelta, ChatMessage,
     ModelConfig, Result, ToolCall, Usage,
 };
@@ -219,6 +222,9 @@ pub enum AgentEvent {
         last_usage: Option<Usage>,
         /// stop=模型自然结束，step_limit=步数上限强制收尾，cancelled=用户停止。
         stopped_reason: String,
+        /// 省 token 三招本轮省下的字符数（压缩+去重+结构索引）。
+        #[serde(default)]
+        saved_chars: usize,
     },
     /// 出错结束。
     #[serde(rename = "error")]
@@ -254,6 +260,9 @@ pub struct AgentOptions {
     pub enabled_tools: Option<Vec<String>>,
     /// 回填模型的单条工具结果字符上限，默认 100_000。
     pub tool_result_cap_chars: usize,
+    /// 省 token 三招开关（工具输出压缩+重复去重+结构索引），默认开。
+    /// 关时工具结果原样回填（仅 cap 截断），不注入内部工具。
+    pub compact_tool_results: bool,
 }
 
 impl Default for AgentOptions {
@@ -268,6 +277,7 @@ impl Default for AgentOptions {
             tool_timeout_secs: 300,
             enabled_tools: None,
             tool_result_cap_chars: 100_000,
+            compact_tool_results: true,
         }
     }
 }
@@ -290,6 +300,8 @@ pub struct AgentOutcome {
     pub executed_tool_calls: usize,
     /// stop / step_limit / cancelled。
     pub stopped_reason: String,
+    /// 省 token 三招本轮省下的字符数。
+    pub saved_chars: usize,
 }
 
 fn cap_text(text: &str, cap: usize) -> String {
@@ -301,158 +313,6 @@ fn cap_text(text: &str, cap: usize) -> String {
     out
 }
 
-/// 估算一条 OpenAI JSON 消息的 token：文本按 estimate_tokens_text，
-/// 图片分段按固定 1200/张（不按 base64 长度算），tool_calls 与
-/// reasoning_content 一并计入（A06，与首轮预算同口径）。
-fn estimate_json_message_tokens(m: &Value) -> u64 {
-    let mut total = 4u64;
-    match m.get("content") {
-        Some(Value::String(text)) => total += estimate_tokens_text(text),
-        Some(Value::Array(parts)) => {
-            for part in parts {
-                match part.get("type").and_then(|v| v.as_str()) {
-                    Some("image_url") => total += 1200,
-                    _ => {
-                        if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
-                            total += estimate_tokens_text(text);
-                        }
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-    if let Some(calls) = m.get("tool_calls") {
-        total += estimate_tokens_text(&calls.to_string());
-    }
-    if let Some(reasoning) = m.get("reasoning_content").and_then(|v| v.as_str()) {
-        total += estimate_tokens_text(reasoning);
-    }
-    total
-}
-
-fn estimate_json_messages_tokens(messages: &[Value]) -> u64 {
-    messages.iter().map(estimate_json_message_tokens).sum()
-}
-
-const HISTORY_OMITTED_NOTE: &str = "（历史消息过长，已省略较早的工具轮次；本轮目标与最近结果保留）";
-
-/// 工具轮历史截断（A06 真上限）：按输入 token 预算（窗口−输出预留
-/// −schema）截断，不再固定字符数。保留 system、本轮目标（goal，
-/// 首轮最后一条 user）与最近轮次；assistant tool_calls 与其 tool
-/// 结果按原子组整组丢弃、不拆散配对。先摘要化超长 tool 结果，
-/// 再丢最旧原子组，最后压 tool/reasoning 文本；仍超预算返回明确
-/// 错误、不发送超限请求。
-fn truncate_history(
-    messages: &mut Vec<Value>,
-    budget_tokens: u64,
-    goal: Option<&Value>,
-) -> Result<()> {
-    if estimate_json_messages_tokens(messages) <= budget_tokens {
-        return Ok(());
-    }
-    // 1) 工具结果摘要化：超长 tool 内容先截到约 2000 字
-    for m in messages.iter_mut() {
-        if m.get("role").and_then(|v| v.as_str()) == Some("tool") {
-            if let Some(c) = m.get("content").and_then(|v| v.as_str()) {
-                if c.chars().count() > 2000 {
-                    let head: String = c.chars().take(2000).collect();
-                    m["content"] = json!(format!("{head}\n（历史工具结果已摘要截断）"));
-                }
-            }
-        }
-    }
-    if estimate_json_messages_tokens(messages) <= budget_tokens {
-        return Ok(());
-    }
-    // 2) 按原子组丢最旧的未保护组（保护：system、本轮目标、最后一组）
-    let is_protected = |m: &Value| {
-        m.get("role").and_then(|v| v.as_str()) == Some("system")
-            || goal.is_some_and(|g| g == m)
-    };
-    let mut dropped_any = false;
-    loop {
-        if estimate_json_messages_tokens(messages) <= budget_tokens {
-            break;
-        }
-        // 划分原子组：assistant(tool_calls) + 紧随的 tool 结果为一组
-        let mut groups: Vec<(usize, usize)> = Vec::new(); // [start, end)
-        let mut i = 0;
-        while i < messages.len() {
-            let mut end = i + 1;
-            if messages[i].get("tool_calls").is_some() {
-                while end < messages.len()
-                    && messages[end].get("role").and_then(|v| v.as_str()) == Some("tool")
-                {
-                    end += 1;
-                }
-            }
-            groups.push((i, end));
-            i = end;
-        }
-        // 最旧的、未保护、且不是最后一组的组
-        let victim = groups.iter().take(groups.len().saturating_sub(1)).find(|(a, b)| {
-            !messages[*a..*b].iter().any(&is_protected)
-                && messages[*a].get("content").and_then(|v| v.as_str())
-                    != Some(HISTORY_OMITTED_NOTE)
-        });
-        match victim {
-            Some(&(a, b)) => {
-                messages.drain(a..b);
-                dropped_any = true;
-            }
-            None => break,
-        }
-    }
-    if dropped_any
-        && !messages
-            .iter()
-            .any(|m| m.get("content").and_then(|v| v.as_str()) == Some(HISTORY_OMITTED_NOTE))
-    {
-        // 省略说明插在 system/目标之后（计入预算，下面统一兜底）
-        let pos = messages
-            .iter()
-            .rposition(|m| is_protected(m))
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        messages.insert(
-            pos,
-            json!({"role": "system", "content": HISTORY_OMITTED_NOTE}),
-        );
-    }
-    // 3) 仍超：逐级压 tool 结果与 reasoning 文本（不动 system/目标）
-    for cap_chars in [1000usize, 500, 200, 50] {
-        if estimate_json_messages_tokens(messages) <= budget_tokens {
-            return Ok(());
-        }
-        for m in messages.iter_mut() {
-            if is_protected(m) {
-                continue;
-            }
-            if m.get("role").and_then(|v| v.as_str()) == Some("tool") {
-                if let Some(c) = m.get("content").and_then(|v| v.as_str()) {
-                    if c.chars().count() > cap_chars {
-                        let head: String = c.chars().take(cap_chars).collect();
-                        m["content"] = json!(format!("{head}\n（历史工具结果已摘要截断）"));
-                    }
-                }
-            }
-            if let Some(r) = m.get("reasoning_content").and_then(|v| v.as_str()) {
-                if r.chars().count() > cap_chars {
-                    let head: String = r.chars().take(cap_chars).collect();
-                    m["reasoning_content"] = json!(head);
-                }
-            }
-        }
-    }
-    let estimated = estimate_json_messages_tokens(messages);
-    if estimated > budget_tokens {
-        return Err(AiError::Invalid(format!(
-            "输入超过上下文预算：保留系统提示、本轮目标与最近工具结果后仍约 {estimated} token，预算 {budget_tokens}。请调大上下文窗口、减小 max_tokens，或拆小任务"
-        )));
-    }
-    Ok(())
-}
 fn add_usage(total: &mut Option<Usage>, next: Option<Usage>) {
     if let Some(u) = next {
         let entry = total.get_or_insert_with(Usage::default);
@@ -497,7 +357,12 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
     cancel: Arc<AtomicBool>,
     mut on_event: F,
 ) -> Result<AgentOutcome> {
-    let tools: Vec<ToolDef> = tool_definitions(options.enabled_tools.as_deref());
+    let mut tools: Vec<ToolDef> = tool_definitions(options.enabled_tools.as_deref());
+    if options.compact_tool_results {
+        tools.extend(internal_tool_defs());
+    }
+    // 省 token 三招状态（单次 run 内）：结果仓/去重追踪/结构索引
+    let mut compact_state = CompactState::new();
     let max_steps = options.max_steps.max(1);
     // 单轮/总执行上限（A04）：总上限 0 = max_steps × 单轮上限
     let max_per_round = options.max_tool_calls_per_round.clamp(1, 64);
@@ -515,6 +380,17 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
         .and_then(|m| m.as_array())
         .cloned()
         .unwrap_or_default();
+    // 省 token：历史先压缩/去重（超长 tool 结果、重复内容、重复长段落），
+    // 省下的字符计入 outcome；首轮 payload 按压缩后历史重组。
+    let mut history_saved = 0usize;
+    if options.compact_tool_results {
+        history_saved = compact_history(&mut messages_json, &mut compact_state.store);
+    }
+    let first_payload = if history_saved > 0 {
+        build_tool_round_payload(config, &messages_json, &tools)
+    } else {
+        first_payload
+    };
     // 本轮目标 = 首轮最后一条 user，工具轮截断时永不丢弃（A06）
     let goal_message: Option<Value> = messages_json
         .iter()
@@ -523,6 +399,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
         .cloned();
 
     let mut outcome = AgentOutcome::default();
+    outcome.saved_chars = history_saved;
     let mut step = 0usize;
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -533,6 +410,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                 usage: outcome.usage,
                 last_usage: outcome.last_usage,
                 stopped_reason: "cancelled".to_string(),
+                saved_chars: outcome.saved_chars,
             });
             return Err(AiError::Cancelled);
         }
@@ -598,6 +476,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                             usage: outcome.usage,
                 last_usage: outcome.last_usage,
                             stopped_reason: "cancelled".to_string(),
+                            saved_chars: outcome.saved_chars,
                         });
                     } else {
                         on_event(AgentEvent::Error {
@@ -645,7 +524,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
             on_event(AgentEvent::Done { steps: outcome.steps,
                 tool_calls: outcome.tool_calls, usage: outcome.usage,
                 last_usage: outcome.last_usage,
-                stopped_reason: "incomplete".to_string() });
+                stopped_reason: "incomplete".to_string(), saved_chars: outcome.saved_chars });
             return Ok(outcome);
         }
         if final_round && !calls.is_empty() {
@@ -663,7 +542,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
             on_event(AgentEvent::Done { steps: outcome.steps,
                 tool_calls: outcome.tool_calls, usage: outcome.usage,
                 last_usage: outcome.last_usage,
-                stopped_reason: reason.to_string() });
+                stopped_reason: reason.to_string(), saved_chars: outcome.saved_chars });
             return Ok(outcome);
         }
         if calls.is_empty() {
@@ -684,6 +563,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                 usage: outcome.usage,
                 last_usage: outcome.last_usage,
                 stopped_reason: outcome.stopped_reason.clone(),
+                saved_chars: outcome.saved_chars,
             });
             return Ok(outcome);
         }
@@ -773,6 +653,123 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                 }));
                 continue;
             }
+            // 省 token 内部工具：循环层自理（只读），不经应用层执行器与审批。
+            if options.compact_tool_results
+                && (call.name == "fetch_tool_result" || call.name == "schema_index")
+            {
+                on_event(AgentEvent::ToolStart {
+                    tool_call_id: call_id.clone(),
+                    name: call.name.clone(),
+                    arguments: args.clone(),
+                });
+                outcome.executed_tool_calls += 1;
+                let (text, is_error) = if call.name == "fetch_tool_result" {
+                    let ref_id = args.get("ref_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    let limit = args
+                        .get("limit")
+                        .and_then(|v| v.as_u64())
+                        .map(|v| v as usize)
+                        .unwrap_or(FETCH_DEFAULT_CHARS);
+                    match compact_state.store.fetch(ref_id, offset, limit) {
+                        Some(text) => (text, false),
+                        None => (
+                            format!("引用 {ref_id} 不存在或已淘汰（结果仓只保留最近若干条），请重新执行原工具获取。"),
+                            true,
+                        ),
+                    }
+                } else {
+                    let asset_id = args.get("asset_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                    let schema = args.get("schema").and_then(|v| v.as_str()).unwrap_or("");
+                    if !compact_state.index.is_probed(asset_id, schema)
+                        && compact_state.index.table_count(asset_id) == 0
+                    {
+                        // 未探测：经执行器探测一次建索引（审批口径同 list_db_objects）
+                        let probe_args = json!({"asset_id": asset_id, "schema": schema});
+                        match executor.approval("list_db_objects", &probe_args) {
+                            ApprovalDecision::Direct => {
+                                let probed = await_cancel(
+                                    tokio::time::timeout(
+                                        Duration::from_secs(options.tool_timeout_secs.max(1)),
+                                        executor.execute("list_db_objects", &probe_args),
+                                    ),
+                                    &cancel,
+                                )
+                                .await;
+                                match probed {
+                                    Ok(Ok(Ok(out))) if !out.is_error => {
+                                        let (redacted, _) =
+                                            lm_core::guard::redact_full(&out.content, &[]);
+                                        compact_state.index.ingest_metadata_tree(
+                                            asset_id, schema, &redacted,
+                                        );
+                                    }
+                                    Ok(Ok(Ok(out))) => {
+                                        emit_result(&mut on_event, &out.content, true, None);
+                                        messages_json.push(json!({
+                                            "role": "tool", "tool_call_id": call_id,
+                                            "content": out.content,
+                                        }));
+                                        continue;
+                                    }
+                                    Ok(Ok(Err(message))) => {
+                                        emit_result(&mut on_event, &message, true, None);
+                                        messages_json.push(json!({
+                                            "role": "tool", "tool_call_id": call_id,
+                                            "content": message,
+                                        }));
+                                        continue;
+                                    }
+                                    Ok(Err(_)) => {
+                                        let text = "结构探测超时，请改用 list_db_objects 直接查看。".to_string();
+                                        emit_result(&mut on_event, &text, true, None);
+                                        messages_json.push(json!({
+                                            "role": "tool", "tool_call_id": call_id,
+                                            "content": text,
+                                        }));
+                                        continue;
+                                    }
+                                    Err(e) => {
+                                        outcome.stopped_reason = "cancelled".to_string();
+                                        on_event(AgentEvent::Done {
+                                            steps: outcome.steps,
+                                            tool_calls: outcome.tool_calls,
+                                            usage: outcome.usage,
+                                            last_usage: outcome.last_usage,
+                                            stopped_reason: "cancelled".to_string(),
+                                            saved_chars: outcome.saved_chars,
+                                        });
+                                        return Err(e);
+                                    }
+                                }
+                            }
+                            ApprovalDecision::Block(reason) => {
+                                let text = format!("结构探测被拦截：{reason}");
+                                emit_result(&mut on_event, &text, true, None);
+                                messages_json.push(json!({
+                                    "role": "tool", "tool_call_id": call_id, "content": text,
+                                }));
+                                continue;
+                            }
+                            ApprovalDecision::Approve(_) => {
+                                let text = "该连接结构探测需要审批，请直接调用 list_db_objects 走正常审批流程。".to_string();
+                                emit_result(&mut on_event, &text, true, None);
+                                messages_json.push(json!({
+                                    "role": "tool", "tool_call_id": call_id, "content": text,
+                                }));
+                                continue;
+                            }
+                        }
+                    }
+                    (compact_state.index.query(asset_id, query), false)
+                };
+                emit_result(&mut on_event, &text, is_error, None);
+                messages_json.push(json!({
+                    "role": "tool", "tool_call_id": call_id, "content": text,
+                }));
+                continue;
+            }
             // 审批判定
             let mut approved_by_user = false;
             match executor.approval(&call.name, &args) {
@@ -835,6 +832,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                                 usage: outcome.usage,
                 last_usage: outcome.last_usage,
                                 stopped_reason: "cancelled".to_string(),
+                                saved_chars: outcome.saved_chars,
                             });
                             return Err(e);
                         }
@@ -903,6 +901,7 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
                         usage: outcome.usage,
                 last_usage: outcome.last_usage,
                         stopped_reason: "cancelled".to_string(),
+                        saved_chars: outcome.saved_chars,
                     });
                     return Err(e);
                 }
@@ -927,7 +926,20 @@ pub async fn run_agent<F: FnMut(AgentEvent)>(
             } else {
                 lm_core::guard::redact_full(&tool_outcome.content, &[])
             };
-            let mut content = cap_text(&redacted, options.tool_result_cap_chars);
+            let processed = if options.compact_tool_results {
+                let text = compact_state.process(
+                    &call.name,
+                    &args,
+                    step,
+                    &redacted,
+                    tool_outcome.is_error,
+                );
+                outcome.saved_chars = history_saved + compact_state.saved_chars;
+                text
+            } else {
+                redacted.clone()
+            };
+            let mut content = cap_text(&processed, options.tool_result_cap_chars);
             if !hits.is_empty() {
                 let desc: Vec<String> = hits.iter()
                     .map(|(c, n)| format!("{c}×{n}")).collect();

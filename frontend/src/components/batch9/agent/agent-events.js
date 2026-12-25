@@ -55,7 +55,7 @@ export function createAgentState(startedAt = Date.now()) {
   // stoppedReason: stop/step_limit/cancelled/error/…（后端 stopped_reason 原样保留）
   // usage 为全轮累计（后端 add_usage），lastUsage 为最后一轮（后端补字段后才有）
   return { status: 'running', stoppedReason: '', startedAt, endedAt: null,
-    blocks: [], approvals: [], error: '', usage: null, lastUsage: null, currentStep: null }
+    blocks: [], approvals: [], error: '', usage: null, lastUsage: null, currentStep: null, savedChars: 0 }
 }
 
 /** 工具名 → 卡片类型。explicit（后端给的 card_type/type）优先。 */
@@ -700,6 +700,8 @@ export function applyAgentEvent(state, raw, opts = {}) {
       state.endedAt = now
       if (ev.error) state.error = ev.error
       if (src.usage) state.usage = src.usage
+      const saved = Number(pick(src, ['saved_chars', 'savedChars']) || 0)
+      if (saved > 0) state.savedChars = saved
       const lastUsage = pick(src, ['last_usage', 'lastUsage', 'context_usage', 'contextUsage'])
       if (lastUsage) state.lastUsage = lastUsage
       // 未收到 tool_result 的卡绝不标 done：审批 pending→cancelled；

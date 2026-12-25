@@ -103,11 +103,15 @@ const durationText = computed(() => {
   return formatDurationParts(end - props.state.startedAt)
     .map(p => `${p.v} ${$t(p.unit)}`).join(' ')
 })
-const headLabel = computed(() => props.state.status === 'running'
-  ? `${$t('执行过程')} · ${$t('用时 {0}', [durationText.value])}`
-  : toolCount.value
-    ? `${$t('已调用 {0} 个工具', [toolCount.value])} · ${durationText.value}`
-    : $t('用时 {0}', [durationText.value]))
+const headLabel = computed(() => {
+  const base = props.state.status === 'running'
+    ? `${$t('执行过程')} · ${$t('用时 {0}', [durationText.value])}`
+    : toolCount.value
+      ? `${$t('已调用 {0} 个工具', [toolCount.value])} · ${durationText.value}`
+      : $t('用时 {0}', [durationText.value])
+  const saved = props.state.savedChars || 0
+  return saved > 0 ? `${base} · ${$t('已省约 {0} 字', [saved.toLocaleString()])}` : base
+})
 const sources = computed(() => deriveSources(props.state))
 
 function contextDetail(b) {

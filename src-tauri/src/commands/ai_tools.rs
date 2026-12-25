@@ -287,7 +287,7 @@ impl AiToolExecutor {
             })
             .collect();
         ToolOutcome::ok(
-            serde_json::to_string_pretty(&list).unwrap_or_default(),
+            serde_json::to_string(&list).unwrap_or_default(),
         )
     }
 
@@ -392,7 +392,7 @@ impl AiToolExecutor {
             ));
         }
         Ok(ToolOutcome::ok(ai_cap_text(
-            serde_json::to_string_pretty(&filtered).unwrap_or_default(),
+            serde_json::to_string(&filtered).unwrap_or_default(),
         )))
     }
 
@@ -447,7 +447,7 @@ impl AiToolExecutor {
         .map_err(|_| "execute_sql 执行超时（120 秒），已中止等待".to_string())?
         .map_err(friendly)?;
         let truncated = results.iter().filter(|r| r.truncated).count();
-        let mut text = serde_json::to_string_pretty(&results).unwrap_or_default();
+        let mut text = serde_json::to_string(&results).unwrap_or_default();
         if truncated > 0 {
             text.push_str(&format!(
                 "\n（结果已按单次查询行数上限截断为 {} 行）",
@@ -480,7 +480,7 @@ impl AiToolExecutor {
         .map_err(|_| "redis_command 执行超时（60 秒）".to_string())?
         .map_err(friendly)?;
         Ok(ToolOutcome::ok(ai_cap_text(
-            serde_json::to_string_pretty(&results).unwrap_or_default(),
+            serde_json::to_string(&results).unwrap_or_default(),
         )))
     }
 
@@ -532,7 +532,7 @@ impl AiToolExecutor {
         .map_err(|_| "mongo_query 执行超时（60 秒）".to_string())?
         .map_err(friendly)?;
         Ok(ToolOutcome::ok(ai_cap_text(
-            serde_json::to_string_pretty(&page).unwrap_or_default(),
+            serde_json::to_string(&page).unwrap_or_default(),
         )))
     }
 
@@ -577,7 +577,7 @@ impl AiToolExecutor {
         .map_err(|_| "docker_list 执行超时（30 秒）".to_string())?
         .map_err(friendly)?;
         Ok(ToolOutcome::ok(ai_cap_text(
-            serde_json::to_string_pretty(&value).unwrap_or_default(),
+            serde_json::to_string(&value).unwrap_or_default(),
         )))
     }
 
@@ -674,7 +674,7 @@ impl AiToolExecutor {
         .map_err(|_| "采集服务器指标超时（30 秒）".to_string())?
         .map_err(friendly)?;
         Ok(ToolOutcome::ok(ai_cap_text(
-            serde_json::to_string_pretty(&metrics).unwrap_or_default(),
+            serde_json::to_string(&metrics).unwrap_or_default(),
         )))
     }
 

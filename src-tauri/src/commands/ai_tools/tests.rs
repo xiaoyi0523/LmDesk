@@ -400,7 +400,7 @@ async fn tunnel_status_and_stop_with_store() {
         .await
         .unwrap();
     assert!(out.content.contains("测试隧道"), "{}", out.content);
-    assert!(out.content.contains("\"running\": false"), "{}", out.content);
+    assert!(out.content.contains("\"running\":false"), "{}", out.content);
 
     let out = executor
         .dispatch("ssh_tunnel_stop", &serde_json::json!({"tunnel_id": config.id}))

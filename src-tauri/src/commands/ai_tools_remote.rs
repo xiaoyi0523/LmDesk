@@ -106,7 +106,7 @@ async fn ftp_file_inner(client: &mut lm_transfer::FtpClient, name: &str,
             let list = client.list(if path.is_empty() { None } else { Some(&path) })
                 .await.map_err(friendly)?;
             Ok(ToolOutcome::ok(ai_cap_text(
-                serde_json::to_string_pretty(&list).unwrap_or_default())))
+                serde_json::to_string(&list).unwrap_or_default())))
         }
         "read" => {
             if path.is_empty() { return Err("read 缺少 path".into()); }
@@ -444,7 +444,7 @@ impl AiToolExecutor {
                 .map_err(|_| "远端列目录超时（30 秒）".to_string())?
                 .map_err(friendly)?;
                 Ok(ToolOutcome::ok(ai_cap_text(
-                    serde_json::to_string_pretty(&serde_json::json!({
+                    serde_json::to_string(&serde_json::json!({
                         "path": dir, "entries": entries,
                     }))
                     .unwrap_or_default(),
@@ -867,7 +867,7 @@ impl AiToolExecutor {
             .map(|c| self.tunnel_status_value(c))
             .collect();
         Ok(ToolOutcome::ok(
-            serde_json::to_string_pretty(&list).unwrap_or_default(),
+            serde_json::to_string(&list).unwrap_or_default(),
         ))
     }
 
