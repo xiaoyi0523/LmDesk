@@ -407,6 +407,7 @@ impl server::Handler for MockHandler {
         if self.config.reject_streamlocal {
             return Ok(false);
         }
+        #[cfg(unix)]
         match tokio::net::UnixStream::connect(socket_path).await {
             Ok(mut unix) => {
                 tokio::spawn(async move {
@@ -416,6 +417,11 @@ impl server::Handler for MockHandler {
                 Ok(true)
             }
             Err(_) => Ok(false),
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (channel, socket_path);
+            Ok(false)
         }
     }
 

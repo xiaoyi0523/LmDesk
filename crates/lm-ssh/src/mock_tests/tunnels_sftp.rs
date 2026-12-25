@@ -232,6 +232,7 @@ pub(super) async fn socks5_raw(addr: std::net::SocketAddr, payload: &[u8]) -> Ve
     buf[..n].to_vec()
 }
 
+#[cfg(unix)]
 #[tokio::test]
 pub(super) async fn local_forward_unix_socket() {
     let root = temp_root("unixfwd");

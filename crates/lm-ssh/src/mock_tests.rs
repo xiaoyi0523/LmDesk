@@ -303,6 +303,7 @@ async fn keyboard_interactive_and_partial() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn agent_auth_and_forwarding() {
     let root = temp_root("agent");

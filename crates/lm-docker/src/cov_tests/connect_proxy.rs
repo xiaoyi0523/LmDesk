@@ -27,7 +27,9 @@ pub(super) async fn cov_connect_branches() {
     let dir = tmp_dir("unix");
     #[cfg(unix)]
     {
-    let sock = dir.join("docker.sock");
+    // macOS unix socket 路径上限 104 字节，临时目录太长会 bind 失败，用 /tmp 短路径
+    let sock = std::path::PathBuf::from(format!("/tmp/lmd-{}-{}.sock", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() % 1_000_000).unwrap_or(0)));
+    let _ = std::fs::remove_file(&sock);
     let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
     std::thread::spawn(move || {
         for stream in listener.incoming() {

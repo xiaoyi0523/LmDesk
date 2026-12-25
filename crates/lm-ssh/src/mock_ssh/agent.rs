@@ -4,6 +4,7 @@ use super::*;
 
 /// 起一个 mock ssh-agent：持有给定私钥，答 REQUEST_IDENTITIES 与 SIGN_REQUEST。
 /// 返回 socket 路径。`fail_sign` 时签名回 FAILURE。
+#[cfg(unix)]
 pub async fn start_mock_agent(
     dir: &Path,
     keys: Vec<PrivateKey>,
