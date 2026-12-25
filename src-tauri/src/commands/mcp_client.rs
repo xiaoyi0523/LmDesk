@@ -238,7 +238,7 @@ pub(crate) fn classify_external_tool(
     // 已知工具名：与内置 Agent 同一 classify_tool 策略
     match lm_ai::classify_tool(name, args) {
         lm_ai::ApprovalDecision::Direct => {
-            if read_only_hint == Some(false) || has_write_verb {
+            if read_only_hint == Some(false) {
                 return (false, format!("工具 {name} 与只读标注冲突，只读模式已拦截"));
             }
             return (true, "内置只读工具策略放行".into());
