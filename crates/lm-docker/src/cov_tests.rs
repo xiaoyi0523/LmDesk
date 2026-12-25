@@ -355,9 +355,15 @@ fn cov_pure_from_asset_parts() {
     );
     assert_eq!(p.endpoint, DockerEndpoint::Tcp { addr: "10.0.0.9:2375".into() });
     let p = DockerParams::from_asset_parts(None, None, &json!({}));
+    #[cfg(unix)]
     assert!(matches!(p.endpoint, DockerEndpoint::UnixSocket { .. }));
+    #[cfg(not(unix))]
+    assert!(matches!(p.endpoint, DockerEndpoint::NamedPipe { .. }));
     let p = DockerParams::from_asset_parts(Some("  "), None, &json!({}));
+    #[cfg(unix)]
     assert!(matches!(p.endpoint, DockerEndpoint::UnixSocket { .. }));
+    #[cfg(not(unix))]
+    assert!(matches!(p.endpoint, DockerEndpoint::NamedPipe { .. }));
 }
 
 #[test]
@@ -422,7 +428,10 @@ fn cov_pure_misc() {
 fn cov_pure_advanced_compose() {
     // docker_target_label 全端点
     let mut p = DockerParams::default();
+    #[cfg(unix)]
     assert!(docker_target_label(&p).contains("Unix Socket"));
+    #[cfg(not(unix))]
+    assert!(docker_target_label(&p).contains("命名管道"));
     p.endpoint = DockerEndpoint::Tcp { addr: "h:2375".into() };
     assert!(docker_target_label(&p).contains("TCP"));
     p.endpoint = DockerEndpoint::NamedPipe { path: "pipe".into() };
