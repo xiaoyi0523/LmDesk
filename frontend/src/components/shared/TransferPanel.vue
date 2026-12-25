@@ -1,16 +1,14 @@
 <template>
-  <!-- 参考实现传输面板：528×474 浮层，状态页签 + 名称/连接/状态/信息 表 -->
+  <!-- 参考实现传输面板：560×474 浮层，状态页签 + 名称/连接/状态/信息 表 -->
   <Transition name="tp-pop">
     <div v-if="open" class="tp-mask" @click.self="emit('close')">
       <div class="tp-panel">
         <div class="tp-tabs">
-          <button v-for="t in tabs" :key="t.key" class="tp-tab" :class="{ on: tab === t.key }" @click="tab = t.key">
-            {{ $t(t.label || '') }}<span v-if="count(t.key)" class="tp-count">{{ count(t.key) }}</span>
-          </button>
-          <span style="flex:1"></span>
-          <label class="tp-rate">{{ $t('全局限速 KB/s') }}
-            <input v-model.number="globalRateKb" type="number" min="0" class="lm-input tp-rate-in" @change="applyGlobalRate">
-          </label>
+          <div class="tp-tablist">
+            <button v-for="t in tabs" :key="t.key" class="tp-tab" :class="{ on: tab === t.key }" @click="tab = t.key">
+              {{ $t(t.label || '') }}<span v-if="count(t.key)" class="tp-count">{{ count(t.key) }}</span>
+            </button>
+          </div>
           <button class="tp-clear" :title="$t('清除已完成/失败')" @click="clearFinishedTransfers">{{ $t('清除') }}</button>
         </div>
         <div class="tp-head"><span class="c-name">{{ $t('名称') }}</span><span class="c-asset">{{ $t('连接') }}</span><span class="c-status">{{ $t('状态') }}</span><span class="c-info">{{ $t('信息') }}</span></div>
@@ -62,13 +60,12 @@
 </template>
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { transferTasks, cancelTransfer, pauseTransfer, resumeTransfer, retryTransfer, clearFinishedTransfers, fmtSize, restorePersistedTransfers, setTransferRate, setGlobalTransferRate } from '../../api/transfers.js'
+import { transferTasks, cancelTransfer, pauseTransfer, resumeTransfer, retryTransfer, clearFinishedTransfers, fmtSize, restorePersistedTransfers, setTransferRate } from '../../api/transfers.js'
 import { t as $t } from '../../locales/index.js'
 import { transferFailureActions } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
 import { auditAppend } from '../../api/safety-tasks.js'
 const props = defineProps({ open: { type: Boolean, default: false } })
-const globalRateKb = ref(0)
 const focusId = ref('')
 watch(() => props.open, (v) => {
   if (!v) return
@@ -103,9 +100,6 @@ function failAction(t, a) {
   }
   if (a.intent) { dispatchSceneIntent(a.intent); emit('close') }
 }
-async function applyGlobalRate() {
-  try { await setGlobalTransferRate(Math.max(0, globalRateKb.value || 0) * 1024) } catch {}
-}
 async function applyRate(t, kb) {
   try { await setTransferRate(t, Math.max(0, Number(kb) || 0) * 1024) } catch {}
 }
@@ -123,16 +117,17 @@ const statusText = (t) => ({ running: $t('传输中'), queued: $t('队列中'), 
 </script>
 <style scoped>
 .tp-mask{position:fixed;inset:0;z-index:1200}
-.tp-panel{position:absolute;top:36px;right:12px;width:528px;height:474px;max-width:calc(100vw - 24px);
+.tp-panel{position:absolute;top:36px;right:12px;width:560px;height:474px;max-width:calc(100vw - 24px);
   background:var(--surface,#fff);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,.18);
   display:flex;flex-direction:column;padding:10px 12px;font-size:12px;color:var(--text);transform-origin:top right}
-.tp-tabs{display:flex;align-items:center;gap:2px;justify-content:center;padding:2px 0 10px}
-.tp-tab{border:0;background:transparent;padding:4px 12px;border-radius:6px;font-size:12px;color:var(--text-2);cursor:pointer}
+.tp-tabs{display:flex;align-items:center;gap:8px;padding:2px 0 10px}
+.tp-tablist{flex:1;min-width:0;display:flex;align-items:center;gap:2px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+.tp-tablist::-webkit-scrollbar{display:none}
+.tp-tab{flex:none;white-space:nowrap;border:0;background:transparent;padding:5px 10px;border-radius:6px;font-size:12px;color:var(--text-2);cursor:pointer}
 .tp-tab.on{background:var(--hover,rgba(0,0,0,.06));color:var(--text);font-weight:600}
 .tp-count{margin-left:4px;font-size:11px;opacity:.7}
-.tp-rate{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text-2)}
 .tp-rate-in{width:64px;padding:2px 4px;font-size:11px}
-.tp-clear{border:0;background:transparent;font-size:12px;color:var(--text-2);cursor:pointer}
+.tp-clear{flex:none;white-space:nowrap;border:0;background:transparent;font-size:12px;color:var(--text-2);cursor:pointer}
 .tp-head,.tp-row{display:flex;align-items:center;gap:8px;padding:0 8px}
 .tp-head{height:30px;background:var(--surface-2,#f7f7f8);color:var(--text-2);border-radius:4px}
 .tp-body{flex:1;overflow-y:auto}
