@@ -69,6 +69,11 @@ env:
   # 升级 tauri crate 时同步改这里，并按 docs/发版验收.md 记录证据
   TAURI_CLI_VERSION: 2.13.1
   CARGO_TERM_COLOR: always
+  # Windows runner 默认 cp1252，Python print 中文直接 UnicodeEncodeError
+  # 拖垮打包（0.1.7 DuckDB 摘要步实测）；全 workflow 强制 UTF-8，
+  # 且下方 Python 输出一律英文，双保险
+  PYTHONIOENCODING: utf-8
+  PYTHONUTF8: "1"
 
 jobs:
   # 先算这次要打哪几个平台：推 tag 或手动选 all 时四端全打；
@@ -94,8 +99,8 @@ jobs:
           only = os.environ.get('ONLY_TARGET') or 'all'
           if only != 'all':
               data['include'] = [x for x in data['include'] if x['target'] == only]
-              assert data['include'], f'未知平台: {only}'
-          print('本次打包:', [x['label'] for x in data['include']])
+              assert data['include'], f'unknown target: {only}'
+          print('building targets:', [x['label'] for x in data['include']])
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write('matrix=' + json.dumps(data, ensure_ascii=False) + '\n')
           PYEOF
@@ -213,7 +218,7 @@ jobs:
             python3 - <<'PYEOF'
           import hashlib
           for f in ['Cargo.lock', 'frontend/package-lock.json']:
-              print(f'- 锁文件 `{f}` SHA-256：`{hashlib.sha256(open(f, "rb").read()).hexdigest()}`')
+              print(f'- lockfile `{f}` SHA-256: `{hashlib.sha256(open(f, "rb").read()).hexdigest()}`')
           PYEOF
           } >> "$SUMMARY" || true
 
@@ -323,7 +328,7 @@ jobs:
               w,h=size(p)
               print(f'{name}: {w}x{h}')
               if w!=h:
-                  raise SystemExit(f'::error::{name} 不是正方图（AppImage 需要）')
+                  raise SystemExit(f'::error::{name} is not square (AppImage requires square icon)')
           PY
           # 确保 tauri.conf 声明了图标（否则 AppImage 会 panic：couldn't find a square icon）
           python3 - <<'PY'
@@ -334,7 +339,7 @@ jobs:
           need=['icons/32x32.png','icons/128x128.png','icons/128x128@2x.png','icons/icon.png','icons/icon.ico','icons/icon.icns']
           missing=[x for x in need if x not in icons]
           if missing:
-              raise SystemExit('::error::tauri.conf.json bundle.icon 缺少: '+', '.join(missing))
+              raise SystemExit('::error::tauri.conf.json bundle.icon missing: '+', '.join(missing))
           print('bundle.icon OK:', icons)
           PY
 
@@ -408,7 +413,7 @@ jobs:
           conf = json.loads(p.read_text())
           conf.setdefault('bundle', {})['externalBin'] = ['binaries/lm-worker']
           p.write_text(json.dumps(conf, ensure_ascii=False, indent=2) + '\n')
-          print('bundle.externalBin 已注入:', conf['bundle']['externalBin'])
+          print('bundle.externalBin injected:', conf['bundle']['externalBin'])
           PY
           ls -la src-tauri/binaries "target/$TARGET/release/bundle/worker"
           echo "built=true" >> "$OUTFILE"
@@ -558,13 +563,13 @@ jobs:
           bundle = f"target/{os.environ['TARGET']}/release/bundle"
           files = sorted(f for f in glob.glob(bundle + '/**/LmDesk*', recursive=True)
                          if os.path.isfile(f))
-          assert files, 'bundle 内没有 LmDesk 产物'
+          assert files, 'no LmDesk artifacts in bundle'
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as fh:
-              fh.write('\n产物文件（大小 / SHA-256）：\n\n')
+              fh.write('\nArtifacts (size / SHA-256):\n\n')
               for f in files:
                   digest = hashlib.sha256(open(f, 'rb').read()).hexdigest()
-                  fh.write(f'- `{os.path.basename(f)}`：{os.path.getsize(f)} 字节，`{digest}`\n')
-              fh.write('\n- 安装后验收：待手动（见 docs/发版验收.md），未回填不算通过\n')
+                  fh.write(f'- `{os.path.basename(f)}`: {os.path.getsize(f)} bytes, `{digest}`\n')
+              fh.write('\n- Post-install acceptance: manual (see docs), not done until recorded\n')
           for f in files:
               print(f, os.path.getsize(f))
           PYEOF
@@ -713,9 +718,9 @@ jobs:
           ]
           # 同样只收 LmDesk 前缀，排除 linuxdeploy 工具文件混入 Release
           files = sorted({f for p in patterns for f in glob.glob(p, recursive=True)})
-          assert files, 'Release 上传清单为空'
+          assert files, 'release file list is empty'
           worker = [f for f in files if 'LmDesk-lm-worker' in f]
-          print(f'上传 {len(files)} 个文件，其中 lm-worker 独立资产 {len(worker)} 个')
+          print(f'uploading {len(files)} files, including {len(worker)} lm-worker assets')
           for f in files:
               print(' ', f)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as fh:

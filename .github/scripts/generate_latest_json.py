@@ -52,12 +52,12 @@ def find_platforms(dist: Path, tag: str) -> dict:
             missing.append(key)
             continue
         if len(signed) > 1:
-            raise SystemExit(f"::error::{key} 有多个带签名的 updater 产物，无法确定: "
+            raise SystemExit(f"::error::{key} has multiple signed updater artifacts: "
                              + ", ".join(p.name for p in signed))
         artifact = signed[0]
-        signature = Path(str(artifact) + ".sig").read_text().strip()
+        signature = Path(str(artifact) + ".sig").read_text(encoding="utf-8").strip()
         if not signature:
-            raise SystemExit(f"::error::{artifact.name}.sig 为空，签名未生成")
+            raise SystemExit(f"::error::{artifact.name}.sig is empty, signature missing")
         url = (f"https://github.com/{REPO}/releases/download/{tag}/"
                + urllib.parse.quote(artifact.name))
         platforms[key] = {"signature": signature, "url": url}
@@ -66,14 +66,14 @@ def find_platforms(dist: Path, tag: str) -> dict:
     urls = [v["url"] for v in platforms.values()]
     if len(urls) != len(set(urls)):
         dup = sorted({u for u in urls if urls.count(u) > 1})
-        raise SystemExit("::error::多个平台 updater 产物同名会互相覆盖: "
+        raise SystemExit("::error::updater artifacts share a filename across platforms: "
                          + ", ".join(dup))
     if missing:
         raise SystemExit(
-            "::error::缺少 updater 产物/签名: " + ", ".join(missing)
-            + "。请确认 CI 已配置 TAURI_SIGNING_PRIVATE_KEY 与 "
-              "TAURI_SIGNING_PRIVATE_KEY_PASSWORD，且 createUpdaterArtifacts 已开启；"
-              "不生成残缺的 latest.json。")
+            "::error::missing updater artifacts/signatures: " + ", ".join(missing)
+            + ". Check TAURI_SIGNING_PRIVATE_KEY / "
+              "TAURI_SIGNING_PRIVATE_KEY_PASSWORD secrets and "
+              "createUpdaterArtifacts; refusing partial latest.json.")
     return platforms
 
 
@@ -88,10 +88,10 @@ def main() -> int:
 
     dist = Path(args.dist)
     if not dist.is_dir():
-        raise SystemExit(f"::error::产物目录不存在: {dist}")
+        raise SystemExit(f"::error::dist directory not found: {dist}")
     notes = ""
     if args.notes_file and Path(args.notes_file).is_file():
-        notes = Path(args.notes_file).read_text().strip()
+        notes = Path(args.notes_file).read_text(encoding="utf-8").strip()
     if not notes:
         notes = f"LmDesk {args.tag}"
     manifest = {
@@ -103,8 +103,8 @@ def main() -> int:
     }
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
-    print(f"latest.json 已生成: {out}（平台: {', '.join(manifest['platforms'])}）")
+    out.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"latest.json written: {out} (platforms: {', '.join(manifest['platforms'])})")
     return 0
 
 
