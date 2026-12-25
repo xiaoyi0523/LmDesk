@@ -228,7 +228,9 @@ jobs:
           echo "::notice::duckdb stage download $DUCKDB_ASSET"
           url="https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/${DUCKDB_ASSET}"
           echo "下载 $url"
-          curl -fL --retry 3 -o duckdb-download.tar.gz "$url"
+          curl -fL --retry 5 --retry-all-errors -o duckdb-download.tar.gz "$url"
+          ls -la duckdb-download.tar.gz
+          echo "::notice::duckdb downloaded bytes=$(wc -c < duckdb-download.tar.gz)"
           # 审计 F03：原生库必须核对 SHA-256 再解压，摘要不对直接失败不打包。
           # 下表为 DuckDB v2.0.1 官方 Release 资产实测摘要（linux 内含
           # libduckdb.so 与仓库 vendor 现有库逐字节一致）；升级
@@ -243,15 +245,14 @@ jobs:
             *)
               echo "::error::未知 DuckDB 资产 $DUCKDB_ASSET，无登记摘要，拒绝打包"; exit 1 ;;
           esac
-          echo "::notice::duckdb stage sha256 check"
-          python3 - "$expected" <<'PYEOF'
-          import hashlib, sys
-          digest = hashlib.sha256(open('duckdb-download.tar.gz', 'rb').read()).hexdigest()
-          print('DuckDB 资产 SHA-256:', digest)
-          if digest != sys.argv[1]:
-              raise SystemExit(f'::error::DuckDB 摘要不匹配，期望 {sys.argv[1]}')
-          print('DuckDB 摘要核对通过')
-          PYEOF
+          echo "::notice::duckdb stage sha256 check expected=$expected"
+          digest=$(python3 -c "import hashlib;print(hashlib.sha256(open('duckdb-download.tar.gz','rb').read()).hexdigest())") || { echo "::error::duckdb sha256 compute failed rc=$?"; python3 --version; exit 1; }
+          echo "::notice::duckdb actual sha256=$digest"
+          if [ "$digest" != "$expected" ]; then
+            echo "::error::DuckDB 摘要不匹配 actual=$digest expected=$expected"
+            exit 1
+          fi
+          echo "DuckDB 摘要核对通过"
           SUMMARY="$GITHUB_STEP_SUMMARY"
           if command -v cygpath >/dev/null 2>&1; then SUMMARY=$(cygpath -u "$SUMMARY"); fi
           echo "- DuckDB ${DUCKDB_VERSION} \`$DUCKDB_ASSET\` SHA-256：\`$expected\`（核对通过）" >> "$SUMMARY" || true
