@@ -20,6 +20,7 @@
         <button v-if="settingBool('general/基本/服务器指标')" class="ext-btn" :title="$t('显示服务器面板')" @click.stop="sshAction('server')"><v-icon size="16">mdi-server</v-icon></button>
       </template>
       <div class="top-actions" :class="{'close-left':showWinControls && settingBool('general/基本/关闭按钮位置')}">
+        <button class="ext-btn" :class="{on:fusionOpen}" :title="$t('AI 融合中心：早报 / 事故工作台 / 全模块')" @click.stop="toggleFusion"><v-icon size="16">mdi-creation-outline</v-icon></button>
         <button class="ext-btn hub-btn" :class="{on:hubOpen}" :title="$t('任务中心 / 操作审计 / 诊断')" @click.stop="toggleHub"><v-icon size="16">mdi-format-list-checks</v-icon></button>
         <button class="transfer-pill" :title="$t('文件传输')" @click.stop="transferPanelOpen.open=!transferPanelOpen.open"><v-icon size="16">mdi-progress-download</v-icon><span v-if="transferActive" class="transfer-badge">{{ transferActive }}</span></button>
         <button class="ext-btn" :title="$t('当前主题：')+(dark?$t('暗色'):$t('亮色'))+$t('，点击切换 · 右键打开主题选择')"
@@ -300,6 +301,10 @@
     <LmDialog v-model="hubOpen" :title="$t('任务与诊断')" :width="980">
       <RoadmapHub :asset="activeTab?.asset || null" :assets="allFlatAssets" :tabs="tabs" :initial-tab="hubTab" @open-asset="(a)=>{hubOpen=false;openAsset(a,true)}" @toast="showToast" />
     </LmDialog>
+    <LmDialog v-model="fusionOpen" :title="$t('AI 融合中心')" :width="1180">
+      <AiFusionCenter :asset="activeTab?.asset || null" :assets="allFlatAssets" :initial-tab="fusionTab"
+        @navigate="fusionOpen=false" @open-hub="(t)=>{fusionOpen=false;openHub(t)}" @toast="showToast" />
+    </LmDialog>
     <LocalServiceScan v-if="scanOpen" :existing="groups.flatMap(g=>g.assets)" @close="scanOpen=false" @imported="onScanImported" />
     <Transition name="lm-pop"><div v-if="tagEditAsset" class="lm-mask">
       <div class="lm-dialog wide">
@@ -439,6 +444,7 @@ const SchedulePanel = defineAsyncComponent(() => import('./components/schedule/S
 const ScheduleView = defineAsyncComponent(() => import('./components/schedule/ScheduleView.vue'))
 const SafetyBadge = defineAsyncComponent(() => import('./components/safety/SafetyBadge.vue'))
 const RoadmapHub = defineAsyncComponent(() => import('./components/roadmap-hub/RoadmapHub.vue'))
+const AiFusionCenter = defineAsyncComponent(() => import('./components/ai-fusion/AiFusionCenter.vue'))
 import { assetEnvOf as envOf } from './components/safety/safety.js'
 import { grantFor, requestGrant } from './api/write-guard.js'
 import { useAppTheme } from './app-theme.js'
@@ -588,6 +594,7 @@ const { dirDialogOpen, dirName, dirNameInput, createDirectory, quickPickOpen, qu
     feedbackOpen, cleanInvalidData, togglePin })
 // 路线图枢纽（任务/审计/诊断/告警/空间/巡检/AI）与生产临时授权
 const hubOpen = ref(false); const hubTab = ref('tasks')
+const fusionOpen = ref(false); const fusionTab = ref('overview')
 // MCP 审批弹窗 + 自动恢复失败告警
 const mcpApproval = ref(null)
 async function decideMcpApproval(ok){
@@ -600,6 +607,8 @@ if(inTauriEnv()){
 }
 function toggleHub(){ hubOpen.value = !hubOpen.value }
 function openHub(tab){ hubTab.value = tab || 'tasks'; hubOpen.value = true }
+function toggleFusion(){ fusionOpen.value = !fusionOpen.value }
+function openFusion(tab){ fusionTab.value = tab || 'overview'; fusionOpen.value = true }
 const grantTick = ref(0)
 const activeGrant = computed(()=>{ void grantTick.value
   return activeTab.value ? grantFor(activeTab.value.assetId) : null })
@@ -680,7 +689,8 @@ async function onFeedQuick(it, done){
 // 场景意图路由器（阶段 0）：装配见 app-intent-router.js
 installIntentRouter({ groups, allFlatAssets, activeTab, feedOpen,
   scheduleOpen, showToast, openAsset, openMonitor, openSchedule,
-  openAiPanel, tunnelOpen, transferPanelOpen, openAssetForm })
+  openAiPanel, tunnelOpen, transferPanelOpen, openAssetForm,
+  openAiFusion: openFusion })
 const { route, aiPanelComp, routeComponent } =
   useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, confirmBox, allFlatAssets,
     closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice,

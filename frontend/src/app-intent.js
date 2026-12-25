@@ -18,7 +18,7 @@ export const INTENT_KINDS = [
   'open-conn', 'open-table', 'open-query', 'open-designer', 'open-er',
   'open-terminal', 'open-files', 'open-monitor', 'open-automation-draft',
   'open-run', 'retry-run', 'ask-ai', 'open-tunnel', 'open-transfer',
-  'open-settings', 'edit-conn',
+  'open-settings', 'edit-conn', 'open-ai-fusion',
 ]
 export const INTENT_MODES = ['prefill', 'execute', 'confirm-execute']
 export const PENDING_INTENT_KEY = 'lmdesk-pending-intent'

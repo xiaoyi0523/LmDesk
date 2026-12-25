@@ -13,7 +13,7 @@ import { t as $t } from './locales/index.js'
 export function installIntentRouter({
   groups, allFlatAssets, activeTab, feedOpen, scheduleOpen,
   showToast, openAsset, openMonitor, openSchedule, openAiPanel,
-  tunnelOpen, transferPanelOpen, openAssetForm,
+  tunnelOpen, transferPanelOpen, openAssetForm, openAiFusion,
 }) {
   const findAsset = (id) => id == null ? null
     : groups.value.flatMap(g => g.assets)
@@ -66,11 +66,20 @@ export function installIntentRouter({
         case 'ask-ai': {
           const text = intent.payload?.text || intent.payload?.question || ''
           if (text) {
+            // 类型化上下文（asset_id/selection/scene）随预填一并保存，
+            // 不只文本；旧入口无 context 时保持原形态兼容。
             try { localStorage.setItem('lmdesk-ai-ask', JSON.stringify(
-              { text, scene: intent.source?.module || 'intent',
-                assetName: asset?.name || '', at: Date.now() })) } catch {}
+              { text, scene: intent.payload?.context?.scene
+                  || intent.source?.module || 'intent',
+                assetName: asset?.name || '',
+                context: intent.payload?.context || null,
+                at: Date.now() })) } catch {}
           }
           openAiPanel()
+          break }
+        case 'open-ai-fusion': {
+          if (openAiFusion) openAiFusion(t.fusionTab || 'overview')
+          else showToast($t('AI 融合中心入口未就绪'))
           break }
         case 'open-tunnel': {
           // 隧道定位：面板挂载后读 focus（高亮绑定/目标隧道，
