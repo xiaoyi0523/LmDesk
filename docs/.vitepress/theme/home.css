@@ -868,3 +868,77 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------- 原版视觉对齐（审计结构不变） ---------- */
+/* 导航：虚线底边 + 毛玻璃 + 品牌渐变字 + logo 光晕，对齐原版观感；
+   焦点管理/下拉/手机菜单仍是审计版 HomeNav。 */
+.lm-header {
+  border-bottom: 1px dashed rgb(139 188 255 / 0.22);
+  background: rgb(5 7 13 / 0.86);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+.lm-nav__brand-name {
+  background: linear-gradient(135deg, #f4f6f8 0%, #b8dcff 52%, #4da6ff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  letter-spacing: 0.04em;
+}
+.lm-nav__logo {
+  border: 1px solid rgb(30 144 255 / 0.28);
+  box-shadow:
+    0 0 0 1px rgb(30 144 255 / 0.08),
+    0 0 18px rgb(30 144 255 / 0.22);
+}
+.lm-nav__badge {
+  border: 1px dashed rgb(30 144 255 / 0.5);
+  border-radius: 4px;
+  background: rgb(30 144 255 / 0.12);
+  box-shadow: 0 0 14px rgb(30 144 255 / 0.15);
+  letter-spacing: 0.08em;
+}
+.lm-nav__dropdown {
+  border: 1px dashed rgb(139 188 255 / 0.3);
+  background: rgb(8 12 22 / 0.97);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+.lm-mobile-menu__panel {
+  border: 1px dashed rgb(139 188 255 / 0.3);
+}
+
+/* 首屏虚线框层叠：桌面端 hero 内容栏两侧虚线，与下方 lm-shell 呼应 */
+@media (min-width: 961px) {
+  .hero-inner {
+    border-left: 1px dashed rgb(139 188 255 / 0.18);
+    border-right: 1px dashed rgb(139 188 255 / 0.18);
+  }
+}
+.hero-kicker {
+  letter-spacing: 0.22em;
+}
+.hero-shot img {
+  border: 1px dashed rgb(139 188 255 / 0.32);
+}
+
+/* 数据源条（原版 client-strip 恢复） */
+.client-strip {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: center;
+  gap: 12px;
+  min-height: 84px;
+  margin-top: clamp(40px, 5vw, 60px);
+  padding: 0 clamp(16px, 4vw, 48px);
+  border: 1px dashed rgb(139 188 255 / 0.22);
+  color: var(--lm-muted);
+  background: rgb(6 9 16 / 0.72);
+  font-size: clamp(13px, 1.3vw, 16px);
+  font-weight: 550;
+  text-align: center;
+}
+.client-strip__item {
+  white-space: nowrap;
+}

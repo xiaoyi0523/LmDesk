@@ -1,0 +1,52 @@
+/* GSAP 动画辅助样式（原版恢复）：标题分行、渐变强调行、打字机光标。
+   不预先隐藏任何正文；无 JS 时标题与副标题全文可见。 */
+
+.hero-title__line {
+  display: block;
+}
+.hero-title__text {
+  display: inline-block;
+}
+.hero-title__line--accent .hero-title__text {
+  background: linear-gradient(135deg, #f0f2f4 0%, #8fd4ff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.hero-subtitle--typewriter {
+  min-height: 3.3em;
+}
+.hero-subtitle__content {
+  display: block;
+}
+.hero-subtitle__cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  background: #4da6ff;
+  box-shadow: 0 0 8px rgb(30 144 255 / 0.45);
+  animation: lm-hero-cursor-blink 1s step-end infinite;
+}
+@keyframes lm-hero-cursor-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.security-card {
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-subtitle__cursor {
+    display: none !important;
+    animation: none !important;
+  }
+  .hero-subtitle--typewriter {
+    min-height: 0;
+  }
+}

@@ -1,0 +1,119 @@
+/* 首页移动端 / 小屏布局（原版恢复，适配审计版结构）。
+   手机菜单焦点管理仍由审计版 HomeNav 负责，这里只管版式。 */
+
+@media (max-width: 1023px) {
+  .platform-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .platform-stat:nth-child(3) {
+    border-right: 0;
+  }
+  .platform-stat:nth-child(-n + 3) {
+    border-bottom: 1px dashed var(--lm-line-dashed);
+  }
+}
+
+@media (max-width: 960px) {
+  .home {
+    --home-display-xl: clamp(24px, 5.4vw, 34px);
+    --home-body-lg: 15.5px;
+  }
+  .lm-shell {
+    width: calc(100% - 24px);
+  }
+  .section-security-intro,
+  .section-cli {
+    grid-template-columns: 1fr;
+  }
+  .section-security-intro {
+    padding: 40px 22px;
+    gap: 24px;
+  }
+  .security-title {
+    margin-top: 20px;
+  }
+  .section-security-cards {
+    grid-template-columns: 1fr;
+  }
+  .security-card {
+    min-height: 0;
+    padding: 34px 22px 30px;
+    border-right: 0;
+    border-bottom: 1px dashed var(--lm-line-dashed);
+  }
+  .security-card:last-child {
+    border-bottom: 0;
+  }
+  .security-card h3 {
+    font-size: 20px;
+  }
+  .cli-copy {
+    padding: 40px 22px 8px;
+  }
+  .cli-visual {
+    border-left: 0;
+    border-top: 1px dashed var(--lm-line-dashed);
+    padding: 28px 18px 36px;
+  }
+  .platform-intro {
+    padding: 40px 22px 30px;
+  }
+  .platform-grid {
+    grid-template-columns: 1fr;
+  }
+  .platform-group:nth-child(n) {
+    grid-column: span 1;
+    min-height: 0;
+    padding: 28px 22px 20px;
+    border-right: 0;
+    border-bottom: 1px dashed var(--lm-line-dashed);
+  }
+  .platform-group:last-child {
+    border-bottom: 0;
+  }
+  .client-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 6px;
+    min-height: auto;
+    padding: 16px 12px;
+  }
+}
+
+@media (max-width: 640px) {
+  .lm-shell {
+    width: calc(100% - 16px);
+  }
+  .platform-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .platform-stat:nth-child(3) {
+    border-right: 1px dashed var(--lm-line-dashed);
+  }
+  .platform-stat:nth-child(even) {
+    border-right: 0;
+  }
+  .platform-stat:nth-child(-n + 4) {
+    border-bottom: 1px dashed var(--lm-line-dashed);
+  }
+  .platform-stat {
+    padding: 20px 8px;
+  }
+  .client-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hero-subtitle--typewriter {
+    min-height: 4.9em;
+  }
+  .terminal-body {
+    font-size: 11.5px;
+    padding: 14px 14px 18px;
+  }
+  .feature-ticker__track span span {
+    padding: 0 18px;
+    font-size: 12.5px;
+  }
+  .zero-diagram .pill-a { left: 4%; }
+  .zero-diagram .pill-c { right: 3%; }
+  .zero-diagram .pill-b { left: 0; }
+  .zero-diagram .pill-d { right: 0; }
+}

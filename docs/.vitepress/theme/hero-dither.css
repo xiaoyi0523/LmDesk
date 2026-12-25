@@ -1,0 +1,102 @@
+/* Hero 背景层叠（原版恢复）：极光 + 光柱 + dither 点阵 + 胶片颗粒。
+   全部是 aria-hidden 装饰层，位于正文之下；WebGL 不可用时 CSS 点阵兜底
+   （见 home.css .dither-field），审计版 HeroDither 守卫保持不变。 */
+
+.home .hero-stage {
+  isolation: isolate;
+}
+
+.home .hero-aurora {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 70% 45% at 22% 14%, rgb(30 144 255 / 0.22), transparent 68%),
+    radial-gradient(ellipse 60% 40% at 78% 18%, rgb(77 166 255 / 0.15), transparent 66%),
+    radial-gradient(ellipse 52% 36% at 50% 64%, rgb(20 100 220 / 0.1), transparent 70%);
+}
+
+.home .hero-aurora__orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(64px);
+  pointer-events: none;
+}
+.home .hero-aurora__orb--1 {
+  width: 480px;
+  height: 480px;
+  left: 6%;
+  top: -220px;
+  background: rgb(37 99 235 / 0.32);
+}
+.home .hero-aurora__orb--2 {
+  width: 400px;
+  height: 400px;
+  right: 4%;
+  top: -160px;
+  background: rgb(14 116 233 / 0.24);
+}
+.home .hero-aurora__orb--3 {
+  width: 340px;
+  height: 340px;
+  left: 42%;
+  top: 120px;
+  background: rgb(56 140 255 / 0.14);
+}
+
+.home .hero-light-pillar {
+  position: absolute;
+  top: -6%;
+  left: 50%;
+  width: min(380px, 42vw);
+  height: 62%;
+  pointer-events: none;
+  transform: translateX(-50%);
+  background: linear-gradient(
+    180deg,
+    rgb(120 190 255 / 0.18) 0%,
+    rgb(30 144 255 / 0.06) 42%,
+    transparent 88%
+  );
+  opacity: 0.65;
+  mask-image: linear-gradient(180deg, #000 0%, #000 22%, transparent 92%);
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 22%, transparent 92%);
+}
+
+.home .hero-stage .dither-field {
+  opacity: 0.72;
+  mask-image: radial-gradient(ellipse at center, #000 0 54%, transparent 86%);
+  -webkit-mask-image: radial-gradient(ellipse at center, #000 0 54%, transparent 86%);
+}
+
+.home .hero-stage .hero-dither-shade {
+  background:
+    radial-gradient(circle at 50% -4%, rgb(100 180 255 / 0.26), transparent 16rem),
+    linear-gradient(90deg, rgb(5 7 13 / 0.72) 0 7%, transparent 22% 78%, rgb(5 7 13 / 0.72) 93% 100%),
+    linear-gradient(180deg, rgb(5 7 13 / 0.32), transparent 20%, transparent 66%, var(--lm-bg) 98%);
+}
+
+.home .hero-film-grain {
+  position: absolute;
+  inset: 0;
+  opacity: 0.035;
+  mix-blend-mode: soft-light;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 128 128' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
+}
+
+@media (max-width: 960px) {
+  .home .hero-light-pillar {
+    width: 88vw;
+    max-width: 420px;
+  }
+  .home .hero-stage .dither-field {
+    opacity: 0.58;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home .hero-stage .dither-field {
+    opacity: 0.5;
+  }
+}

@@ -3,6 +3,9 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 import HomeNav from './components/HomeNav.vue'
 import HeroDither from './components/HeroDither.vue'
+import HeroCtaGlow from './components/HeroCtaGlow.vue'
+import HeroTypewriter from './components/HeroTypewriter.vue'
+import { initHomeGsap, completeHeroTypewriter } from './composables/useHomeGsap'
 import {
   CHANGELOG_URL,
   COUNTS,
@@ -15,10 +18,92 @@ import {
 } from './data/site'
 
 // 首页固定深色只作用于本布局容器，不改全局 dark 类、不污染教程主题。
-// 正文、标题、真实链接默认可见；动效只作用于装饰层，脚本失败也能走完下载路径。
+// 正文、标题、真实链接默认可见；原版视觉（极光/打字机/发光按钮/三卡层叠/
+// 终端/能力矩阵/跑马灯/GSAP）已恢复，动效只碰装饰层，脚本失败也能走完下载路径。
+// 数字只取 data/site.ts 单一数据源，MCP 不写固定数，命令只写真实 lmdesk-cli 子命令。
 
 const chooseHref = withBase('/guide/install#choose')
 const installHref = withBase('/guide/install')
+
+const heroSubtitleLines = [
+  '从表格创建备份任务，从监控打开容器详情。',
+  'SQL、SSH、SFTP 和 Docker 共用一个工作台，免费开源、不用注册。',
+]
+
+const techStack = ['MySQL', 'PostgreSQL', 'Redis', 'MongoDB', 'SSH / SFTP', 'Docker']
+
+const tickerItems = [
+  '智能动态', '自动化流水线', '磁盘分析', 'Redis 大 key', 'AI 工具调用', 'MCP 服务端',
+  '资源监控', '表设计器', 'ER 图', '结构同步', '慢查询', '场景链互通',
+]
+
+const platformStats = [
+  { value: String(COUNTS.dataSources), label: '种数据库', hint: '关系型到时序' },
+  { value: String(COUNTS.aiTools), label: 'AI 工具', hint: '危险操作走审批' },
+  { value: String(COUNTS.automationTemplates), label: '自动化模板', hint: '开箱就能排' },
+  { value: '可选', label: 'MCP 服务端', hint: '按权限开放调用' },
+  { value: String(COUNTS.platforms), label: '个平台', hint: 'Mac · Win · Linux' },
+  { value: '0', label: '账号要注册', hint: '打开就能用' },
+]
+
+const featureCards = [
+  {
+    variant: 'zero',
+    title: '连接管得住',
+    desc: `${COUNTS.dataSources} 种数据库加上 SSH、Docker、FTP，连接列表里一起找。密码用主密码加密存本地，分组、收藏、标签、回收站都有，导入导出也方便。`,
+    link: '/guide/connections',
+  },
+  {
+    variant: 'workspace',
+    title: '自动化能串流水线',
+    desc: '任务、编辑器、历史、日历、模板、健康，加上运行中心和告警中心。流水线能串行也能编排，失败了能从失败那一步继续。',
+    link: '/guide/schedule',
+  },
+  {
+    variant: 'audit',
+    title: 'AI 能动手',
+    desc: `AI 不只是聊天：${COUNTS.aiTools} 个工具能查表、跑查询、操作终端和文件、画图。生成的 SQL 先在编辑器检查，工具调用里的危险操作走审批。`,
+    link: '/guide/ai',
+  },
+]
+
+const platformGroups = [
+  {
+    code: 'DB',
+    title: '数据库',
+    desc: `MySQL、PostgreSQL、SQLite、Redis、MongoDB 等 ${COUNTS.dataSources} 种数据库一个连接列表管完。查数据、改表、ER 图、结构同步、慢查询都在手边，结果网格用 Canvas 绘制。`,
+    link: '/guide/query',
+    tags: ['MySQL · PostgreSQL', 'Redis · MongoDB', '表设计器 · ER 图', '结构与数据同步', '慢查询分析'],
+  },
+  {
+    code: 'SSH',
+    title: '服务器与文件',
+    desc: '终端、SFTP 文件管理、传输面板在一个窗口。本地文件直接拖进服务器目录上传，隧道、跳板、密钥登录都支持，FTP、Telnet、串口也在。',
+    link: '/guide/ssh-sftp',
+    tags: ['终端 · 本地终端', 'SFTP · 传输面板', 'SSH 隧道', 'FTP / Telnet / 串口'],
+  },
+  {
+    code: 'AUTO',
+    title: '自动化',
+    desc: `每天晚上扫服务器磁盘、只删标了可放心清的垃圾——这种活排成任务就行。${COUNTS.automationTemplates} 个内置模板，流水线能串行也能编排，关掉应用也能交给系统调度按时跑。`,
+    link: '/guide/schedule',
+    tags: ['流水线 · DAG 编排', '触发器 · 审批', '运行中心 · 告警', '备份 · 清理 · 巡检'],
+  },
+  {
+    code: 'AI',
+    title: 'AI 助手与 MCP（可选）',
+    desc: `配上自己的模型接口，AI 可以查表、跑 SQL、操作终端和文件，${COUNTS.aiTools} 个工具。危险操作先弹审批，你点头才执行；也能把能力通过 MCP 按权限开给外部工具。不配模型，其他功能照常。`,
+    link: '/guide/ai',
+    tags: [`${COUNTS.aiTools} 个工具`, '审批后执行', 'MCP 服务端', '场景链互通'],
+  },
+  {
+    code: 'MON',
+    title: '监控与磁盘',
+    desc: '本机和 SSH 服务器的 CPU、内存、磁盘、网络一屏看完。磁盘分析用矩形树图看出空间被谁吃了，每个大文件都标明是什么、能不能删。',
+    link: '/guide/monitor',
+    tags: ['资源监控 · 历史回溯', '磁盘树图', '文件识别四档', 'Redis 大 key'],
+  },
+]
 
 const scenes = [
   {
@@ -111,59 +196,17 @@ const filteredGroups = computed(() => {
   })).filter((group) => group.links.length > 0)
 })
 
-// GSAP 只在空闲且可见时动态加载，动画只作用于装饰光斑，不隐藏任何正文和链接
+// GSAP 滚动动效：动态 import + 空闲加载，只做位移类装饰动画，
+// 不隐藏正文与链接；reduced-motion 不启动（见 composables/useHomeGsap）。
 const homeRoot = ref<HTMLElement | null>(null)
-let killDecor: (() => void) | undefined
-let motionQuery: MediaQueryList | null = null
-let decorGeneration = 0
-
-async function startDecor() {
-  const gen = ++decorGeneration
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  const load = async () => {
-    if (gen !== decorGeneration || document.visibilityState !== 'visible') return
-    try {
-      const { gsap } = await import('gsap')
-      if (gen !== decorGeneration || !homeRoot.value) return
-      const orbs = homeRoot.value.querySelectorAll('.lm-decor-orb')
-      if (!orbs.length) return
-      const tween = gsap.fromTo(
-        orbs,
-        { opacity: 0, scale: 0.92 },
-        { opacity: 1, scale: 1, duration: 0.28, ease: 'power2.out', stagger: 0.06, clearProps: 'transform,opacity' },
-      )
-      killDecor = () => {
-        tween.kill()
-        gsap.set(orbs, { clearProps: 'transform,opacity' })
-      }
-    } catch {
-      /* 装饰动画加载失败不影响内容 */
-    }
-  }
-  if ('requestIdleCallback' in window) window.requestIdleCallback(() => void load(), { timeout: 1500 })
-  else window.setTimeout(() => void load(), 200)
-}
-
-function onMotionChange(event: MediaQueryListEvent) {
-  if (event.matches) {
-    decorGeneration++
-    killDecor?.()
-    killDecor = undefined
-  } else {
-    void startDecor()
-  }
-}
+let destroyGsap: (() => void) | undefined
 
 onMounted(() => {
-  motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
-  motionQuery.addEventListener?.('change', onMotionChange)
-  void startDecor()
+  destroyGsap = initHomeGsap(homeRoot.value)
 })
 
 onUnmounted(() => {
-  decorGeneration++
-  motionQuery?.removeEventListener?.('change', onMotionChange)
-  killDecor?.()
+  destroyGsap?.()
 })
 </script>
 
@@ -186,23 +229,33 @@ onUnmounted(() => {
         <!-- 首屏：价值句 + 下载 + 产品实图 -->
         <section class="hero-stage">
           <div class="hero-decor" aria-hidden="true">
+            <div class="hero-aurora">
+              <span class="hero-aurora__orb hero-aurora__orb--1" />
+              <span class="hero-aurora__orb hero-aurora__orb--2" />
+              <span class="hero-aurora__orb hero-aurora__orb--3" />
+            </div>
             <span class="lm-decor-orb lm-decor-orb--1" />
             <span class="lm-decor-orb lm-decor-orb--2" />
+            <div class="hero-light-pillar" />
             <div class="dither-field">
               <HeroDither />
             </div>
             <div class="hero-dither-shade" />
+            <div class="hero-film-grain" />
           </div>
 
           <div class="lm-container hero-inner">
             <p class="hero-kicker">LmDesk · 免费开源的桌面工作台</p>
-            <h1 class="hero-title">查数据库，管服务器<br />在一个窗口里完成</h1>
-            <p class="hero-subtitle">
-              从表格创建备份任务，从监控打开容器详情。SQL、SSH、SFTP 和 Docker 共用一个工作台。
-            </p>
-            <div class="hero-cta">
-              <a class="lm-btn lm-btn--primary" :href="chooseHref">选择安装包</a>
-              <a class="lm-btn lm-btn--ghost" :href="installHref">首次安装指南</a>
+            <h1 class="hero-title">
+              <span class="hero-title__line"><span class="hero-title__text">查数据库，管服务器</span></span>
+              <span class="hero-title__line hero-title__line--accent"><span class="hero-title__text">在一个窗口里完成</span></span>
+            </h1>
+            <HeroTypewriter :lines="heroSubtitleLines" @complete="completeHeroTypewriter" />
+            <div class="hero-cta-stack">
+              <HeroCtaGlow :href="chooseHref" label="选择安装包" />
+              <a class="hero-ghost-link" :href="installHref">
+                首次安装指南 <span aria-hidden="true">→</span>
+              </a>
             </div>
             <p class="hero-meta">
               <span>macOS · Windows · Linux</span>
@@ -230,7 +283,100 @@ onUnmounted(() => {
               </a>
               <figcaption>MySQL 查询界面，演示数据。点图可放大。</figcaption>
             </figure>
+
+            <div class="client-strip" aria-label="支持的数据源与连接">
+              <span v-for="tag in techStack" :key="tag" class="client-strip__item">{{ tag }}</span>
+            </div>
           </div>
+        </section>
+
+        <!-- 01 核心优势：三卡层叠版式 -->
+        <section class="lm-shell section-security-intro" aria-labelledby="advantage-title">
+          <div class="security-copy">
+            <div class="security-kicker lm-reveal">
+              <span>01</span><i aria-hidden="true" /><strong>核心优势</strong>
+            </div>
+            <h2 id="advantage-title" class="security-title lm-reveal" data-stagger="80">
+              不是工具拼凑，<br /><span>而是串起来的完整工作台</span>
+            </h2>
+          </div>
+          <div class="security-aside lm-reveal" data-stagger="160">
+            <p>
+              数据库、SSH、Docker、自动化、磁盘分析、AI 助手放在一个窗口里，模块之间能互相跳转：
+              告警跳终端、表右键建自动化、AI 建议落到任务草稿，不用在几个软件之间来回切。
+            </p>
+            <div class="security-actions">
+              <a :href="withBase('/guide/schedule')">自动化 <span aria-hidden="true">→</span></a>
+              <a :href="withBase('/guide/disk')">磁盘分析</a>
+            </div>
+          </div>
+        </section>
+
+        <section class="lm-shell section-security-cards" aria-label="核心优势卡片">
+          <article
+            v-for="(card, index) in featureCards"
+            :key="card.title"
+            class="security-card"
+            :class="`security-card--${card.variant}`"
+            :data-stagger="String(index * 120)"
+          >
+            <div class="security-card__content">
+              <h3>{{ card.title }}</h3>
+              <p>{{ card.desc }}</p>
+              <a class="card-link" :href="withBase(card.link)">了解更多 →</a>
+            </div>
+
+            <div class="security-card__diagram">
+              <div v-if="card.variant === 'zero'" class="zero-diagram" aria-hidden="true">
+                <span class="pill pill-a">连接分组</span>
+                <span class="pill pill-b">收藏标签</span>
+                <span class="zero-spine" />
+                <span class="zero-flow-dot" />
+                <span class="zero-sync-pulse zero-sync-pulse--l" />
+                <span class="zero-sync-pulse zero-sync-pulse--r" />
+                <span class="pill pill-c">主密码加密 <b>✓</b></span>
+                <span class="pill pill-d">回收站 <b>✓</b></span>
+                <span class="pill pill-bottom">{{ COUNTS.dataSources }} 种 <b>数据库</b></span>
+              </div>
+
+              <div v-else-if="card.variant === 'workspace'" class="workspace-diagram" aria-hidden="true">
+                <div class="folder-node">
+                  <svg viewBox="0 0 24 24" fill="none"><path d="M4 7.5h6l1.7 2H20v8.2H4V7.5Z" stroke="currentColor" stroke-width="1.8" /></svg>
+                </div>
+                <span class="tree-line tree-line-v" />
+                <span class="tree-line tree-line-h" />
+                <span class="tree-pulse tree-pulse--down" />
+                <span class="tree-pulse tree-pulse--left" />
+                <span class="tree-pulse tree-pulse--right" />
+                <div class="workspace-box workspace-left">
+                  <strong>任务层</strong>
+                  <span>{{ COUNTS.automationTemplates }} 个模板</span>
+                  <span>触发器</span>
+                </div>
+                <div class="workspace-box workspace-right">
+                  <strong>编排层</strong>
+                  <span>流水线</span>
+                  <span>DAG 编排</span>
+                </div>
+                <div class="pollution-badge">关掉应用 <b>也能跑</b></div>
+              </div>
+
+              <div v-else class="audit-diagram" aria-hidden="true">
+                <span class="audit-line" />
+                <span class="audit-scan" />
+                <div class="audit-entry active">
+                  <em>查表 / SQL</em><strong>查询</strong><span>先在编辑器检查</span><code>SQL</code>
+                </div>
+                <div class="audit-entry">
+                  <em>工具调用</em><strong>动手操作</strong><span>命令 · 读写 · 画图</span><code>Run</code>
+                </div>
+                <div class="audit-entry ghost">
+                  <em>MCP</em><strong>对外开放</strong><span>按权限开放</span><code>+</code>
+                </div>
+                <div class="ledger-badge">危险操作先审批</div>
+              </div>
+            </div>
+          </article>
         </section>
 
         <!-- 三个真实场景 -->
@@ -264,6 +410,108 @@ onUnmounted(() => {
             </div>
           </div>
         </section>
+
+        <!-- 终端窗口区：真实 lmdesk-cli 子命令 -->
+        <section class="lm-shell section-cli" aria-labelledby="cli-title">
+          <div class="cli-copy lm-reveal">
+            <div class="feature-badge">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="m8 9 3 3-3 3M13 16h4M6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5v-9A2.5 2.5 0 0 1 6.5 5Z" stroke="currentColor" stroke-width="1.6" />
+              </svg>
+              Rust + Tauri 2
+            </div>
+            <h2 id="cli-title">桌面端之外，<br />还有命令行工具。</h2>
+            <p>
+              随应用提供 <code>lmdesk-cli</code>，列连接、看状态、跑自检都在终端里完成。
+              数据全存本地，崩溃有日志，更新走 GitHub Releases 验签安装，当前已发布 {{ RELEASE.tag }}。
+            </p>
+            <div class="security-actions">
+              <a :href="withBase('/guide/install')">看安装与更新 <span aria-hidden="true">→</span></a>
+            </div>
+          </div>
+          <div class="cli-visual">
+            <div class="terminal-window">
+              <div class="terminal-top" aria-hidden="true">
+                <span class="console-pill"><i />LMDESK.CLI</span>
+                <span class="terminal-rail" />
+                <span class="terminal-dot" /><span class="terminal-dot" /><span class="terminal-dot" />
+              </div>
+              <div class="terminal-body">
+                <div class="terminal-meta">
+                  <span>ENGINE: <b>rust + tauri</b></span>
+                  <strong>{{ COUNTS.dataSources }} 种数据库</strong>
+                </div>
+                <div class="terminal-command terminal-command-primary">
+                  <span class="terminal-prompt" aria-hidden="true">›</span>
+                  <span class="terminal-type">lmdesk-cli list</span>
+                </div>
+                <ul class="terminal-list">
+                  <li class="terminal-event event-one"><i aria-hidden="true" /><span>connections: <b>本地加密存储</b></span></li>
+                  <li class="terminal-event event-two"><i aria-hidden="true" /><span>templates: <b>{{ COUNTS.automationTemplates }} 个自动化模板</b></span></li>
+                  <li class="terminal-event event-three"><i aria-hidden="true" /><span>ai tools: <b>{{ COUNTS.aiTools }} 个，危险操作走审批</b></span></li>
+                </ul>
+                <div class="terminal-command">
+                  <span class="terminal-prompt" aria-hidden="true">›</span>
+                  <span class="terminal-type">lmdesk-cli status</span>
+                </div>
+                <div class="terminal-command terminal-command-secondary">
+                  <span class="terminal-prompt" aria-hidden="true">›</span>
+                  <span class="terminal-type">lmdesk-cli doctor</span>
+                </div>
+                <div class="terminal-ready"><b>READY</b><span>MAC · WINDOWS · LINUX</span></div>
+                <div class="terminal-cursor" aria-hidden="true"><span class="terminal-prompt">›</span><i /></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 02 能力矩阵五组 -->
+        <section class="lm-shell section-platform" aria-labelledby="platform-title">
+          <div class="platform-intro lm-reveal">
+            <div class="section-kicker">
+              <span>02</span><i aria-hidden="true" /><strong>能力矩阵</strong>
+            </div>
+            <h2 id="platform-title">不是零散工具堆叠，<br /><span>而是互相串联的能力矩阵</span></h2>
+            <p>
+              查数据、连服务器、排任务、看监控、问 AI，原本要开五六个软件。
+              LmDesk 把它们放进一个窗口，场景之间还能直接跳转。
+            </p>
+            <a class="platform-intro__link" href="#guides">查看全部教程 <span aria-hidden="true">→</span></a>
+          </div>
+
+          <div class="platform-stats" aria-label="关键数字">
+            <article v-for="stat in platformStats" :key="stat.label" class="platform-stat">
+              <strong class="platform-stat__value">{{ stat.value }}</strong>
+              <span class="platform-stat__label">{{ stat.label }}</span>
+              <small class="platform-stat__hint">{{ stat.hint }}</small>
+            </article>
+          </div>
+
+          <div class="platform-grid">
+            <article v-for="group in platformGroups" :key="group.code" class="platform-group">
+              <div class="platform-group__head">
+                <code class="platform-group__code">{{ group.code }}</code>
+                <h3>{{ group.title }}</h3>
+              </div>
+              <p>{{ group.desc }}</p>
+              <div class="platform-group__tags" aria-label="包含能力">
+                <span v-for="tag in group.tags" :key="tag" class="platform-tag">{{ tag }}</span>
+              </div>
+              <a class="platform-group__link" :href="withBase(group.link)">深入了解 →</a>
+            </article>
+          </div>
+        </section>
+
+        <!-- feature ticker 跑马灯（纯装饰） -->
+        <div class="lm-shell feature-ticker" aria-hidden="true">
+          <div class="feature-ticker__track">
+            <template v-for="n in 2" :key="n">
+              <span v-for="(item, i) in tickerItems" :key="`${n}-${item}`">
+                <span>{{ item }}</span><i v-if="i < tickerItems.length - 1" />
+              </span>
+            </template>
+          </div>
+        </div>
 
         <!-- 功能目录：六类 + 全部教程直达 -->
         <section id="guides" class="lm-section lm-section--alt" tabindex="-1" aria-labelledby="guides-title">
@@ -337,15 +585,6 @@ onUnmounted(() => {
                 </p>
               </article>
             </div>
-            <div class="cli-note">
-              <h3>命令行工具</h3>
-              <p>
-                随应用提供 <code>lmdesk-cli</code>，常用子命令是真实存在的这几个：
-              </p>
-              <pre aria-label="lmdesk-cli 真实子命令示例"><code>lmdesk-cli list      # 列出连接
-lmdesk-cli status    # 查看状态
-lmdesk-cli doctor    # 自检</code></pre>
-            </div>
           </div>
         </section>
 
@@ -371,9 +610,11 @@ lmdesk-cli doctor    # 自检</code></pre>
               当前已发布 {{ RELEASE.tag }}，三端都有安装包。
               第一次用先看安装指南，Mac 首次打开被拦下的分情况处理也写在里面。
             </p>
-            <div class="hero-cta final-cta__actions">
-              <a class="lm-btn lm-btn--primary" :href="chooseHref">选择安装包</a>
-              <a class="lm-btn lm-btn--ghost" :href="installHref">首次安装指南</a>
+            <div class="hero-cta-stack final-cta__actions">
+              <HeroCtaGlow :href="chooseHref" label="选择安装包" />
+              <a class="hero-ghost-link" :href="installHref">
+                首次安装指南 <span aria-hidden="true">→</span>
+              </a>
             </div>
           </div>
         </section>
