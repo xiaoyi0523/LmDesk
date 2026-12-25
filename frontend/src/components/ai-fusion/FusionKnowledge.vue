@@ -1,17 +1,15 @@
 <template>
   <!-- 项目知识库：搜索 + 添加（ai_fusion_knowledge_search/add） -->
   <section class="af-sec">
-    <h3 class="af-sec-t"><v-icon size="16">mdi-book-open-outline</v-icon>{{ $t('项目知识库') }}
-      <span class="muted">{{ $t('精选材料与已验证处理方法，模型结论不自动成为可信知识') }}</span></h3>
+    <h3 class="af-sec-t">{{ $t('项目知识库') }}</h3>
     <div class="af-row" style="margin-bottom:12px">
-      <input v-model="query" class="lm-input grow" :placeholder="$t('搜索知识库，例如 容器 OOM 处理')"
+      <input v-model="query" class="lm-input grow" :placeholder="$t('搜索知识库')"
         @keyup.enter="search">
       <button class="lm-btn primary" :disabled="searching" @click="search">
         <v-icon size="14">mdi-magnify</v-icon>{{ searching ? $t('搜索中…') : $t('搜索') }}</button>
     </div>
     <div v-if="error" class="af-err" role="alert">{{ $t('知识库搜索失败：{0}', [error]) }}</div>
-    <div v-else-if="searched && !results.length" class="af-empty">{{ $t('没有找到相关材料') }}<br>
-      <span class="muted">{{ $t('换个关键词，或把已验证的处理方法添加到下方知识库') }}</span></div>
+    <div v-else-if="searched && !results.length" class="af-empty"><v-icon size="20">mdi-book-open-outline</v-icon>{{ $t('没有找到相关材料') }}</div>
     <div v-else-if="results.length" style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px">
       <div v-for="r in results" :key="r.id" class="af-card">
         <div class="af-row"><b>{{ r.title || r.id }}</b>
@@ -20,23 +18,21 @@
           <button class="lm-btn ghost" @click="askAbout(r)">
             <v-icon size="14">mdi-creation-outline</v-icon>{{ $t('问 AI') }}</button></div>
         <p v-if="r.body" style="margin:7px 0 0;line-height:1.65;color:var(--text-2)">{{ r.body }}</p>
-        <div class="muted" style="margin-top:6px">{{ r.id }}
-          <span v-if="r.source"> · {{ r.source }}</span>
-          <span v-if="r.verified"> · {{ $t('已验证') }}</span>
-          <span v-if="r.version"> · v{{ r.version }}</span>
-          <span v-if="r.updatedAtMs"> · {{ fmtTime(r.updatedAtMs) }}</span></div>
+        <div v-if="r.source || r.verified || r.version || r.updatedAtMs"
+          class="muted" style="margin-top:6px">
+          <span v-if="r.source">{{ r.source }}</span>
+          <span v-if="r.verified">{{ r.source ? ' · ' : '' }}{{ $t('已验证') }}</span>
+          <span v-if="r.version">{{ (r.source || r.verified) ? ' · ' : '' }}v{{ r.version }}</span>
+          <span v-if="r.updatedAtMs">{{ (r.source || r.verified || r.version) ? ' · ' : '' }}{{ fmtTime(r.updatedAtMs) }}</span></div>
       </div>
     </div>
     <div class="af-card">
       <b>{{ $t('添加材料') }}</b>
       <div style="display:flex;flex-direction:column;gap:9px;margin-top:10px">
-        <label class="f">{{ $t('标题') }}
-          <input v-model="form.title" class="lm-input" :placeholder="$t('例如 订单库慢查询处理记录')"></label>
-        <label class="f">{{ $t('内容') }}
-          <textarea v-model="form.body" class="lm-input" rows="5"
-            :placeholder="$t('写清现象、证据、处理步骤和验证结果；不要粘贴密钥或业务数据')"></textarea></label>
-        <label class="f">{{ $t('标签（逗号分隔）') }}
-          <input v-model="form.tags" class="lm-input" :placeholder="$t('例如 mysql, 慢查询')"></label>
+        <input v-model="form.title" class="lm-input" :placeholder="$t('标题')">
+        <textarea v-model="form.body" class="lm-input" rows="5"
+          :placeholder="$t('内容（不要粘贴密钥或业务数据）')"></textarea>
+        <input v-model="form.tags" class="lm-input" :placeholder="$t('标签（逗号分隔）')">
         <div class="af-row">
           <button class="lm-btn primary"
             :disabled="!form.title.trim() || !form.body.trim() || adding" @click="add">

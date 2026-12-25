@@ -1,8 +1,7 @@
 <template>
   <!-- 事故工作台：incident 列表 + 证据引用 + 诊断（ai_fusion_diagnose） -->
   <section class="af-sec">
-    <h3 class="af-sec-t"><v-icon size="16">mdi-bell-alert-outline</v-icon>{{ $t('事故工作台') }}
-      <span class="muted">{{ $t('相关性不等于因果，未知不当正常') }}</span>
+    <h3 class="af-sec-t">{{ $t('事故工作台') }}
       <span style="flex:1"></span>
       <button class="lm-btn ghost" :disabled="loading" @click="load">
         <v-icon size="14">mdi-refresh</v-icon>{{ loading ? $t('加载中…') : $t('刷新') }}</button>
@@ -13,8 +12,7 @@
         <li v-for="(n, i) in notes" :key="i">{{ n }}</li>
       </ul>
       <div v-if="loading && !items.length" class="af-empty">{{ $t('正在加载事故…') }}</div>
-      <div v-else-if="!items.length" class="af-empty">{{ $t('暂无事故') }}<br>
-        <span class="muted">{{ $t('告警关联成事故后会出现在这里，可查看时间线与证据并一键诊断') }}</span></div>
+      <div v-else-if="!items.length" class="af-empty"><v-icon size="20">mdi-bell-outline</v-icon>{{ $t('暂无事故') }}</div>
       <div v-else class="af-split">
         <div class="af-list">
           <button v-for="it in items" :key="it.id" class="af-item"
@@ -45,8 +43,7 @@
             style="margin:8px 0 0;color:var(--text-2);line-height:1.65">
             {{ current.detail }}</p>
           <div class="af-row muted" style="margin-top:8px">
-            <span>{{ $t('事故 ID') }}: {{ current.id }}</span>
-            <span v-if="current.scene">{{ $t('场景') }}: {{ current.scene }}</span>
+            <span v-if="current.scene">{{ current.scene }}</span>
             <span v-if="current.assetId">{{ $t('连接') }}:
               {{ current.assetName || current.assetId }}</span>
             <span v-if="current.sources.length">{{ $t('来源') }}:
@@ -55,27 +52,26 @@
             <span>{{ $t('更新') }}: {{ fmtTime(current.updatedAtMs) }}</span>
             <span v-if="current.count">{{ $t('出现 {0} 次', [current.count]) }}</span>
           </div>
-          <h4 class="af-sec-t" style="margin-top:16px">{{ $t('证据引用') }}</h4>
+          <h4 class="af-sec-t" style="margin-top:16px">{{ $t('证据') }}</h4>
           <div v-if="!current.evidence.length" class="muted">
             {{ $t('暂无证据引用') }}</div>
           <ul v-else class="tight">
-            <li v-for="e in current.evidence" :key="e.id">{{ e.id }}</li>
+            <li v-for="e in current.evidence" :key="e.id">
+              <b>{{ e.title || e.id }}</b>
+              <span v-if="e.detail"> — {{ e.detail }}</span></li>
           </ul>
           <div v-if="diagError" class="af-err" role="alert" style="margin-top:12px">
             {{ $t('诊断失败：{0}', [diagError]) }}</div>
           <div v-if="diagnosis"
             style="margin-top:14px;border-top:1px solid var(--border-soft);padding-top:12px">
-            <h4 class="af-sec-t"><v-icon size="15">mdi-creation-outline</v-icon>
-              {{ $t('诊断结果') }}
+            <h4 class="af-sec-t">{{ $t('诊断结果') }}
               <span v-if="diagnosis.severity" class="af-sev"
                 :class="diagnosis.severity">{{ diagnosis.severity }}</span>
               <span v-if="diagnosis.isFallback" class="af-sev warning">
                 {{ $t('规则兜底') }}</span>
               <span v-else-if="diagnosis.generatedBy" class="af-sev ok">
                 {{ diagnosis.generatedBy }}{{ diagnosis.modelId
-                  ? ` · ${diagnosis.modelId}` : '' }}</span>
-              <span v-if="diagnosis.runId" class="muted">
-                run: {{ diagnosis.runId }}</span></h4>
+                  ? ` · ${diagnosis.modelId}` : '' }}</span></h4>
             <div v-if="diagnosis.fallbackReason" class="muted" style="margin:4px 0">
               {{ $t('兜底原因：{0}', [diagnosis.fallbackReason]) }}</div>
             <p v-if="diagnosis.summary"
@@ -157,11 +153,7 @@
                     <v-icon size="13">mdi-arrow-right</v-icon>{{ $t('跳转') }}</button>
                 </span>
                 <span v-if="e.detail" class="d">{{ e.detail }}</span>
-                <span class="d muted">{{ e.id }} · {{ fmtTime(e.collectedAtMs) }}
-                  <template v-if="e.assetId"> · asset_id: {{ e.assetId }}</template>
-                  <template v-if="e.jumpRef"> · jump_ref: {{ e.jumpRef }}</template>
-                  <template v-if="e.redactionLevel">
-                    · {{ e.redactionLevel }}</template></span>
+                <span v-if="e.collectedAtMs || e.redactionLevel" class="d muted">{{ fmtTime(e.collectedAtMs) }}<template v-if="e.redactionLevel"> · {{ e.redactionLevel }}</template></span>
               </div>
             </div>
             <div v-if="diagnosis.routing || diagnosis.usage"

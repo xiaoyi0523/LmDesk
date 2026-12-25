@@ -1,28 +1,24 @@
 <template>
   <!-- RunJournal 运行记录：列表 + 详情（步骤/证据），可手动创建 -->
   <section class="af-sec">
-    <h3 class="af-sec-t"><v-icon size="16">mdi-timeline-clock-outline</v-icon>{{ $t('运行记录') }}
-      <span class="muted">RunJournal</span>
+    <h3 class="af-sec-t">{{ $t('运行记录') }}
       <span style="flex:1"></span>
       <button class="lm-btn ghost" :disabled="loading" @click="load">
         <v-icon size="14">mdi-refresh</v-icon>{{ loading ? $t('加载中…') : $t('刷新') }}</button>
     </h3>
     <div class="af-card" style="margin-bottom:12px">
       <div class="af-row">
-        <label class="f grow">{{ $t('新建运行记录标题') }}
-          <input v-model="newTitle" class="lm-input" :placeholder="$t('例如 排查订单接口变慢')"></label>
-        <label class="f">{{ $t('场景') }}
-          <input v-model="newScene" class="lm-input" style="width:150px" placeholder="incident"></label>
+        <input v-model="newTitle" class="lm-input grow" :placeholder="$t('新建运行记录标题')">
+        <input v-model="newScene" class="lm-input" style="width:150px" :placeholder="$t('场景')" :title="$t('场景')">
         <button class="lm-btn primary" :disabled="!newTitle.trim() || creating"
-          style="align-self:flex-end" @click="create">
+          @click="create">
           {{ creating ? $t('创建中…') : $t('创建') }}</button>
       </div>
       <div v-if="createError" class="af-err" role="alert" style="margin-top:8px">{{ createError }}</div>
     </div>
     <div v-if="error" class="af-err" role="alert">{{ $t('运行记录加载失败：{0}', [error]) }}</div>
     <div v-else-if="loading && !items.length" class="af-empty">{{ $t('正在加载运行记录…') }}</div>
-    <div v-else-if="!items.length" class="af-empty">{{ $t('暂无运行记录') }}<br>
-      <span class="muted">{{ $t('诊断、计划与执行过程会按运行记录留档，可回看步骤与证据') }}</span></div>
+    <div v-else-if="!items.length" class="af-empty"><v-icon size="20">mdi-timeline-clock-outline</v-icon>{{ $t('暂无运行记录') }}</div>
     <div v-else class="af-split">
       <div class="af-list">
         <button v-for="r in items" :key="r.id" class="af-item"
@@ -36,10 +32,8 @@
         <div class="af-row"><b style="font-size:13px">{{ current.title || current.id }}</b>
           <span v-if="current.status" class="af-sev" :class="current.status">{{ current.status }}</span></div>
         <div class="af-row muted" style="margin-top:8px">
-          <span>run: {{ current.id }}</span>
-          <span v-if="current.scene">{{ $t('场景') }}: {{ current.scene }}</span>
-          <span v-if="current.assetIds.length">asset_ids:
-            {{ current.assetIds.join(', ') }}</span>
+          <span v-if="current.scene">{{ current.scene }}</span>
+          <span v-if="current.assetIds.length">{{ $t('关联连接：{0}', [current.assetIds.join(', ')]) }}</span>
           <span>{{ $t('创建') }}: {{ fmtTime(current.createdAtMs) }}</span>
           <span>{{ $t('更新') }}: {{ fmtTime(current.updatedAtMs) }}</span>
         </div>
@@ -76,9 +70,7 @@
             <span v-if="e.source" class="muted"> {{ e.source }}{{ e.kind
               ? ` / ${e.kind}` : '' }}</span>
             <span v-if="e.detail"> — {{ e.detail }}</span>
-            <span class="muted"> · {{ e.id }} · {{ fmtTime(e.collectedAtMs) }}
-              <template v-if="e.jumpRef"> · jump_ref: {{ e.jumpRef }}</template>
-            </span></li>
+            <span v-if="e.collectedAtMs" class="muted"> · {{ fmtTime(e.collectedAtMs) }}</span></li>
         </ul>
         <details style="margin-top:14px">
           <summary class="muted" style="cursor:pointer">{{ $t('原始数据') }}</summary>

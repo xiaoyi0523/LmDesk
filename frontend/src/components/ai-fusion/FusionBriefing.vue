@@ -7,13 +7,10 @@
       <button class="lm-btn ghost" :disabled="loading" @click="load">
         <v-icon size="14">mdi-refresh</v-icon>{{ loading ? $t('加载中…') : $t('刷新') }}</button>
     </h3>
-    <div v-if="error" class="af-err" role="alert">
-      {{ $t('早报加载失败：{0}', [error]) }}
-      <div class="muted">{{ $t('后端 ai_fusion_overview 未就绪或无数据时这里如实显示，不生成假早报') }}</div>
-    </div>
+    <div v-if="error" class="af-err" role="alert">{{ $t('早报加载失败：{0}', [error]) }}</div>
     <div v-else-if="loading && !data" class="af-empty">{{ $t('正在汇总今日变化…') }}</div>
-    <div v-else-if="!data?.hasData" class="af-empty">{{ $t('暂无早报数据') }}<br>
-      <span class="muted">{{ $t('有告警、任务结果或连接变化后，这里会汇总需要关注的事项') }}</span></div>
+    <div v-else-if="!data?.hasData"
+      class="af-empty"><v-icon size="20">mdi-weather-sunny</v-icon>{{ $t('暂无早报数据') }}</div>
     <div v-else class="af-card">
       <div style="font-size:13.5px;font-weight:650">{{ data.headline }}</div>
       <p style="margin:6px 0 0;line-height:1.7;color:var(--text-2)">{{ data.summary }}</p>

@@ -20,7 +20,7 @@
         <button v-if="settingBool('general/基本/服务器指标')" class="ext-btn" :title="$t('显示服务器面板')" @click.stop="sshAction('server')"><v-icon size="16">mdi-server</v-icon></button>
       </template>
       <div class="top-actions" :class="{'close-left':showWinControls && settingBool('general/基本/关闭按钮位置')}">
-        <button class="ext-btn" :class="{on:fusionOpen}" :title="$t('AI 融合中心：早报 / 事故工作台 / 全模块')" @click.stop="toggleFusion"><v-icon size="16">mdi-creation-outline</v-icon></button>
+        <button class="ext-btn" :class="{on:fusionOpen}" :title="$t('AI 融合中心')" @click.stop="toggleFusion"><v-icon size="16">mdi-creation-outline</v-icon></button>
         <button class="ext-btn hub-btn" :class="{on:hubOpen}" :title="$t('任务中心 / 操作审计 / 诊断')" @click.stop="toggleHub"><v-icon size="16">mdi-format-list-checks</v-icon></button>
         <button class="transfer-pill" :title="$t('文件传输')" @click.stop="transferPanelOpen.open=!transferPanelOpen.open"><v-icon size="16">mdi-progress-download</v-icon><span v-if="transferActive" class="transfer-badge">{{ transferActive }}</span></button>
         <button class="ext-btn" :title="$t('当前主题：')+(dark?$t('暗色'):$t('亮色'))+$t('，点击切换 · 右键打开主题选择')"
