@@ -50,6 +50,9 @@ pub(crate) fn resolve_charset(
 #[derive(Serialize, Clone)]
 pub(crate) struct TerminalData {
     pub(crate) session_id: String,
+    /// R03：建链请求携带的 clientSessionId 原样回带，前端只缓冲
+    /// 与本次打开请求有关的输出，其他会话事件直接丢弃。
+    pub(crate) client_session_id: String,
     pub(crate) data: String,
 }
 
@@ -64,7 +67,9 @@ pub(crate) async fn ssh_terminal_open(
     cols: u32,
     rows: u32,
     charset: Option<String>,
+    client_session_id: Option<String>,
 ) -> Result<String, String> {
+    let client_session_id = client_session_id.unwrap_or_default();
     let cs = resolve_charset(charset.as_deref(), Some(&asset))?;
     let conn = ssh_conn(&state, &asset).await?;
     let mut session = conn
@@ -94,6 +99,7 @@ pub(crate) async fn ssh_terminal_open(
     // C14：登记 session->asset，写入口据此校验 CLI 认领
     super::cli_ipc::register_terminal_session(&session_id, &asset.id);
     let sid = session_id.clone();
+    let client_sid = client_session_id.clone();
     let state_for_cleanup = state.inner().clone();
     tauri::async_runtime::spawn(async move {
         // conn 需保活到会话结束
@@ -109,7 +115,7 @@ pub(crate) async fn ssh_terminal_open(
                     if !text.is_empty() {
                         let _ = app.emit(
                             "ssh-terminal-data",
-                            TerminalData { session_id: sid.clone(), data: text },
+                            TerminalData { session_id: sid.clone(), client_session_id: client_sid.clone(), data: text },
                         );
                     }
                 }
@@ -121,7 +127,7 @@ pub(crate) async fn ssh_terminal_open(
                         .unwrap_or_default();
                     let _ = app.emit(
                         "ssh-terminal-data",
-                        TerminalData { session_id: sid.clone(), data: format!("{tail}\r\n[会话已结束]\r\n") },
+                        TerminalData { session_id: sid.clone(), client_session_id: client_sid.clone(), data: format!("{tail}\r\n[会话已结束]\r\n") },
                     );
                     // B17: 读循环结束同步清映射，避免句柄残留
                     if let Ok(mut map) = state_for_cleanup.terminals.lock() {
@@ -233,10 +239,12 @@ pub(crate) fn local_terminal_open(
     asset: Asset,
     cols: u32,
     rows: u32,
+    client_session_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    local_terminal_open_inner(state.inner(), &asset, cols, rows, move |data| {
-        let _ = app.emit("local-terminal-data", data);
-    })
+    local_terminal_open_client(state.inner(), &asset, cols, rows,
+        client_session_id.unwrap_or_default(), move |data| {
+            let _ = app.emit("local-terminal-data", data);
+        })
 }
 
 pub(crate) fn local_terminal_open_inner(
@@ -244,6 +252,17 @@ pub(crate) fn local_terminal_open_inner(
     asset: &Asset,
     cols: u32,
     rows: u32,
+    emit: impl Fn(TerminalData) + Send + 'static,
+) -> Result<serde_json::Value, String> {
+    local_terminal_open_client(state, asset, cols, rows, String::new(), emit)
+}
+
+pub(crate) fn local_terminal_open_client(
+    state: &AppState,
+    asset: &Asset,
+    cols: u32,
+    rows: u32,
+    client_session_id: String,
     emit: impl Fn(TerminalData) + Send + 'static,
 ) -> Result<serde_json::Value, String> {
     use std::io::Read as _;
@@ -263,6 +282,10 @@ pub(crate) fn local_terminal_open_inner(
             .unwrap_or(0),
         session.pid().unwrap_or(0)
     );
+    static LOCAL_TERM_SEQ: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(1);
+    let session_id = format!("{}-{}", session_id,
+        LOCAL_TERM_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let mut reader = session
         .take_reader()
         .ok_or_else(|| "本地终端读端不可用".to_string())?;
@@ -273,6 +296,7 @@ pub(crate) fn local_terminal_open_inner(
         .insert(session_id.clone(), session.clone());
     super::cli_ipc::register_terminal_session(&session_id, &asset.id);
     let sid = session_id.clone();
+    let client_sid = client_session_id.clone();
     let sessions = state.local_terminals.clone();
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
@@ -290,23 +314,24 @@ pub(crate) fn local_terminal_open_inner(
                     if valid > 0 {
                         let text = String::from_utf8_lossy(&pending[..valid]).into_owned();
                         pending.drain(..valid);
-                        emit(TerminalData { session_id: sid.clone(), data: text });
+                        emit(TerminalData { session_id: sid.clone(), client_session_id: client_sid.clone(), data: text });
                     }
                     // 残留若已明显不是 UTF-8 前缀（超长），原样有损输出防积压
                     if pending.len() > 64 {
                         let text = String::from_utf8_lossy(&pending).into_owned();
                         pending.clear();
-                        emit(TerminalData { session_id: sid.clone(), data: text });
+                        emit(TerminalData { session_id: sid.clone(), client_session_id: client_sid.clone(), data: text });
                     }
                 }
             }
         }
         if !pending.is_empty() {
             let text = String::from_utf8_lossy(&pending).into_owned();
-            emit(TerminalData { session_id: sid.clone(), data: text });
+            emit(TerminalData { session_id: sid.clone(), client_session_id: client_sid.clone(), data: text });
         }
         emit(TerminalData {
             session_id: sid.clone(),
+            client_session_id: client_session_id.clone(),
             data: "\r\n[进程已完成]\r\n".to_string(),
         });
         if let Ok(mut guard) = sessions.lock() {
