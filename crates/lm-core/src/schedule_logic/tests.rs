@@ -118,3 +118,37 @@ fn spec_validation() {
     assert!(validate_spec(&disk["payload"]["spec"]).iter()
         .all(|e| e.contains("未选择连接")));
 }
+
+#[test]
+fn cron_prev_high_frequency_and_sparse() {
+    // W03：10 秒 cron 最近时隙就是当前 10 秒网格，不偏移数天
+    let c = parse_cron("*/10 * * * * *").unwrap();
+    assert_eq!(cron_prev_naive(&c, ts(2026, 12, 25, 12, 0, 37)),
+        Some(ts(2026, 12, 25, 12, 0, 30)));
+    assert_eq!(cron_prev_naive(&c, ts(2026, 12, 25, 12, 0, 30)),
+        Some(ts(2026, 12, 25, 12, 0, 30)));
+    // 每分钟
+    let c = parse_cron("* * * * *").unwrap();
+    assert_eq!(cron_prev_naive(&c, ts(2026, 12, 25, 12, 34, 56)),
+        Some(ts(2026, 12, 25, 12, 34, 0)));
+    // 稀疏年计划：2 月 29 日
+    let c = parse_cron("0 0 29 2 *").unwrap();
+    assert_eq!(cron_prev_naive(&c, ts(2027, 3, 1, 0, 0, 0)),
+        Some(ts(2024, 2, 29, 0, 0, 0)));
+    // dom/dow 或语义与 next 一致：每月 1 日或周一 00:00
+    let c = parse_cron("0 0 1 * 1").unwrap();
+    // 2026-01-01 周四且为每月 1 日，往前最近是当天 00:00
+    assert_eq!(cron_prev_naive(&c, ts(2026, 1, 1, 12, 0, 0)),
+        Some(ts(2026, 1, 1, 0, 0, 0)));
+    // 2025-12-31 周三往前最近是 2025-12-29 周一
+    assert_eq!(cron_prev_naive(&c, ts(2025, 12, 31, 12, 0, 0)),
+        Some(ts(2025, 12, 29, 0, 0, 0)));
+    // 工作日时段
+    let c = parse_cron("0 9-17/2 * * MON-FRI").unwrap();
+    // 2026-01-02 周五 18:00 -> 当天 17:00
+    assert_eq!(cron_prev_naive(&c, ts(2026, 1, 2, 18, 0, 0)),
+        Some(ts(2026, 1, 2, 17, 0, 0)));
+    // 无解表达式不死循环
+    let c = parse_cron("0 0 30 2 *").unwrap();
+    assert_eq!(cron_prev_naive(&c, ts(2026, 1, 1, 0, 0, 0)), None);
+}

@@ -100,20 +100,67 @@ fn revoked_list() -> Vec<Value> {
         None => Vec::new(),
     }
 }
-fn jsonl_lines(name: &str) -> (Vec<Value>, usize) {
+/// 撤销记录状态（W05）：区分未建立/空/正常/不可读/解析失败，
+/// 与 Worker 同口径严格解析。
+fn revoked_state() -> wu::RevokedState {
+    match std::fs::read_to_string(worker_dir().join("revoked.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            wu::RevokedState::NotEstablished
+        }
+        Err(e) => wu::RevokedState::Unreadable(e.to_string()),
+        Ok(text) => match wu::parse_revoked_ids_strict(&text) {
+            Ok(ids) if ids.is_empty() => wu::RevokedState::Empty,
+            Ok(ids) => wu::RevokedState::Loaded(ids),
+            Err(e) => wu::RevokedState::ParseFailed(e),
+        },
+    }
+}
+/// 写 revoked.json 前守卫：现有文件损坏/不可读时拒绝覆盖，
+/// 保留证据供人工修复，不把受限状态静默洗成空集合。
+fn ensure_revoked_writable() -> Result<(), String> {
+    match revoked_state() {
+        wu::RevokedState::Unreadable(e) => Err(format!(
+            "撤销记录不可读（{e}），拒绝覆盖；请先人工修复 worker/revoked.json")),
+        wu::RevokedState::ParseFailed(e) => Err(format!(
+            "撤销记录已损坏（{e}），拒绝覆盖；请先人工修复 worker/revoked.json")),
+        _ => Ok(()),
+    }
+}
+/// JSONL 尾部读取（W08）：只读文件尾部窗口解析最近行，
+/// 历史再长也不全量加载。返回 (rows, bad, windowed)。
+fn jsonl_tail(name: &str, max_lines: usize) -> (Vec<Value>, usize, bool) {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let path = worker_dir().join(name);
+    let Ok(mut f) = std::fs::File::open(&path) else {
+        return (Vec::new(), 0, false);
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let window = (max_lines as u64).saturating_mul(8192).max(262_144);
+    let start = len.saturating_sub(window);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return (Vec::new(), 0, false);
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return (Vec::new(), 0, false);
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text.lines()
+        .filter(|l| !l.trim().is_empty()).collect();
+    if start > 0 && !lines.is_empty() {
+        lines.remove(0);
+    }
+    let skip = lines.len().saturating_sub(max_lines);
     let mut rows = Vec::new();
     let mut bad = 0usize;
-    if let Ok(body) = std::fs::read_to_string(worker_dir().join(name)) {
-        for line in body.lines().filter(|l| !l.trim().is_empty()) {
-            match serde_json::from_str::<Value>(line) {
-                Ok(v) => rows.push(v),
-                Err(_) => bad += 1,
-            }
+    for line in lines.into_iter().skip(skip) {
+        match serde_json::from_str::<Value>(line) {
+            Ok(v) => rows.push(v),
+            Err(_) => bad += 1,
         }
     }
-    (rows, bad)
+    (rows, bad, start > 0)
 }
-
 // ---------- 定义规范化 / 哈希 / 动作与目标提取 ----------
 fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
@@ -348,6 +395,9 @@ fn task_summary(id: &str, name: &str, definition: Option<&Value>, source: &str,
         "dangerous_actions": dangerous,
         "needs_dangerous_confirm": !dangerous.is_empty(),
         "secretless": eff_def.map(wu::is_secretless_task).unwrap_or(false),
+        // W02：含不支持特性发布会被拒绝，界面须明说仍由桌面执行
+        "unsupported_features": eff_def
+            .map(wu::unsupported_worker_features).unwrap_or_default(),
         "credential_manifest": manifest,
     })
 }
@@ -382,7 +432,8 @@ pub(crate) fn worker_status(state: State<'_, AppState>) -> Value {
     let published = published_map();
     let grants = grants_map();
     let revoked = revoked_list();
-    let (outbox, _) = jsonl_lines("outbox.jsonl");
+    let revoked_st = revoked_state();
+    let (outbox, _, _) = jsonl_tail("outbox.jsonl", 200);
     let schedules = load_schedules(state.inner());
     let assets = with_store_state(state.inner(), |st| st.list(None).map_err(friendly))
         .unwrap_or_default();
@@ -417,7 +468,10 @@ pub(crate) fn worker_status(state: State<'_, AppState>) -> Value {
         "worker_dir": dir.to_string_lossy(),
         "install": worker_install_status_value(),
         "outbox": outbox_recent,
-        "online": hb_age.map(|a| a <= HEARTBEAT_FRESH_MS).unwrap_or(false),
+        // W04：online 只认常驻租约，oneshot 心跳残留不算在线
+        "online": standalone_worker_online(),
+        "revoked_state": revoked_st.kind(),
+        "restricted_reason": revoked_st.restricted_reason(),
         "heartbeat": heartbeat, "heartbeat_at_ms": hb_at, "heartbeat_age_ms": hb_age,
         "heartbeat_fresh": hb_age.map(|a| a <= HEARTBEAT_FRESH_MS).unwrap_or(false),
         "learn_status": learn, "learn_at_ms": learn_at,
@@ -437,6 +491,15 @@ pub(crate) fn worker_publish(state: State<'_, AppState>, task_id: String)
     -> Result<Value, String> {
     let schedule = find_schedule(state.inner(), &task_id)?;
     let definition = definition_of(&schedule);
+    // W02 发布前拒绝 Worker 不支持特性（依赖边/并行/审批/复杂
+    // 条件/回滚/重试/嵌套）：这类任务仍由桌面执行器执行，
+    // 不发布给 Worker 降级顺序乱跑。
+    let unsupported = wu::unsupported_worker_features(&definition);
+    if !unsupported.is_empty() {
+        return Err(format!(
+            "任务含 Worker 不支持特性（{}），不能发布到无人值守 Worker；\
+             请改任务或继续由桌面端执行", unsupported.join("、")));
+    }
     let hash = wu::content_hash(&definition);
     let path = task_file(&worker_dir().join("published"), &task_id)?;
     let existing = read_json(&path);
@@ -462,8 +525,15 @@ pub(crate) fn worker_publish(state: State<'_, AppState>, task_id: String)
 #[tauri::command]
 pub(crate) fn worker_authorize(state: State<'_, AppState>, task_id: String,
     dangerous_confirmed: bool, expires_days: Option<u32>) -> Result<Value, String> {
+    ensure_revoked_writable()?;
     let schedule = find_schedule(state.inner(), &task_id)?;
     let definition = definition_of(&schedule);
+    let unsupported = wu::unsupported_worker_features(&definition);
+    if !unsupported.is_empty() {
+        return Err(format!(
+            "任务含 Worker 不支持特性（{}），不能授权给无人值守 Worker；\
+             请改任务或继续由桌面端执行", unsupported.join("、")));
+    }
     let hash = wu::content_hash(&definition);
     let published = read_json(&task_file(&worker_dir().join("published"), &task_id)?)
         .ok_or("任务尚未发布：先发布版本再授权")?;
@@ -524,6 +594,7 @@ pub(crate) fn worker_authorize(state: State<'_, AppState>, task_id: String,
 /// 吊销：删 grant 文件 + 写 revoked.json，立即生效。
 #[tauri::command]
 pub(crate) fn worker_revoke(task_id: String) -> Result<Value, String> {
+    ensure_revoked_writable()?;
     let path = task_file(&worker_dir().join("grants"), &task_id)?;
     let grant = read_json(&path);
     let removed = std::fs::remove_file(&path).is_ok();
@@ -540,9 +611,18 @@ pub(crate) fn worker_revoke(task_id: String) -> Result<Value, String> {
 /// （ok/changed/failed/skipped/unknown，兼容 recap 对象与 status）。
 #[tauri::command]
 pub(crate) fn worker_results(limit: Option<usize>) -> Value {
-    let (raw_rows, bad) = jsonl_lines("results.jsonl");
-    // claim + final 同 run_id 合并为一条；只有 claim 没有 final
-    // 说明执行中途崩溃/被杀，如实记 unknown 且不重跑，待人工对账。
+    let n = limit.unwrap_or(50).clamp(1, 500);
+    // W08 尾部窗口读：claim+final 配对只需最近窗口，不全量加载
+    let (raw_rows, bad, windowed) = jsonl_tail("results.jsonl", n * 3 + 100);
+    // claim + final 同 run_id 合并为一条；只有 claim 没有 final：
+    // Worker 租约/心跳仍新鲜且认领未超租约期显示 running（长任务
+    // 正常运行不误报中断），心跳已 stale 才记 unknown 待对账。
+    let hb = read_json(&worker_dir().join("heartbeat.json"));
+    let hb_at = hb.as_ref().and_then(|h| ts_ms(h, &[
+        "heartbeat_at_ms", "last_heartbeat_at_ms", "heartbeat_ms",
+        "updated_at_ms", "ts_ms", "last_heartbeat_at", "heartbeat_at"]));
+    let hb_fresh = hb_at.map(|t| now_ms() - t <= HEARTBEAT_FRESH_MS)
+        .unwrap_or(false);
     let finished: BTreeSet<String> = raw_rows.iter()
         .filter(|r| r.get("status").and_then(|x| x.as_str())
             != Some("claimed"))
@@ -553,17 +633,30 @@ pub(crate) fn worker_results(limit: Option<usize>) -> Value {
             let run_id = r.get("run_id").and_then(|x| x.as_str())
                 .unwrap_or("").to_string();
             if finished.contains(&run_id) { return None; }
-            r["status"] = json!("unknown");
-            r["reason"] = json!(
-                "执行中途中断（崩溃或被终止），结果未知，未自动重跑，请人工对账");
-            r["recap"] = json!({"ok": 0, "changed": 0, "failed": 0,
-                "skipped": 0, "unknown": 1, "unauthorized": 0});
+            let started = ts_ms(&r, &["started_at_ms"]).unwrap_or(0);
+            let age = now_ms() - started;
+            // 运行中：心跳新鲜，或认领刚发生（<2 分钟，final 可能
+            // 正在写）；超 2 小时即使心跳新鲜也待对账（疑似卡死）
+            if (hb_fresh && age < 2 * 3600 * 1000) || age < 120_000 {
+                r["status"] = json!("running");
+                r["reason"] = json!("Worker 正在执行，等待结果落盘");
+                r["recap"] = json!({"ok": 0, "changed": 0, "failed": 0,
+                    "skipped": 0, "unknown": 0, "unauthorized": 0,
+                    "running": 1});
+            } else {
+                r["status"] = json!("unknown");
+                r["reason"] = json!(
+                    "执行中途中断（崩溃或被终止），结果未知，未自动重跑，请人工对账");
+                r["recap"] = json!({"ok": 0, "changed": 0, "failed": 0,
+                    "skipped": 0, "unknown": 1, "unauthorized": 0});
+            }
             r["steps"] = json!([]);
         }
         Some(r)
     }).collect();
     let mut recap = Map::new();
-    for k in ["ok", "changed", "failed", "skipped", "unknown", "unauthorized"] {
+    for k in ["ok", "changed", "failed", "skipped", "unknown",
+        "unauthorized", "running"] {
         recap.insert(k.to_string(), json!(0));
     }
     let bump = |recap: &mut Map<String, Value>, key: &str, n: i64| {
@@ -573,7 +666,8 @@ pub(crate) fn worker_results(limit: Option<usize>) -> Value {
     };
     for row in &rows {
         if let Some(r) = row.get("recap").filter(|x| x.is_object()) {
-            for k in ["ok", "changed", "failed", "skipped", "unknown", "unauthorized"] {
+            for k in ["ok", "changed", "failed", "skipped", "unknown",
+                "unauthorized", "running"] {
                 bump(&mut recap, k, r.get(k).and_then(|x| x.as_i64()).unwrap_or(0));
             }
             continue;
@@ -583,16 +677,17 @@ pub(crate) fn worker_results(limit: Option<usize>) -> Value {
             "ok" | "success" | "completed" | "succeeded" => "ok",
             "changed" => "changed",
             "failed" | "failure" | "error" | "timeout" => "failed",
+            "running" | "claimed" => "running",
             // partial 无 recap 时按 skipped 计，不掩盖跳过步
             "skipped" | "skip" | "cancelled" | "unauthorized"
-                | "partial" => "skipped",
+                | "restricted" | "partial" => "skipped",
             _ => "unknown",
         };
         bump(&mut recap, key, 1);
     }
-    let n = limit.unwrap_or(50).clamp(1, 500);
     let recent: Vec<Value> = rows.iter().rev().take(n).cloned().collect();
-    json!({ "total": rows.len(), "parse_errors": bad,
+    json!({ "total": rows.len(), "windowed": windowed,
+        "parse_errors": bad,
         "recap": Value::Object(recap), "results": recent })
 }
 

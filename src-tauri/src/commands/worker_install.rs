@@ -178,22 +178,20 @@ pub(crate) fn worker_heartbeat() -> Option<(i64, u64)> {
     let pid = hb.get("pid").and_then(Value::as_u64).unwrap_or(0);
     Some((at, pid))
 }
-/// 独立 Worker 是否在线（心跳新鲜且不是 GUI 自己写的）。
+/// 独立 Worker 是否常驻在线（W04）：只有 daemon 模式、心跳新鲜、
+/// 租约未过期、具备 schedule 能力、版本与 GUI 一致才算在线；
+/// oneshot 退出后残留心跳不构成租约，GUI 不再让位漏派。
 pub(crate) fn standalone_worker_online() -> bool {
-    match worker_heartbeat() {
-        Some((at, pid)) => pid != std::process::id() as u64
-            && now_ms() - at <= WORKER_HEARTBEAT_FRESH_MS
-            && at <= now_ms() + 60_000,
-        None => false,
-    }
+    let Some(hb) = read_json(&worker_dir().join("heartbeat.json")) else {
+        return false;
+    };
+    lm_core::worker_unattended::worker_lease_online(
+        &hb, now_ms(), std::process::id() as u64,
+        Some(env!("CARGO_PKG_VERSION")))
 }
 
-/// GUI 调度让位清单：Worker 在线时返回已发布且发布定义启用的
-/// task_id 集合，这些任务的到期 slot 由 Worker 负责，GUI 只
-/// 登记跳过不派发（防双跑，也防 Worker 停后 GUI 补跑已跑过的）。
-/// Worker 不在线返回 None，GUI 照常派发全部任务。
-pub(crate) fn worker_owned_task_ids() -> Option<HashSet<String>> {
-    if !standalone_worker_online() { return None; }
+/// 已发布任务 id 集合（不论 Worker 是否在线）。
+pub(crate) fn published_task_ids() -> HashSet<String> {
     let mut ids = HashSet::new();
     if let Ok(entries) = std::fs::read_dir(worker_dir().join("published")) {
         for e in entries.flatten() {
@@ -201,20 +199,110 @@ pub(crate) fn worker_owned_task_ids() -> Option<HashSet<String>> {
             if p.extension().and_then(|x| x.to_str()) != Some("json") {
                 continue;
             }
-            if let Some(v) = read_json(&p) {
-                let enabled = v.pointer("/definition/enabled")
-                    .and_then(Value::as_bool).unwrap_or(true);
-                if enabled {
-                    if let Some(id) = v.get("task_id")
-                        .and_then(Value::as_str).filter(|s| !s.is_empty())
-                    {
-                        ids.insert(id.to_string());
-                    }
-                }
+            if let Some(id) = read_json(&p)
+                .and_then(|v| v.get("task_id").and_then(Value::as_str)
+                    .map(str::to_string))
+                .filter(|s| !s.is_empty())
+            {
+                ids.insert(id);
+            }
+        }
+    }
+    ids
+}
+
+/// GUI 调度让位清单（W04）：Worker 常驻租约有效时，返回 Worker
+/// 真能完整执行的已发布任务——启用、无不支持特性、无需凭证
+/// 动作（B 档仅保管凭证、Worker 执行仍 skipped，不让位）、
+/// 授权有效或 C 档无密钥。撤销记录损坏时 Worker 受限，
+/// 返回 None 由 GUI 全部接管。Worker 不在线返回 None。
+pub(crate) fn worker_owned_task_ids() -> Option<HashSet<String>> {
+    if !standalone_worker_online() { return None; }
+    use lm_core::worker_unattended as wu;
+    // 撤销状态严格解析：损坏/不可读 → Worker 受限不执行，GUI 接管
+    let revoked = match std::fs::read_to_string(
+        worker_dir().join("revoked.json"))
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            wu::RevokedState::NotEstablished
+        }
+        Err(e) => wu::RevokedState::Unreadable(e.to_string()),
+        Ok(text) => match wu::parse_revoked_ids_strict(&text) {
+            Ok(ids) if ids.is_empty() => wu::RevokedState::Empty,
+            Ok(ids) => wu::RevokedState::Loaded(ids),
+            Err(e) => wu::RevokedState::ParseFailed(e),
+        },
+    };
+    if revoked.restricted_reason().is_some() {
+        return None;
+    }
+    let now = now_ms();
+    let mut ids = HashSet::new();
+    if let Ok(entries) = std::fs::read_dir(worker_dir().join("published")) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(v) = read_json(&p) else { continue };
+            let Ok(published) =
+                serde_json::from_value::<wu::PublishedVersion>(v)
+            else { continue };
+            if !lm_core::worker_due::definition_enabled(
+                &published.definition)
+            {
+                continue;
+            }
+            if !wu::unsupported_worker_features(&published.definition)
+                .is_empty()
+            {
+                continue;
+            }
+            if !lm_core::worker_due::credential_actions(
+                &published.definition).is_empty()
+            {
+                continue;
+            }
+            let grant = read_json(&worker_dir().join("grants")
+                .join(format!("{}.json", published.task_id)))
+                .and_then(|g| serde_json::from_value::<wu::Grant>(g).ok());
+            let decision = wu::authorize_task_with_revoked_state(
+                grant.as_ref(), &published, &revoked, now);
+            if decision.is_authorized() {
+                ids.insert(published.task_id);
             }
         }
     }
     Some(ids)
+}
+
+/// Worker 已认领的最近 slot（毫秒，claims.json 快照，W04）。
+pub(crate) fn worker_claimed_slot_ms(task_id: &str) -> Option<i64> {
+    read_json(&worker_dir().join("claims.json"))?
+        .get(task_id)?.get("slot_ms")?.as_i64()
+}
+
+/// 登记 GUI 已决定执行的 slot（gui-claims.json）：Worker 跳过
+/// 不大于该 slot 的时隙，防 GUI 接管后 Worker 再跑一遍。
+pub(crate) fn record_gui_claim(task_id: &str, slot_secs: i64) {
+    let path = worker_dir().join("gui-claims.json");
+    let mut map = read_json(&path)
+        .and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    let slot_ms = slot_secs.saturating_mul(1000);
+    let prev = map.get(task_id).and_then(Value::as_i64).unwrap_or(0);
+    if slot_ms <= prev {
+        return;
+    }
+    map.insert(task_id.to_string(), json!(slot_ms));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, serde_json::to_string_pretty(
+        &Value::Object(map)).unwrap_or_default()).is_ok()
+    {
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
 
 fn windows_task_exists() -> bool {

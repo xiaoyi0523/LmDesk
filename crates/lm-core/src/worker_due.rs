@@ -75,13 +75,12 @@ fn schedule_from_definition(definition: &Value) -> Option<crate::Schedule> {
 }
 
 /// 最近一次应执行的 occurrence slot（毫秒）；未到点返回 None。
-/// 调用方再与 results 里已记录的最大 slot 比较：slot 更新才到期，
-/// 同一 slot 已 claim/已记录绝不重跑（崩溃后也不重跑）。
+/// 调用方再与已记录的最大 slot 比较：slot 更新才到期，同一 slot
+/// 已 claim/已记录绝不重跑（崩溃后也不重跑）。
 ///
-/// - once：run_at 已过才有 slot，且恒为 run_at 本身，执行一次后
-///   slot 不再推进，天然不再跑；run_at 缺失/未到返回 None。
-/// - daily/weekly/cron：回望窗口内最后一个计划时刻，墙钟对齐。
-/// - interval：有锚点按锚点网格；无锚点退回 epoch 对齐网格。
+/// W03：daily/weekly/cron/锚点 interval 全部反向/算术求最近时隙，
+/// 不再从回望窗口起点正向枚举（10 秒 cron 旧实现截断在约 25 天
+/// 前、每分钟任务每轮约 4.6 万次 next_run）。正常时隙误差为 0。
 pub fn occurrence_slot_ms(definition: &Value, now_ms: i64) -> Option<i64> {
     let kind = kind_of(definition);
     let now = now_ms.div_euclid(1000);
@@ -90,47 +89,185 @@ pub fn occurrence_slot_ms(definition: &Value, now_ms: i64) -> Option<i64> {
             let run_at = sched_i64(definition, "run_at");
             if run_at > 0 && now >= run_at { Some(run_at * 1000) } else { None }
         }
-        "daily" | "weekly" | "cron" => {
-            let schedule = schedule_from_definition(definition)?;
-            // 回望窗口须盖住一个完整周期（含 DST 25 小时日/169 小时周）；
-            // cron 周期未知，盖 32 天（月度任务），更稀疏的如实等下个窗口。
-            let lookback: i64 = match kind.as_str() {
-                "daily" => 26 * 3600,
-                "weekly" => 170 * 3600,
-                _ => 32 * 86_400,
-            };
-            latest_occurrence(&schedule, now, lookback)
+        "cron" => cron_prev_slot(definition, now).map(|t| t * 1000),
+        "daily" | "weekly" => {
+            daily_weekly_prev_slot(definition, &kind, now).map(|t| t * 1000)
         }
         _ => {
             // interval（及未知 kind 的兜底）
             let interval = definition_interval_secs(definition).unwrap_or(300);
-            if sched_i64(definition, "anchor_at") > 0 {
-                if let Some(schedule) = schedule_from_definition(definition) {
-                    let lookback = (interval as i64).saturating_add(120);
-                    if let Some(slot) = latest_occurrence(&schedule, now, lookback) {
-                        return Some(slot);
-                    }
+            let anchor = sched_i64(definition, "anchor_at");
+            if anchor > 0 {
+                let step = interval_step_secs(definition, interval);
+                if now < anchor {
+                    return None;
                 }
+                let k = (now - anchor) / step;
+                return Some((anchor + k * step) * 1000);
             }
             Some(slot_start_ms(now_ms, interval))
         }
     }
 }
 
-/// (now-lookback, now] 内最后一个计划时刻（毫秒）。
-fn latest_occurrence(schedule: &crate::Schedule, now: i64, lookback: i64)
-    -> Option<i64> {
-    let mut cursor = now - lookback;
-    let mut latest = None;
-    // 每分钟 cron 回望 32 天约 4.6 万次迭代，封顶防爆；
-    // 封顶时取已找到的最后一个，下一轮 tick 继续推进。
-    for _ in 0..60_000 {
-        match schedule.next_run(cursor) {
-            Some(t) if t <= now => { latest = Some(t); cursor = t; }
-            _ => break,
+fn interval_step_secs(definition: &Value, fallback_secs: u64) -> i64 {
+    let minutes = sched_of(definition)
+        .and_then(|s| s.get("interval_minutes")).and_then(Value::as_u64)
+        .filter(|&m| m > 0);
+    match minutes {
+        Some(m) => (m as i64).saturating_mul(60).max(1),
+        None => (fallback_secs as i64).max(1),
+    }
+}
+
+fn tz_offset_secs(definition: &Value) -> i64 {
+    sched_of(definition).and_then(|s| s.get("tz_offset_minutes"))
+        .and_then(Value::as_i64)
+        .unwrap_or_else(|| i64::from(
+            crate::task_center::system_tz_offset_minutes())) * 60
+}
+fn tz_name_of(definition: &Value) -> String {
+    sched_of(definition).and_then(|s| s.get("tz_name"))
+        .and_then(Value::as_str).unwrap_or("").trim().to_string()
+}
+
+/// cron 最近时隙（Unix 秒，<= now）。
+fn cron_prev_slot(definition: &Value, now: i64) -> Option<i64> {
+    let expr = sched_of(definition)
+        .and_then(|s| s.get("cron_expr")).and_then(Value::as_str)?;
+    let cron = crate::schedule_logic::parse_cron(expr).ok()?;
+    if let Ok(tz) = tz_name_of(definition).parse::<chrono_tz::Tz>() {
+        use chrono::{LocalResult, TimeZone};
+        let mut cursor = now;
+        for _ in 0..8 {
+            let local = tz.timestamp_opt(cursor, 0).single()?;
+            let naive_at = local.naive_local().and_utc().timestamp();
+            let naive_prev = crate::schedule_logic::cron_prev_naive(
+                &cron, naive_at)?;
+            let naive = chrono::NaiveDateTime::from_timestamp_opt(
+                naive_prev, 0)?;
+            let cand = match tz.from_local_datetime(&naive) {
+                LocalResult::Single(dt) => Some(dt.timestamp()),
+                // DST 回拨重复墙钟：取不晚于 now 的较晚一次
+                LocalResult::Ambiguous(first, second) => {
+                    if second.timestamp() <= now {
+                        Some(second.timestamp())
+                    } else if first.timestamp() <= now {
+                        Some(first.timestamp())
+                    } else {
+                        None
+                    }
+                }
+                // DST 春跳不存在的墙钟：该时隙不发生，继续往前找
+                LocalResult::None => None,
+            };
+            match cand {
+                Some(t) if t <= now => return Some(t),
+                _ => {
+                    // 退到该墙钟之前再找（naive_prev 对应 UTC 近似）
+                    cursor = naive_prev - 1;
+                }
+            }
+        }
+        return None;
+    }
+    let off = tz_offset_secs(definition);
+    let naive_prev = crate::schedule_logic::cron_prev_naive(&cron, now + off)?;
+    Some(naive_prev - off)
+}
+
+/// daily/weekly 最近时隙（Unix 秒，<= now），墙钟对齐含 DST。
+fn daily_weekly_prev_slot(definition: &Value, kind: &str, now: i64)
+    -> Option<i64>
+{
+    let hour = sched_i64(definition, "hour");
+    let minute = sched_i64(definition, "minute");
+    let weekday = sched_i64(definition, "weekday");
+    if !(0..=23).contains(&hour) || !(0..=59).contains(&minute)
+        || !(0..=6).contains(&weekday)
+    {
+        return None;
+    }
+    if let Ok(tz) = tz_name_of(definition).parse::<chrono_tz::Tz>() {
+        use chrono::{Datelike, LocalResult, TimeZone};
+        let start = tz.timestamp_opt(now, 0).single()?;
+        for sub in 0..9i64 {
+            let date = start.date_naive() - chrono::Duration::days(sub);
+            if kind == "weekly"
+                && i64::from(date.weekday().num_days_from_sunday()) != weekday
+            {
+                continue;
+            }
+            let naive = date.and_hms_opt(hour as u32, minute as u32, 0)?;
+            let cand = match tz.from_local_datetime(&naive) {
+                LocalResult::Single(dt) => Some(dt.timestamp()),
+                LocalResult::Ambiguous(first, second) => {
+                    if second.timestamp() <= now {
+                        Some(second.timestamp())
+                    } else {
+                        Some(first.timestamp())
+                    }
+                }
+                LocalResult::None => {
+                    // DST 春跳：顺延到跳变后首个有效时刻（同 next_run）
+                    let mut found = None;
+                    for m in 1..=180 {
+                        let n2 = naive + chrono::Duration::minutes(m);
+                        if let LocalResult::Single(dt) =
+                            tz.from_local_datetime(&n2)
+                        {
+                            found = Some(dt.timestamp());
+                            break;
+                        }
+                    }
+                    found
+                }
+            };
+            if let Some(t) = cand {
+                if t <= now {
+                    return Some(t);
+                }
+            }
+        }
+        return None;
+    }
+    let off = tz_offset_secs(definition);
+    let local = now + off;
+    let day_start = local.div_euclid(86_400) * 86_400;
+    let tod = hour * 3600 + minute * 60;
+    for sub in 0..8i64 {
+        let cand = day_start - sub * 86_400 + tod;
+        if cand > local {
+            continue;
+        }
+        if kind == "weekly" {
+            let days = cand.div_euclid(86_400);
+            if (days + 4).rem_euclid(7) != weekday {
+                continue;
+            }
+        }
+        return Some(cand - off);
+    }
+    None
+}
+
+/// 严格晚于 after_ms 的下一次 occurrence（毫秒），供持久化
+/// next_due（W03）：正常 tick 只看 next_due，不重算历史。
+pub fn next_occurrence_ms(definition: &Value, after_ms: i64)
+    -> Option<i64>
+{
+    let kind = kind_of(definition);
+    let after = after_ms.div_euclid(1000);
+    match kind.as_str() {
+        "once" => {
+            let run_at = sched_i64(definition, "run_at");
+            if run_at > after { Some(run_at * 1000) } else { None }
+        }
+        _ => {
+            let schedule = schedule_from_definition(definition)?;
+            schedule.next_run(after).map(|t| t * 1000)
         }
     }
-    latest.map(|t| t * 1000)
 }
 
 #[cfg(test)]
@@ -226,5 +363,49 @@ mod tests {
             {"action": "ssh_command", "config": {}}]});
         assert_eq!(credential_actions(&mixed),
             vec!["sql".to_string(), "ssh_command".to_string()]);
+    }
+
+    #[test]
+    fn cron_high_frequency_slot_is_current() {
+        // W03 复现：10 秒 cron 首次运行 slot 不再偏移约 25 天
+        let def = json!({"kind": "cron", "enabled": true,
+            "schedule": {"kind": "cron", "cron_expr": "*/10 * * * * *",
+                "tz_offset_minutes": 480, "tz_name": ""},
+            "steps": [{"action": "notify", "config": {}}]});
+        // 东八区 2026-12-25 15:00:37 = UTC 07:00:37
+        let now_ms = (ts(2026, 12, 25, 7, 0) + 37) * 1000;
+        assert_eq!(occurrence_slot_ms(&def, now_ms),
+            Some((ts(2026, 12, 25, 7, 0) + 30) * 1000));
+        assert_eq!(next_occurrence_ms(&def, now_ms),
+            Some((ts(2026, 12, 25, 7, 0) + 40) * 1000));
+        // 每分钟 cron
+        let def = json!({"kind": "cron", "enabled": true,
+            "schedule": {"kind": "cron", "cron_expr": "* * * * *",
+                "tz_offset_minutes": 480, "tz_name": ""}});
+        assert_eq!(occurrence_slot_ms(&def, now_ms),
+            Some(ts(2026, 12, 25, 7, 0) * 1000));
+        // 稀疏月度 cron：每月 1 日 03:00 东八区
+        let def = json!({"kind": "cron", "enabled": true,
+            "schedule": {"kind": "cron", "cron_expr": "0 3 1 * *",
+                "tz_offset_minutes": 480, "tz_name": ""}});
+        assert_eq!(occurrence_slot_ms(&def, now_ms),
+            Some(ts(2026, 11, 30, 19, 0) * 1000));
+    }
+
+    #[test]
+    fn daily_dst_fallback_prev() {
+        // America/New_York 2026-11-01 DST 回拨，01:30 出现两次；
+        // 第二次 01:30 EST = UTC 06:30，之后看 slot 应为第二次
+        let def = json!({"kind": "daily", "enabled": true,
+            "schedule": {"kind": "daily", "hour": 1, "minute": 30,
+                "weekday": 0, "tz_offset_minutes": -240,
+                "tz_name": "America/New_York"}});
+        let after_second = ts(2026, 11, 1, 7, 0) * 1000;
+        assert_eq!(occurrence_slot_ms(&def, after_second),
+            Some(ts(2026, 11, 1, 6, 30) * 1000));
+        // 两次之间（UTC 06:00，第二次还没到）slot 为第一次 05:30 UTC
+        let between = ts(2026, 11, 1, 6, 0) * 1000;
+        assert_eq!(occurrence_slot_ms(&def, between),
+            Some(ts(2026, 11, 1, 5, 30) * 1000));
     }
 }

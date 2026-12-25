@@ -116,8 +116,10 @@ pub fn load_grants(paths: &Paths) -> (Vec<Grant>, Vec<String>) {
 }
 
 pub fn load_revoked(paths: &Paths) -> BTreeSet<String> {
-    std::fs::read_to_string(paths.revoked_file())
-        .map(|t| parse_revoked_ids(&t)).unwrap_or_default()
+    // 兼容旧调用：受限状态返回空集合仅供展示，执行判定必须走
+    // load_revoked_state + authorize_task_with_revoked_state。
+    let _ = parse_revoked_ids;
+    load_revoked_state(paths).ids()
 }
 
 /// 追加一行 JSON（results/outbox）。单行写 + flush + sync，
@@ -153,6 +155,13 @@ pub fn write_heartbeat(paths: &Paths, mode: &str, started_at_ms: i64) -> std::io
     let now = now_ms();
     let iso = chrono::DateTime::from_timestamp_millis(now)
         .map(|d| d.to_rfc3339()).unwrap_or_default();
+    // W04 常驻租约：只有 daemon 心跳带租约与 schedule 能力，
+    // oneshot 退出后心跳残留也不构成让位依据（lease_until=0）。
+    let (lease_until_ms, capabilities): (i64, Value) = if mode == "daemon" {
+        (now + 15_000, json!(["schedule", "learn"]))
+    } else {
+        (0, json!([]))
+    };
     write_json_atomic(&paths.heartbeat_file(), &json!({
         "worker_id": format!("lm-worker-{}", std::process::id()),
         "pid": std::process::id(),
@@ -161,6 +170,8 @@ pub fn write_heartbeat(paths: &Paths, mode: &str, started_at_ms: i64) -> std::io
         "started_at_ms": started_at_ms,
         "heartbeat_at_ms": now,
         "heartbeat_at": iso,
+        "lease_until_ms": lease_until_ms,
+        "capabilities": capabilities,
     }))
 }
 
@@ -273,6 +284,251 @@ pub fn save_learn_lease(paths: &Paths, lease: &LearnLease) -> std::io::Result<()
         &serde_json::to_value(lease).unwrap_or(Value::Null))
 }
 
+
+// ---------------------------------------------------------------------------
+// W03/W04/W05/W08：撤销状态、持久化调度状态、增量历史、slot 认领
+// ---------------------------------------------------------------------------
+use lm_core::worker_unattended::{parse_revoked_ids_strict, RevokedState};
+use std::collections::BTreeMap;
+use std::io::{Read as _, Seek as _, SeekFrom};
+
+impl Paths {
+    pub fn state_file(&self) -> PathBuf {
+        self.worker_dir.join("state.json")
+    }
+    pub fn claims_file(&self) -> PathBuf {
+        self.worker_dir.join("claims.json")
+    }
+    pub fn gui_claims_file(&self) -> PathBuf {
+        self.worker_dir.join("gui-claims.json")
+    }
+    pub fn revoked_snapshot_file(&self) -> PathBuf {
+        self.worker_dir.join("revoked.snapshot.json")
+    }
+}
+
+/// 读撤销名单并区分状态（W05）：文件不存在=未建立，空集合=无
+/// 记录，不可读/解析失败=受限（绝不当空集合）。成功读取时写
+/// 带版本的最后有效快照，供受限时对账展示。
+pub fn load_revoked_state(paths: &Paths) -> RevokedState {
+    match std::fs::read_to_string(paths.revoked_file()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            RevokedState::NotEstablished
+        }
+        Err(e) => RevokedState::Unreadable(e.to_string()),
+        Ok(text) => match parse_revoked_ids_strict(&text) {
+            Ok(ids) => {
+                let _ = write_json_atomic(&paths.revoked_snapshot_file(),
+                    &json!({"version": 1, "saved_at_ms": now_ms(),
+                        "ids": ids.iter().collect::<Vec<_>>()}));
+                if ids.is_empty() {
+                    RevokedState::Empty
+                } else {
+                    RevokedState::Loaded(ids)
+                }
+            }
+            Err(e) => RevokedState::ParseFailed(e),
+        },
+    }
+}
+
+/// 每任务持久化调度状态（W03/W08 高水位）：next_due/last_seen/
+/// 最近认领与已消费 slot/被未授权阻断的 slot。results.jsonl
+/// 仍是归档真相，state 是增量游标与高水位缓存。
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct TaskState {
+    #[serde(default)]
+    pub version: u64,
+    #[serde(default)]
+    pub content_hash: String,
+    #[serde(default)]
+    pub last_slot_ms: Option<i64>,
+    #[serde(default)]
+    pub last_claimed_slot_ms: Option<i64>,
+    #[serde(default)]
+    pub blocked_slot_ms: Option<i64>,
+    #[serde(default)]
+    pub next_due_ms: Option<i64>,
+    #[serde(default)]
+    pub last_seen_ms: i64,
+    #[serde(default)]
+    pub published_at_ms: i64,
+    #[serde(default)]
+    pub last_status: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct WorkerState {
+    #[serde(default)]
+    pub version: u32,
+    /// results.jsonl 已消费字节偏移（增量读游标）。
+    #[serde(default)]
+    pub results_offset: u64,
+    #[serde(default)]
+    pub tasks: BTreeMap<String, TaskState>,
+}
+
+/// 读 state.json：不存在=全新；损坏=Err（调用方全量重扫 results
+/// 重建并报警，不静默当空状态丢防重高水位）。
+pub fn load_state(paths: &Paths) -> Result<WorkerState, String> {
+    match std::fs::read_to_string(paths.state_file()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(WorkerState { version: 1, ..Default::default() })
+        }
+        Err(e) => Err(format!("读 worker/state.json 失败：{e}")),
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|e| format!("worker/state.json 解析失败：{e}")),
+    }
+}
+
+pub fn save_state(paths: &Paths, state: &WorkerState)
+    -> std::io::Result<()>
+{
+    write_json_atomic(&paths.state_file(),
+        &serde_json::to_value(state).unwrap_or(Value::Null))
+}
+
+/// 增量读 results.jsonl（W08）：只读 state.results_offset 之后
+/// 的新行。坏行/坏尾行返回 Err 且不推进偏移（W05 受限：
+/// 认领记录不可读时不自动恢复执行权，人工修复后自动恢复）。
+/// 文件被截断/轮换（长度 < 偏移）则从头重扫。
+pub fn read_results_incremental(paths: &Paths, state: &mut WorkerState)
+    -> Result<Vec<Value>, String>
+{
+    let path = paths.results_file();
+    let len = match std::fs::metadata(&path) {
+        Ok(m) => m.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            state.results_offset = 0;
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(format!("读 results.jsonl 元数据失败：{e}")),
+    };
+    if len < state.results_offset {
+        state.results_offset = 0;
+    }
+    if len == state.results_offset {
+        return Ok(Vec::new());
+    }
+    let mut f = std::fs::File::open(&path)
+        .map_err(|e| format!("打开 results.jsonl 失败：{e}"))?;
+    f.seek(SeekFrom::Start(state.results_offset))
+        .map_err(|e| format!("定位 results.jsonl 失败：{e}"))?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf)
+        .map_err(|e| format!("读 results.jsonl 失败：{e}"))?;
+    let text = String::from_utf8(buf)
+        .map_err(|e| format!("results.jsonl 不是有效 UTF-8：{e}"))?;
+    let mut rows = Vec::new();
+    let mut consumed = 0usize;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            consumed += line.len();
+            continue;
+        }
+        match serde_json::from_str::<Value>(trimmed) {
+            Ok(v) => {
+                rows.push(v);
+                consumed += line.len();
+            }
+            Err(e) => {
+                return Err(format!(
+                    "results.jsonl 在偏移 {} 处有坏行（{e}），\
+                     Worker 受限未执行；请人工修复或归档该文件后重试",
+                    state.results_offset + consumed as u64));
+            }
+        }
+    }
+    state.results_offset += consumed as u64;
+    Ok(rows)
+}
+
+/// slot 认领快照（W04）：claims.json {task_id:{slot_ms,run_id,
+/// status,updated_at_ms}}，GUI 据具体 slot 认领让位/对账，
+/// 不再只凭心跳在线信号记终态。
+pub fn update_claim(paths: &Paths, task_id: &str, slot_ms: i64,
+    run_id: &str, status: &str)
+{
+    let mut map = read_json_file(&paths.claims_file())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    map.insert(task_id.to_string(), json!({
+        "slot_ms": slot_ms, "run_id": run_id, "status": status,
+        "updated_at_ms": now_ms(),
+    }));
+    let _ = write_json_atomic(&paths.claims_file(), &Value::Object(map));
+}
+
+/// GUI 已决定执行的 slot（gui-claims.json {task_id: slot_ms}）：
+/// Worker 跳过不大于该 slot 的时隙，防 GUI/Worker 双跑。
+pub fn load_gui_claims(paths: &Paths) -> BTreeMap<String, i64> {
+    read_json_file(&paths.gui_claims_file())
+        .and_then(|v| v.as_object().cloned())
+        .map(|o| o.iter()
+            .filter_map(|(k, v)| v.as_i64().map(|s| (k.clone(), s)))
+            .collect())
+        .unwrap_or_default()
+}
+
+/// 带去重键追加 outbox（W06）：同 dedup_key 已存在则不重复写，
+/// 返回是否新写入。写失败如实 Err，调用方不得报「已落 outbox」。
+pub fn append_jsonl_dedup(path: &Path, value: &Value, dedup_key: &str)
+    -> std::io::Result<bool>
+{
+    if let Ok(existing) = std::fs::read_to_string(path) {
+        if existing.contains(dedup_key) {
+            return Ok(false);
+        }
+    }
+    append_jsonl(path, value)?;
+    Ok(true)
+}
+
+/// JSONL 行数（分块计数，不全量解析）。
+pub fn count_jsonl_lines(path: &Path) -> usize {
+    let Ok(mut f) = std::fs::File::open(path) else { return 0 };
+    let mut buf = [0u8; 64 * 1024];
+    let mut count = 0usize;
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                count += buf[..n].iter().filter(|&&b| b == b'\n').count();
+            }
+            Err(_) => break,
+        }
+    }
+    count
+}
+
+/// JSONL 尾部最近 limit 行（W08：状态展示不全量解析历史）。
+pub fn read_jsonl_tail(path: &Path, limit: usize) -> Vec<Value> {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    // 每行按 8KB 估算窗口，至少 64KB
+    let window = (limit as u64).saturating_mul(8192).max(65_536);
+    let start = len.saturating_sub(window);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text.lines()
+        .filter(|l| !l.trim().is_empty()).collect();
+    if start > 0 && !lines.is_empty() {
+        lines.remove(0); // 窗口首行可能被截断
+    }
+    let skip = lines.len().saturating_sub(limit);
+    lines.into_iter().skip(skip)
+        .filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +576,93 @@ mod tests {
         let rows = read_jsonl(&paths.results_file());
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1]["a"], 2);
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn revoked_state_distinguishes_missing_empty_corrupt() {
+        let paths = temp_paths("revoked");
+        assert_eq!(load_revoked_state(&paths),
+            RevokedState::NotEstablished);
+        std::fs::write(paths.revoked_file(), "[]").unwrap();
+        assert_eq!(load_revoked_state(&paths), RevokedState::Empty);
+        std::fs::write(paths.revoked_file(), r#"["t1"]"#).unwrap();
+        assert!(matches!(load_revoked_state(&paths),
+            RevokedState::Loaded(ref s) if s.contains("t1")));
+        // 最后有效快照已写
+        let snap = read_json_file(&paths.revoked_snapshot_file()).unwrap();
+        assert_eq!(snap["ids"][0], "t1");
+        std::fs::write(paths.revoked_file(), "{corrupt").unwrap();
+        let state = load_revoked_state(&paths);
+        assert!(matches!(state, RevokedState::ParseFailed(_)),
+            "{state:?}");
+        assert!(state.restricted_reason().is_some());
+        // 快照不被损坏文件覆盖
+        let snap = read_json_file(&paths.revoked_snapshot_file()).unwrap();
+        assert_eq!(snap["ids"][0], "t1");
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn incremental_results_and_bad_line_restricts() {
+        let paths = temp_paths("incr");
+        append_jsonl(&paths.results_file(),
+            &json!({"task_id": "t1", "slot_ms": 1000,
+                "status": "ok"})).unwrap();
+        let mut state = WorkerState::default();
+        let rows = read_results_incremental(&paths, &mut state).unwrap();
+        assert_eq!(rows.len(), 1);
+        // 第二轮无新行：不重读
+        assert!(read_results_incremental(&paths, &mut state)
+            .unwrap().is_empty());
+        append_jsonl(&paths.results_file(),
+            &json!({"task_id": "t1", "slot_ms": 2000,
+                "status": "claimed"})).unwrap();
+        let rows = read_results_incremental(&paths, &mut state).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["slot_ms"], 2000);
+        // 坏尾行：报错且不推进偏移
+        let offset_before = state.results_offset;
+        std::fs::write(paths.results_file(), format!("{}{{bad\n",
+            std::fs::read_to_string(paths.results_file()).unwrap()))
+            .unwrap();
+        assert!(read_results_incremental(&paths, &mut state).is_err());
+        assert_eq!(state.results_offset, offset_before);
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn heartbeat_lease_only_for_daemon() {
+        let paths = temp_paths("hb");
+        write_heartbeat(&paths, "oneshot", now_ms()).unwrap();
+        let hb = read_json_file(&paths.heartbeat_file()).unwrap();
+        assert_eq!(hb["lease_until_ms"], 0);
+        assert!(!lm_core::worker_unattended::worker_lease_online(
+            &hb, now_ms(), 999_999, None));
+        write_heartbeat(&paths, "daemon", now_ms()).unwrap();
+        let hb = read_json_file(&paths.heartbeat_file()).unwrap();
+        assert!(hb["lease_until_ms"].as_i64().unwrap() > now_ms());
+        assert!(lm_core::worker_unattended::worker_lease_online(
+            &hb, now_ms(), 999_999, None));
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn outbox_dedup_and_tail() {
+        let paths = temp_paths("dedup");
+        let v = json!({"id": "x", "dedup_key": "k-1", "title": "t"});
+        assert!(append_jsonl_dedup(&paths.outbox_file(), &v, "k-1")
+            .unwrap());
+        assert!(!append_jsonl_dedup(&paths.outbox_file(), &v, "k-1")
+            .unwrap());
+        assert_eq!(count_jsonl_lines(&paths.outbox_file()), 1);
+        for i in 0..5 {
+            append_jsonl(&paths.results_file(),
+                &json!({"n": i})).unwrap();
+        }
+        let tail = read_jsonl_tail(&paths.results_file(), 2);
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[1]["n"], 4);
         let _ = std::fs::remove_dir_all(&paths.data_dir);
     }
 }
