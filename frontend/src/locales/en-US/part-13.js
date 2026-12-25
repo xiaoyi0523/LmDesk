@@ -483,6 +483,7 @@ export default {
  "预览差异": "Preview diff",
  "预览并恢复": "Preview & restore",
  "预计影响 {0} 行": "Estimated impact: {0} rows",
+ "预计影响行数": "Estimated affected rows",
  "预计影响行数未知": "Estimated affected rows unknown",
  "预计耗尽": "Estimated exhaustion",
  "领券记录": "Coupon claims",

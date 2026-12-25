@@ -196,6 +196,7 @@ export default {
  "删除网络 {0}，无法自动恢复": "Delete network {0}; this cannot be auto-restored",
  "删除网络 · {0}": "Delete network · {0}",
  "删除网络不可自动恢复": "Deleting a network cannot be auto-restored",
+ "删除行数": "Rows to delete",
  "删除行数未知": "Deleted row count unknown",
  "删除远程{0} {1}，无法自动恢复": "Delete remote {0} {1}; this cannot be auto-restored",
  "删除远程文件": "Delete remote file",
