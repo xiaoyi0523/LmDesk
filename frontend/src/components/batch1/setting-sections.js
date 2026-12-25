@@ -3,7 +3,7 @@
 // 渲染与事件行为与拆分前一致；scoped 样式仍在 setting.css（子组件根节点
 // 带父级 scope id，内部类名样式由 setting.css 的 :deep 规则覆盖，与拆分前相同）。
 import { ref, h, defineComponent } from 'vue'
-import { invoke, clearCache, openDataDir } from '../../api/tauri.js'
+import { invoke, clearCache, openDataDir, clearRememberUnlock } from '../../api/tauri.js'
 import { setSetting } from '../../api/tools.js'
 import { healthState, parseInterval, setHealthIntervalMinutes, checkAllHealth } from '../../api/health.js'
 import { notifySystem, systemNotifyPermission } from '../../api/system-notify.js'
@@ -55,6 +55,26 @@ export function createSettingSections({ accent, allRows, applied, applyCliSettin
         ])
       }
       function control(row){
+        if (row.type==='remember-unlock')
+          return h('span',{class:'ctl-wrap'},[
+            h('label',{class:['switch',{disabled:row.disabled}]},[
+              h('input',{type:'checkbox',checked:row.value,disabled:row.disabled,
+                onChange:e=>{
+                  const on = e.target.checked
+                  if(on){
+                    // 开启需要主密码，只能在解锁时勾选；这里不假装已开启
+                    e.target.checked = false; row.value = false
+                    note.value = $t('下次解锁时勾选「记住解锁」，主密码会存入系统钥匙串')
+                    return
+                  }
+                  row.value = false
+                  try{ localStorage.setItem('lmdesk-remember-unlock','0') }catch{}
+                  if(realEnv) clearRememberUnlock().catch(()=>{})
+                  note.value = $t('已清除系统钥匙串里记住的主密码，下次启动需输入解锁密码')
+                }}),
+              h('span',{class:'track'}),
+            ]),
+          ])
         if (row.type==='switch' || row.type==='switch-label')
           return h('span',{class:'ctl-wrap'},[
             row.label?h('span',{class:'ctl-label'},row.label):null,

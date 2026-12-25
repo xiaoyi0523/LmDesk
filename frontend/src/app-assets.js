@@ -1,6 +1,6 @@
 // App 连接加载/解锁/配置编辑器（自 App.vue 拆分，逻辑逐字搬移）
 import { ref, computed } from 'vue'
-import { inTauriEnv, assetList, unlockStore, storeStatus, storeReset, assetCreate, assetUpdate, assetDelete } from './api/tauri.js'
+import { inTauriEnv, assetList, unlockStore, tryAutoUnlock, storeStatus, storeReset, assetCreate, assetUpdate, assetDelete } from './api/tauri.js'
 import { friendlyError } from './utils/errors.js'
 import { loadBindings } from './utils/hotkeys.js'
 import { initHealth } from './api/health.js'
@@ -11,14 +11,29 @@ import { isBuiltinAsset } from './builtin-assets.js'
 export function useAppAssets({ groups, tabs, activeTab, realGroups, mockGroups, keyword, showToast, loadAppearanceSettings, restoreTabs }){
 const kindType = {mysql:'MySQL',postgres:'PostgreSQL',sqlite:'SQLite',redis:'Redis',duckdb:'DuckDB',sql_server:'SQLServer',mongo:'MongoDB',ssh:'SSH',docker:'Docker',ftp:'SFTP',telnet:'Telnet',serial:$t('串口'),local_terminal:$t('本地终端'),clickhouse:'ClickHouse',elasticsearch:'Elasticsearch',cassandra:'Cassandra',doris:'Doris',starrocks:'StarRocks',tdengine:'TDengine'}
 let loadSeq = 0
+let autoUnlockTried = false
 const assetsLoading = ref(false)
+// 连接库未解锁时先试钥匙串自动解锁（记住解锁），成功就不再弹密码框；
+// 只试一次，失败/没记住才弹解锁框让用户输。
+async function tryRememberedUnlock(){
+  if(autoUnlockTried) return false
+  autoUnlockTried = true
+  try{
+    if(!await tryAutoUnlock()) return false
+    await afterUnlock()
+    return true
+  }catch{ return false }
+}
 async function loadRealAssets(search){
   if(!inTauriEnv()) return
   const seq = ++loadSeq; assetsLoading.value = true
   try{
     const list = await assetList(search || null)
     if(seq!==loadSeq) return
-    if(!Array.isArray(list)){ realGroups.value=[]; await refreshVaultStatus(); unlockOpen.value=true; return }
+    if(!Array.isArray(list)){
+      if(await tryRememberedUnlock()) return
+      realGroups.value=[]; await refreshVaultStatus(); unlockOpen.value=true; return
+    }
     const byGroup = {}
     for(const a of list){
       const g = a.group || '未分组'
@@ -30,6 +45,7 @@ async function loadRealAssets(search){
     for(const t of tabs.value){ const f = flat.find(a=>a.id===t.assetId); if(f) t.asset = f }
   }catch(e){
     if(seq!==loadSeq) return
+    if(await tryRememberedUnlock()) return
     console.warn('连接库未解锁或读取失败，桌面端显示空状态', e)
     realGroups.value=[]; await refreshVaultStatus(); unlockOpen.value=true
   }finally{ if(seq===loadSeq) assetsLoading.value=false }
@@ -37,16 +53,28 @@ async function loadRealAssets(search){
 
 const unlockOpen = ref(false); const masterPassword = ref(''); const unlockErr = ref(''); const unlockBusy = ref(false)
 const vaultExists = ref(false)
+// 记住解锁：勾选后主密码存系统钥匙串，下次启动自动解锁；勾选状态记本地，
+// 上次取消过就保持取消，默认勾选。
+const rememberUnlock = ref((()=>{ try{ return localStorage.getItem('lmdesk-remember-unlock')!=='0' }catch{ return true } })())
 async function refreshVaultStatus(){
   if(!inTauriEnv()){ vaultExists.value=false; return }
   try{ vaultExists.value=!!(await storeStatus())?.exists }catch{ vaultExists.value=false }
+}
+async function afterUnlock(){
+  unlockOpen.value=false; masterPassword.value=''; vaultExists.value=true
+  loadBindings(); loadAppearanceSettings(); await loadAppSettings(); await loadRealAssets(); restoreTabs()
+  initHealth(()=>groups.value.flatMap(g=>g.assets)).catch(()=>{})
 }
 async function doUnlock(){
   if(unlockBusy.value) return
   if(!masterPassword.value){ unlockErr.value=$t('请输入主密码'); return }
   unlockErr.value=''; unlockBusy.value=true
-  try{ await unlockStore(masterPassword.value); unlockOpen.value=false; masterPassword.value=''; vaultExists.value=true; loadBindings(); loadAppearanceSettings(); await loadAppSettings(); await loadRealAssets(); restoreTabs()
-    initHealth(()=>groups.value.flatMap(g=>g.assets)).catch(()=>{}) }
+  try{
+    const warning = await unlockStore(masterPassword.value, rememberUnlock.value)
+    try{ localStorage.setItem('lmdesk-remember-unlock', rememberUnlock.value?'1':'0') }catch{}
+    await afterUnlock()
+    if(warning) showToast?.(warning)
+  }
   catch(e){ unlockErr.value=friendlyError(e,$t('解锁失败')); await refreshVaultStatus() }
   finally{ unlockBusy.value=false }
 }
@@ -122,5 +150,5 @@ async function deleteAsset(asset){
     if(activeTab.value?.assetId===asset.id) activeTab.value = tabs.value[tabs.value.length-1]||null
   }
 }
-return { kindType, assetsLoading, loadRealAssets, unlockOpen, masterPassword, unlockErr, unlockBusy, vaultExists, doUnlock, resetVault, typeKind, editorState, sshAssetOptions, openAssetForm, saveFromEditor, deleteAsset }
+return { kindType, assetsLoading, loadRealAssets, unlockOpen, masterPassword, unlockErr, unlockBusy, vaultExists, rememberUnlock, doUnlock, resetVault, typeKind, editorState, sshAssetOptions, openAssetForm, saveFromEditor, deleteAsset }
 }

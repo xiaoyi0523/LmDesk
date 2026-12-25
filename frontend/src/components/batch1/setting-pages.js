@@ -128,7 +128,8 @@ export function createSettingPages() {
       ]},
       { title:'锁屏设置', icon:'mdi-lock-outline', cols:[
         [S('启动时锁屏',false,$t('启动后先输入锁屏密码')), SEL('自动锁屏','off',[{value:'off',label:'关闭'},{value:'5',label:'5 分钟'},{value:'15',label:'15 分钟'},{value:'30',label:'30 分钟'},{value:'60',label:'1 小时'}])],
-        [{name:'锁屏密码',tip:$t('设置后启动/自动锁屏时验证'),type:'password',value:''}],
+        [{name:'锁屏密码',tip:$t('设置后启动/自动锁屏时验证'),type:'password',value:''},
+         {name:'记住解锁',tip:$t('主密码存入系统钥匙串，启动时自动解锁连接库'),type:'remember-unlock',value:false}],
       ]},
       { title:'标签', icon:'mdi-tag-outline', cols:[
         [S('关闭前确认',true,$t('关闭 SSH/终端标签时弹出确认')), S('标签闪烁提醒',true,$t('非当前标签有新活动时闪烁'))],

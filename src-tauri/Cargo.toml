@@ -27,6 +27,9 @@ sha2 = "0.10"
 # chrono 算自动备份的本地日期；reqwest 查 GitHub releases（与 lm-ai 同规格，
 # 已在依赖树内）。四者均已在 Cargo.lock 中，不引入新版本。
 argon2 = "0.5"
+# 记住解锁：主密码存系统钥匙串（macOS 钥匙串 / Windows 凭据管理器 /
+# Linux Secret Service），下次启动自动解锁。
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent"] }
 chrono.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 # SMTP 邮件通知 TLS（SSL 直连 / STARTTLS）：与 lm-transfer 同规格，

@@ -198,6 +198,50 @@ pub(crate) fn store_status() -> StoreStatus {
     StoreStatus { exists }
 }
 
+// ---------------------------------------------------------------------------
+// 记住解锁：主密码存系统钥匙串（macOS 钥匙串 / Windows 凭据管理器 /
+// Linux Secret Service），下次启动自动解锁，不再每次输密码。
+// 只在用户勾选「记住解锁」后写入；取消勾选、重置连接库、钥匙串里的
+// 密码已失效（换过主密码）时删除。钥匙串不可用（如 Linux 无 Secret
+// Service）时如实返回警告，不假装已记住。
+// ---------------------------------------------------------------------------
+
+const KEYRING_SERVICE: &str = "app.lmdesk";
+const KEYRING_USER: &str = "master-password";
+
+fn keyring_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .map_err(|e| format!("系统钥匙串不可用：{e}"))
+}
+
+fn remember_password_save(master_password: &str) -> Result<(), String> {
+    keyring_entry()?
+        .set_password(master_password)
+        .map_err(|e| format!("主密码存入系统钥匙串失败：{e}"))
+}
+
+fn remember_password_load() -> Option<String> {
+    keyring_entry().ok()?.get_password().ok()
+}
+
+fn remember_password_clear() {
+    if let Ok(entry) = keyring_entry() {
+        let _ = entry.delete_credential();
+    }
+}
+
+/// 是否已记住解锁（钥匙串里有主密码），供设置页开关回显。
+#[tauri::command]
+pub(crate) fn remember_unlock_status() -> bool {
+    remember_password_load().is_some()
+}
+
+/// 清除记住的解锁（设置页关掉开关时调用）。
+#[tauri::command]
+pub(crate) fn clear_remember_unlock() {
+    remember_password_clear();
+}
+
 /// 忘记主密码时重置本地连接库（删 assets.db 及 WAL/SHM）；不可恢复。
 #[tauri::command]
 pub(crate) fn store_reset(state: State<'_, AppState>) -> Result<(), String> {
@@ -205,6 +249,8 @@ pub(crate) fn store_reset(state: State<'_, AppState>) -> Result<(), String> {
         let mut guard = state.store.lock().map_err(friendly)?;
         *guard = None;
     }
+    // 库都删了，钥匙串里的旧主密码一并清掉，免得下次自动解锁新库失败
+    remember_password_clear();
     clear_connection_caches(&state);
     let path = store_path();
     let path_str = path.display().to_string();
@@ -218,17 +264,59 @@ pub(crate) fn store_reset(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+/// 解锁并返回可选警告：remember=true 把主密码存系统钥匙串（存失败返回
+/// 警告文案，解锁本身已成功）；remember=false 清掉钥匙串里记住的密码。
 #[tauri::command]
 pub(crate) fn unlock_store(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     master_password: String,
+    remember: Option<bool>,
+) -> Result<Option<String>, String> {
+    open_store(&app, &state, &master_password)?;
+    Ok(match remember {
+        Some(true) => remember_password_save(&master_password).err(),
+        Some(false) => {
+            remember_password_clear();
+            None
+        }
+        None => None,
+    })
+}
+
+/// 启动自动解锁：钥匙串里有记住的主密码就直接解锁，返回是否已解锁。
+/// 没记住/钥匙串不可用返回 false（前端照常弹解锁框）；记住的密码已
+/// 失效（换过主密码）时清掉它再返回 false，不反复拿错密码重试。
+#[tauri::command]
+pub(crate) fn try_auto_unlock(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    if state.store.lock().map_err(friendly)?.is_some() {
+        return Ok(true);
+    }
+    let Some(master_password) = remember_password_load() else {
+        return Ok(false);
+    };
+    match open_store(&app, &state, &master_password) {
+        Ok(()) => Ok(true),
+        Err(_) => {
+            remember_password_clear();
+            Ok(false)
+        }
+    }
+}
+
+fn open_store(
+    app: &tauri::AppHandle,
+    state: &State<'_, AppState>,
+    master_password: &str,
 ) -> Result<(), String> {
     let path = store_path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(friendly)?;
     }
-    let store = AssetStore::open(&path, &master_password).map_err(friendly)?;
+    let store = AssetStore::open(&path, master_password).map_err(friendly)?;
     // 清理旧版 AI 设置明文残留（含旧 API Key 行），新版密钥加密存 secret setting
     let _ = store.setting_delete_prefix("setting:ai-model/");
     // 清理旧版锁屏密码明文残留（设置页曾把密码行打 setting: 键写入连接库）
@@ -246,6 +334,7 @@ pub(crate) fn unlock_store(
         .unwrap_or(false);
     if config.enabled && !already_running {
         let app_state = state.inner().clone();
+        let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let result = mcp_start_inner(
                 app.clone(),

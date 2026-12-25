@@ -636,4 +636,9 @@ export default {
   '更新镜像': 'Update image',
   '容器文件': 'Container files',
   '暂无拓扑': 'No topology yet',
+  '记住解锁（存入系统钥匙串，下次自动解锁）': 'Remember unlock (store in system keychain, auto-unlock next time)',
+  '记住解锁': 'Remember unlock',
+  '主密码存入系统钥匙串，启动时自动解锁连接库': 'Store the master password in the system keychain and auto-unlock on startup',
+  '下次解锁时勾选「记住解锁」，主密码会存入系统钥匙串': 'Check "Remember unlock" at the next unlock to store the master password in the system keychain',
+  '已清除系统钥匙串里记住的主密码，下次启动需输入解锁密码': 'Removed the remembered master password from the system keychain; you will need to enter it next startup',
 }

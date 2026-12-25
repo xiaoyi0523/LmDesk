@@ -143,6 +143,7 @@ import { setNotifyProhibited } from '../../api/system-notify.js'
 import { createSettingPages } from './setting-pages.js'
 import { createSettingSections } from './setting-sections.js'
 import { loadCloseBehavior, saveCloseBehavior } from '../../api/close-behavior.js'
+import { rememberUnlockStatus } from '../../api/tauri.js'
 import { GROUPS, getBindings, loadBindings, resetBindings,
   findCrossGroupConflicts, onBindingsChange, setHotkeyRecording } from '../../utils/hotkeys.js'
 defineProps({ asset:{type:Object,default:null}, preview:Boolean })
@@ -471,7 +472,7 @@ const currentSections = computed(()=> pages[active.value] || [])
 /* 给每行分配持久化键并记默认值（同名行靠页/分区区分） */
 function tagRows(page,sections){
   for(const sec of sections) for(const col of sec.cols) for(const row of col){
-    if(['hotkey','retention','health-interval','close-behavior','theme-mode','theme-color'].includes(row.type)) continue // 快捷键/历史保留/巡检间隔/关闭行为/外观主题各存专用位置，不打 setting: 键
+    if(['hotkey','retention','health-interval','close-behavior','theme-mode','theme-color','remember-unlock'].includes(row.type)) continue // 快捷键/历史保留/巡检间隔/关闭行为/外观主题/记住解锁各存专用位置，不打 setting: 键
     if(row.name==='锁屏密码' || row.name==='SMTP 密码') continue // 密码只存后端加密/哈希，绝不打 setting: 键（否则「应用」会明文落库）
     row._key = `${page}/${sec.title}/${row.name}`
     row._default = row.value
@@ -491,6 +492,8 @@ async function loadSettings(){
   const rows = allRows()
   // 关闭窗口行为不进连接库：真模式走命令（未解锁也能读），浏览器读 localStorage
   loadCloseBehavior().then(v=>{ if(closeBehaviorRow()) closeBehaviorRow().value = v }).catch(()=>{})
+  // 记住解锁开关以系统钥匙串里有没有主密码为准回显
+  if(realEnv) rememberUnlockStatus().then(v=>{ const r=findRow('general','记住解锁'); if(r) r.value = !!v }).catch(()=>{})
   // 锁屏配置以 ~/.lmdesk/lock.json 为准回显；密码行永不回填明文
   if(realEnv){
     invoke('lock_config_get').then(cfg=>{

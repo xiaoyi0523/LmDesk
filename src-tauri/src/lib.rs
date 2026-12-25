@@ -400,7 +400,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            app_info, get_close_behavior, set_close_behavior, app_show_window, tray_take_pending_nav, app_hide_to_tray, app_destroy_window, app_quit, store_status, store_reset, unlock_store, asset_list, asset_create, asset_update, asset_delete,
+            app_info, get_close_behavior, set_close_behavior, app_show_window, tray_take_pending_nav, app_hide_to_tray, app_destroy_window, app_quit, store_status, store_reset, unlock_store, try_auto_unlock, remember_unlock_status, clear_remember_unlock, asset_list, asset_create, asset_update, asset_delete,
             setting_get, setting_set, asset_export, asset_import, db_test_connection, db_metadata, db_list_databases, db_list_tables, db_list_columns, db_table_page, db_execute, db_pool_status,
             redis_scan, redis_get, redis_set, redis_delete, redis_ttl,
             ssh_exec, ssh_metrics, ssh_sftp_list, ftp_list_entries, ssh_agent_identities,

@@ -240,6 +240,7 @@
         <h3>{{ vaultExists ? $t('解锁连接库') : $t('创建连接库') }}</h3>
         <p class="muted">{{ vaultExists ? $t('请输入创建时设置的主密码') : $t('首次使用将以此主密码创建加密连接库') }}</p>
         <input v-model="masterPassword" type="password" class="lm-input" :class="{invalid:unlockErr}" :placeholder="$t('主密码')" autocomplete="current-password" @input="unlockErr=''" @keyup.enter="doUnlock">
+        <label class="close-ask-opt"><input v-model="rememberUnlock" type="checkbox" :disabled="unlockBusy">{{ $t('记住解锁（存入系统钥匙串，下次自动解锁）') }}</label>
         <p v-if="unlockErr" class="lm-err" role="alert">{{ unlockErr }}</p>
         <p v-if="vaultExists" class="muted" style="font-size:12px;margin:0">
           <button type="button" class="lm-btn ghost" style="padding:0;height:auto;min-width:0" :disabled="unlockBusy" @click="resetVault">{{ $t('忘记主密码？重置连接库') }}</button>
@@ -521,7 +522,7 @@ const isMacDesktop = isDesktop && isMac
 const showPinBtn = isDesktop
 const showWinControls = isDesktop && !isMac
 const { kindType, assetsLoading, loadRealAssets, unlockOpen, masterPassword, unlockErr, unlockBusy,
-  vaultExists, doUnlock, resetVault, typeKind, editorState, sshAssetOptions, openAssetForm, saveFromEditor, deleteAsset } =
+  vaultExists, rememberUnlock, doUnlock, resetVault, typeKind, editorState, sshAssetOptions, openAssetForm, saveFromEditor, deleteAsset } =
   useAppAssets({ groups, tabs, activeTab, realGroups, mockGroups, keyword, showToast,
     loadAppearanceSettings, restoreTabs: (...a) => restoreTabs(...a) })
 const scheduleOpen = ref(location.hash.startsWith('#/schedule'))
