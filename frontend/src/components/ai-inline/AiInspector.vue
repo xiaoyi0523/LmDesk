@@ -1,6 +1,8 @@
 <template>
-  <Transition name="ai-insp">
-    <aside v-if="inspector.open" class="ai-insp">
+  <div v-if="inspector.open" class="ai-pop-backdrop" @click="closeInspector"></div>
+  <Transition name="ai-pop">
+    <aside v-if="inspector.open" class="ai-pop" :class="{ above: pos.above }"
+      :style="{ left: pos.left + 'px', top: pos.top + 'px', width: pos.width + 'px', maxHeight: pos.maxHeight + 'px' }">
       <header>
         <v-icon size="16">mdi-creation-outline</v-icon>
         <div class="tt">
@@ -44,7 +46,14 @@
 </template>
 
 <script setup>
+import { computed, onMounted, onUnmounted } from 'vue'
 import { inspector, closeInspector } from './ai-inline.js'
+import { popoverPos } from './ai-popover-pos.js'
+const pos = computed(() => popoverPos(
+  inspector.anchor || { left: 8, top: 80, bottom: 80 }, innerWidth, innerHeight))
+function onKey(e) { if (e.key === 'Escape') closeInspector() }
+onMounted(() => document.addEventListener('keydown', onKey))
+onUnmounted(() => document.removeEventListener('keydown', onKey))
 function apply() {
   const text = inspector.draft?.after ?? inspector.prefill?.text
   inspector.onApply?.(text, inspector.draft)
@@ -53,9 +62,11 @@ function apply() {
 </script>
 
 <style scoped>
-.ai-insp { position: fixed; top: 0; right: 0; bottom: 0; width: 360px; z-index: 2100;
-  background: var(--lm-surface, #fff); border-left: 1px solid var(--lm-border, #e5e5e5);
-  display: flex; flex-direction: column; box-shadow: -8px 0 24px rgba(0,0,0,.08); }
+.ai-pop-backdrop { position: fixed; inset: 0; z-index: 2099; }
+.ai-pop { position: fixed; z-index: 2100; border-radius: 12px; overflow: hidden;
+  background: var(--lm-surface, #fff); border: 1px solid var(--lm-border, #e5e5e5);
+  display: flex; flex-direction: column; box-shadow: 0 12px 32px rgba(0,0,0,.16); }
+.ai-pop.above { transform: translateY(-100%); }
 header { display: flex; align-items: center; gap: 8px; padding: 12px 14px;
   border-bottom: 1px solid var(--lm-border, #e5e5e5); }
 .tt { flex: 1; min-width: 0; }
@@ -78,6 +89,7 @@ pre.before { opacity: .55; text-decoration: line-through; }
 pre.danger { outline: 1px solid #fa5150; }
 footer { padding: 12px 14px; border-top: 1px solid var(--lm-border, #e5e5e5); }
 footer .lm-btn { width: 100%; }
-.ai-insp-enter-active, .ai-insp-leave-active { transition: transform .18s ease; }
-.ai-insp-enter-from, .ai-insp-leave-to { transform: translateX(100%); }
+.ai-pop-enter-active, .ai-pop-leave-active { transition: opacity .15s ease, translate .15s ease; }
+.ai-pop-enter-from, .ai-pop-leave-to { opacity: 0; translate: 0 4px; }
+.ai-pop.above.ai-pop-enter-from, .ai-pop.above.ai-pop-leave-to { translate: 0 -4px; }
 </style>

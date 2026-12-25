@@ -42,8 +42,10 @@ onUnmounted(() => { document.removeEventListener('selectionchange', sync); docum
 
 function go(id) {
   const text = sel.value || props.getSql()
+  const barTop = parseFloat(pos.value.top) || 80
   const base = { text, asset: props.asset, objectName: props.objectName,
-    selection: text, error: props.getError() }
+    selection: text, error: props.getError(),
+    anchor: { left: parseFloat(pos.value.left) || 8, top: barTop, bottom: barTop + 34 } }
   if (id === 'sql.plan-compare') return comparePlan(base)
   const draft = id === 'sql.fix' || id === 'sql.optimize'
   runAiAction(id, { ...base,
@@ -59,13 +61,13 @@ function comparePlan(base) {
   const plan = props.getPlanText() || ''
   if (!plan) {
     openInspector({ title: '比较执行计划', objectName: props.objectName,
-      asset: props.asset, selection: base.text,
+      asset: props.asset, selection: base.text, anchor: base.anchor,
       result: { findings: [{ level: 'info',
         text: $t('暂无执行计划：先运行执行计划，再回来比较') }] } })
   } else if (!lastPlan) {
     lastPlan = plan
     openInspector({ title: '比较执行计划', objectName: props.objectName,
-      asset: props.asset, selection: base.text,
+      asset: props.asset, selection: base.text, anchor: base.anchor,
       evidence: [{ label: $t('执行计划'), value: plan.slice(0, 300) }],
       result: { findings: [{ level: 'info',
         text: $t('已记录当前执行计划；改完 SQL 再跑执行计划后点比较') }] } })

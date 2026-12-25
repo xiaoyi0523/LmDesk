@@ -1,4 +1,4 @@
-// 原位 AI 中枢前端入口：动作注册表 + 检查器状态。
+// 原位 AI 中枢前端入口：动作注册表 + 悬浮弹窗状态。
 // 各模块只注册/调用动作，证据、脱敏、预算、运行记录走 ai_fusion 中枢。
 import { reactive } from 'vue'
 import * as rules from './ai-rules.js'
@@ -10,8 +10,27 @@ import { t as $t } from '../../locales/index.js'
 export const inspector = reactive({
   open: false, title: '', objectName: '', findings: [], evidence: [],
   draft: null, prefill: null, busy: false, modelNote: '', applyLabel: '',
-  onApply: null, checked: {},
+  onApply: null, checked: {}, anchor: null,
 })
+
+// 悬浮弹窗锚点：选区矩形优先，其次最近一次触发点坐标
+let lastPointer = null
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointerdown', e => {
+    lastPointer = { left: e.clientX, top: e.clientY, bottom: e.clientY }
+  }, true)
+}
+function captureAnchor(explicit) {
+  if (explicit?.clientX != null)
+    return { left: explicit.clientX, top: explicit.clientY, bottom: explicit.clientY }
+  if (explicit?.left != null) return explicit
+  const sel = typeof getSelection !== 'undefined' ? getSelection() : null
+  if (sel && !sel.isCollapsed && sel.rangeCount) {
+    const r = sel.getRangeAt(0).getBoundingClientRect()
+    if (r.width || r.height) return { left: r.left, top: r.top, bottom: r.bottom }
+  }
+  return lastPointer || { left: innerWidth / 2 - 190, top: 80, bottom: 80 }
+}
 
 export function closeInspector() { inspector.open = false }
 
@@ -25,6 +44,7 @@ export async function openInspector(payload = {}) {
     draft: result.draft || null, prefill: result.prefill || null,
     busy: false, modelNote: '', applyLabel: payload.applyLabel || '',
     onApply: payload.onApply || null, checked: {},
+    anchor: captureAnchor(payload.anchor || payload.event),
   })
   if (payload.askModel === false) return
   if (!inTauriEnv()) { inspector.modelNote = $t('浏览器预览：规则层结果'); return }
@@ -107,15 +127,15 @@ export function runAiAction(id, ctx = {}) {
     scene: ctx.scene, asset: ctx.asset, selection: ctx.selection,
     evidence: ctx.evidence || [], result,
     applyLabel: ctx.applyLabel, onApply: ctx.onApply,
-    askModel: ctx.askModel,
+    askModel: ctx.askModel, anchor: ctx.anchor, event: ctx.event,
   })
 }
 
 // SQL 报错条修复：草稿应用只填回编辑器，不运行
-export function aiFixSql({ sql, error, asset, objectName, apply }) {
+export function aiFixSql({ sql, error, asset, objectName, apply, anchor, event }) {
   return runAiAction('sql.fix', { text: sql, error, asset, objectName,
     selection: sql, evidence: error ? [{ label: $t('报错'), value: error }] : [],
-    applyLabel: $t('填回编辑器'), onApply: apply })
+    applyLabel: $t('填回编辑器'), onApply: apply, anchor, event })
 }
 
 export function createSelectionBar() {

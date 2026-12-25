@@ -280,7 +280,7 @@ function onSystemNotifyClick(e){
   else if(t.kind==='setting') setAppHash(hashSetting('general'))
   else if(t.kind==='transfers') transferPanelOpen.open = true
   else if(t.kind==='home') setAppHash(hashHome())
-  // 通知直达检查器：与跳转并行，诊断结果原位呈现不进聊天框
+  // 通知直达悬浮弹窗：与跳转并行，诊断结果原位呈现不进聊天框
   const ins = t.inspector
   if(ins && typeof ins === 'object')
     runAiAction('generic.analyze', { text:String(ins.text || ''),
