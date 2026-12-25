@@ -62,8 +62,12 @@
         <button class="tbtn plain" @click="openTransfer('export','query')">{{ $t('导出') }}<v-icon size="13">mdi-chevron-down</v-icon></button>
         <button class="tbtn plain" @click="saveQuery"><v-icon size="15">mdi-content-save-outline</v-icon>{{ $t('保存') }} <span class="hotkey">({{ hotkeyLabel('saveQuery') }})</span></button>
       </template>
+      <button v-if="!cfg.queryKind" class="tbtn plain" @click="adv.showBuilder.value=true"><v-icon size="15">mdi-table-plus</v-icon>{{ $t('查询构建器') }}</button>
+      <button v-if="!cfg.queryKind" class="tbtn plain" @click="adv.showAdvanced.value=true"><v-icon size="15">mdi-cog-outline</v-icon>{{ $t('高级') }}</button>
+      <button v-if="!cfg.queryKind" class="tbtn plain" :title="adv.lintError.value || $t('问题')" @click="adv.showProblems.value=!adv.showProblems.value"><v-icon size="15">mdi-alert-circle-outline</v-icon>{{ $t('问题') }}<span v-if="adv.problems.value.length" style="margin-left:3px;padding:0 5px;border-radius:8px;background:var(--danger,#c62828);color:#fff;font-size:10.5px">{{ adv.problems.value.length }}</span></button>
       <span class="sp"></span><span class="muted">{{ runMsg }}</span>
     </div>
+    <SqlProblemsPanel v-if="adv.showProblems.value && !cfg.queryKind" :problems="adv.problems.value" :sql="sql" @jump="adv.jumpToProblem" @apply-fix="adv.applyProblemFix" @close="adv.showProblems.value=false" />
     <div class="split">
       <div class="editor-wrap" :style="{flex:resultRows.length||queryError?1.1:1}"><div class="gutter"><div v-for="i in lines" :key="i">{{ i }}</div></div>
         <textarea ref="sqlEditor" v-model="sql" class="code" spellcheck="false" @input="complete.refresh" @keydown="complete.onKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div>
@@ -226,6 +230,8 @@
 <SyncDialog v-if="showSync" :source-asset="props.asset" :schema="schema||db" @close="closeSync" />
 <AiSqlDialog v-if="showAiSql" :asset="props.asset" :database="db" :dialect="props.asset?.type||''" :query-kind="cfg.queryKind||'sql'" @close="showAiSql=false" @fill="onFillSql($event,false)" />
 <AiCommentDialog v-if="showAiComment" :asset="props.asset" :database="db" :schema="cfg.schemaLevel ? schema : db" :kind="cfg.designerKind" :dialect="props.asset?.type||''" @close="showAiComment=false" @done="refresh" />
+<QueryBuilder v-if="adv.showBuilder.value" :tables="adv.advTables.value" :relations="adv.advRelations.value" :dialect="type" :initial-sql="sql" @execute="adv.onBuilderExecute" @save="adv.onBuilderSave" @close="adv.showBuilder.value=false" />
+<DbAdvancedDialog v-if="adv.showAdvanced.value" :asset="props.asset" :database="db" :tables="adv.advTables.value" :objects="adv.advObjects.value" :dialect="type" @close="adv.showAdvanced.value=false" />
 </template>
 <script setup>
 // 其他数据源参考实现形态共享视图（第4批）：面板树/工具栏/网格列/右键/详情页签/面包屑
@@ -255,6 +261,8 @@ import DdlPopover from '../shared/DdlPopover.vue'
 import { takePendingFill, takePendingDbNav, clearPendingDbNav } from '../../api/tools.js'
 import AiSqlDialog from '../shared/AiSqlDialog.vue'
 import AiCommentDialog from '../shared/AiCommentDialog.vue'
+import QueryBuilder from '../shared/QueryBuilder.vue'; import SqlProblemsPanel from '../shared/SqlProblemsPanel.vue'
+import DbAdvancedDialog from '../shared/DbAdvancedDialog.vue'; import { useDbAdvanced } from '../../api/db-advanced.js'
 import { aiCommentSupported } from '../shared/ai-comment.js'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import TableUiPanel from '../shared/TableUiPanel.vue'
@@ -782,6 +790,7 @@ onMounted(()=>{ if(!real&&!cfg.topCats) restoreLastDb(props.asset, dbs.value, se
 onUnmounted(()=>{ removeEventListener('lmdesk:db-nav',onDbNav); removeEventListener('lmdesk:obj-pin',onObjPin); removeEventListener('keydown',onViewKey)
   removeEventListener('click',onDocClick); removeEventListener('lmdesk:hotkey',onHotkeyAction)
   removeEventListener('lmdesk:fill-sql',onFillEvent); })
+const adv = useDbAdvanced({ sql, editor: sqlEditor, metaTables, rows, routineRows, real: () => real, database: () => db.value, enabled: () => !cfg.queryKind, run: (s) => run(s), saveDraft: () => saveQuery(), toast })
 // ---- Canvas 网格适配（列定义/选中下标/编辑回写，工具栏与提交逻辑不变） ----
 const { listCols, listSelIdx, columnGridRows, columnGridCols, onColumnCellEdit, resultGridCols, dataGridCols, dataEditedCells, dataDeletedRows, dataActiveIdx, draftInputRow, dataGridRows, onDataHeaderAction, onDataCellEdit, onDataRowClick, setGridCols, setGridRows } = useDbGrid({ cfg, columns, groupedRows, checked, dataCols, dataColTypes, dataColComments, displayRows, page, pageSize, pendingEdits, editing, saveEdit, resultCols, colWidth, isPk, dataSort, pendingDelete, selData, draft, openFilter, sortDataBy, selectCell })
 
