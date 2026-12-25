@@ -516,6 +516,11 @@ pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R
             // 睡眠或长阻塞，本轮到期 slot 按 missed 策略处理，
             // 不再只在 first_tick 补跑、睡醒只跑一次
             let gap = prev_tick_at > 0 && now - prev_tick_at > 20;
+            // 无人值守让位：独立 Worker 心跳新鲜时，已发布任务的
+            // 到期 slot 归 Worker 执行，GUI 只登记跳过不派发，
+            // 防双跑、也防 Worker 停后 GUI 把已跑过的 slot 补跑。
+            // 未发布任务 Worker 不管，GUI 照常派发。
+            let worker_owned = worker_owned_task_ids();
             for schedule in schedules.iter().filter(|s| s.enabled) {
                 // 枚举 (cursor, now] 全部计划时刻，保留
                 // scheduled_at 身份；cursor/slot 登记持久化在
@@ -534,6 +539,21 @@ pub(crate) fn start_schedule_executor<R: tauri::Runtime>(app: tauri::AppHandle<R
                 let (slots, truncated) =
                     enumerate_slots(schedule, base, now, 1000);
                 if slots.is_empty() { continue; }
+                if worker_owned.as_ref()
+                    .map(|ids| ids.contains(&schedule.id)).unwrap_or(false)
+                {
+                    for slot in &slots {
+                        let _ = claim_occurrence(&state, &schedule.id,
+                            *slot, "skipped");
+                    }
+                    let mut updated = schedule.clone();
+                    updated.next_run_at =
+                        updated.next_run(now).unwrap_or(0);
+                    let _ = with_store_state(&state, |s| {
+                        s.schedule_upsert(updated).map_err(friendly)
+                    });
+                    continue;
+                }
                 let stale = slots.first()
                     .map(|t| *t < now - 120).unwrap_or(false);
                 // 首 tick 只对真正错过的 slot 用 missed 策略，

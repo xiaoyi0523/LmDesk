@@ -9,6 +9,35 @@
         <v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
     </div>
     <p class="sc-hint">{{ $t('桌面应用关闭后，已发布且已授权的任务由独立 Worker 执行；未授权任务不跑，任务改版后授权自动失效，须重新发布并授权') }}</p>
+    <p class="sc-hint wu-warn">{{ $t('需连接凭证的动作（B 档）暂不执行：授权只把凭证子集加密保管，Worker 尚未接入凭证执行引擎；含这类动作的任务会跳过该步并在结果里标明，混合任务记 partial') }}</p>
+
+    <!-- 安装/启动入口 -->
+    <div class="sc-card ac-panel" style="margin-top:12px">
+      <div class="sc-section"><v-icon size="15">mdi-power</v-icon>
+        {{ $t('后台 Worker 开关') }}
+        <span class="sc-tag" :class="{ ok: install.installed, warn: !install.installed }">
+          {{ install.installed ? $t('已安装') : $t('未安装') }}</span>
+        <span v-if="install.installed" class="sc-tag"
+          :class="{ ok: install.install_verified, warn: !install.install_verified }">
+          {{ install.install_verified ? $t('已验证心跳') : $t('未验证心跳') }}</span>
+        <span class="sp"></span>
+        <button v-if="!install.installed" class="lm-btn primary"
+          :disabled="busy || !inTauri" @click="installWorker">
+          {{ $t('开启无人值守 Worker') }}</button>
+        <button v-else class="lm-btn ghost danger"
+          :disabled="busy || !inTauri" @click="uninstallWorker">
+          {{ $t('关闭并卸载 Worker') }}</button>
+      </div>
+      <div class="ac-row wu-meta">
+        <span class="muted">{{ $t('系统单元') }}</span>
+        <code>{{ install.unit_path || '—' }}</code>
+        <span class="muted">{{ $t('Worker 程序') }}</span>
+        <code>{{ install.program || '—' }}</code>
+      </div>
+      <p v-if="install.program_error" class="wu-err">{{ install.program_error }}</p>
+      <p v-if="install.last_error" class="wu-err">{{ install.last_error }}</p>
+      <p class="sc-hint">{{ installHint }}</p>
+    </div>
     <p v-if="!inTauri" class="sc-hint wu-warn">
       {{ $t('当前为浏览器预览，未连接桌面后端，无人值守状态与授权操作不可用') }}</p>
     <p v-if="error" class="wu-err">{{ error }}</p>
@@ -55,6 +84,8 @@
           </span>
           <span v-else class="sc-tag warn">{{ $t('未发布') }}</span>
           <span v-if="task.secretless" class="sc-tag ok">{{ $t('无密钥任务，可直跑') }}</span>
+          <span v-if="(task.credential_actions || []).length" class="sc-tag warn">
+            {{ $t('含需凭证动作 {0}，Worker 暂不执行', [(task.credential_actions || []).join('、')]) }}</span>
           <span v-if="task.grant?.expires_at_ms" class="muted">
             {{ $t('授权到期 {0}', [fmtMs(task.grant.expires_at_ms)]) }}</span>
           <span class="sp"></span>
@@ -106,15 +137,46 @@
         <span v-for="k in RECAP_KEYS" :key="k" class="sc-tag" :class="recapClass(k)">
           {{ k }} = {{ results.recap?.[k] ?? 0 }}</span>
       </div>
-      <div v-for="(r, i) in results.results || []" :key="i" class="ac-row">
-        <span class="sc-tag" :class="recapClass(resultStatus(r))">{{ resultStatus(r) }}</span>
-        <span class="wu-name">{{ r.task_name || r.name || r.task_id || $t('未知任务') }}</span>
-        <span v-if="r.version" class="muted">v{{ r.version }}</span>
-        <span class="muted">{{ fmtMs(r.finished_at_ms || r.started_at_ms || r.ts_ms) }}</span>
-        <span v-if="r.error || r.message" class="wu-err">{{ r.error || r.message }}</span>
+      <div v-for="(r, i) in results.results || []" :key="i" class="wu-result">
+        <div class="ac-row">
+          <span class="sc-tag" :class="recapClass(resultStatus(r))">{{ resultStatus(r) }}</span>
+          <span class="wu-name">{{ r.task_name || r.name || r.task_id || $t('未知任务') }}</span>
+          <span v-if="r.version" class="muted">v{{ r.version }}</span>
+          <span class="muted">{{ fmtMs(r.finished_at_ms || r.started_at_ms || r.ts_ms) }}</span>
+          <span v-if="r.error || r.message" class="wu-err">{{ r.error || r.message }}</span>
+        </div>
+        <div v-if="r.reason" class="wu-reason">{{ r.reason }}</div>
+        <details v-if="(r.steps || []).length" class="wu-steps-detail">
+          <summary>{{ $t('步骤明细（{0} 步）', [r.steps.length]) }}</summary>
+          <div v-for="(s, j) in r.steps" :key="j" class="ac-row">
+            <span class="sc-tag" :class="recapClass(s.status)">{{ s.status }}</span>
+            <code>{{ s.action || '—' }}</code>
+            <span class="muted">{{ s.message }}</span>
+          </div>
+        </details>
       </div>
       <div v-if="!(results.results || []).length" class="sc-empty">
         {{ $t('暂无无人值守执行结果：Worker 跑完已授权任务后，结果会汇总到这里') }}</div>
+    </div>
+
+    <!-- outbox 通知明细 -->
+    <div class="sc-card ac-panel" style="margin-top:12px">
+      <div class="sc-section"><v-icon size="15">mdi-bell-outline</v-icon>
+        {{ $t('通知 outbox') }}
+        <span class="muted">{{ $t('共 {0} 条', [status.outbox_pending ?? 0]) }}</span></div>
+      <div v-for="(o, i) in status.outbox || []" :key="o.id || i" class="wu-result">
+        <div class="ac-row">
+          <span class="sc-tag" :class="outboxClass(o.level)">{{ o.level || 'info' }}</span>
+          <span class="wu-name">{{ o.title || $t('无标题通知') }}</span>
+          <code v-if="o.task_id">{{ o.task_id }}</code>
+          <span class="muted">{{ fmtMs(o.created_at_ms) }}</span>
+          <span v-if="!o.delivered" class="sc-tag warn">{{ $t('待发送/待补看') }}</span>
+        </div>
+        <div v-if="o.body" class="wu-reason">{{ o.body }}</div>
+        <div v-if="o.note" class="wu-reason">{{ o.note }}</div>
+      </div>
+      <div v-if="!(status.outbox || []).length" class="sc-empty">
+        {{ $t('暂无 outbox 通知：Worker 的失败、未授权与待补发通知会列在这里') }}</div>
     </div>
 
     <!-- 远程部署计划 -->
@@ -265,6 +327,17 @@ const remote = reactive({ taskId: '', assetId: '', host: '', port: null,
   username: '', remoteDir: '' })
 const RECAP_KEYS = ['ok', 'changed', 'failed', 'skipped', 'unknown', 'unauthorized']
 
+const install = computed(() => status.value.install || {})
+const installHint = computed(() => {
+  if (!inTauri) return $t('浏览器预览不能安装 Worker')
+  if (install.value.install_verified) {
+    return $t('Worker 已由系统单元常驻拉起；桌面应用开着时已发布任务让位 Worker 调度，不会双跑')
+  }
+  if (install.value.installed) {
+    return $t('单元已写入但心跳未验证：请看上方错误与数据目录 logs/worker.log，可关闭后重新开启')
+  }
+  return $t('开启后写入系统单元（LaunchAgent / systemd user / 任务计划）并立即启动，注册失败会如实报错')
+})
 const heartbeatText = computed(() => {
   if (!status.value.heartbeat_at_ms) return $t('尚无心跳记录')
   const age = status.value.heartbeat_age_ms ?? 0
@@ -317,11 +390,22 @@ function grantClass(s) {
 }
 function recapClass(k) {
   return { ok: k === 'ok' || k === 'changed', danger: k === 'failed',
-    warn: k === 'skipped' || k === 'unknown' }
+    warn: ['skipped', 'unknown', 'partial', 'unauthorized'].includes(k) }
+}
+function outboxClass(level) {
+  return { danger: level === 'error', warn: level === 'warning',
+    ok: level === 'info' }
 }
 function resultStatus(r) {
+  // 顶层 status 优先：partial/unauthorized 不能被 recap 的
+  // ok/changed 掩盖（混合任务跳过步必须可见）
+  if (['partial', 'unauthorized', 'failed', 'unknown'].includes(r.status)) {
+    return r.status
+  }
   if (r.recap) {
     if (r.recap.failed) return 'failed'
+    if (r.recap.unknown) return 'unknown'
+    if (r.recap.skipped && (r.recap.ok || r.recap.changed)) return 'partial'
     if (r.recap.changed) return 'changed'
     if (r.recap.ok) return 'ok'
     if (r.recap.skipped) return 'skipped'
@@ -329,8 +413,8 @@ function resultStatus(r) {
   }
   const s = r.status || ''
   if (['ok', 'success', 'completed', 'succeeded'].includes(s)) return 'ok'
-  if (['failed', 'failure', 'error', 'timeout', 'partial'].includes(s)) return 'failed'
-  if (['skipped', 'cancelled', 'unauthorized'].includes(s)) return 'skipped'
+  if (['failed', 'failure', 'error', 'timeout'].includes(s)) return 'failed'
+  if (['skipped', 'cancelled'].includes(s)) return 'skipped'
   return ['changed', 'unknown'].includes(s) ? s : 'unknown'
 }
 function stepChangeLabel(c) {
@@ -368,6 +452,29 @@ async function refresh() {
   ])
   if (s) status.value = s
   if (r) results.value = r
+}
+function confirmAction(title, msg, ok) {
+  dispatchEvent(new CustomEvent('lmdesk:confirm',
+    { detail: { title, msg, ok } }))
+}
+function installWorker() {
+  confirmAction($t('开启无人值守 Worker'),
+    $t('将写入系统单元 {0} 并立即启动 lm-worker daemon，登录后自动拉起。确认开启？',
+      [install.value.unit_path || '']),
+    async () => {
+      const r = await call('worker_install')
+      if (r) emit('toast', $t('Worker 已安装并验证心跳'))
+      await refresh()
+    })
+}
+function uninstallWorker() {
+  confirmAction($t('关闭并卸载 Worker'),
+    $t('将撤掉系统单元并停止 lm-worker，已发布任务与授权记录保留。确认关闭？'),
+    async () => {
+      const r = await call('worker_uninstall')
+      if (r) emit('toast', $t('Worker 已关闭并卸载'))
+      await refresh()
+    })
 }
 async function publish(task) {
   const r = await call('worker_publish', { taskId: task.task_id })
@@ -450,6 +557,12 @@ defineExpose({ refresh })
   background: rgba(0, 0, 0, .45); }
 .wu-dialog { width: min(760px, 100%); max-height: 86vh; overflow: auto;
   padding: 16px 18px; }
+.wu-result { padding: 6px 0; border-bottom: 1px solid var(--border, rgba(128,128,128,.18)); }
+.wu-result:last-child { border-bottom: none; }
+.wu-reason { margin-top: 4px; font-size: 12px; color: var(--warning, #b26a00);
+  word-break: break-all; }
+.wu-steps-detail { margin-top: 4px; font-size: 12px; }
+.wu-steps-detail summary { cursor: pointer; color: var(--text-secondary, #888); }
 .wu-before { text-decoration: line-through; opacity: .7; word-break: break-all; }
 .wu-hash { font-size: 11px; }
 </style>

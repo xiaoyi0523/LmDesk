@@ -50,6 +50,7 @@ pub(crate) mod commands {
     pub(crate) mod schedule_url;
     pub(crate) mod automation;
     pub(crate) mod worker_unattended;
+    pub(crate) mod worker_install;
     pub(crate) mod remote_ext;
     pub(crate) mod notify;
 }
@@ -82,6 +83,7 @@ pub(crate) use commands::schedule_retry::*;
 pub(crate) use commands::schedule_url::*;
 pub(crate) use commands::automation::*;
 pub(crate) use commands::worker_unattended::*;
+pub(crate) use commands::worker_install::*;
 pub(crate) use commands::remote_ext::*;
 pub(crate) use commands::notify::*;
 
@@ -310,7 +312,10 @@ pub fn run() {
                                 lm_core::automation_worker::StoreLockState::Unlocked
                             },
                             cold_start_verified: false,
-                            install_verified: false,
+                            // 只认真安装+心跳验证过的记录（worker/install.json）
+                            install_verified: worker_install_status_value()
+                                .get("install_verified")
+                                .and_then(|v| v.as_bool()).unwrap_or(false),
                             master_password_stored: false,
                         };
                         let path = worker_status_path();
@@ -471,6 +476,7 @@ pub fn run() {
             automation_learning,
             worker_status, worker_publish, worker_authorize, worker_revoke,
             worker_results, worker_check, worker_remote_plan,
+            worker_install, worker_uninstall, worker_install_status,
             ssh_admin, file_roadmap, docker_roadmap,
             wb_query_start, wb_query_status, wb_query_stop, wb_query_abandon, wb_query_export_result,
             wb_tx_action, wb_tx_state, wb_session_close, wb_table_filter,

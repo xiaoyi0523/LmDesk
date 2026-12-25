@@ -45,9 +45,12 @@ fn timeout(cfg: &Value, default_secs: u64) -> Duration {
 
 pub fn execute_step(paths: &Paths, task_id: &str, action: &str, cfg: &Value) -> StepOutcome {
     if !is_secretless_action(action) {
-        return skipped(format!(
-            "动作 {action} 不属于无密钥（C 档）子集，Worker 本体暂不执行（待执行引擎抽取后接入）"
-        ));
+        // B 档：授权只把凭证子集加密保管，Worker 执行引擎尚未
+        // 接入凭证动作，明说暂不执行，不假装跑过。
+        return StepOutcome { status: RecapStatus::Skipped,
+            message: format!(
+                "需凭证动作 {action} 暂不执行：B 档授权仅保管凭证子集，Worker 尚未接入凭证执行引擎"),
+            detail: json!({"needs_credential": true, "action": action}) };
     }
     match action {
         "url" => act_url(cfg),
@@ -508,5 +511,67 @@ fn act_backup_files(cfg: &Value) -> StepOutcome {
         ok(format!("备份已是最新：{unchanged} 个文件同哈希未重写"), detail)
     } else {
         changed(format!("备份完成：复制 {copied} 个、未变 {unchanged} 个"), detail)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_paths(tag: &str) -> Paths {
+        let dir = std::env::temp_dir().join(format!(
+            "lm-worker-actions-{tag}-{}", uuid::Uuid::new_v4()));
+        let paths = Paths::new(dir);
+        paths.ensure_dirs().unwrap();
+        paths
+    }
+
+    #[test]
+    fn credential_action_skipped_with_reason() {
+        let paths = temp_paths("cred");
+        let out = execute_step(&paths, "t1", "sql", &json!({}));
+        assert_eq!(out.status, RecapStatus::Skipped);
+        assert!(out.message.contains("需凭证"), "{}", out.message);
+        assert_eq!(out.detail["needs_credential"], true);
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn notify_without_webhook_lands_in_outbox() {
+        let paths = temp_paths("notify");
+        let out = execute_step(&paths, "t1", "notify",
+            &json!({"title": "标题", "text": "正文"}));
+        assert_eq!(out.status, RecapStatus::Changed);
+        let rows = crate::store::read_jsonl(&paths.outbox_file());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["title"], "标题");
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn backup_files_idempotent_second_run_ok() {
+        let paths = temp_paths("backup");
+        let src = paths.data_dir.join("src.txt");
+        std::fs::write(&src, "hello").unwrap();
+        let dest = paths.data_dir.join("dest");
+        let cfg = json!({"sources": [src.display().to_string()],
+            "dest_dir": dest.display().to_string()});
+        let first = execute_step(&paths, "t1", "backup_files", &cfg);
+        assert_eq!(first.status, RecapStatus::Changed);
+        let second = execute_step(&paths, "t1", "backup_files", &cfg);
+        assert_eq!(second.status, RecapStatus::Ok);
+        assert_eq!(std::fs::read_to_string(dest.join("src.txt")).unwrap(),
+            "hello");
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn parse_url_variants() {
+        let u = parse_url("http://127.0.0.1:8080/health").unwrap();
+        assert_eq!((u.https, u.host.as_str(), u.port, u.path.as_str()),
+            (false, "127.0.0.1", 8080, "/health"));
+        let u = parse_url("https://example.com").unwrap();
+        assert_eq!((u.https, u.port, u.path.as_str()), (true, 443, "/"));
+        assert!(parse_url("ftp://example.com").is_err());
     }
 }

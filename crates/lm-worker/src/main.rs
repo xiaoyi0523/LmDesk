@@ -26,7 +26,7 @@ fn print_help() {
     println!("lm-worker {} — LmDesk 无人值守 Worker", env!("CARGO_PKG_VERSION"));
     println!("用法：");
     println!("  lm-worker daemon [--data-dir <路径>]        常驻运行（5 秒 tick + 5 分钟学习）");
-    println!("  lm-worker run --once [--force] [--data-dir <路径>]  跑一轮到期任务后退出");
+    println!("  lm-worker run --once [--force] [--data-dir <路径>]  跑一轮到期任务后退出（--force 忽略到期重跑，once 与禁用任务除外）");
     println!("  lm-worker status [--data-dir <路径>]        打印状态 JSON");
     println!("  lm-worker learn --once [--data-dir <路径>]  跑一轮后台学习后退出");
 }
@@ -95,13 +95,23 @@ fn owner() -> String {
     "lm-worker".to_string()
 }
 
+/// 心跳独立线程：长任务执行期间主循环阻塞，心跳仍每 5 秒更新，
+/// 单实例锁与 GUI 让位判定不会把忙碌的 Worker 误判为挂死。
+fn spawn_heartbeat(paths: &Paths, mode: &'static str, started: i64) {
+    let paths = paths.clone();
+    std::thread::spawn(move || loop {
+        let _ = store::write_heartbeat(&paths, mode, started);
+        std::thread::sleep(Duration::from_secs(5));
+    });
+}
+
 fn cmd_daemon(paths: &Paths) -> i32 {
     if let Err(e) = store::acquire_lock(paths, "daemon") {
         eprintln!("{e}");
         return 1;
     }
     let started = now_ms();
-    let _ = store::write_heartbeat(paths, "daemon", started);
+    spawn_heartbeat(paths, "daemon", started);
     println!("lm-worker daemon 已启动（pid {}，数据目录 {}）",
         std::process::id(), paths.data_dir.display());
     let mut last_learn_ms = 0i64;
@@ -111,8 +121,9 @@ fn cmd_daemon(paths: &Paths) -> i32 {
             eprintln!("[lm-worker] {e}");
         }
         if summary.ran > 0 || summary.unauthorized > 0 {
-            println!("[lm-worker] 本轮执行 {} 个、未授权跳过 {} 个，{}",
-                summary.ran, summary.unauthorized, summary.recap.summary_line());
+            println!("[lm-worker] 本轮执行 {} 个、未授权跳过 {} 个、禁用 {} 个，{}",
+                summary.ran, summary.unauthorized, summary.disabled,
+                summary.recap.summary_line());
         }
         let now = now_ms();
         if now - last_learn_ms >= learn::LEARN_INTERVAL_MS {
@@ -121,7 +132,6 @@ fn cmd_daemon(paths: &Paths) -> i32 {
             println!("[lm-worker] 学习一轮：{}",
                 outcome.status.get("lease").and_then(Value::as_str).unwrap_or(""));
         }
-        let _ = store::write_heartbeat(paths, "daemon", started);
         std::thread::sleep(Duration::from_secs(5));
     }
 }
@@ -132,7 +142,7 @@ fn cmd_run_once(paths: &Paths, force: bool) -> i32 {
         return 1;
     }
     let started = now_ms();
-    let _ = store::write_heartbeat(paths, "oneshot", started);
+    spawn_heartbeat(paths, "oneshot", started);
     let summary = runner::run_due(paths, force);
     let _ = store::write_heartbeat(paths, "oneshot", started);
     store::release_lock(paths);
@@ -143,6 +153,7 @@ fn cmd_run_once(paths: &Paths, force: bool) -> i32 {
         "ran": summary.ran,
         "unauthorized": summary.unauthorized,
         "not_due": summary.not_due,
+        "disabled": summary.disabled,
         "recap": serde_json::to_value(summary.recap).unwrap_or(Value::Null),
         "errors": summary.errors,
     })).unwrap_or_default());
@@ -184,6 +195,9 @@ fn cmd_status(paths: &Paths) -> i32 {
             "task_id": t.task_id, "version": t.version,
             "content_hash": t.content_hash,
             "interval_secs": lm_core::worker_unattended::definition_interval_secs(&t.definition),
+            "enabled": lm_core::worker_due::definition_enabled(&t.definition),
+            "credential_actions":
+                lm_core::worker_due::credential_actions(&t.definition),
             "authorized": authorized, "authorized_via": via, "reason": reason,
             "last_status": last.and_then(|r| r.get("status")).cloned().unwrap_or(Value::Null),
             "last_slot_ms": last.and_then(|r| r.get("slot_ms")).cloned().unwrap_or(Value::Null),

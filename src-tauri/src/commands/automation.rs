@@ -199,9 +199,9 @@ pub(crate) fn read_worker_status() -> Option<worker::WorkerStatus> {
 }
 
 /// R09 后台 Worker：明确两模式（托盘保活 vs 独立 worker），展示
-/// worker ID/启动/最后心跳/库锁定状态；安装计划生成完整
-/// （workdir/log_path/配置文件），不实际安装；未真机验证不宣称
-/// 冷启动可用；不明文存主密码（结构上无此字段）。
+/// worker ID/启动/最后心跳/库锁定状态与真实安装状态（真安装走
+/// worker_install 命令，本命令只展示计划与状态）；install_verified
+/// 只认真安装+心跳验证记录；不明文存主密码（结构上无此字段）。
 #[tauri::command]
 pub(crate) fn automation_worker_plan(state: State<'_, AppState>,
     platform: String) -> Value {
@@ -211,23 +211,18 @@ pub(crate) fn automation_worker_plan(state: State<'_, AppState>,
         .to_string_lossy().into_owned();
     let cfg = worker::WorkerConfig {
         label: "com.lmdesk.worker".into(),
-        program: std::env::current_exe()
-            .map(|p| {
-                // 独立 Worker sidecar 与 GUI 同目录（externalBin 落点）；
-                // 开发环境未打包 sidecar 时回退 GUI exe，计划里如实可见。
-                let sidecar = p.with_file_name(if cfg!(windows) {
+        // 与真安装同一路径口径；sidecar 缺失时计划里如实写
+        // 期望落点，install.program_error 说明原因，不冒充 GUI exe。
+        program: worker_program_path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| std::env::current_exe()
+                .map(|p| p.with_file_name(if cfg!(windows) {
                     "lm-worker.exe"
                 } else {
                     "lm-worker"
-                });
-                if sidecar.exists() {
-                    sidecar.to_string_lossy().into_owned()
-                } else {
-                    p.to_string_lossy().into_owned()
-                }
-            })
-            .unwrap_or_else(|_| "lm-worker".into()),
-        args: vec!["daemon".into()],
+                }).to_string_lossy().into_owned())
+                .unwrap_or_else(|_| "lm-worker".into())),
+        args: vec!["daemon".into(), "--data-dir".into(), workdir.clone()],
         workdir: workdir.clone(),
         log_path: log_path.clone(),
         schedule: worker::WorkerSchedule::Interval { secs: 60 },
@@ -238,6 +233,13 @@ pub(crate) fn automation_worker_plan(state: State<'_, AppState>,
         ("windows", "Windows Task Scheduler", worker::WorkerOs::Windows),
         ("linux", "Linux systemd user service", worker::WorkerOs::Linux),
     ];
+    let install = worker_install_status_value();
+    let install_os = install.get("os").and_then(|v| v.as_str())
+        .unwrap_or("").to_string();
+    let install_verified = install.get("install_verified")
+        .and_then(|v| v.as_bool()).unwrap_or(false);
+    let installed = install.get("installed")
+        .and_then(|v| v.as_bool()).unwrap_or(false);
     let plans: Vec<Value> = all.iter()
         .filter(|(key, _, _)| platform.is_empty() || *key == platform)
         .map(|(key, name, os)| {
@@ -255,8 +257,10 @@ pub(crate) fn automation_worker_plan(state: State<'_, AppState>,
                 "uninstall_commands": plan.as_ref()
                     .map(|p| p.uninstall_commands.clone()).unwrap_or_default(),
                 "workdir": workdir, "log_path": log_path,
-                "installed": "unknown",
-                "install_verified": false,
+                "installed": if *key == install_os {
+                    json!(installed)
+                } else { json!("unknown") },
+                "install_verified": *key == install_os && install_verified,
                 "cold_start_verified": false,
                 "note": worker::SLEEP_DISCLAIMER,
                 "error": plan.as_ref().err().cloned(),
@@ -282,12 +286,18 @@ pub(crate) fn automation_worker_plan(state: State<'_, AppState>,
             { "mode": "standalone_worker",
               "label": worker::WorkerMode::StandaloneWorker.label(),
               "implementation": worker::WorkerMode::StandaloneWorker.implementation(),
-              "available": false,
-              "requires_unlocked_store": true,
-              "install_verified": false,
+              "available": installed,
+              "requires_unlocked_store": false,
+              "install_verified": install_verified,
               "cold_start_verified": false,
               "unattended_ready": unattended,
-              "note": "仅生成安装计划，未真机安装/冷启动验证，不宣称无人值守可用；冷启动后连接库未解锁时调度只能等待，不明文存主密码" },
+              "note": if install_verified {
+                  "已真安装并回读心跳验证；只跑已发布且已授权/无密钥任务，需凭证动作暂不执行，不明文存主密码"
+              } else if installed {
+                  "单元已安装但未验证心跳，请在无人值守 Worker 面板查看状态与日志"
+              } else {
+                  "尚未安装：在无人值守 Worker 面板点开启后真安装系统单元并启动"
+              } },
         ],
         "status": {
             "worker_id": status.as_ref().map(|st| st.worker_id.clone()),
@@ -301,12 +311,19 @@ pub(crate) fn automation_worker_plan(state: State<'_, AppState>,
             "store_lock": if store_locked { "locked" } else { "unlocked" },
             "cold_start_verified": status.as_ref()
                 .map(|st| st.cold_start_verified).unwrap_or(false),
-            "install_verified": status.as_ref()
-                .map(|st| st.install_verified).unwrap_or(false),
+            "install_verified": install_verified,
+            "installed": installed,
+            "install": install,
             "master_password_stored": false,
             "unattended_ready": unattended,
         },
-        "current": "托盘保活：已解锁应用关窗常驻可跑；独立 Worker 仅有安装计划，未验证冷启动",
+        "current": if install_verified {
+            "独立 Worker 已安装并验证心跳，桌面应用关闭后跑已授权任务；GUI 在线时已发布任务让位 Worker 调度"
+        } else if installed {
+            "独立 Worker 单元已安装但未验证心跳；托盘保活仍可跑"
+        } else {
+            "托盘保活：已解锁应用关窗常驻可跑；独立 Worker 尚未安装，可在无人值守 Worker 面板开启"
+        },
         "sleepNote": worker::SLEEP_DISCLAIMER,
     })
 }

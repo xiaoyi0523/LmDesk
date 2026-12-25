@@ -129,6 +129,8 @@ pub mod automation_worker;
 pub mod automation_learn;
 /// 无人值守 Worker 纯逻辑（授权包/C 档/版本/recap/check 声明/diff/远程计划/学习租约）。
 pub mod worker_unattended;
+/// Worker 到期判定（daily/weekly 墙钟对齐、once、cron、interval 锚点）。
+pub mod worker_due;
 
 // ---------------------------------------------------------------------------
 // 测试

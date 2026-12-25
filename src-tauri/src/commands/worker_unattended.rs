@@ -33,7 +33,8 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const HEARTBEAT_FRESH_MS: i64 = 180_000;
+/// 与调度让位同一口径：心跳线程每 5 秒写，30 秒内算在线。
+const HEARTBEAT_FRESH_MS: i64 = 30_000;
 const DEFAULT_GRANT_DAYS: u32 = 90;
 
 fn now_ms() -> i64 {
@@ -140,9 +141,10 @@ fn mask_secrets(v: &Value) -> Value {
 }
 /// 任务当前定义（Worker 形状）：steps/targets/asset_ids 展平到
 /// 顶层，payload 保留 SecretRef 形态全量定义，明文密钥掩码。
-/// interval_secs 供 Worker 到期判定：interval 按分钟换算，
-/// daily/weekly 按天/周，cron 取相邻两次运行间隔，once 按天
-/// （Worker 暂无一次性语义，schedule.kind 如实保留待其支持）。
+/// interval_secs 供 Worker 到期判定兜底；schedule 全字段一并
+/// 发布，Worker 按 kind 语义到期（daily/weekly 墙钟对齐、
+/// once 只跑 run_at 一次、interval 按 anchor_at 网格、
+/// enabled=false 不跑），口径见 lm_core::worker_due。
 fn definition_of(schedule: &lm_core::Schedule) -> Value {
     let payload = mask_secrets(&schedule.payload);
     let spec = payload.get("spec").cloned().unwrap_or_else(|| json!({}));
@@ -175,6 +177,8 @@ fn definition_of(schedule: &lm_core::Schedule) -> Value {
             "kind": schedule.kind, "cron_expr": schedule.cron_expr(),
             "hour": schedule.hour, "minute": schedule.minute,
             "weekday": schedule.weekday, "run_at": schedule.run_at(),
+            "interval_minutes": schedule.interval_minutes,
+            "anchor_at": schedule.anchor_at,
             "tz_name": schedule.tz_name,
             "tz_offset_minutes": schedule.tz_offset_minutes,
             "spec_schedule": spec.get("schedule").cloned().unwrap_or(Value::Null),
@@ -336,6 +340,11 @@ fn task_summary(id: &str, name: &str, definition: Option<&Value>, source: &str,
         })),
         "grant_state": grant_state(grant, &current_hash, revoked, id),
         "actions": actions, "asset_ids": asset_ids,
+        // B 档需凭证动作：授权只保管凭证子集，Worker 暂不执行，
+        // 界面必须明说，不能让用户以为授权后就会跑。
+        "credential_actions": eff_def
+            .map(lm_core::worker_due::credential_actions)
+            .unwrap_or_default(),
         "dangerous_actions": dangerous,
         "needs_dangerous_confirm": !dangerous.is_empty(),
         "secretless": eff_def.map(wu::is_secretless_task).unwrap_or(false),
@@ -402,8 +411,12 @@ pub(crate) fn worker_status(state: State<'_, AppState>) -> Value {
     let active = tasks.iter()
         .filter(|t| t.get("grant_state").and_then(|x| x.as_str()) == Some("active"))
         .count();
+    let outbox_recent: Vec<Value> =
+        outbox.iter().rev().take(20).cloned().collect();
     json!({
         "worker_dir": dir.to_string_lossy(),
+        "install": worker_install_status_value(),
+        "outbox": outbox_recent,
         "online": hb_age.map(|a| a <= HEARTBEAT_FRESH_MS).unwrap_or(false),
         "heartbeat": heartbeat, "heartbeat_at_ms": hb_at, "heartbeat_age_ms": hb_age,
         "heartbeat_fresh": hb_age.map(|a| a <= HEARTBEAT_FRESH_MS).unwrap_or(false),
@@ -527,7 +540,28 @@ pub(crate) fn worker_revoke(task_id: String) -> Result<Value, String> {
 /// （ok/changed/failed/skipped/unknown，兼容 recap 对象与 status）。
 #[tauri::command]
 pub(crate) fn worker_results(limit: Option<usize>) -> Value {
-    let (rows, bad) = jsonl_lines("results.jsonl");
+    let (raw_rows, bad) = jsonl_lines("results.jsonl");
+    // claim + final 同 run_id 合并为一条；只有 claim 没有 final
+    // 说明执行中途崩溃/被杀，如实记 unknown 且不重跑，待人工对账。
+    let finished: BTreeSet<String> = raw_rows.iter()
+        .filter(|r| r.get("status").and_then(|x| x.as_str())
+            != Some("claimed"))
+        .filter_map(|r| r.get("run_id").and_then(|x| x.as_str())
+            .map(str::to_string)).collect();
+    let rows: Vec<Value> = raw_rows.into_iter().filter_map(|mut r| {
+        if r.get("status").and_then(|x| x.as_str()) == Some("claimed") {
+            let run_id = r.get("run_id").and_then(|x| x.as_str())
+                .unwrap_or("").to_string();
+            if finished.contains(&run_id) { return None; }
+            r["status"] = json!("unknown");
+            r["reason"] = json!(
+                "执行中途中断（崩溃或被终止），结果未知，未自动重跑，请人工对账");
+            r["recap"] = json!({"ok": 0, "changed": 0, "failed": 0,
+                "skipped": 0, "unknown": 1, "unauthorized": 0});
+            r["steps"] = json!([]);
+        }
+        Some(r)
+    }).collect();
     let mut recap = Map::new();
     for k in ["ok", "changed", "failed", "skipped", "unknown", "unauthorized"] {
         recap.insert(k.to_string(), json!(0));
@@ -548,8 +582,10 @@ pub(crate) fn worker_results(limit: Option<usize>) -> Value {
         let key = match status {
             "ok" | "success" | "completed" | "succeeded" => "ok",
             "changed" => "changed",
-            "failed" | "failure" | "error" | "timeout" | "partial" => "failed",
-            "skipped" | "skip" | "cancelled" | "unauthorized" => "skipped",
+            "failed" | "failure" | "error" | "timeout" => "failed",
+            // partial 无 recap 时按 skipped 计，不掩盖跳过步
+            "skipped" | "skip" | "cancelled" | "unauthorized"
+                | "partial" => "skipped",
             _ => "unknown",
         };
         bump(&mut recap, key, 1);
