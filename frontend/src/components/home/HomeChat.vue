@@ -40,8 +40,11 @@ function onAsk(it) {
 </script>
 <style scoped>
 .home-chat{position:relative;display:flex;height:100%;min-height:0;overflow:hidden}
-/* 无聊天：聊天层只悬浮底部输入框（内部隐藏历史/消息区），动态居中铺满 */
+/* 无聊天：聊天层只悬浮底部输入框（内部隐藏历史/消息区），动态居中铺满。
+   聊天层外壳整屏覆盖，必须 pointer-events:none 放行动态卡片点击/滚动，
+   输入区在 llm-window.css 的 .home-empty .input-container 里单独 auto */
 .hc-chat{position:absolute;inset:0;z-index:5}
+.home-chat:not(.chatting) .hc-chat{pointer-events:none}
 .hc-feed{flex:1;min-width:0;min-height:0;transition:flex-basis .38s cubic-bezier(.22,1,.36,1)}
 .home-chat:not(.chatting):not(.panel-ai) .hc-feed :deep(.feed-wrap){padding-bottom:176px}
 /* 有聊天：中间聊天占主区（会话列表在左侧面板），动态收成右侧边栏 */
