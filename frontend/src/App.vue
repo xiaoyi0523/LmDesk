@@ -173,7 +173,7 @@
             <button class="tab list-tab" :class="{on:(!activeTab&&!feedOpen&&!scheduleOpen)||activeTab?.hidden}" @click="scheduleOpen=false;listTabClick()"><v-icon size="14">mdi-format-list-bulleted</v-icon>{{ $t('列表') }}<span class="tab-chev" :title="$t('最近视图')" @click.stop="openRecentViews($event)"><v-icon size="14">mdi-chevron-down</v-icon></span></button>
             <button class="tab list-tab" :class="{on:!activeTab&&scheduleOpen}" @click="openSchedule()"><v-icon size="14">mdi-clock-outline</v-icon>{{ $t('自动化') }}</button>
             <button v-for="t in tabs" v-show="!t.hidden" :key="t.assetId" class="tab" :class="{on:activeTab?.assetId===t.assetId,flash:t.flash}" :title="t.label||$t(t.asset.name)" @click="activateTab(t)" @mousedown.middle.prevent="middleCloseTab(t)">
-              <v-icon size="15" :color="typeColor[t.asset.type]||'#888'">{{ t.kind==='db-advanced' ? 'mdi-cog-outline' : (typeIcon[t.asset.type]||'mdi-database') }}</v-icon>
+              <v-icon size="15" :color="typeColor[t.asset.type]||'#888'">{{ t.kind==='db-advanced' ? 'mdi-cog-outline' : t.kind==='ai-fusion' ? 'mdi-creation-outline' : (typeIcon[t.asset.type]||'mdi-database') }}</v-icon>
               <span class="tab-title">{{ t.label||$t(t.asset.name) }}</span>
               <span class="tab-close" :title="$t('关闭')" @click.stop="closeTab(t)"><v-icon size="13">mdi-close</v-icon></span>
             </button>
@@ -300,10 +300,6 @@
     <SyncDialog v-if="syncAsset" :source-asset="syncAsset" :assets="allFlatAssets" @close="syncAsset=null" />
     <LmDialog v-model="hubOpen" :title="$t('任务与诊断')" :width="980">
       <RoadmapHub :asset="activeTab?.asset || null" :assets="allFlatAssets" :tabs="tabs" :initial-tab="hubTab" @open-asset="(a)=>{hubOpen=false;openAsset(a,true)}" @toast="showToast" />
-    </LmDialog>
-    <LmDialog v-model="fusionOpen" :title="$t('AI 融合中心')" :width="1180">
-      <AiFusionCenter :asset="activeTab?.asset || null" :assets="allFlatAssets" :initial-tab="fusionTab"
-        @navigate="fusionOpen=false" @open-hub="(t)=>{fusionOpen=false;openHub(t)}" @toast="showToast" />
     </LmDialog>
     <LocalServiceScan v-if="scanOpen" :existing="groups.flatMap(g=>g.assets)" @close="scanOpen=false" @imported="onScanImported" />
     <Transition name="lm-pop"><div v-if="tagEditAsset" class="lm-mask">
@@ -444,7 +440,6 @@ const SchedulePanel = defineAsyncComponent(() => import('./components/schedule/S
 const ScheduleView = defineAsyncComponent(() => import('./components/schedule/ScheduleView.vue'))
 const SafetyBadge = defineAsyncComponent(() => import('./components/safety/SafetyBadge.vue'))
 const RoadmapHub = defineAsyncComponent(() => import('./components/roadmap-hub/RoadmapHub.vue'))
-const AiFusionCenter = defineAsyncComponent(() => import('./components/ai-fusion/AiFusionCenter.vue'))
 import { assetEnvOf as envOf } from './components/safety/safety.js'
 import { grantFor, requestGrant } from './api/write-guard.js'
 import { useAppTheme } from './app-theme.js'
@@ -454,6 +449,7 @@ import { useAppFilters } from './app-filters.js'
 import { useAppTree } from './app-tree.js'
 import { useAppTabs } from './app-tabs.js'
 import { setDbAdvancedTabOpener } from './api/db-advanced-tab.js'
+import { openAiFusionTab, setAiFusionTabOpener } from './api/ai-fusion-tab.js'
 import { useAppMenus } from './app-menus.js'
 import { useAppActions } from './app-actions.js'
 import { useAppLifecycle } from './app-lifecycle.js'
@@ -558,10 +554,11 @@ const { treeEl, treeTotalH, visibleRows, treeOffsetY, onTreeScroll, rowTitle, pr
     keyword, realGroups, loadRealAssets, groups })
 const { quickCmds, filteredQuickCmds, quickCmdFormOpen, quickCmdForm, quickNameInput,
   openQuickCmdForm, saveQuickCmd, copyQuickCmd, openQuickCmdMenu, openAsset, activateTab,
-  openAdvancedTab, goBackFromAdvanced, middleCloseTab, closeTab, restoreTabs, activeView } =
+  openAdvancedTab, openFusionTab, goBackFromAdvanced, middleCloseTab, closeTab, restoreTabs, activeView } =
   useAppTabs({ keyword, menu, submenu, panelMode, showAssets, railActive, showToast,
     tabs, activeTab, groups, clearAssetTree })
 setDbAdvancedTabOpener(openAdvancedTab)
+setAiFusionTabOpener(openFusionTab)
 // 资源监控：面板点数据源 -> 伪连接标签页；hash #/monitor/<sourceId>/<tab>
 function openMonitor(source, tab = 'overview'){
   if (!source) return
@@ -594,7 +591,7 @@ const { dirDialogOpen, dirName, dirNameInput, createDirectory, quickPickOpen, qu
     feedbackOpen, cleanInvalidData, togglePin })
 // 路线图枢纽（任务/审计/诊断/告警/空间/巡检/AI）与生产临时授权
 const hubOpen = ref(false); const hubTab = ref('tasks')
-const fusionOpen = ref(false); const fusionTab = ref('overview')
+const fusionOpen = computed(() => activeTab.value?.kind === 'ai-fusion')
 // MCP 审批弹窗 + 自动恢复失败告警
 const mcpApproval = ref(null)
 async function decideMcpApproval(ok){
@@ -607,8 +604,15 @@ if(inTauriEnv()){
 }
 function toggleHub(){ hubOpen.value = !hubOpen.value }
 function openHub(tab){ hubTab.value = tab || 'tasks'; hubOpen.value = true }
-function toggleFusion(){ fusionOpen.value = !fusionOpen.value }
-function openFusion(tab){ fusionTab.value = tab || 'overview'; fusionOpen.value = true }
+function toggleFusion(){
+  if (fusionOpen.value) goBackFromAdvanced(activeTab.value)
+  else openFusion('overview')
+}
+function openFusion(tab){
+  openAiFusionTab({ initialTab: tab || 'overview',
+    asset: activeTab.value?.kind === 'ai-fusion' ? null : activeTab.value?.asset || null,
+    getAssets: () => allFlatAssets.value, onToast: showToast, onOpenHub: openHub })
+}
 const grantTick = ref(0)
 const activeGrant = computed(()=>{ void grantTick.value
   return activeTab.value ? grantFor(activeTab.value.assetId) : null })

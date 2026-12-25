@@ -8,6 +8,10 @@ import { checkAssetHealth } from './api/health.js'
 import { t as $t } from './locales/index.js'
 import { hashConn, hashList, hashMonitor, parseAppHash, setAppHash } from './app-route.js'
 import { clearDbAdvancedPayload } from './api/db-advanced-tab.js'
+import { clearAiFusionPayload } from './api/ai-fusion-tab.js'
+
+// 独立标签页（非连接）：不写 hash、不持久化，关闭回落来源标签
+const SPECIAL_KINDS = new Set(['db-advanced', 'ai-fusion'])
 
 function isMonitorAsset(asset) {
   return asset?.type === '资源监控' || asset?.type === 'Resource Monitor' || String(asset?.id || '').startsWith('monitor:')
@@ -66,7 +70,7 @@ function openAsset(asset, opts = {}){
 }
 function activateTab(t){
   t.flash=false; activeTab.value=t
-  if (t.kind === 'db-advanced') return
+  if (SPECIAL_KINDS.has(t.kind)) return
   if (isMonitorAsset(t.asset)) {
     panelMode.value = 'monitor'
     showAssets.value = true
@@ -93,6 +97,17 @@ function openAdvancedTab(payload){
   }
   activeTab.value=t; t.flash=false
 }
+function openFusionTab(payload){
+  let t = tabs.value.find(x=>x.assetId===payload.tabId)
+  const label = $t('AI 融合中心')
+  if(!t){
+    t={assetId:payload.tabId, kind:'ai-fusion', label,
+       asset:{id:payload.tabId, name:label, type:'AI 融合中心'},
+       returnAssetId: activeTab.value?.assetId || null}
+    tabs.value.push(t)
+  } else if(activeTab.value && activeTab.value!==t) t.returnAssetId=activeTab.value.assetId
+  activeTab.value=t; t.flash=false
+}
 function goBackFromAdvanced(t){
   const back = tabs.value.find(x=>x.assetId===t?.returnAssetId)
   if(back) activateTab(back)
@@ -104,8 +119,9 @@ function closeTab(t){
   if(settingBool('general/标签/关闭前确认') && terminalTypes.includes(t.asset.type)
      && !confirm($t('确定关闭「{0}」标签吗？终端会话将断开。', [t.asset.name]))) return
   const closedId=t.assetId
-  const returnId=t.kind==='db-advanced' ? t.returnAssetId : null
+  const returnId=SPECIAL_KINDS.has(t.kind) ? t.returnAssetId : null
   if(t.kind==='db-advanced') clearDbAdvancedPayload(closedId)
+  if(t.kind==='ai-fusion') clearAiFusionPayload(closedId)
   tabs.value=tabs.value.filter(x=>x!==t)
   // 关闭标签后收起并清除左侧树，避免展开箭头残留
   if(!tabs.value.some(x=>x.assetId===closedId)) clearAssetTree?.(closedId)
@@ -113,13 +129,13 @@ function closeTab(t){
     const next=tabs.value.find(x=>x.assetId===returnId)
       || tabs.value[tabs.value.length-1]||null
     activeTab.value=next
-    if(next && next.kind!=='db-advanced') setAppHash(hashForAsset(next.asset, next.connDetail))
+    if(next && !SPECIAL_KINDS.has(next.kind)) setAppHash(hashForAsset(next.asset, next.connDetail))
     else if(!next) setAppHash(hashList())
   }
   persistTabs()
 }
 function persistTabs(){
-  try{ localStorage.setItem('lmdesk-open-tabs',JSON.stringify({ids:tabs.value.filter(t=>t.kind!=='db-advanced').map(t=>t.assetId),active:activeTab.value?.kind==='db-advanced'?activeTab.value.returnAssetId:activeTab.value?.assetId||null})) }catch{}
+  try{ localStorage.setItem('lmdesk-open-tabs',JSON.stringify({ids:tabs.value.filter(t=>!SPECIAL_KINDS.has(t.kind)).map(t=>t.assetId),active:SPECIAL_KINDS.has(activeTab.value?.kind)?activeTab.value.returnAssetId:activeTab.value?.assetId||null})) }catch{}
 }
 let tabsRestored=false
 function restoreTabs(){
@@ -137,9 +153,10 @@ watch([tabs,activeTab],persistTabs,{deep:false})
 const activeView = computed(()=>{
   if(!activeTab.value) return null
   if(activeTab.value.kind==='db-advanced') return asyncComponent('DbAdvancedView')
+  if(activeTab.value.kind==='ai-fusion') return asyncComponent('AiFusionView')
   const n = viewByType[activeTab.value.asset.type]
   return asyncComponent(n)
 })
 // 首页快捷键提示跟随用户绑定实时更新
-return { quickCmds, filteredQuickCmds, quickCmdFormOpen, quickCmdForm, quickNameInput, openQuickCmdForm, saveQuickCmd, copyQuickCmd, openQuickCmdMenu, openAsset, activateTab, openAdvancedTab, goBackFromAdvanced, middleCloseTab, closeTab, persistTabs, restoreTabs, activeView }
+return { quickCmds, filteredQuickCmds, quickCmdFormOpen, quickCmdForm, quickNameInput, openQuickCmdForm, saveQuickCmd, copyQuickCmd, openQuickCmdMenu, openAsset, activateTab, openAdvancedTab, openFusionTab, goBackFromAdvanced, middleCloseTab, closeTab, persistTabs, restoreTabs, activeView }
 }

@@ -1,6 +1,6 @@
 <template>
   <!-- AI 全域融合中心：早报 / 事故工作台 / 34 项模块 / 运行记录 / 知识库 / 模型控制台 -->
-  <div class="af">
+  <div class="af" :class="{ embedded }">
     <div class="af-head">
       <span class="af-title"><v-icon size="18">mdi-creation-outline</v-icon>{{ $t('AI 融合中心') }}</span>
       <nav class="af-tabs">
@@ -52,6 +52,7 @@ const props = defineProps({
   asset: { type: Object, default: null },
   assets: { type: Array, default: () => [] },
   initialTab: { type: String, default: 'overview' },
+  embedded: { type: Boolean, default: false },
 })
 const emit = defineEmits(['toast', 'navigate', 'open-hub'])
 const TABS = [
