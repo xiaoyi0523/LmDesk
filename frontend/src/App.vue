@@ -43,6 +43,7 @@
     </header>
     <TransferPanel :open="transferPanelOpen.open" @close="transferPanelOpen.open=false" />
     <SafetyConfirmHost />
+    <AiInspector />
     <LockScreen />
     <div class="main">
       <!-- 左侧图标栏 -->
@@ -423,6 +424,7 @@ import LmDialog from './components/shared/LmDialog.vue'
 import TransferPanel from './components/shared/TransferPanel.vue'
 import SceneReturn from './components/shared/SceneReturn.vue'
 import SafetyConfirmHost from './components/safety/SafetyConfirmHost.vue'
+import AiInspector from './components/ai-inline/AiInspector.vue'
 import LockScreen from './components/shared/LockScreen.vue'
 import { transferPanelOpen } from './api/transfers.js'
 // 隧道/查询历史/同步弹窗懒加载，不进首屏包
