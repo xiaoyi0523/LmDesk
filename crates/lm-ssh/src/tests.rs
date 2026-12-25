@@ -485,7 +485,6 @@ if std::env::var("LM_SSH_TEST").ok().as_deref() != Some("1") {
     return None;
 }
 // 默认连既有测试机；LM_SSH_HOST/PORT/USER/KEY 可覆盖到任意真 SSH 服务器
-// （矩阵见仓库根目录《真服务集成测试矩阵.md》）。
 let home = std::env::var("HOME").unwrap_or_default();
 let host = std::env::var("LM_SSH_HOST").unwrap_or_else(|_| "sg-sgp06.altare.global".into());
 let user = std::env::var("LM_SSH_USER").unwrap_or_else(|_| "root".into());
