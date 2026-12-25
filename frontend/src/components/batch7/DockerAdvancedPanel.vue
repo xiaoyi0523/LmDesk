@@ -1,136 +1,217 @@
 <template>
   <div class="docker-adv">
-    <div class="seg">
-      <button v-for="t in tabs" :key="t.key" :class="{ on: tab === t.key }" @click="tab = t.key">{{ $t(t.label || '') }}</button>
+    <div class="head">
+      <div class="seg">
+        <button v-for="t in tabs" :key="t.key" :class="{ on: tab === t.key }" @click="tab = t.key">
+          <v-icon size="15">{{ t.icon }}</v-icon>{{ $t(t.label || '') }}</button>
+      </div>
+      <span v-if="!real" class="note-chip" :title="$t('Docker 高级管理需要真实 Docker 连接，预览模式不展示模拟数据')">
+        <v-icon size="13">mdi-eye-outline</v-icon>{{ $t('浏览器模拟') }}</span>
     </div>
-    <div v-if="!real" class="note-chip">{{ $t('Docker 高级管理需要真实 Docker 连接，预览模式不展示模拟数据') }}</div>
-    <div v-if="err" class="err">{{ err }}</div>
-    <div v-if="taskProgress" class="tools">
-      <span class="muted">{{ $t(taskProgress.phase || '') }} {{ taskProgress.status }}
-        {{ taskProgress.percent >= 0 ? Math.round(taskProgress.percent) + '%' : '' }}
+    <div v-if="err" class="banner err"><v-icon size="16">mdi-alert-circle-outline</v-icon><span>{{ err }}</span></div>
+    <div v-if="notice" class="banner ok"><v-icon size="16">mdi-check-circle-outline</v-icon><span>{{ notice }}</span></div>
+    <div v-if="taskProgress" class="banner prog">
+      <v-icon size="16" class="spin">mdi-loading</v-icon>
+      <span>{{ $t(taskProgress.phase || '') }} {{ taskProgress.status }}
         {{ taskProgress.total ? taskProgress.current + '/' + taskProgress.total : '' }}</span>
-      <button class="lm-btn" @click="cancelCurrentTask">{{ $t('取消任务') }}</button>
+      <span class="bar"><i :style="{ width: Math.max(0, Math.min(100, taskProgress.percent || 0)) + '%' }"></i></span>
+      <b v-if="taskProgress.percent >= 0">{{ Math.round(taskProgress.percent) }}%</b>
+      <button class="lm-btn ghost" @click="cancelCurrentTask">{{ $t('取消任务') }}</button>
     </div>
-    <div v-if="notice" class="notice">{{ notice }}</div>
 
     <!-- DOCKER01 Compose 绑定 -->
-    <template v-if="tab === 'compose'">
-      <input v-model="composeFile" class="lm-input" :placeholder="$t('Compose 文件路径（本机）')">
-      <button class="lm-btn primary" :disabled="isBusy('compose_binding') || !composeFile" @click="bindCompose">
-        {{ $t('绑定到当前 Docker 实例') }}</button>
-      <div v-if="binding" class="kv">
-        <div><span>{{ $t('项目') }}</span><b>{{ binding.binding.project_name || '—' }}</b></div>
-        <div><span>{{ $t('配置来源') }}</span><b class="mono">{{ binding.binding.compose_file }}</b></div>
-        <div><span>{{ $t('执行目标') }}</span><b>{{ binding.binding.target_label }} · {{ binding.binding.asset_name }}</b></div>
-        <div><span>{{ $t('服务') }}</span><b>{{ binding.services.join('、') || '—' }}</b></div>
-      </div>
-      <button class="lm-btn" :disabled="isBusy('compose_check') || !binding"
-        :title="$t('执行 Compose 前会核对绑定连接，切换到其他 Docker 连接时阻止执行，避免误操作本地服务')"
-        @click="checkBinding">{{ $t('核对绑定目标') }}</button>
-    </template>
+    <div v-if="tab === 'compose'" class="grid">
+      <section class="card">
+        <header><span class="tile blue"><v-icon size="17">mdi-link-variant</v-icon></span><h3>Compose</h3></header>
+        <div class="field">
+          <v-icon size="15">mdi-file-code-outline</v-icon>
+          <input v-model="composeFile" class="lm-input mono" :placeholder="$t('Compose 文件路径（本机）')">
+        </div>
+        <div class="actions">
+          <button class="lm-btn primary" :disabled="isBusy('compose_binding') || !composeFile" @click="bindCompose">
+            <v-icon size="15">mdi-link-variant-plus</v-icon>{{ $t('绑定到当前 Docker 实例') }}</button>
+          <button class="lm-btn" :disabled="isBusy('compose_check') || !binding"
+            :title="$t('执行 Compose 前会核对绑定连接，切换到其他 Docker 连接时阻止执行，避免误操作本地服务')"
+            @click="checkBinding"><v-icon size="15">mdi-shield-check-outline</v-icon>{{ $t('核对绑定目标') }}</button>
+        </div>
+      </section>
+      <section class="card">
+        <header><span class="tile" :class="binding ? 'green' : 'grey'"><v-icon size="17">{{ binding ? 'mdi-check-circle-outline' : 'mdi-link-off' }}</v-icon></span>
+          <h3>{{ $t('绑定') }}</h3>
+          <span v-if="binding" class="chip ok">{{ binding.services.length }} {{ $t('服务') }}</span></header>
+        <div v-if="binding" class="kv">
+          <div><span>{{ $t('项目') }}</span><b>{{ binding.binding.project_name || '—' }}</b></div>
+          <div><span>{{ $t('执行目标') }}</span><b>{{ binding.binding.target_label }} · {{ binding.binding.asset_name }}</b></div>
+          <div class="wide"><span>{{ $t('配置来源') }}</span><b class="mono">{{ binding.binding.compose_file }}</b></div>
+          <div class="wide"><span>{{ $t('服务') }}</span>
+            <span class="chips"><i v-for="sv in binding.services" :key="sv">{{ sv }}</i><b v-if="!binding.services.length">—</b></span></div>
+        </div>
+        <div v-else class="empty"><v-icon size="30">mdi-link-off</v-icon><span>{{ $t('未绑定') }}</span></div>
+      </section>
+    </div>
 
     <!-- DOCKER02/03 更新与资源限制 -->
-    <template v-else-if="tab === 'update'">
-      <input v-model="containerId" class="lm-input" :placeholder="$t('容器 ID 或名称')">
-      <input v-model="newImage" class="lm-input" :placeholder="$t('新镜像（如 nginx:1.25）')">
-      <div class="tools">
-        <button class="lm-btn" :disabled="isBusy('update_diff') || !real || !containerId || !newImage" @click="updateDiff">
-          {{ $t('更新前对比') }}</button>
-        <button class="lm-btn primary" :disabled="isBusy('update_container') || !real || !containerId || !newImage" @click="updateContainer">
-          {{ $t('可恢复更新') }}</button>
-      </div>
-      <div class="warn-chip" :title="$t('更新前保存旧配置，重建后健康检查；失败自动恢复原镜像与配置。数据卷不删除，但新版本迁移过的卷内数据不能自动回滚')">{{ $t('失败自动恢复') }}</div>
-      <div class="sec">{{ $t('资源限制与重启策略') }}</div>
-      <div class="tools">
-        <label>{{ $t('内存 MB（0 不限）') }}<input v-model.number="limits.memoryMb" type="number" class="lm-input num"></label>
-        <label>{{ $t('CPU 核（0 不限）') }}<input v-model.number="limits.cpus" type="number" step="0.5" class="lm-input num"></label>
-        <select v-model="limits.restart" class="lm-input">
-          <option value="no">{{ $t('不自动重启') }}</option>
-          <option value="always">{{ $t('总是重启') }}</option>
-          <option value="unless-stopped">{{ $t('除非手动停止') }}</option>
-          <option value="on-failure">{{ $t('失败时重启') }}</option>
-        </select>
-        <button class="lm-btn" :disabled="isBusy('container_snapshot') || !real || !containerId" @click="loadSnapshot">{{ $t('读取当前值') }}</button>
-        <button class="lm-btn primary" :disabled="isBusy('resources_apply') || !real || !containerId" @click="applyLimits">{{ $t('应用并核对') }}</button>
-      </div>
-      <pre v-if="updateResult" class="log mono">{{ updateResult }}</pre>
-    </template>
+    <div v-else-if="tab === 'update'" class="grid">
+      <section class="card">
+        <header><span class="tile blue"><v-icon size="17">mdi-package-up</v-icon></span><h3>{{ $t('更新镜像') }}</h3>
+          <span class="chip warn" :title="$t('更新前保存旧配置，重建后健康检查；失败自动恢复原镜像与配置。数据卷不删除，但新版本迁移过的卷内数据不能自动回滚')">{{ $t('失败自动恢复') }}</span></header>
+        <div class="field"><v-icon size="15">mdi-cube-outline</v-icon>
+          <input v-model="containerId" class="lm-input" :placeholder="$t('容器 ID 或名称')"></div>
+        <div class="field"><v-icon size="15">mdi-layers-outline</v-icon>
+          <input v-model="newImage" class="lm-input mono" :placeholder="$t('新镜像（如 nginx:1.25）')"></div>
+        <div class="actions">
+          <button class="lm-btn" :disabled="isBusy('update_diff') || !real || !containerId || !newImage" @click="updateDiff">
+            <v-icon size="15">mdi-compare-horizontal</v-icon>{{ $t('更新前对比') }}</button>
+          <button class="lm-btn primary" :disabled="isBusy('update_container') || !real || !containerId || !newImage" @click="updateContainer">
+            <v-icon size="15">mdi-sync</v-icon>{{ $t('可恢复更新') }}</button>
+        </div>
+      </section>
+      <section class="card">
+        <header><span class="tile purple"><v-icon size="17">mdi-gauge</v-icon></span><h3>{{ $t('资源限制与重启策略') }}</h3></header>
+        <div class="tiles">
+          <label class="metric"><span><v-icon size="14">mdi-memory</v-icon>{{ $t('内存') }} MB</span>
+            <input v-model.number="limits.memoryMb" type="number" class="num-in">
+            <small>{{ limits.memoryMb > 0 ? limits.memoryMb + ' MB' : $t('不限') }}</small></label>
+          <label class="metric"><span><v-icon size="14">mdi-cpu-64-bit</v-icon>CPU</span>
+            <input v-model.number="limits.cpus" type="number" step="0.5" class="num-in">
+            <small>{{ limits.cpus > 0 ? limits.cpus + ' ' + $t('核') : $t('不限') }}</small></label>
+          <label class="metric"><span><v-icon size="14">mdi-restart</v-icon>{{ $t('重启策略') }}</span>
+            <select v-model="limits.restart" class="sel-in">
+              <option value="no">{{ $t('不自动重启') }}</option>
+              <option value="always">{{ $t('总是重启') }}</option>
+              <option value="unless-stopped">{{ $t('除非手动停止') }}</option>
+              <option value="on-failure">{{ $t('失败时重启') }}</option>
+            </select><small>&nbsp;</small></label>
+        </div>
+        <div class="actions">
+          <button class="lm-btn" :disabled="isBusy('container_snapshot') || !real || !containerId" @click="loadSnapshot">
+            <v-icon size="15">mdi-download-outline</v-icon>{{ $t('读取当前值') }}</button>
+          <button class="lm-btn primary" :disabled="isBusy('resources_apply') || !real || !containerId" @click="applyLimits">
+            <v-icon size="15">mdi-check</v-icon>{{ $t('应用并核对') }}</button>
+        </div>
+      </section>
+      <pre v-if="updateResult" class="log mono span2">{{ updateResult }}</pre>
+    </div>
 
     <!-- DOCKER04 构建与仓库 -->
-    <template v-else-if="tab === 'build'">
-      <textarea v-model="dockerfile" class="lm-input area mono" rows="8"
-        placeholder="FROM busybox:latest&#10;CMD [&quot;sh&quot;]"></textarea>
-      <div class="tools">
-        <input v-model="buildTag" class="lm-input grow" :placeholder="$t('镜像标签（如 myapp:v1）')">
-        <button class="lm-btn primary" :disabled="isBusy('long:build') || !real || !dockerfile.trim() || !buildTag" @click="buildImage">
-          {{ $t('构建镜像') }}</button>
-        <button class="lm-btn" :disabled="isBusy('image_digest') || !real || !buildTag" @click="imageDigest">{{ $t('查镜像摘要') }}</button>
-      </div>
-      <pre v-if="buildResult" class="log mono">{{ buildResult }}</pre>
-    </template>
+    <div v-else-if="tab === 'build'" class="grid build">
+      <section class="card editor">
+        <header><span class="tile blue"><v-icon size="17">mdi-file-code-outline</v-icon></span><h3>Dockerfile</h3>
+          <span class="chip">{{ dockerfileLines }} {{ $t('行') }}</span></header>
+        <textarea v-model="dockerfile" class="area mono" rows="12" spellcheck="false"
+          placeholder="FROM busybox:latest&#10;CMD [&quot;sh&quot;]"></textarea>
+      </section>
+      <section class="card">
+        <header><span class="tile purple"><v-icon size="17">mdi-package-variant-closed</v-icon></span><h3>{{ $t('构建') }}</h3></header>
+        <div class="field"><v-icon size="15">mdi-tag-outline</v-icon>
+          <input v-model="buildTag" class="lm-input mono" :placeholder="$t('镜像标签（如 myapp:v1）')"></div>
+        <div class="actions col">
+          <button class="lm-btn primary big" :disabled="isBusy('long:build') || !real || !dockerfile.trim() || !buildTag" @click="buildImage">
+            <v-icon size="16">mdi-play</v-icon>{{ $t('构建镜像') }}</button>
+          <button class="lm-btn big" :disabled="isBusy('image_digest') || !real || !buildTag" @click="imageDigest">
+            <v-icon size="15">mdi-file-search-outline</v-icon>{{ $t('查镜像摘要') }}</button>
+        </div>
+      </section>
+      <pre v-if="buildResult" class="log mono span2">{{ buildResult }}</pre>
+    </div>
 
     <!-- DOCKER05 容器文件与多容器日志 -->
-    <template v-else-if="tab === 'files'">
-      <input v-model="fileContainerId" class="lm-input" :placeholder="$t('容器 ID 或名称')">
-      <input v-model="containerPath" class="lm-input" :placeholder="$t('容器内绝对路径（如 /etc）')">
-      <div class="tools">
-        <button class="lm-btn primary" :disabled="isBusy('container_files') || !real || !fileContainerId || !containerPath" @click="listFiles">
-          {{ $t('浏览文件') }}</button>
-        <input v-model="localTar" class="lm-input grow" :placeholder="$t('下载保存为本机 tar 路径')">
-        <button class="lm-btn" :disabled="isBusy('container_download') || !real || !localTar" @click="downloadFiles">{{ $t('下载') }}</button>
-      </div>
-      <div class="tools">
-        <input v-model="localFile" class="lm-input grow" :placeholder="$t('本机待上传文件路径')">
-        <button class="lm-btn" :disabled="isBusy('container_upload') || !real || !localFile" @click="uploadFile">{{ $t('上传到该目录') }}</button>
-      </div>
-      <div class="log mono">
-        <div v-for="e in fileEntries" :key="e.name" class="file-row"><v-icon size="15" color="#2496ED">{{ e.dir ? 'mdi-folder-outline' : 'mdi-file-outline' }}</v-icon>{{ e.name }} <span class="muted">{{ e.size }} B</span></div>
-        <div v-if="!fileEntries.length" class="muted">{{ $t('暂无文件清单') }}</div>
-      </div>
-      <div class="sec">{{ $t('多容器日志聚合') }}</div>
-      <input v-model="logContainerIds" class="lm-input" :placeholder="$t('容器 ID，多个用逗号分隔')">
-      <div class="tools">
-        <input v-model="logKeyword" class="lm-input grow" :placeholder="$t('过滤关键词')">
-        <button class="lm-btn primary" :disabled="isBusy('multi_logs') || !real || !logContainerIds" @click="multiLogs">
-          {{ $t('聚合日志') }}</button>
-      </div>
-      <div class="log mono">
-        <div v-for="(l, i) in logLines" :key="i">
-          <span class="muted">{{ l.time }} [{{ shortId(l.source) }}]</span> {{ l.text }}
+    <div v-else-if="tab === 'files'" class="grid">
+      <section class="card">
+        <header><span class="tile blue"><v-icon size="17">mdi-folder-outline</v-icon></span><h3>{{ $t('容器文件') }}</h3>
+          <span v-if="fileEntries.length" class="chip">{{ fileEntries.length }}</span></header>
+        <div class="field"><v-icon size="15">mdi-cube-outline</v-icon>
+          <input v-model="fileContainerId" class="lm-input" :placeholder="$t('容器 ID 或名称')"></div>
+        <div class="field"><v-icon size="15">mdi-folder-open-outline</v-icon>
+          <input v-model="containerPath" class="lm-input mono" :placeholder="$t('容器内绝对路径（如 /etc）')">
+          <button class="lm-btn primary" :disabled="isBusy('container_files') || !real || !fileContainerId || !containerPath" @click="listFiles">
+            {{ $t('浏览文件') }}</button></div>
+        <div class="list">
+          <div v-for="e in fileEntries" :key="e.name" class="file-row">
+            <span class="ftile" :class="{ dir: e.dir }"><v-icon size="15">{{ e.dir ? 'mdi-folder-outline' : 'mdi-file-outline' }}</v-icon></span>
+            <span class="fname mono">{{ e.name }}</span><span class="chip">{{ e.size }} B</span></div>
+          <div v-if="!fileEntries.length" class="empty sm"><v-icon size="24">mdi-folder-open-outline</v-icon><span>{{ $t('暂无文件清单') }}</span></div>
         </div>
-      </div>
-    </template>
+        <div class="field"><v-icon size="15">mdi-download-outline</v-icon>
+          <input v-model="localTar" class="lm-input mono" :placeholder="$t('下载保存为本机 tar 路径')">
+          <button class="lm-btn" :disabled="isBusy('container_download') || !real || !localTar" @click="downloadFiles">{{ $t('下载') }}</button></div>
+        <div class="field"><v-icon size="15">mdi-upload-outline</v-icon>
+          <input v-model="localFile" class="lm-input mono" :placeholder="$t('本机待上传文件路径')">
+          <button class="lm-btn" :disabled="isBusy('container_upload') || !real || !localFile" @click="uploadFile">{{ $t('上传到该目录') }}</button></div>
+      </section>
+      <section class="card">
+        <header><span class="tile teal"><v-icon size="17">mdi-text-box-outline</v-icon></span><h3>{{ $t('多容器日志聚合') }}</h3>
+          <span v-if="logLines.length" class="chip">{{ logLines.length }} {{ $t('行') }}</span></header>
+        <div class="field"><v-icon size="15">mdi-cube-outline</v-icon>
+          <input v-model="logContainerIds" class="lm-input mono" :placeholder="$t('容器 ID，多个用逗号分隔')"></div>
+        <div class="field"><v-icon size="15">mdi-magnify</v-icon>
+          <input v-model="logKeyword" class="lm-input" :placeholder="$t('过滤关键词')">
+          <button class="lm-btn primary" :disabled="isBusy('multi_logs') || !real || !logContainerIds" @click="multiLogs">
+            {{ $t('聚合日志') }}</button></div>
+        <div class="list loglist">
+          <div v-for="(l, i) in logLines" :key="i" class="log-row mono">
+            <span class="src">{{ shortId(l.source) }}</span><span class="ltime">{{ l.time }}</span><span class="ltext">{{ l.text }}</span></div>
+          <div v-if="!logLines.length" class="empty sm"><v-icon size="24">mdi-text-box-outline</v-icon><span>{{ $t('暂无日志') }}</span></div>
+        </div>
+      </section>
+    </div>
 
     <!-- DOCKER06 数据卷备份恢复 -->
-    <template v-else-if="tab === 'volumes'">
-      <input v-model="volumeName" class="lm-input" :placeholder="$t('数据卷名')">
-      <input v-model="volumeTar" class="lm-input" :placeholder="$t('备份 tar 本机路径')">
-      <input v-model="helperImage" class="lm-input" :placeholder="$t('辅助镜像（默认 busybox:latest，须已存在）')">
-      <div class="tools">
-        <button class="lm-btn primary" :disabled="isBusy('long:volume_backup') || !real || !volumeName || !volumeTar" @click="backupVolume">
-          {{ $t('备份数据卷') }}</button>
-      </div>
-      <input v-model="newVolumeName" class="lm-input" :placeholder="$t('恢复到的新卷名（不覆盖现有卷）')">
-      <button class="lm-btn" :disabled="isBusy('long:volume_restore') || !real || !newVolumeName || !volumeTar" @click="restoreVolume">
-        {{ $t('恢复到新卷并核对') }}</button>
-      <div class="warn-chip" :title="$t('正在使用的卷会识别并给出一致性说明；数据库类卷建议停写后备份。恢复优先到新卷，原卷不动')">{{ $t('恢复到新卷，原卷不动') }}</div>
-      <button class="lm-btn" @click="cleanupHelpers">{{ $t('回收遗留 helper 容器') }}</button>
-      <pre v-if="volumeResult" class="log mono">{{ volumeResult }}</pre>
-    </template>
+    <div v-else-if="tab === 'volumes'" class="grid">
+      <section class="card">
+        <header><span class="tile blue"><v-icon size="17">mdi-database-export-outline</v-icon></span><h3>{{ $t('备份') }}</h3></header>
+        <div class="field"><v-icon size="15">mdi-harddisk</v-icon>
+          <input v-model="volumeName" class="lm-input" :placeholder="$t('数据卷名')"></div>
+        <div class="field"><v-icon size="15">mdi-folder-zip-outline</v-icon>
+          <input v-model="volumeTar" class="lm-input mono" :placeholder="$t('备份 tar 本机路径')"></div>
+        <div class="field"><v-icon size="15">mdi-cube-outline</v-icon>
+          <input v-model="helperImage" class="lm-input mono" :placeholder="$t('辅助镜像（默认 busybox:latest，须已存在）')"></div>
+        <div class="actions">
+          <button class="lm-btn primary big" :disabled="isBusy('long:volume_backup') || !real || !volumeName || !volumeTar" @click="backupVolume">
+            <v-icon size="15">mdi-download-outline</v-icon>{{ $t('备份数据卷') }}</button>
+        </div>
+      </section>
+      <section class="card">
+        <header><span class="tile green"><v-icon size="17">mdi-database-import-outline</v-icon></span><h3>{{ $t('恢复') }}</h3>
+          <span class="chip warn" :title="$t('正在使用的卷会识别并给出一致性说明；数据库类卷建议停写后备份。恢复优先到新卷，原卷不动')">{{ $t('恢复到新卷，原卷不动') }}</span></header>
+        <div class="field"><v-icon size="15">mdi-harddisk-plus</v-icon>
+          <input v-model="newVolumeName" class="lm-input" :placeholder="$t('恢复到的新卷名（不覆盖现有卷）')"></div>
+        <div class="actions col">
+          <button class="lm-btn primary big" :disabled="isBusy('long:volume_restore') || !real || !newVolumeName || !volumeTar" @click="restoreVolume">
+            <v-icon size="15">mdi-backup-restore</v-icon>{{ $t('恢复到新卷并核对') }}</button>
+          <button class="lm-btn big" @click="cleanupHelpers">
+            <v-icon size="15">mdi-broom</v-icon>{{ $t('回收遗留 helper 容器') }}</button>
+        </div>
+      </section>
+      <pre v-if="volumeResult" class="log mono span2">{{ volumeResult }}</pre>
+    </div>
 
     <!-- DOCKER07 拓扑关系 -->
-    <template v-else-if="tab === 'topology'">
-      <button class="lm-btn primary" :disabled="isBusy('topology') || !real" @click="loadTopology">{{ $t('刷新拓扑') }}</button>
-      <template v-for="(nodes, kind) in topologyGroups" :key="kind">
-        <div class="sec">{{ kindLabel(kind) }}</div>
-        <div v-for="n in nodes" :key="n.id" class="row-card" :class="{ on: selectedNode === n.id }"
-          @click="selectNode(n)">
-          <b>{{ $t(n.label || '') }}</b><span class="muted small">{{ $t(n.detail || '') }}</span>
+    <div v-else-if="tab === 'topology'" class="topo">
+      <div class="topo-head">
+        <button class="lm-btn primary" :disabled="isBusy('topology') || !real" @click="loadTopology">
+          <v-icon size="15">mdi-refresh</v-icon>{{ $t('刷新拓扑') }}</button>
+        <span v-if="topologyCount" class="chip">{{ topologyCount }}</span>
+      </div>
+      <div v-if="topologyCount" class="grid topo-grid">
+        <section v-for="(nodes, kind) in topologyGroups" :key="kind" class="card">
+          <header><span class="tile" :class="kindTone(kind)"><v-icon size="17">{{ kindIcon(kind) }}</v-icon></span>
+            <h3>{{ kindLabel(kind) }}</h3><span class="chip">{{ nodes.length }}</span></header>
+          <div class="nodes">
+            <button v-for="n in nodes" :key="n.id" class="node" :class="{ on: selectedNode === n.id }" @click="selectNode(n)">
+              <b>{{ $t(n.label || '') }}</b><span v-if="n.detail">{{ $t(n.detail || '') }}</span></button>
+          </div>
+        </section>
+      </div>
+      <div v-else class="card empty-card"><div class="empty"><v-icon size="30">mdi-sitemap-outline</v-icon><span>{{ $t('暂无拓扑') }}</span></div></div>
+      <section v-if="impact.length" class="card">
+        <header><span class="tile purple"><v-icon size="17">mdi-graph-outline</v-icon></span><h3>{{ $t('依赖与影响范围') }}</h3>
+          <span class="chip">{{ impact.length }}</span></header>
+        <div class="nodes">
+          <div v-for="line in impact" :key="line" class="impact mono">{{ line }}</div>
         </div>
-      </template>
-      <div v-if="impact.length" class="sec">{{ $t('依赖与影响范围') }}</div>
-      <div v-for="line in impact" :key="line" class="muted mono small">{{ line }}</div>
-    </template>
+      </section>
+    </div>
   </div>
 </template>
 <script setup>
@@ -149,9 +230,12 @@ const isBusy = (op) => busyOps.has(op)
 const taskProgress = ref(null)
 let currentTaskId = null
 const tabs = computed(() => [
-  { key: 'compose', label: 'Compose' }, { key: 'update', label: $t('更新与限额') },
-  { key: 'build', label: $t('构建') }, { key: 'files', label: $t('文件与日志') },
-  { key: 'volumes', label: $t('数据卷') }, { key: 'topology', label: $t('拓扑') },
+  { key: 'compose', label: 'Compose', icon: 'mdi-layers-outline' },
+  { key: 'update', label: $t('更新与限额'), icon: 'mdi-sync' },
+  { key: 'build', label: $t('构建'), icon: 'mdi-package-variant-closed' },
+  { key: 'files', label: $t('文件与日志'), icon: 'mdi-folder-outline' },
+  { key: 'volumes', label: $t('数据卷'), icon: 'mdi-harddisk' },
+  { key: 'topology', label: $t('拓扑'), icon: 'mdi-sitemap-outline' },
 ])
 async function call(action, payload = {}) {
   if (busyOps.has(action)) throw new Error('该操作正在执行')
@@ -235,6 +319,7 @@ async function applyLimits() {
 }
 // DOCKER04
 const dockerfile = ref('FROM busybox:latest\nCMD ["sh"]\n'), buildTag = ref(''), buildResult = ref('')
+const dockerfileLines = computed(() => dockerfile.value.split('\n').filter(l => l.trim()).length)
 async function buildImage() {
   const r = await longTask('build', { dockerfile: dockerfile.value, tag: buildTag.value }).catch(() => null)
   buildResult.value = r ? $t("{0}\n镜像 ID: {1}", [r.log, r.image_id]) : ''
@@ -282,6 +367,15 @@ async function restoreVolume() {
 // DOCKER07
 const graph = ref(null), selectedNode = ref(''), impact = ref([])
 const topologyGroups = computed(() => groupTopology(graph.value))
+const topologyCount = computed(() => Object.values(topologyGroups.value).reduce((a, n) => a + n.length, 0))
+const kindIcon = kind => ({
+  container: 'mdi-cube-outline', compose_service: 'mdi-layers-outline', port: 'mdi-connection',
+  network: 'mdi-lan', volume: 'mdi-harddisk', bind: 'mdi-folder-network',
+}[kind] || 'mdi-cube-outline')
+const kindTone = kind => ({
+  container: 'blue', compose_service: 'purple', port: 'teal',
+  network: 'green', volume: 'orange', bind: 'grey',
+}[kind] || 'grey')
 const kindLabel = kind => ({
   container: $t('容器'), compose_service: $t('Compose 服务'), port: $t('端口'),
   network: $t('网络'), volume: $t('数据卷'), bind: $t('绑定挂载'),
@@ -297,33 +391,89 @@ async function selectNode(node) {
 }
 </script>
 <style scoped>
-.docker-adv{flex:1;display:flex;flex-direction:column;gap:10px;font-size:12.5px;padding:14px;overflow:auto;min-height:0}
-.docker-adv>.lm-input{max-width:560px;height:32px;border-radius:100px;padding:0 14px}
-.docker-adv>.lm-btn{align-self:flex-start;border-radius:100px;height:32px;padding:0 18px}
-.docker-adv .tools .lm-btn{border-radius:100px;height:32px;padding:0 16px}
-.docker-adv .tools .lm-input{height:32px;border-radius:100px;padding:0 14px}
-.seg{display:inline-flex;align-self:flex-start;flex-wrap:wrap;gap:2px;background:var(--surface);border:1px solid var(--border-soft);border-radius:100px;padding:3px}
-.seg button{height:30px;padding:0 16px;border-radius:100px;background:transparent;color:var(--muted);font-size:12.5px;cursor:pointer}
+.docker-adv{flex:1;display:flex;flex-direction:column;gap:14px;font-size:12.5px;padding:16px;overflow:auto;min-height:0}
+.head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.seg{display:inline-flex;flex-wrap:wrap;gap:2px;background:var(--surface);border:1px solid var(--border-soft);border-radius:100px;padding:3px}
+.seg button{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 16px;border-radius:100px;background:transparent;color:var(--muted);font-size:12.5px;cursor:pointer;transition:background-color .15s,color .15s}
+.seg button:hover{color:var(--text)}
 .seg button.on{background:var(--text);color:var(--surface);font-weight:600}
-.tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:860px}
-.tools label{display:inline-flex;align-items:center;gap:7px;color:var(--muted)}
-.grow{flex:1;min-width:140px}
-.num{width:92px}
-.area{width:100%;max-width:860px;resize:vertical;padding:12px 14px;border-radius:12px}
-.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;max-width:860px}
-.kv>div{display:flex;flex-direction:column;gap:5px;background:var(--surface);border:1px solid var(--border-soft);border-radius:12px;padding:12px 14px}
+.note-chip{display:inline-flex;align-items:center;gap:5px;background:rgba(217,147,13,.12);color:var(--warning);border-radius:100px;padding:5px 13px;font-size:11.5px;font-weight:550;cursor:help}
+.banner{display:flex;align-items:center;gap:9px;border-radius:12px;padding:11px 15px;font-size:12.5px;word-break:break-all}
+.banner.err{background:rgba(214,69,69,.08);color:var(--danger);border:1px solid rgba(214,69,69,.25)}
+.banner.ok{background:rgba(46,158,91,.08);color:var(--success);border:1px solid rgba(46,158,91,.25)}
+.banner.prog{background:var(--surface);border:1px solid var(--border-soft)}
+.banner .bar{flex:1;height:6px;border-radius:100px;background:var(--surface-2);overflow:hidden}
+.banner .bar i{display:block;height:100%;border-radius:100px;background:var(--primary);transition:width .25s}
+.spin{animation:adv-spin 1s linear infinite}
+@keyframes adv-spin{to{transform:rotate(360deg)}}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:14px;align-items:start}
+.grid.build{grid-template-columns:minmax(480px,1.6fr) minmax(300px,1fr)}
+.span2{grid-column:1/-1}
+.card{background:var(--surface);border:1px solid var(--border-soft);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.card header{display:flex;align-items:center;gap:10px}
+.card h3{font-size:14px;font-weight:650;margin:0;flex:1;min-width:0}
+.tile{flex:none;width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;background:var(--surface-2);color:var(--muted)}
+.tile.blue{background:rgba(54,113,232,.12);color:#3671E8}
+.tile.green{background:rgba(46,158,91,.12);color:#2E9E5B}
+.tile.purple{background:rgba(124,77,190,.12);color:#7C4DBE}
+.tile.teal{background:rgba(46,158,139,.12);color:#2E9E8B}
+.tile.orange{background:rgba(232,161,60,.14);color:#C47B12}
+.tile.grey{background:var(--surface-2);color:var(--muted)}
+.chip{flex:none;display:inline-flex;align-items:center;height:22px;padding:0 10px;border-radius:100px;background:var(--surface-2);color:var(--muted);font-size:11px;font-weight:600;white-space:nowrap}
+.chip.ok{background:rgba(46,158,91,.12);color:var(--success)}
+.chip.warn{background:rgba(217,147,13,.12);color:var(--warning);cursor:help}
+.field{display:flex;align-items:center;gap:9px;background:var(--surface-2);border:1px solid transparent;border-radius:12px;padding:5px 6px 5px 13px;transition:border-color .15s,background-color .15s}
+.field:focus-within{border-color:var(--primary);background:var(--surface)}
+.field>.v-icon{flex:none;color:var(--muted)}
+.field .lm-input{flex:1;min-width:0;height:30px;border:none;background:transparent;padding:0 2px;font-size:12.5px}
+.field .lm-input:focus{outline:none;box-shadow:none}
+.field .lm-btn{flex:none;border-radius:9px;height:30px;padding:0 15px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto}
+.actions.col{flex-direction:column;align-items:stretch}
+.actions .lm-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:10px;height:34px;padding:0 18px;font-weight:550}
+.actions .lm-btn.big{height:38px}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.kv>div{display:flex;flex-direction:column;gap:5px;background:var(--surface-2);border-radius:11px;padding:11px 13px;min-width:0}
+.kv>div.wide{grid-column:1/-1}
 .kv span{color:var(--muted);font-size:11px}
-.kv b{font-weight:600;word-break:break-all}
-.sec{font-size:11px;font-weight:600;color:var(--muted);margin-top:8px}
-.row-card{border:1px solid var(--border-soft);border-radius:12px;padding:11px 14px;display:flex;gap:10px;align-items:center;cursor:pointer;background:var(--surface);max-width:860px}
-.row-card:hover{border-color:var(--primary)}
-.row-card.on{border-color:var(--primary);background:var(--primary-soft)}
-.log{max-height:300px;overflow:auto;background:var(--surface);border:1px solid var(--border-soft);border-radius:12px;padding:12px 14px;white-space:pre-wrap;word-break:break-all;font-size:11.5px;line-height:1.65;max-width:860px}
-.file-row{display:flex;align-items:center;gap:7px;padding:3px 0}
-.err{color:var(--danger);word-break:break-all}
-.notice{color:var(--success)}
-.note-chip{align-self:flex-start;background:rgba(217,147,13,.12);color:var(--warning);border-radius:100px;padding:5px 13px;font-size:11.5px;font-weight:550}
-.warn-chip{align-self:flex-start;background:rgba(217,147,13,.12);color:var(--warning);border-radius:100px;padding:4px 12px;font-size:11.5px;font-weight:550;cursor:help}
-.small{font-size:11px}
+.kv b{font-weight:600;word-break:break-all;font-size:13px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips i{font-style:normal;background:var(--surface);border:1px solid var(--border-soft);border-radius:100px;padding:2px 11px;font-size:11.5px;color:var(--text)}
+.empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;padding:30px 12px;color:var(--muted);border:1.5px dashed var(--border-soft);border-radius:12px;font-size:12.5px}
+.empty.sm{padding:20px 12px;border:none}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.metric{display:flex;flex-direction:column;gap:4px;background:var(--surface-2);border-radius:12px;padding:12px 14px;min-width:0}
+.metric>span{display:inline-flex;align-items:center;gap:5px;color:var(--muted);font-size:11.5px;font-weight:550}
+.metric small{color:var(--muted);font-size:11px}
+.num-in{width:100%;border:none;background:transparent;font-size:24px;font-weight:700;color:var(--text);padding:2px 0;min-width:0}
+.num-in:focus{outline:none}
+.sel-in{width:100%;border:none;background:transparent;font-size:14px;font-weight:650;color:var(--text);padding:7px 0 6px;cursor:pointer;min-width:0}
+.sel-in:focus{outline:none}
+.editor .area{width:100%;resize:vertical;border:1px solid var(--border-soft);border-radius:12px;background:var(--editor);color:var(--text);padding:14px 16px;font-size:12.5px;line-height:1.7;min-height:240px}
+.editor .area:focus{outline:none;border-color:var(--primary)}
+.list{display:flex;flex-direction:column;gap:2px;background:var(--surface-2);border-radius:12px;padding:7px;max-height:280px;overflow:auto}
+.file-row{display:flex;align-items:center;gap:10px;padding:5px 8px;border-radius:9px}
+.file-row:hover{background:var(--hover)}
+.ftile{flex:none;width:28px;height:28px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:var(--surface);color:var(--muted)}
+.ftile.dir{color:#2496ED}
+.fname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.loglist{gap:0}
+.log-row{display:flex;gap:9px;align-items:baseline;padding:4px 8px;border-radius:8px;font-size:11.5px;line-height:1.6}
+.log-row:hover{background:var(--hover)}
+.src{flex:none;background:var(--surface);border:1px solid var(--border-soft);border-radius:100px;padding:0 8px;font-size:10.5px;color:var(--muted)}
+.ltime{flex:none;color:var(--muted);font-size:11px}
+.ltext{word-break:break-all;min-width:0}
+.log{max-height:320px;overflow:auto;background:var(--surface);border:1px solid var(--border-soft);border-radius:14px;padding:14px 16px;white-space:pre-wrap;word-break:break-all;font-size:11.5px;line-height:1.65;margin:0}
+.topo{display:flex;flex-direction:column;gap:14px}
+.topo-head{display:flex;align-items:center;gap:10px}
+.topo-head .lm-btn{display:inline-flex;align-items:center;gap:6px;border-radius:10px;height:34px;padding:0 18px;font-weight:550}
+.topo-grid{grid-template-columns:repeat(auto-fill,minmax(320px,1fr))}
+.nodes{display:flex;flex-direction:column;gap:6px}
+.node{display:flex;align-items:center;gap:10px;text-align:left;background:var(--surface-2);border:1px solid transparent;border-radius:11px;padding:10px 13px;cursor:pointer;color:var(--text);min-width:0;transition:border-color .15s,background-color .15s}
+.node:hover{border-color:var(--primary)}
+.node.on{border-color:var(--primary);background:var(--primary-soft)}
+.node b{font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.node span{margin-left:auto;color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:55%}
+.impact{background:var(--surface-2);border-radius:11px;padding:10px 13px;font-size:11.5px;word-break:break-all}
 .mono{font-family:ui-monospace,Menlo,Consolas,monospace}
 </style>

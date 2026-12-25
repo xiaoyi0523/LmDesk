@@ -632,4 +632,8 @@ export default {
   '已创建': 'Created',
   '失败自动恢复': 'Auto-restore on failure',
   '恢复到新卷，原卷不动': 'Restores to a new volume; original untouched',
+  '未绑定': 'Not bound',
+  '更新镜像': 'Update image',
+  '容器文件': 'Container files',
+  '暂无拓扑': 'No topology yet',
 }
