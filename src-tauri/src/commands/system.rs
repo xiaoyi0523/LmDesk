@@ -143,7 +143,11 @@ pub(crate) fn backup_to_dir(state: &AppState, dir: &str) -> Result<String, Strin
 #[derive(Serialize)]
 pub struct CliStatus {
     pub name: String,
+    /// 仅 status == "ready" 时为 true（C08：文件存在不等于可用）。
     pub available: bool,
+    /// ready / not_found / not_executable / version_failed / timeout；
+    /// LmDesk 自身行另有 disabled / not_installed / not_on_path。
+    pub status: String,
     pub path: Option<String>,
     pub version: Option<String>,
     pub error: Option<String>,
@@ -176,42 +180,152 @@ pub(crate) fn which_cli(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// 跑一条版本命令，2 秒超时强杀，取首行非空输出（stdout 优先，ssh 走 stderr）。
-pub(crate) fn cli_version(path: &PathBuf, args: &[&str]) -> Result<String, String> {
-    let mut child = std::process::Command::new(path)
+/// PATH 中同名文件（不查可执行位）：区分 not_found 与 not_executable 用。
+pub(crate) fn which_cli_any(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        #[allow(unused_mut)]
+        let mut candidates = vec![dir.join(name)];
+        #[cfg(windows)]
+        candidates.push(dir.join(format!("{name}.exe")));
+        for cand in candidates {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// 外部 CLI 探测结果（C08）：状态与版本/错误分离，available 只认 ready。
+pub(crate) struct CliProbe {
+    pub status: &'static str,
+    pub version: Option<String>,
+    pub error: Option<String>,
+}
+
+fn summarize_output(stdout: &[u8], stderr: &[u8]) -> String {
+    // stderr 优先（失败诊断多在 stderr；ssh -V 也走 stderr），首行非空限长
+    for bytes in [stderr, stdout] {
+        let text = String::from_utf8_lossy(bytes);
+        if let Some(line) = text.lines().map(str::trim).find(|l| !l.is_empty()) {
+            return line.chars().take(200).collect();
+        }
+    }
+    String::new()
+}
+
+/// 跑一条版本命令：先起线程读 pipe 再等退出（大输出不阻塞），
+/// 2 秒超时强杀，尊重退出码——非零即 version_failed 并带 stderr 摘要。
+pub(crate) fn cli_probe(path: &PathBuf, args: &[&str]) -> CliProbe {
+    use std::io::Read as _;
+    let mut child = match std::process::Command::new(path)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(friendly)?;
+    {
+        Ok(c) => c,
+        Err(e) => {
+            let status = match e.kind() {
+                std::io::ErrorKind::NotFound => "not_found",
+                std::io::ErrorKind::PermissionDenied => "not_executable",
+                _ => "version_failed",
+            };
+            return CliProbe { status, version: None, error: Some(friendly(e)) };
+        }
+    };
+    // 并发读 stdout/stderr（各保留前 64KB，其余排空防 pipe 塞满阻塞子进程）
+    let mut readers = Vec::new();
+    for pipe in [child.stdout.take(), child.stderr.take()] {
+        if let Some(mut pipe) = pipe {
+            readers.push(std::thread::spawn(move || {
+                let mut kept = Vec::new();
+                let mut buf = [0u8; 8192];
+                loop {
+                    match pipe.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if kept.len() < 64 * 1024 {
+                                kept.extend_from_slice(&buf[..n.min(64 * 1024 - kept.len())]);
+                            }
+                        }
+                    }
+                }
+                kept
+            }));
+        }
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
+    let exit = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break Some(status),
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("版本检测超时（2 秒）".into());
+                    break None;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => {
+                return CliProbe {
+                    status: "version_failed",
+                    version: None,
+                    error: Some(e.to_string()),
+                }
+            }
         }
-    }
-    let out = child.wait_with_output().map_err(friendly)?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let text = if text.trim().is_empty() {
-        String::from_utf8_lossy(&out.stderr).into_owned()
-    } else {
-        text.into_owned()
     };
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let mut outputs = readers.into_iter().map(|r| r.join().unwrap_or_default());
+    let stdout = outputs.next().unwrap_or_default();
+    let stderr = outputs.next().unwrap_or_default();
+    let Some(status) = exit else {
+        return CliProbe {
+            status: "timeout",
+            version: None,
+            error: Some("版本检测超时（2 秒）".into()),
+        };
+    };
+    if !status.success() {
+        let summary = summarize_output(&stdout, &stderr);
+        let code = status
+            .code()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "信号终止".into());
+        return CliProbe {
+            status: "version_failed",
+            version: None,
+            error: Some(if summary.is_empty() {
+                format!("版本命令退出码 {code}")
+            } else {
+                format!("版本命令退出码 {code}：{summary}")
+            }),
+        };
+    }
+    // 成功：版本行 stdout 优先（ssh -V 走 stderr 时回退）
+    let line = {
+        let out_text = String::from_utf8_lossy(&stdout);
+        let first = out_text.lines().map(str::trim).find(|l| !l.is_empty());
+        match first {
+            Some(l) => l.chars().take(120).collect::<String>(),
+            None => summarize_output(&[], &stderr).chars().take(120).collect(),
+        }
+    };
     if line.is_empty() {
-        Err("无版本输出".into())
+        CliProbe { status: "version_failed", version: None, error: Some("无版本输出".into()) }
     } else {
-        Ok(line.chars().take(120).collect())
+        CliProbe { status: "ready", version: Some(line), error: None }
+    }
+}
+
+/// 兼容旧签名：ready 回版本行，其余 Err 带诊断（测试与旧调用方用）。
+pub(crate) fn cli_version(path: &PathBuf, args: &[&str]) -> Result<String, String> {
+    let probe = cli_probe(path, args);
+    match probe.version {
+        Some(v) => Ok(v),
+        None => Err(probe.error.unwrap_or_else(|| "版本检测失败".into())),
     }
 }
 
@@ -220,16 +334,26 @@ pub(crate) fn own_cli_status() -> CliStatus {
     let cfg = settings_backend::cli_config();
     let shim = settings_backend::shim_path(&cfg.alias);
     let installed = shim.is_file();
+    let on_path = settings_backend::shim_dir_on_path(&shim);
     CliStatus {
         name: format!("LmDesk CLI（{}）", cfg.alias),
-        available: cfg.enabled && installed && settings_backend::shim_dir_on_path(&shim),
+        available: cfg.enabled && installed && on_path,
+        status: if !cfg.enabled {
+            "disabled".into()
+        } else if !installed {
+            "not_installed".into()
+        } else if !on_path {
+            "not_on_path".into()
+        } else {
+            "ready".into()
+        },
         path: Some(shim.to_string_lossy().into_owned()),
         version: Some(env!("CARGO_PKG_VERSION").to_string()),
         error: if !cfg.enabled {
             Some("已在设置中禁用 CLI".into())
         } else if !installed {
             Some("命令入口未安装，在设置中启用 CLI 后自动安装".into())
-        } else if !settings_backend::shim_dir_on_path(&shim) {
+        } else if !on_path {
             Some("命令目录不在当前 PATH 中，新开终端或重新启用 CLI 后生效".into())
         } else {
             None
@@ -254,25 +378,44 @@ pub(crate) async fn cli_status() -> Result<Vec<CliStatus>, String> {
             let handles: Vec<_> = tools
                 .into_iter()
                 .map(|(name, args)| {
-                    scope.spawn(move || match which_cli(name) {
+                    scope.spawn(move || match which_cli_any(name) {
                         None => CliStatus {
                             name: name.into(),
                             available: false,
+                            status: "not_found".into(),
                             path: None,
                             version: None,
                             error: Some("PATH 中未找到".into()),
                         },
                         Some(path) => {
-                            let (version, error) = match cli_version(&path, args) {
-                                Ok(v) => (Some(v), None),
-                                Err(e) => (None, Some(e)),
+                            // 文件在但不可执行与版本命令失败分开报（C08）
+                            #[cfg(unix)]
+                            let executable = {
+                                use std::os::unix::fs::PermissionsExt;
+                                path.metadata()
+                                    .map(|m| m.permissions().mode() & 0o111 != 0)
+                                    .unwrap_or(false)
                             };
+                            #[cfg(not(unix))]
+                            let executable = true;
+                            if !executable {
+                                return CliStatus {
+                                    name: name.into(),
+                                    available: false,
+                                    status: "not_executable".into(),
+                                    path: Some(path.to_string_lossy().into_owned()),
+                                    version: None,
+                                    error: Some("文件存在但不可执行（缺少执行权限）".into()),
+                                };
+                            }
+                            let probe = cli_probe(&path, args);
                             CliStatus {
                                 name: name.into(),
-                                available: true,
+                                available: probe.status == "ready",
+                                status: probe.status.into(),
                                 path: Some(path.to_string_lossy().into_owned()),
-                                version,
-                                error,
+                                version: probe.version,
+                                error: probe.error,
                             }
                         }
                     })
@@ -284,6 +427,7 @@ pub(crate) async fn cli_status() -> Result<Vec<CliStatus>, String> {
                     h.join().unwrap_or_else(|_| CliStatus {
                         name: "?".into(),
                         available: false,
+                        status: "version_failed".into(),
                         path: None,
                         version: None,
                         error: Some("检测线程异常".into()),
@@ -380,35 +524,15 @@ pub(crate) fn cli_apply(
 }
 
 /// 界面释放 CLI 认领（横幅「释放」按钮，frontend cli-claim.js）：
-/// 按连接名（或 id）找连接并强制释放注册表认领，广播 cli-release
-/// 让各窗口同步清只读镜像。找不到连接/未被认领回 Ok(false) 不报错，
-/// 前端据此照常清本地状态，不会因 reject 卡住横幅。
+/// target 可为 asset_id 或连接名；名字多义报错列候选 id，
+/// 绝不按第一个同名释放（C02）。新前端请用 cli_force_release(asset_id)。
 #[tauri::command]
 pub(crate) fn cli_claim_release(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     name: String,
 ) -> Result<bool, String> {
-    let target = name.trim();
-    if target.is_empty() {
-        return Ok(false);
-    }
-    let assets = with_store_state(state.inner(), |s| s.list(None).map_err(friendly))?;
-    let asset = assets
-        .iter()
-        .find(|a| a.id == target)
-        .or_else(|| assets.iter().find(|a| a.name == target));
-    let Some(asset) = asset else {
-        return Ok(false);
-    };
-    let released = settings_backend::claim_release(&asset.id, 0);
-    if released {
-        let _ = app.emit(
-            "cli-release",
-            serde_json::json!({ "id": asset.id, "name": asset.name }),
-        );
-    }
-    Ok(released)
+    super::cli_ipc::force_release_by_target(&app, state.inner(), &name)
 }
 
 /// 用系统默认浏览器打开外部链接（关于页/更新崩溃面板）。
@@ -431,208 +555,9 @@ pub(crate) fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 处理一条 CLI 请求（list/open/claim/status），返回响应 JSON。
-/// CLI 未启用时拒绝 list/open/claim；status 恒可查（报告运行与启用状态）。
-/// list 只回连接名/类型/主机，绝不带密码等凭证。
-pub(crate) fn handle_cli_request<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    state: &AppState,
-    kind: &str,
-    arg: Option<&str>,
-    holder_pid: u64,
-) -> serde_json::Value {
-    let cfg = settings_backend::cli_config();
-    let err = |msg: String| serde_json::json!({ "ok": false, "error": msg });
-    if kind == "status" {
-        let unlocked = state
-            .store
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false);
-        return serde_json::json!({
-            "ok": true,
-            "message": format!(
-                "LmDesk 运行中（版本 {}，CLI {}，别名 {}，连接库{}）",
-                env!("CARGO_PKG_VERSION"),
-                if cfg.enabled { "已启用" } else { "已禁用" },
-                cfg.alias,
-                if unlocked { "已解锁" } else { "未解锁" }
-            ),
-        });
-    }
-    if !matches!(kind, "list" | "open" | "claim" | "release" | "send") {
-        return err(format!("未知 CLI 请求：{kind}"));
-    }
-    // 全局锁定：锁定期间 CLI 数据操作暂停（status 上面已放行报告状态）
-    if settings_backend::app_locked() {
-        return err("LmDesk 已锁定，CLI 操作暂停；请先在应用中解锁".into());
-    }
-    if !cfg.enabled {
-        return err("CLI 已在 LmDesk 设置中禁用，请先在设置里启用 CLI".into());
-    }
-    let assets = match with_store_state(state, |s| s.list(None).map_err(friendly)) {
-        Ok(a) => a,
-        Err(e) => return err(e),
-    };
-    if kind == "list" {
-        let items: Vec<serde_json::Value> = assets
-            .iter()
-            .map(|a| {
-                serde_json::json!({
-                    "id": a.id,
-                    "name": a.name,
-                    "type": a.kind.as_str(),
-                    "host": a.host.clone().unwrap_or_default(),
-                })
-            })
-            .collect();
-        return serde_json::json!({ "ok": true, "items": items });
-    }
-    // open / claim / release / send（send 的 arg 为「连接名\n文本」）
-    if matches!(kind, "claim" | "release" | "send") && !cfg.claim {
-        return err("CLI 认领未在 LmDesk 设置中允许，请先开启「允许 CLI 认领连接」".into());
-    }
-    let (target_raw, send_text) = if kind == "send" {
-        match arg.and_then(|a| a.split_once('\n')) {
-            Some((name, text)) => (Some(name), Some(text.to_string())),
-            None => (None, None),
-        }
-    } else {
-        (arg, None)
-    };
-    let Some(target) = target_raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return err(format!("用法：{} {kind} <连接名>", cfg.alias));
-    };
-    let by_id: Vec<&Asset> = assets.iter().filter(|a| a.id == target).collect();
-    let found = if !by_id.is_empty() {
-        by_id
-    } else {
-        assets.iter().filter(|a| a.name == target).collect()
-    };
-    let asset = match found.as_slice() {
-        [one] => *one,
-        [] => return err(format!("找不到连接「{target}」，先用 {} list 查看连接名", cfg.alias)),
-        many => {
-            return err(format!(
-                "有 {} 个连接同名「{target}」，请改用连接 id 打开（{} list 可查看）",
-                many.len(),
-                cfg.alias
-            ))
-        }
-    };
-    if kind == "release" {
-        if settings_backend::claim_release(&asset.id, 0) {
-            let _ = app.emit("cli-release", serde_json::json!({ "id": asset.id, "name": asset.name }));
-            return serde_json::json!({ "ok": true, "message": format!("已释放连接「{}」的认领，应用恢复控制", asset.name) });
-        }
-        return err(format!("连接「{}」未被认领", asset.name));
-    }
-    if kind == "send" {
-        if settings_backend::claim_holder(&asset.id).is_none() {
-            return err(format!("连接「{}」未被认领，先用 {} claim {} 认领", asset.name, cfg.alias, asset.name));
-        }
-        let text = send_text.unwrap_or_default();
-        if let Err(e) = app.emit("cli-send", serde_json::json!({ "id": asset.id, "name": asset.name, "text": text })) {
-            return err(format!("发送输入失败：{e}"));
-        }
-        return serde_json::json!({ "ok": true, "message": format!("已向连接「{}」发送输入", asset.name) });
-    }
-    if kind == "claim" {
-        if let Err(e) = settings_backend::claim_acquire(&asset.id, holder_pid) {
-            return err(e);
-        }
-    }
-    if kind == "open" {
-        if let Some(holder) = settings_backend::claim_holder(&asset.id) {
-            return err(format!("连接「{}」已被 CLI 进程 {} 认领，请先 release", asset.name, holder.holder_pid));
-        }
-    }
-    let claim = kind == "claim";
-    // 窗口被销毁（destroy 档）时先重建再 emit：前端挂载注册监听需要时间，
-    // 立即 emit 会丢事件，故重建路径延迟发送；窗口已存在则直接发。
-    let window_existed = app.get_webview_window("main").is_some();
-    show_main_window(app);
-    if !window_existed {
-        std::thread::sleep(std::time::Duration::from_millis(1200));
-    }
-    let payload = serde_json::json!({
-        "id": asset.id,
-        "name": asset.name,
-        "kind": asset.kind.as_str(),
-        "claim": claim,
-    });
-    if let Err(e) = app.emit("cli-open", payload) {
-        return err(format!("通知应用打开连接失败：{e}"));
-    }
-    serde_json::json!({
-        "ok": true,
-        "message": if claim {
-            format!("已认领连接「{}」，已在 LmDesk 中打开", asset.name)
-        } else {
-            format!("已在 LmDesk 中打开连接「{}」", asset.name)
-        },
-    })
-}
-
-/// CLI 请求轮询线程：读 ~/.lmdesk/cli/requests/*.json，处理后写
-/// responses/<id>.json 并删除请求。应用常驻（含隐藏到托盘）期间一直跑。
-pub(crate) fn spawn_cli_request_poller<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: AppState) {
-    std::thread::spawn(move || loop {
-        let req_dir = lm_cli::cli_dir().join("requests");
-        let resp_dir = lm_cli::cli_dir().join("responses");
-        if let Ok(entries) = std::fs::read_dir(&req_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                    continue;
-                }
-                let Ok(text) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                // 先删请求再处理：处理中途崩溃也不重复执行 open/claim
-                let _ = std::fs::remove_file(&path);
-                let Ok(req) = serde_json::from_str::<serde_json::Value>(&text) else {
-                    continue;
-                };
-                let Some(id) = req.get("id").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                // id 进响应文件名，只接受 uuid 形态字符防路径穿越
-                if id.is_empty()
-                    || !id
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-')
-                {
-                    continue;
-                }
-                // 过期请求（CLI 已超时放弃/应用重启前的残留）不执行，防误打开连接
-                if let Some(ts) = req.get("ts").and_then(|v| v.as_i64()) {
-                    if chrono::Local::now().timestamp() - ts > 60 {
-                        continue;
-                    }
-                }
-                let kind = req.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-                let arg = req.get("arg").and_then(|v| v.as_str());
-                let holder_pid = req.get("pid").and_then(|v| v.as_u64()).unwrap_or(0);
-                // 鉴权：无令牌/错令牌拒绝并记审计日志（本机任意进程写文件不能冒充 CLI）
-                let resp = if !settings_backend::cli_token_valid(req.get("token").and_then(|v| v.as_str())) {
-                    eprintln!("[LmDesk] CLI 请求鉴权失败已拒绝：kind={kind} pid={holder_pid}");
-                    serde_json::json!({ "ok": false, "error": "CLI 鉴权失败：令牌无效，请确认 LmDesk 正在运行后重试" })
-                } else {
-                    eprintln!("[LmDesk] CLI 请求：kind={kind} pid={holder_pid}");
-                    handle_cli_request(&app, &state, kind, arg, holder_pid)
-                };
-                if std::fs::create_dir_all(&resp_dir).is_ok() {
-                    let tmp = resp_dir.join(format!("{id}.json.tmp"));
-                    if std::fs::write(&tmp, resp.to_string()).is_ok() {
-                        let _ = std::fs::rename(&tmp, resp_dir.join(format!("{id}.json")));
-                    }
-                }
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(400));
-    });
-}
+/// CLI 协议处理与文件 IPC 轮询在 commands::cli_ipc（审计 C02–C04/C10/C13/C14），
+/// 此处转发保持 lib.rs 既有引用路径不变。
+pub(crate) use super::cli_ipc::{handle_cli_request, spawn_cli_request_poller};
 
 /// 自动备份一次检查（审计四-33）：每日到设定时刻（默认凌晨 03:00）执行；
 /// 应用未运行错过时点时，启动后首次检查补做一次并标注「启动补做」。

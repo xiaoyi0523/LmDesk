@@ -26,6 +26,7 @@ pub(crate) mod commands {
     pub(crate) mod remote;
     pub(crate) mod transfer;
     pub(crate) mod system;
+    pub(crate) mod cli_ipc;
     pub(crate) mod ai;
     pub(crate) mod ai_tools;
     pub(crate) mod ai_tools_remote;
@@ -56,6 +57,7 @@ pub(crate) use commands::assets::*;
 pub(crate) use commands::remote::*;
 pub(crate) use commands::transfer::*;
 pub(crate) use commands::system::*;
+pub(crate) use commands::cli_ipc::*;
 pub(crate) use commands::ai::*;
 pub(crate) use commands::ai_agent::*;
 pub(crate) use commands::mcp::*;
@@ -338,7 +340,7 @@ pub fn run() {
             settings_backend::data_dir_status, settings_backend::data_dir_migrate, settings_backend::data_dir_decline_migration,
             settings_backend::lock_state_set, settings_backend::autostart_status, settings_backend::autostart_set,
             settings_backend::backup_status, settings_backend::install_id, settings_backend::tray_set_language,
-            cli_apply, cli_claim_release, open_external_url, backup_schedule_apply, check_update, update_install_channel, update_install_cancel,
+            cli_apply, cli_claim_release, cli_force_release, cli_claims, cli_ack, cli_frontend_ready, open_external_url, backup_schedule_apply, check_update, update_install_channel, update_install_cancel,
             crash_log::crash_log_list, crash_log::crash_log_read, crash_log::crash_log_export, crash_log::crash_log_clear, crash_log::crash_log_report_frontend,
             db_schema, db_sync_compare_schema, db_sync_compare_data, db_sync_execute,
             db_table_design, db_design_preview, db_design_apply, db_design_types,
