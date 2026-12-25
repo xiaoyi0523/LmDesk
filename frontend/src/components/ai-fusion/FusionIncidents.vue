@@ -1,16 +1,14 @@
 <template>
   <!-- 事故工作台：incident 列表 + 时间线 + 证据 + 诊断（ai_fusion_diagnose） -->
   <section class="af-sec">
-    <h3 class="af-sec-t"><v-icon size="16">mdi-bell-alert-outline</v-icon>{{ $t('事故工作台') }}
-      <span class="muted">{{ $t('相关性不等于因果，未知不当正常') }}</span>
+    <h3 class="af-sec-t">{{ $t('事故工作台') }}
       <span style="flex:1"></span>
       <button class="lm-btn ghost" :disabled="loading" @click="load">
         <v-icon size="14">mdi-refresh</v-icon>{{ loading ? $t('加载中…') : $t('刷新') }}</button>
     </h3>
     <div v-if="error" class="af-err" role="alert">{{ $t('事故列表加载失败：{0}', [error]) }}</div>
     <div v-else-if="loading && !items.length" class="af-empty">{{ $t('正在加载事故…') }}</div>
-    <div v-else-if="!items.length" class="af-empty">{{ $t('暂无事故') }}<br>
-      <span class="muted">{{ $t('告警关联成事故后会出现在这里，可查看时间线与证据并一键诊断') }}</span></div>
+    <div v-else-if="!items.length" class="af-empty"><v-icon size="20">mdi-bell-outline</v-icon>{{ $t('暂无事故') }}</div>
     <div v-else class="af-split">
       <div class="af-list">
         <button v-for="it in items" :key="it.id" class="af-item"
@@ -34,7 +32,6 @@
         </div>
         <p v-if="current.detail" style="margin:8px 0 0;color:var(--text-2);line-height:1.65">{{ current.detail }}</p>
         <div class="af-row muted" style="margin-top:8px">
-          <span>{{ $t('事故 ID') }}: {{ current.id }}</span>
           <span v-if="current.assetId">{{ $t('连接') }}: {{ current.assetName || current.assetId }}</span>
           <span>{{ $t('开始') }}: {{ fmtTime(current.startedAtMs) }}</span>
           <span>{{ $t('更新') }}: {{ fmtTime(current.updatedAtMs) }}</span>
@@ -54,15 +51,12 @@
         <ul v-else class="tight">
           <li v-for="e in current.evidence" :key="e.id">
             <b>{{ e.title || e.id }}</b>
-            <span v-if="e.kind" class="muted"> ({{ e.kind }})</span>
-            <span v-if="e.detail"> — {{ e.detail }}</span>
-            <span class="muted"> · {{ e.id }}</span></li>
+            <span v-if="e.detail"> — {{ e.detail }}</span></li>
         </ul>
         <div v-if="diagError" class="af-err" role="alert" style="margin-top:12px">
           {{ $t('诊断失败：{0}', [diagError]) }}</div>
         <div v-if="diagnosis" style="margin-top:14px;border-top:1px solid var(--border-soft);padding-top:12px">
-          <h4 class="af-sec-t"><v-icon size="15">mdi-creation-outline</v-icon>{{ $t('诊断结果') }}
-            <span v-if="diagnosis.runId" class="muted">run: {{ diagnosis.runId }}</span></h4>
+          <h4 class="af-sec-t">{{ $t('诊断结果') }}</h4>
           <p v-if="diagnosis.summary" style="line-height:1.7;color:var(--text-2)">{{ diagnosis.summary }}</p>
           <template v-for="part in diagParts" :key="part.key">
             <template v-if="part.items.length">

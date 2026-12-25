@@ -1,12 +1,10 @@
 <template>
   <!-- 五闭环入口：事故工作台在页签里，这里是其余四个旗舰入口 + 计划校验 -->
   <section class="af-sec">
-    <h3 class="af-sec-t"><v-icon size="16">mdi-target</v-icon>{{ $t('旗舰闭环') }}
-      <span class="muted">{{ $t('发现 → 证据 → 诊断 → 计划 → 审批 → 执行 → 验证 → 复盘') }}</span></h3>
+    <h3 class="af-sec-t">{{ $t('旗舰闭环') }}</h3>
     <div class="af-grid">
       <div v-for="f in FLAGSHIPS" :key="f.key" class="af-mod">
-        <div class="af-mod-h"><v-icon size="16">{{ f.icon }}</v-icon>{{ $t(f.title) }}</div>
-        <p>{{ $t(f.desc) }}</p>
+        <div class="af-mod-h"><span class="af-ico"><v-icon size="17">{{ f.icon }}</v-icon></span>{{ $t(f.title) }}</div>
         <div class="af-mod-f">
           <button class="lm-btn primary" @click="openFlagship(f)">{{ $t(f.openLabel) }}</button>
           <button class="lm-btn" @click="askFlagship(f)">
@@ -17,10 +15,9 @@
     <div class="af-card" style="margin-top:10px">
       <div class="af-row">
         <b>{{ $t('计划校验') }}</b>
-        <span class="muted">{{ $t('粘贴自动化或部署计划 JSON，先经 ai_fusion_plan_validate 校验再执行') }}</span>
       </div>
       <textarea v-model="planText" class="lm-input" rows="4" style="margin-top:8px;font-family:var(--mono,monospace)"
-        :placeholder="$t('粘贴计划 JSON，例如包含 scene 与 steps 字段')"></textarea>
+        :placeholder="$t('粘贴计划 JSON')"></textarea>
       <div class="af-row" style="margin-top:8px">
         <button class="lm-btn primary" :disabled="!planText.trim() || validating" @click="validate">
           {{ validating ? $t('校验中…') : $t('校验计划') }}</button>
@@ -54,19 +51,15 @@ const props = defineProps({
 const FLAGSHIPS = [
   { key: 'sql-lab', title: 'SQL 优化实验室', icon: 'mdi-database-search', scene: 'sql-optimize',
     assetKinds: 'db', jump: { kind: 'open-query' }, openLabel: '打开查询',
-    desc: '选中查询 → 实际方言与索引 → 执行计划 → 索引或改写候选 → 隔离验证等价与耗时',
     ask: '进入 SQL 优化实验室：先看执行计划和现有索引，再给改写或索引候选并说明验证方法' },
   { key: 'disk', title: '磁盘诊断', icon: 'mdi-harddisk', scene: 'disk-diagnose',
     assetKinds: 'any', jump: { kind: 'open-monitor', monitorTab: 'disk' }, openLabel: '打开磁盘分析',
-    desc: '读取已完成扫描与历史增量，本地计算可回收候选，AI 解释用途与风险',
     ask: '帮我做磁盘空间诊断：先看扫描结果和历史增长，再列可释放候选及风险' },
   { key: 'automation', title: '自动化设计', icon: 'mdi-clock-plus-outline', scene: 'automation-design',
     assetKinds: 'any', jump: { kind: 'open-automation-draft' }, openLabel: '打开自动化',
-    desc: '自然语言 → 任务草稿 → 注册表与目标校验 → 预演冻结 → 授权后确定性执行',
     ask: '把我的需求设计成自动化任务草稿，校验动作、目标和失败处理，不要直接启用' },
   { key: 'deploy', title: '部署变更', icon: 'mdi-upload-network-outline', scene: 'deploy-change',
     assetKinds: 'docker', jump: { kind: 'open-conn' }, openLabel: '打开容器连接',
-    desc: '读取部署差异与依赖 → 冻结变更窗口与回滚计划 → 批准 → 健康验证',
     ask: '帮我准备一次部署变更：列差异、依赖、备份、健康验证和回滚计划' },
 ]
 function assetFor(f) {

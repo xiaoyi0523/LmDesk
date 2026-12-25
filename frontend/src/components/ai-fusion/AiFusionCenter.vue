@@ -2,15 +2,14 @@
   <!-- AI 全域融合中心：早报 / 事故工作台 / 34 项模块 / 运行记录 / 知识库 / 模型控制台 -->
   <div class="af" :class="{ embedded }">
     <div class="af-head">
-      <span class="af-title"><v-icon size="18">mdi-creation-outline</v-icon>{{ $t('AI 融合中心') }}</span>
       <nav class="af-tabs">
         <button v-for="t in TABS" :key="t.key" class="af-tab" :class="{ on: tab === t.key }"
           @click="tab = t.key">
           <v-icon size="14">{{ t.icon }}</v-icon>{{ $t(t.label) }}</button>
       </nav>
       <span style="flex:1"></span>
-      <label class="af-row muted">{{ $t('上下文连接') }}
-        <select v-model="selectedId" class="lm-input" style="width:190px">
+      <label class="af-row"><v-icon size="15" class="muted">mdi-link-variant</v-icon>
+        <select v-model="selectedId" class="lm-input" style="width:190px" :title="$t('上下文连接')">
           <option value="">{{ $t('不指定连接') }}</option>
           <option v-for="a in assets" :key="a.id" :value="String(a.id)">
             {{ a.name }}（{{ a.type }}）</option>
