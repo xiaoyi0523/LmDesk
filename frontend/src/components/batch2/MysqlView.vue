@@ -387,7 +387,7 @@ function runSelected() {
 }
 const lines = computed(()=>sql.value.split('\n').length)
 const resultCols = ref(['id','order_no','user_id','amount','status','created_at','updated_at'])
-const resultRows = shallowRef([]) // P03 大数组不做深层代理，整表替换触发更新; const runMsg = ref(''); const limitSel = ref('无限制')
+const resultRows = shallowRef([]); const runMsg = ref(''); const limitSel = ref('无限制')
 
 function toast(msg){ dispatchEvent(new CustomEvent('lmdesk:toast',{detail:msg})) }
 function saveQuery(){
