@@ -463,6 +463,7 @@ pub(crate) async fn wb_query_start(
         let outcomes = match result {
             Ok(mut results) => {
                 lm_db::truncate_results(&mut results, row_limit);
+                lm_db::apply_result_budget(&mut results);
                 wb::outcomes_from_batch(&sql, Ok(results), duration_ms)
             }
             Err(e) => wb::outcomes_from_batch(
@@ -475,7 +476,12 @@ pub(crate) async fn wb_query_start(
                 duration_ms,
             ),
         };
-        // 查询历史（与 db_execute 同口径）
+        // 查询历史（P04，与 db_execute 同口径）：锁外生成有界摘要
+        // （结果集数组格式，与 db_execute 历史一致可回放），再持锁落盘。
+        let history_results: Vec<&lm_db::QueryResult> = outcomes.iter()
+            .filter_map(|o| o.result.as_ref()).collect();
+        let history_json = lm_db::bounded_history_json_refs(
+            &history_results, lm_core::QUERY_HISTORY_RESULT_MAX_BYTES);
         if let Ok(guard) = app_state.store.lock() {
             if let Some(store) = guard.as_ref() {
                 let success = final_state == wb::QueryTaskState::Completed;
@@ -484,7 +490,7 @@ pub(crate) async fn wb_query_start(
                     asset_name: asset.name.clone(),
                     kind: asset.kind.as_str().to_string(),
                     sql: sql.clone(),
-                    result_json: serde_json::to_string(&outcomes).unwrap_or_default(),
+                    result_json: history_json,
                     duration_ms: duration_ms as i64,
                     success,
                     error: error_text.clone(),

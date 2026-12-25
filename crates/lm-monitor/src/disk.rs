@@ -518,32 +518,66 @@ fn file_alloc(md: &std::fs::Metadata) -> (u64, u64, Option<(u64, u64)>) {
     (md.len().div_ceil(4096) * 4096, 1, None)
 }
 
-/// 解析 SSH 远程采集输出并聚合（与本地同口径）。
+/// 远程磁盘增量聚合器（P05）：逐行喂入即聚合，调用方流式读
+/// SSH chunk 切行，不再把全部输出攒成大 String。
 /// 行格式：类型(f/d)\tallocated\tapparent\tmtime\tpath
-pub fn aggregate_remote(root: &str, lines: &str, started: std::time::Instant) -> DiskScan {
-    let root_path = PathBuf::from(root);
-    let mut acc = Acc::with_index(&root_path, true);
-    let mut child_dirs: HashSet<String> = HashSet::new();
-    for line in lines.lines() {
+pub struct RemoteDiskAggregator {
+    root: String,
+    root_path: PathBuf,
+    acc: Acc,
+    child_dirs: HashSet<String>,
+}
+
+impl RemoteDiskAggregator {
+    pub fn new(root: &str) -> Self {
+        let root_path = PathBuf::from(root);
+        Self {
+            root: root.to_string(),
+            acc: Acc::with_index(&root_path, true),
+            root_path,
+            child_dirs: HashSet::new(),
+        }
+    }
+
+    /// 喂一行 `kind\talloc\tapparent\tmtime\tpath`（alloc 已是字节）。
+    pub fn feed_line(&mut self, line: &str) {
         let mut it = line.splitn(5, '\t');
         let (Some(kind), Some(alloc), Some(app), Some(mtime), Some(path)) =
-            (it.next(), it.next(), it.next(), it.next(), it.next()) else { continue };
-        if kind == "u" { acc.unread_count += 1; if acc.unread.len() < 50 { acc.unread.push(path.into()); } continue; }
-        if kind == "d" {
-            let rel = path.trim_start_matches(root).trim_start_matches('/');
-            if !rel.is_empty() && !rel.contains('/') { child_dirs.insert(path.into()); }
-            acc.add_dir(Path::new(path),
-                mtime.parse::<f64>().map(|v| v as i64).unwrap_or(0));
-            continue;
+            (it.next(), it.next(), it.next(), it.next(), it.next()) else { return };
+        if kind == "u" {
+            self.acc.unread_count += 1;
+            if self.acc.unread.len() < 50 { self.acc.unread.push(path.into()); }
+            return;
         }
-        acc.add_file(&root_path, Path::new(path),
+        if kind == "d" {
+            let rel = path.trim_start_matches(&self.root).trim_start_matches('/');
+            if !rel.is_empty() && !rel.contains('/') {
+                self.child_dirs.insert(path.into());
+            }
+            self.acc.add_dir(Path::new(path),
+                mtime.parse::<f64>().map(|v| v as i64).unwrap_or(0));
+            return;
+        }
+        self.acc.add_file(&self.root_path, Path::new(path),
             alloc.parse().unwrap_or(0), app.parse().unwrap_or(0),
             mtime.parse::<f64>().map(|v| v as i64).unwrap_or(0), 1);
     }
-    // children 用聚合结果拼（远程不能 read_dir）
-    let mut scan = finish_remote_children(&root_path, acc, started, child_dirs);
-    scan.engine = "SSH 流式采集".into();
-    scan
+
+    pub fn finish(self, started: std::time::Instant) -> DiskScan {
+        let mut scan = finish_remote_children(
+            &self.root_path, self.acc, started, self.child_dirs);
+        scan.engine = "SSH 流式采集".into();
+        scan
+    }
+}
+
+/// 解析 SSH 远程采集输出并聚合（与本地同口径，增量聚合器的批量入口）。
+pub fn aggregate_remote(root: &str, lines: &str, started: std::time::Instant) -> DiskScan {
+    let mut agg = RemoteDiskAggregator::new(root);
+    for line in lines.lines() {
+        agg.feed_line(line);
+    }
+    agg.finish(started)
 }
 
 fn finish_remote_children(root: &Path, mut acc: Acc, started: std::time::Instant, child_dirs: HashSet<String>) -> DiskScan {

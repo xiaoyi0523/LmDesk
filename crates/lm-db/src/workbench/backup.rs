@@ -112,6 +112,30 @@ pub fn backups_to_prune(manifests: &[BackupManifest], keep: usize) -> Vec<String
     sorted[keep..].iter().map(|m| m.id.clone()).collect()
 }
 
+/// 流式校验入口（P05）：调用方分块读文件算出大小/FNV/SHA 后比对，
+/// 不整文件进内存。sha256 为空（旧清单）时只核大小+FNV。
+pub fn verify_backup_digests(
+    manifest: &BackupManifest, bytes: u64, fnv_hex: &str, sha256_hex: &str,
+) -> Result<()> {
+    if bytes != manifest.bytes {
+        return Err(DbError::Query(format!(
+            "备份文件大小不符：清单 {} 字节，实际 {} 字节，文件可能已损坏",
+            manifest.bytes, bytes
+        )));
+    }
+    if fnv_hex != manifest.checksum {
+        return Err(DbError::Query(
+            "备份文件校验和不符，文件可能已损坏或被改动，已拒绝恢复".into(),
+        ));
+    }
+    if !manifest.sha256.is_empty() && sha256_hex != manifest.sha256 {
+        return Err(DbError::Query(
+            "备份文件 SHA-256 不符，文件可能已损坏或被改动，已拒绝恢复".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// 校验备份文件内容与清单一致（大小+校验和）。
 pub fn verify_backup_file(manifest: &BackupManifest, content: &[u8]) -> Result<()> {
     if content.len() as u64 != manifest.bytes {

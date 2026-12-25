@@ -339,11 +339,20 @@ pub(crate) fn history_list(
     asset_id: Option<String>,
     only_favorite: bool,
     limit: usize,
-) -> Result<Vec<lm_core::QueryHistory>, String> {
+) -> Result<Vec<lm_core::QueryHistorySummary>, String> {
     with_store(&state, |s| {
         s.history_list(search.as_deref(), asset_id.as_deref(), only_favorite, limit)
             .map_err(friendly)
     })
+}
+
+/// 历史详情懒加载（P04）：展开一条时按 ID 取完整记录（含 result_json）。
+#[tauri::command]
+pub(crate) fn history_get(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<lm_core::QueryHistory>, String> {
+    with_store(&state, |s| s.history_get(&id).map_err(friendly))
 }
 
 /// 标签全局管理（审计四-32）：列表含引用计数、改名合并、删除。

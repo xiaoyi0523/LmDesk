@@ -85,6 +85,26 @@ pub(crate) fn history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueryHist
     })
 }
 
+pub(crate) fn history_summary_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<QueryHistorySummary> {
+    let result_bytes: i64 = row.get(5)?;
+    Ok(QueryHistorySummary {
+        id: row.get(0)?,
+        asset_id: row.get(1)?,
+        asset_name: row.get(2)?,
+        kind: row.get(3)?,
+        sql: row.get(4)?,
+        result_bytes,
+        has_result: result_bytes > 0,
+        duration_ms: row.get(6)?,
+        success: row.get::<_, i64>(7)? != 0,
+        error: row.get(8)?,
+        favorite: row.get::<_, i64>(9)? != 0,
+        created_at: row.get(10)?,
+    })
+}
+
 /// 隧道配置规范化：`kind` 去空白转小写，空 `bind_host` 默认 `127.0.0.1`，
 /// 空字符串的 `ssh_asset_id` / `target_host` 归一为 `None`。
 pub(crate) fn normalize_tunnel(cfg: &mut TunnelConfig) {

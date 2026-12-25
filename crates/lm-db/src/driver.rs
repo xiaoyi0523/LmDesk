@@ -125,6 +125,7 @@ pub trait DbDriver: Send + Sync {
     ) -> Result<Vec<QueryResult>> {
         let mut results = self.execute(p, sql).await?;
         truncate_results(&mut results, limit);
+        apply_result_budget(&mut results);
         Ok(results)
     }
 
@@ -181,6 +182,7 @@ pub trait DbSession: Send {
     ) -> Result<Vec<QueryResult>> {
         let mut results = self.execute(sql).await?;
         truncate_results(&mut results, limit);
+        apply_result_budget(&mut results);
         Ok(results)
     }
 

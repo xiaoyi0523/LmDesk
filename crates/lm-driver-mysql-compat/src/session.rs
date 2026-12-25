@@ -72,31 +72,44 @@ pub(crate) async fn execute_limited_on(
         return Err(DbError::Query("SQL 为空".to_string()));
     }
     let mut results = Vec::with_capacity(statements.len());
+    // P03：多语句共享字节预算，逐行准入停拉。
+    let mut budget = lm_db::ResultBudget::default();
     for stmt in &statements {
         if is_read_query(stmt) {
             let mut stream = conn.fetch(sqlx::raw_sql(stmt));
             let mut columns: Vec<String> = Vec::new();
             let mut rows: Vec<Vec<Json>> = Vec::new();
             let mut truncated = false;
+            let mut byte_truncated = false;
+            let mut truncated_cells = 0usize;
             while let Some(row) = stream.try_next().await.map_err(query_err)? {
                 if columns.is_empty() {
                     columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+                    budget.charge_columns(&columns);
                 }
-                if rows.len() > limit {
+                if rows.len() >= limit {
                     truncated = true;
                     break;
                 }
-                rows.push((0..row.len()).map(|i| cell_to_json(&row, i)).collect());
+                let mut json_row: Vec<Json> =
+                    (0..row.len()).map(|i| cell_to_json(&row, i)).collect();
+                if !budget.admit_row(&mut json_row, &mut truncated_cells, rows.is_empty()) {
+                    byte_truncated = true;
+                    truncated = true;
+                    break;
+                }
+                rows.push(json_row);
             }
             drop(stream);
-            if rows.len() > limit {
-                rows.truncate(limit);
-                truncated = true;
-            }
             let mut result = QueryResult::new(columns, rows);
-            result.truncated = truncated;
-            if truncated {
+            result.truncated = truncated || truncated_cells > 0;
+            result.byte_truncated = byte_truncated;
+            result.truncated_cells = truncated_cells;
+            if truncated && !byte_truncated {
                 result.row_limit = Some(limit);
+            }
+            if byte_truncated {
+                result.byte_limit = Some(lm_db::MAX_RESULT_TOTAL_BYTES);
             }
             results.push(result);
         } else {

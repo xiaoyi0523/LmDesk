@@ -16,6 +16,17 @@ pub struct SshConnection {
     pub params_host: String,
 }
 
+/// 流式 exec 结果（P05）：stdout 逐 chunk 交回调聚合，不全量驻内存；
+/// stderr 只保留前 64KiB。
+#[derive(Debug, Clone, Default)]
+pub struct ExecStreamOutcome {
+    pub stderr: String,
+    pub exit_code: Option<u32>,
+    pub stdout_bytes: u64,
+    /// stdout 超过总上限被截停时为 true（channel 已关闭）。
+    pub truncated: bool,
+}
+
 impl SshConnection {
     /// 认证前探测主机密钥：以 RejectAll 完成密钥交换后立即断开，
     /// 不发送密码/私钥签名。跳板机链逐跳探测（每跳都须先过信任判定，
@@ -416,6 +427,87 @@ impl SshConnection {
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
             exit_code,
+        })
+    }
+
+    /// 流式执行（P05）：stdout 逐 chunk 回调（调用方逐行解析聚合），
+    /// 总输出超过 max_stdout_bytes 立即关 channel 停拉并标 truncated；
+    /// stderr 封顶 64KiB。回调返回 Err 时同样关 channel 并上抛。
+    pub async fn exec_command_streaming<F>(
+        &self,
+        command: &str,
+        max_stdout_bytes: u64,
+        mut on_stdout: F,
+    ) -> Result<ExecStreamOutcome>
+    where
+        F: FnMut(&[u8]) -> std::result::Result<(), String>,
+    {
+        if command.trim().is_empty() {
+            return Err(SshError::InvalidParams("command 不能为空".into()));
+        }
+        let mut channel = self
+            .handle
+            .read()
+            .await
+            .channel_open_session()
+            .await
+            .map_err(|e| SshError::Channel(e.to_string()))?;
+        if self.agent_forwarding {
+            channel.agent_forward(true).await.map_err(|e| SshError::Channel(
+                format!("Agent 转发请求被服务器拒绝（检查 sshd AllowAgentForwarding）: {e}")))?;
+        }
+        channel
+            .exec(true, command)
+            .await
+            .map_err(|e| SshError::Channel(e.to_string()))?;
+        const STDERR_CAP: usize = 64 * 1024;
+        let mut stderr: Vec<u8> = Vec::new();
+        let mut exit_code = None;
+        let mut stdout_bytes = 0u64;
+        let mut truncated = false;
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => {
+                    stdout_bytes += data.len() as u64;
+                    if stdout_bytes > max_stdout_bytes {
+                        truncated = true;
+                        let _ = channel.close().await;
+                        break;
+                    }
+                    if let Err(e) = on_stdout(&data) {
+                        let _ = channel.close().await;
+                        return Err(SshError::Channel(e));
+                    }
+                }
+                ChannelMsg::ExtendedData { data, ext } => {
+                    if ext == 1 {
+                        if stderr.len() < STDERR_CAP {
+                            let take = (STDERR_CAP - stderr.len()).min(data.len());
+                            stderr.extend_from_slice(&data[..take]);
+                        }
+                    } else {
+                        stdout_bytes += data.len() as u64;
+                        if stdout_bytes > max_stdout_bytes {
+                            truncated = true;
+                            let _ = channel.close().await;
+                            break;
+                        }
+                        if let Err(e) = on_stdout(&data) {
+                            let _ = channel.close().await;
+                            return Err(SshError::Channel(e));
+                        }
+                    }
+                }
+                ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
+                ChannelMsg::Eof | ChannelMsg::Close => {}
+                _ => {}
+            }
+        }
+        Ok(ExecStreamOutcome {
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            exit_code,
+            stdout_bytes,
+            truncated,
         })
     }
 

@@ -392,6 +392,205 @@ pub fn truncate_results(results: &mut [QueryResult], limit: usize) -> usize {
     truncated
 }
 
+/// 单次查询（全部语句共享）结果总字节预算（P03）：行数上限之外再
+/// 封顶 IPC/前端内存，BLOB/TEXT/JSON 宽列不再轻易冲到几十 MB。
+pub const MAX_RESULT_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+/// 单字段预览阈值（P03）：超过只回预览并标注 truncated_cells，
+/// 预览值绝不能当原值回写更新（前端据此拦截，见 tauri.js 提示）。
+pub const MAX_CELL_PREVIEW_BYTES: usize = 64 * 1024;
+const CELL_TRUNCATED_MARKER: &str = "\n…[已截断：字段超过 64KiB，仅预览，不可当原值更新]";
+
+/// 估算一个 JSON 值的字节占用（字符串按 UTF-8 长度，容器递归求和），
+/// 超过 cap 即提前停，避免为估算再遍历/序列化整个大值。
+pub fn value_approx_bytes(value: &serde_json::Value, cap: usize) -> usize {
+    use serde_json::Value;
+    let mut total = 0usize;
+    let mut stack: Vec<&Value> = vec![value];
+    while let Some(v) = stack.pop() {
+        total = total.saturating_add(match v {
+            Value::Null | Value::Bool(_) => 4,
+            Value::Number(n) => n.to_string().len(),
+            Value::String(s) => s.len() + 2,
+            Value::Array(a) => { stack.extend(a.iter()); 2 }
+            Value::Object(o) => {
+                total = total.saturating_add(o.keys().map(|k| k.len() + 3).sum::<usize>());
+                stack.extend(o.values());
+                2
+            }
+        });
+        if total > cap { return total; }
+    }
+    total
+}
+
+fn truncate_cell(value: &mut serde_json::Value, limit: usize) -> bool {
+    use serde_json::Value;
+    if value_approx_bytes(value, limit) <= limit { return false; }
+    match value {
+        Value::String(s) => {
+            let keep = limit.saturating_sub(CELL_TRUNCATED_MARKER.len());
+            let mut end = keep.min(s.len());
+            while end > 0 && !s.is_char_boundary(end) { end -= 1; }
+            s.truncate(end);
+            s.push_str(CELL_TRUNCATED_MARKER);
+        }
+        other => {
+            // 非字符串大值不做全量序列化预览，只给占位说明（原值未回传）。
+            *other = Value::String(format!(
+                "[已截断：字段超过 {}KiB，仅预览不可用，不可当原值更新]",
+                limit / 1024
+            ));
+        }
+    }
+    true
+}
+
+/// 跨语句共享的结果字节预算（P03）。驱动流式逐行 admit_row 停拉；
+/// 非流式驱动在命令层 apply_all 兜底封顶。两种路径标记口径一致。
+#[derive(Debug, Clone)]
+pub struct ResultBudget {
+    total: usize,
+    cell_limit: usize,
+    used: usize,
+}
+
+impl Default for ResultBudget {
+    fn default() -> Self { Self::new(MAX_RESULT_TOTAL_BYTES, MAX_CELL_PREVIEW_BYTES) }
+}
+
+impl ResultBudget {
+    pub fn new(total: usize, cell_limit: usize) -> Self {
+        Self { total, cell_limit, used: 0 }
+    }
+    pub fn remaining(&self) -> usize { self.total.saturating_sub(self.used) }
+    pub fn used(&self) -> usize { self.used }
+
+    /// 计入列名占用（每结果集一次）。
+    pub fn charge_columns(&mut self, columns: &[String]) {
+        self.used = self.used.saturating_add(
+            columns.iter().map(|c| c.len() + 3).sum::<usize>());
+    }
+
+    /// 逐行准入：先截单字段，再看整行是否装得进剩余预算。
+    /// 装不进返回 false（调用方停拉并标 byte_truncated）；
+    /// 首行装不进时把字符串字段继续缩到装得下，避免整行丢失。
+    pub fn admit_row(&mut self, row: &mut Vec<serde_json::Value>,
+                     truncated_cells: &mut usize, is_first_row: bool) -> bool {
+        for cell in row.iter_mut() {
+            if truncate_cell(cell, self.cell_limit) { *truncated_cells += 1; }
+        }
+        let mut row_bytes: usize = row.iter()
+            .map(|c| value_approx_bytes(c, self.total)).sum();
+        if row_bytes > self.remaining() {
+            if !is_first_row || self.remaining() == 0 { return false; }
+            // 首行超宽：逐个把最长字符串字段对半缩，直到装得下或只剩标记。
+            loop {
+                let Some((idx, _)) = row.iter().enumerate()
+                    .filter_map(|(i, c)| c.as_str().map(|s| (i, s.len())))
+                    .max_by_key(|(_, len)| *len) else { break };
+                let cur = row[idx].as_str().unwrap_or_default().len();
+                if cur <= CELL_TRUNCATED_MARKER.len() + 8 { break; }
+                let target = (cur / 2).max(CELL_TRUNCATED_MARKER.len() + 8);
+                if truncate_cell(&mut row[idx], target) {
+                    // 已计过截断的不重复计
+                }
+                row_bytes = row.iter()
+                    .map(|c| value_approx_bytes(c, self.total)).sum();
+                if row_bytes <= self.remaining() { break; }
+            }
+            if row_bytes > self.remaining() { return false; }
+        }
+        self.used = self.used.saturating_add(row_bytes);
+        true
+    }
+
+    /// 对已物化的多语句结果整体封顶（共享同一预算）：逐集逐行保留
+    /// 前缀，超预算丢后续行并标 byte_truncated/truncated。
+    pub fn apply_all(&mut self, results: &mut [QueryResult]) {
+        for result in results.iter_mut() {
+            self.charge_columns(&result.columns);
+            let mut kept = 0usize;
+            let mut cells = result.truncated_cells;
+            let rows = std::mem::take(&mut result.rows);
+            let mut out = Vec::with_capacity(rows.len());
+            for mut row in rows {
+                if self.admit_row(&mut row, &mut cells, kept == 0) {
+                    out.push(row);
+                    kept += 1;
+                } else {
+                    result.byte_truncated = true;
+                    result.truncated = true;
+                    result.byte_limit = Some(self.total);
+                    break;
+                }
+            }
+            result.rows = out;
+            if cells > result.truncated_cells {
+                result.truncated = true;
+            }
+            result.truncated_cells = cells;
+        }
+    }
+}
+
+/// 命令层兜底：行数截断后按默认字节预算封顶（多语句共享）。
+pub fn apply_result_budget(results: &mut [QueryResult]) {
+    ResultBudget::default().apply_all(results);
+}
+
+/// 历史落盘用的有界结果摘要（P04）：在锁外生成，产出恒为合法 JSON
+/// 且不超过 max_bytes。逐行按估算字节保留前缀、单字段预览再压到
+/// 4KiB，不先把全结果序列化成大字符串再截断。
+pub fn bounded_history_json(results: &[QueryResult], max_bytes: usize) -> String {
+    bounded_history_json_refs(&results.iter().collect::<Vec<_>>(), max_bytes)
+}
+
+/// 同上，引用版（调用方结果嵌在其它结构里时免克隆）。
+pub fn bounded_history_json_refs(results: &[&QueryResult], max_bytes: usize) -> String {
+    // 预留结构开销；预算太小时直接给空数组。
+    if max_bytes < 64 { return "[]".to_string(); }
+    let mut budget = ResultBudget::new(max_bytes.saturating_sub(64), 4 * 1024);
+    let mut trimmed: Vec<QueryResult> = Vec::with_capacity(results.len());
+    for result in results {
+        let result = *result;
+        let mut copy = QueryResult {
+            columns: result.columns.clone(),
+            rows: Vec::new(),
+            affected: result.affected,
+            truncated: result.truncated,
+            row_limit: result.row_limit,
+            byte_truncated: result.byte_truncated,
+            truncated_cells: result.truncated_cells,
+            byte_limit: result.byte_limit,
+        };
+        budget.charge_columns(&copy.columns);
+        for row in &result.rows {
+            let mut row = row.clone();
+            let mut cells = copy.truncated_cells;
+            if budget.admit_row(&mut row, &mut cells, copy.rows.is_empty()) {
+                copy.truncated_cells = cells;
+                copy.rows.push(row);
+            } else {
+                copy.truncated = true;
+                copy.byte_truncated = true;
+                break;
+            }
+        }
+        trimmed.push(copy);
+    }
+    let mut out = serde_json::to_string(&trimmed).unwrap_or_else(|_| "[]".to_string());
+    // 估算与实际序列化有出入（转义等）时逐行回退，保证硬上限。
+    while out.len() > max_bytes {
+        let Some(copy) = trimmed.iter_mut().rev().find(|r| !r.rows.is_empty()) else {
+            return "[]".to_string();
+        };
+        copy.rows.pop();
+        copy.truncated = true;
+        out = serde_json::to_string(&trimmed).unwrap_or_else(|_| "[]".to_string());
+    }
+    out
+}
+
 /// 把一段 SQL 按分号切成多条语句（尊重单/双/反引号字符串、SQLServer
 /// 方括号标识符、PostgreSQL dollar-quoting（`$$...$$` / `$tag$...$tag$`，
 /// 触发器/函数体）与 `--` 行注释、`/* */` 块注释里的分号；引号内
@@ -568,7 +767,8 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tx_state_tests {
-    use super::{returns_rows, tx_open_after};
+    use super::*;
+    use serde_json::json;
 
     #[test]
     fn returning_dml_returns_rows() {
@@ -577,6 +777,39 @@ mod tx_state_tests {
         assert!(returns_rows("SELECT 1"));
         assert!(!returns_rows("INSERT INTO t(name) VALUES('returning')"));
         assert!(!returns_rows("DELETE FROM t WHERE id=1"));
+    }
+
+    #[test]
+    fn result_budget_shared_across_statements_and_cell_preview() {
+        // 单字段 >64KiB 截预览并标注
+        let big = "x".repeat(MAX_CELL_PREVIEW_BYTES + 1000);
+        let mut results = vec![
+            QueryResult::new(vec!["a".into()], vec![vec![json!(big)]]),
+            QueryResult::new(vec!["b".into()],
+                (0..100).map(|_| vec![json!("y".repeat(1024))]).collect()),
+        ];
+        let mut budget = ResultBudget::new(70 * 1024, MAX_CELL_PREVIEW_BYTES);
+        budget.apply_all(&mut results);
+        assert_eq!(results[0].truncated_cells, 1);
+        assert!(results[0].truncated);
+        let preview = results[0].rows[0][0].as_str().unwrap();
+        assert!(preview.len() <= MAX_CELL_PREVIEW_BYTES);
+        assert!(preview.contains("不可当原值更新"));
+        // 第二语句共享剩余预算被截
+        assert!(results[1].byte_truncated);
+        assert!(results[1].rows.len() < 100);
+        assert_eq!(results[1].byte_limit, Some(70 * 1024));
+    }
+
+    #[test]
+    fn bounded_history_json_is_valid_and_capped() {
+        let results = vec![QueryResult::new(vec!["a".into()],
+            (0..500).map(|i| vec![json!(format!("{i}-{}", "z".repeat(2000)))]).collect())];
+        let out = bounded_history_json(&results, 256 * 1024);
+        assert!(out.len() <= 256 * 1024);
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(parsed[0]["rows"].as_array().unwrap().len() < 500);
+        assert_eq!(parsed[0]["truncated"], json!(true));
     }
 
     #[test]

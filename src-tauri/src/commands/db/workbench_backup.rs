@@ -132,6 +132,59 @@ async fn scalar_count_opt(
     })
 }
 
+/// P05：边写边算 FNV+SHA-256+字节数的写入器，备份不再 Vec 聚合整库。
+struct HashingWriter {
+    inner: std::io::BufWriter<std::fs::File>,
+    fnv: wb::Fnv1a,
+    sha: lm_core::automation_backup::Sha256,
+    bytes: u64,
+}
+impl HashingWriter {
+    fn new(file: std::fs::File) -> Self {
+        Self { inner: std::io::BufWriter::with_capacity(64 * 1024, file),
+               fnv: wb::Fnv1a::new(),
+               sha: lm_core::automation_backup::Sha256::new(), bytes: 0 }
+    }
+    fn finish(mut self) -> Result<(u64, String, String), String> {
+        self.inner.flush().map_err(|e| format!("刷写备份临时文件失败: {e}"))?;
+        self.inner.get_ref().sync_all()
+            .map_err(|e| format!("同步备份临时文件失败: {e}"))?;
+        Ok((self.bytes, self.fnv.hex(), self.sha.finalize_hex()))
+    }
+}
+impl std::io::Write for HashingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.fnv.update(&buf[..n]);
+        self.sha.update(&buf[..n]);
+        self.bytes += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> { self.inner.flush() }
+}
+
+/// P05：分块回读校验（64KiB），不再整文件读回内存。
+fn verify_backup_streaming(
+    path: &std::path::Path, manifest: &wb::BackupManifest,
+) -> Result<(), String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("回读备份文件失败: {e}"))?;
+    let mut fnv = wb::Fnv1a::new();
+    let mut sha = lm_core::automation_backup::Sha256::new();
+    let mut bytes = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| format!("回读备份文件失败: {e}"))?;
+        if n == 0 { break; }
+        fnv.update(&buf[..n]);
+        sha.update(&buf[..n]);
+        bytes += n as u64;
+    }
+    wb::verify_backup_digests(manifest, bytes, &fnv.hex(), &sha.finalize_hex())
+        .map_err(friendly)
+}
+
 pub(crate) async fn create_backup(
     state: &AppState,
     asset: &Asset,
@@ -159,61 +212,82 @@ pub(crate) async fn create_backup(
         return Err("没有可备份的表".into());
     }
 
-    let mut content: Vec<u8> = Vec::new();
-    writeln!(
-        content,
-        "-- LmDesk 业务库备份：{}（{}）{}",
-        asset.name,
-        asset.kind.as_str(),
-        schema.map(|s| format!(" 库/模式 {s}")).unwrap_or_default()
-    )
-    .map_err(friendly)?;
-    if scope.include_structure {
+    // P05：流式写同目录临时文件（边写边 hash），成功后原子 rename；
+    // 任一步失败/取消都删半成品，清单最后写。
+    let id = new_id("backup");
+    let file = format!("{id}.sql");
+    let dir_path = PathBuf::from(dir);
+    let sql_path = dir_path.join(&file);
+    let tmp_path = PathBuf::from(format!("{}.tmp-{}", sql_path.display(), new_id("w")));
+    let streamed = async {
+        let tmp_file = std::fs::File::create(&tmp_path)
+            .map_err(|e| format!("创建备份临时文件失败: {e}"))?;
+        let mut writer = HashingWriter::new(tmp_file);
+        writeln!(
+            writer,
+            "-- LmDesk 业务库备份：{}（{}）{}",
+            asset.name,
+            asset.kind.as_str(),
+            schema.map(|s| format!(" 库/模式 {s}")).unwrap_or_default()
+        )
+        .map_err(|e| e.to_string())?;
+        if scope.include_structure {
+            for table in &tables {
+                lm_db::transfer::export_ddl(
+                    driver.as_ref(), &params, schema, Some(table), &mut writer)
+                    .await
+                    .map_err(friendly)?;
+                writer.write_all(b"\n").map_err(|e| e.to_string())?;
+            }
+        }
+        let mut table_rows: Vec<(String, u64)> = Vec::new();
+        let style = match asset.kind {
+            AssetKind::Mysql => lm_db::IdentQuote::Backtick,
+            _ => lm_db::IdentQuote::DoubleQuote,
+        };
         for table in &tables {
-            let mut ddl: Vec<u8> = Vec::new();
-            lm_db::transfer::export_ddl(driver.as_ref(), &params, schema, Some(table), &mut ddl)
+            if scope.include_data {
+                // P02：导出走 table_scan 无计数扫描，清单行数用实际
+                // 写出行数（比预查 COUNT 更准，也省一次全表计数）
+                writeln!(writer, "-- 表 {table} 数据").map_err(|e| e.to_string())?;
+                let exported = lm_db::transfer::export_table(
+                    driver.as_ref(),
+                    &params,
+                    schema,
+                    table,
+                    lm_db::transfer::ExportFormat::Sql,
+                    &mut writer,
+                )
                 .await
                 .map_err(friendly)?;
-            content.extend_from_slice(&ddl);
-            content.push(b'\n');
+                writer.write_all(b"\n").map_err(|e| e.to_string())?;
+                table_rows.push((table.clone(), exported));
+            } else {
+                // 只备结构时清单仍要行数，单表一次 COUNT（非每批）
+                let count = scalar_count(
+                    driver.as_ref(),
+                    &params,
+                    &format!(
+                        "SELECT COUNT(*) FROM {}",
+                        lm_db::qualified_name(schema, table, style)
+                    ),
+                )
+                .await;
+                table_rows.push((table.clone(), count));
+            }
         }
+        }
+        let (bytes, checksum, sha256) = writer.finish()?;
+        Ok::<_, String>((table_rows, bytes, checksum, sha256))
     }
-    let mut table_rows: Vec<(String, u64)> = Vec::new();
-    let style = match asset.kind {
-        AssetKind::Mysql => lm_db::IdentQuote::Backtick,
-        _ => lm_db::IdentQuote::DoubleQuote,
+    .await;
+    let (table_rows, bytes, checksum, sha256) = match streamed {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e);
+        }
     };
-    for table in &tables {
-        if scope.include_data {
-            // P02：导出走 table_scan 无计数扫描，清单行数用实际
-            // 写出行数（比预查 COUNT 更准，也省一次全表计数）
-            writeln!(content, "-- 表 {table} 数据").map_err(friendly)?;
-            let exported = lm_db::transfer::export_table(
-                driver.as_ref(),
-                &params,
-                schema,
-                table,
-                lm_db::transfer::ExportFormat::Sql,
-                &mut content,
-            )
-            .await
-            .map_err(friendly)?;
-            content.push(b'\n');
-            table_rows.push((table.clone(), exported));
-        } else {
-            // 只备结构时清单仍要行数，单表一次 COUNT（非每批）
-            let count = scalar_count(
-                driver.as_ref(),
-                &params,
-                &format!(
-                    "SELECT COUNT(*) FROM {}",
-                    lm_db::qualified_name(schema, table, style)
-                ),
-            )
-            .await;
-            table_rows.push((table.clone(), count));
-        }
-    }
 
     let server_version = match wb::server_version_sql(asset.kind.as_str()) {
         Some(sql) => driver
@@ -239,8 +313,6 @@ pub(crate) async fn create_backup(
             None => (0, 0, 0),
         };
 
-    let id = new_id("backup");
-    let file = format!("{id}.sql");
     let manifest = wb::BackupManifest {
         id: id.clone(),
         asset_name: asset.name.clone(),
@@ -249,32 +321,29 @@ pub(crate) async fn create_backup(
         schema: schema.map(str::to_string),
         scope: scope.clone(),
         file: file.clone(),
-        bytes: content.len() as u64,
-        checksum: wb::fnv1a_hex(&content),
-        sha256: lm_core::automation_backup::sha256_hex(&content),
+        bytes,
+        checksum,
+        sha256,
         table_rows,
         index_count,
         constraint_count,
         trigger_count,
         created_at: now_secs(),
     };
-    // DB-08：备份文件与清单都原子落盘，清单最后写（清单出现 =
-    // 备份完整可用）；写后回读校验大小+校验和，坏备份当场报错
-    // 并清理，不留「看起来能恢复」的半成品。
-    let dir_path = PathBuf::from(dir);
-    let sql_path = dir_path.join(&file);
-    write_atomic(&sql_path, &content)
-        .map_err(|e| format!("写备份文件失败: {e}"))?;
-    let readback = std::fs::read(&sql_path)
-        .map_err(|e| format!("回读备份文件失败: {e}"));
-    let verified = readback.and_then(|bytes| {
-        wb::verify_backup_file(&manifest, &bytes).map_err(friendly)
-    });
-    if let Err(e) = verified {
+    // 原子 rename + 分块回读校验，坏备份当场报错并清理半成品。
+    if let Err(e) = std::fs::rename(&tmp_path, &sql_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("备份文件落盘失败，已清理半成品: {e}"));
+    }
+    sync_parent_dir(&sql_path);
+    if let Err(e) = verify_backup_streaming(&sql_path, &manifest) {
         let _ = std::fs::remove_file(&sql_path);
         return Err(format!("备份落盘校验失败，已清理半成品: {e}"));
     }
-    let manifest_json = serde_json::to_string_pretty(&manifest).map_err(friendly)?;
+    let manifest_json = serde_json::to_string_pretty(&manifest).map_err(|e| {
+        let _ = std::fs::remove_file(&sql_path);
+        friendly(e)
+    })?;
     if let Err(e) = write_atomic(
         &dir_path.join(format!("{id}.manifest.json")),
         manifest_json.as_bytes(),
@@ -350,9 +419,10 @@ pub(crate) async fn wb_backup_restore(
         .into_iter()
         .find(|m| m.id == manifest_id)
         .ok_or_else(|| "备份清单不存在".to_string())?;
+    // P05：先分块流式校验，校验不过不整读；导入仍需全文（import 接口收 &str）。
+    verify_backup_streaming(&PathBuf::from(&dir).join(&manifest.file), &manifest)?;
     let content = std::fs::read(PathBuf::from(&dir).join(&manifest.file))
         .map_err(|e| format!("读备份文件失败: {e}"))?;
-    wb::verify_backup_file(&manifest, &content).map_err(friendly)?;
     let text = lm_db::transfer::decode_import_bytes(&content, None).map_err(friendly)?;
     let driver = driver_for(asset.kind)?;
     let params = resolve_db_params(state.inner(), &asset).await?;

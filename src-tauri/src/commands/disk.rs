@@ -95,22 +95,79 @@ pub(crate) async fn disk_scan_ssh(
          find {q} -xdev \\( -path /proc -o -path /sys -o -path /dev \\) -prune -o -type d -printf 'd\\t0\\t0\\t%T@\\t%p\\n' 2>/dev/null; \
          sed -n \"s/^find: '\\(.*\\)': Permission denied/u\\t0\\t0\\t0\\t\\1/p\" /tmp/.lm-disk-err 2>/dev/null; rm -f /tmp/.lm-disk-err"
     );
-    let out = conn.exec_command(&cmd).await.map_err(friendly)?;
-    // %b 是 512 字节块数，换算 allocated 字节
-    let mut lines = String::new();
-    for line in out.stdout.lines() {
+    // P05：逐 chunk 切行增量聚合，限单行 64KiB / 总输出 1GiB，
+    // 不再全量 String 收集。超限行跳过并计数，超总限停拉并注明。
+    const MAX_LINE_BYTES: usize = 64 * 1024;
+    const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+    let mut agg = lm_monitor::disk::RemoteDiskAggregator::new(&root);
+    let mut pending: Vec<u8> = Vec::new();
+    let mut skipping_long_line = false;
+    let mut skipped_long_lines = 0u64;
+    let feed = |agg: &mut lm_monitor::disk::RemoteDiskAggregator, raw: &[u8]| {
+        let line = String::from_utf8_lossy(raw);
+        let line = line.trim_end_matches('\r');
+        // %b 是 512 字节块数，换算 allocated 字节
         let mut it = line.splitn(5, '\t');
         if let (Some("f"), Some(blocks), Some(app), Some(mt), Some(p)) =
             (it.next(), it.next(), it.next(), it.next(), it.next())
         {
-            let alloc = blocks.parse::<u64>().unwrap_or(0) * 512;
-            lines.push_str(&format!("f\t{alloc}\t{app}\t{mt}\t{p}\n"));
+            let alloc = blocks.parse::<u64>().unwrap_or(0).saturating_mul(512);
+            agg.feed_line(&format!("f\t{alloc}\t{app}\t{mt}\t{p}"));
         } else {
-            lines.push_str(line);
-            lines.push('\n');
+            agg.feed_line(line);
         }
+    };
+    let outcome = conn
+        .exec_command_streaming(&cmd, MAX_TOTAL_BYTES, |chunk| {
+            let mut rest = chunk;
+            while !rest.is_empty() {
+                if skipping_long_line {
+                    match rest.iter().position(|b| *b == b'\n') {
+                        Some(pos) => {
+                            skipping_long_line = false;
+                            rest = &rest[pos + 1..];
+                        }
+                        None => return Ok(()),
+                    }
+                    continue;
+                }
+                match rest.iter().position(|b| *b == b'\n') {
+                    Some(pos) => {
+                        if pending.len() + pos > MAX_LINE_BYTES {
+                            skipped_long_lines += 1;
+                        } else {
+                            pending.extend_from_slice(&rest[..pos]);
+                            feed(&mut agg, &pending);
+                        }
+                        pending.clear();
+                        rest = &rest[pos + 1..];
+                    }
+                    None => {
+                        if pending.len() + rest.len() > MAX_LINE_BYTES {
+                            skipped_long_lines += 1;
+                            skipping_long_line = true;
+                            pending.clear();
+                        } else {
+                            pending.extend_from_slice(rest);
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(friendly)?;
+    if !pending.is_empty() && !skipping_long_line {
+        feed(&mut agg, &pending);
     }
-    let mut scan = lm_monitor::disk::aggregate_remote(&root, &lines, started);
+    let mut scan = agg.finish(started);
+    if outcome.truncated {
+        scan.notes.push("远程采集输出超过 1GiB 上限已停拉，结果不完整；缩小扫描根目录重扫".into());
+    }
+    if skipped_long_lines > 0 {
+        scan.notes.push(format!("{skipped_long_lines} 行路径超过 64KiB 已跳过"));
+    }
     // df 对账 + inode + 已删未释放
     let df_cmd = format!(
         "df -B1 --output=size,used,avail {q} 2>/dev/null | tail -1; \

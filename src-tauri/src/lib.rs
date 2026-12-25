@@ -343,7 +343,7 @@ pub fn run() {
             db_schema, db_sync_compare_schema, db_sync_compare_data, db_sync_execute,
             db_table_design, db_design_preview, db_design_apply, db_design_types,
             tunnel_list, tunnel_create, tunnel_update, tunnel_delete, tunnel_start, tunnel_stop, tunnel_status,
-            history_list, tag_list, tag_rename, tag_delete, empty_groups_get, empty_groups_set, group_rename, group_delete, history_page, history_export, history_delete_many, history_delete, history_clear, history_set_favorite, history_cleanup,
+            history_list, history_get, tag_list, tag_rename, tag_delete, empty_groups_get, empty_groups_set, group_rename, group_delete, history_page, history_export, history_delete_many, history_delete, history_clear, history_set_favorite, history_cleanup,
             asset_health_check, asset_health_check_all, asset_health_list,
             ai_models_list, ai_model_save, ai_model_delete, ai_model_test, ai_model_fetch_models,
             ai_presets_list, ai_preset_save, ai_preset_delete, ai_presets_reset,

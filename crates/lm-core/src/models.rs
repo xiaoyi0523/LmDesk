@@ -350,6 +350,37 @@ impl Default for QueryHistory {
     }
 }
 
+/// 查询历史摘要（P04）：列表/分页/动态只回摘要，不带 `result_json`
+/// 全文；详情按 ID 经 `history_get` 懒加载。`result_bytes` 为落盘
+/// 结果字节数，`has_result` 表示是否有可回放结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryHistorySummary {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub asset_id: String,
+    #[serde(default)]
+    pub asset_name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub sql: String,
+    #[serde(default)]
+    pub result_bytes: i64,
+    #[serde(default)]
+    pub has_result: bool,
+    #[serde(default)]
+    pub duration_ms: i64,
+    #[serde(default)]
+    pub success: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
 // ---------------------------------------------------------------------------
 // 最近打开
 // ---------------------------------------------------------------------------

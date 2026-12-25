@@ -237,7 +237,7 @@ import { settingBool, onSettingsChange } from '../../api/app-settings.js'
 import { useSqlComplete, tableOptions, collectColumns } from '../../utils/sql-complete.js'
 import { restoreLastDb } from '../../utils/last-db.js'
 import { toggleObjPin, isObjPinned, objPinsVersion } from '../../app-obj-pins.js'
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, shallowRef, markRaw, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { dbTablePage, dbExecute, mongoQuery, mongoAggregate,
   mongoCreateCollection, mongoDropCollection, mongoRenameCollection,
   esCreateIndex, esDeleteIndex, esRenameIndex } from '../../api/tauri.js'
@@ -449,7 +449,8 @@ function runSelected() {
   run(pick.sql)
 }
 const lines = computed(()=>sql.value.split('\n').length)
-const resultCols = ref([]), resultRows = ref([]), runMsg = ref(''), queryError = ref(''), limitSel = ref('无限制')
+// P03：resultRows 大数组 shallowRef 不做深层代理，整表替换触发更新
+const resultCols = ref([]), resultRows = shallowRef([]), runMsg = ref(''), queryError = ref(''), limitSel = ref('无限制')
 const showAiSql = ref(false), showAiComment = ref(false)
 function openQuery(stmt){ if(stmt) sql.value=stmt; mode.value='query'; runMsg.value='' }
 function formatSql(){ try { sql.value = formatSqlText(sql.value) } catch(e){ toast($t('格式化失败：') + e.message) } }
@@ -468,7 +469,7 @@ function explain(){
 function run(sqlText = sql.value){ if(real) return runReal(sqlText)
   queryError.value=''
   resultCols.value=['id','name','email','age','created_at']
-  resultRows.value=[[1,$t('张三'),'zhangsan@example.com',28,'2026-12-01 10:00:00'],[2,$t('李四'),'lisi@example.com',32,'2026-12-02 11:30:00'],[3,$t('王五'),'wangwu@example.com',25,'2026-12-03 09:15:00']]
+  resultRows.value=markRaw([[1,$t('张三'),'zhangsan@example.com',28,'2026-12-01 10:00:00'],[2,$t('李四'),'lisi@example.com',32,'2026-12-02 11:30:00'],[3,$t('王五'),'wangwu@example.com',25,'2026-12-03 09:15:00']])
   runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · 12 ms') }
 async function runReal(sqlText = sql.value){
   queryError.value=''; runMsg.value=$t('执行中…')
@@ -480,12 +481,12 @@ async function runReal(sqlText = sql.value){
       res = q.method==='aggregate' ? await mongoAggregate(rawOf(props.asset),db.value,q.coll,q.arg)
         : await mongoQuery(rawOf(props.asset),db.value,q.coll,q.arg,q.sort,q.limit)
       const sets=[res]; const first=sets[0]||{}
-      resultCols.value=first.columns||[]; resultRows.value=(first.rows||[]).map(r=>Array.isArray(r)?r:resultCols.value.map(c=>r?.[c]))
+      resultCols.value=first.columns||[]; resultRows.value=markRaw((first.rows||[]).map(r=>Array.isArray(r)?r:resultCols.value.map(c=>r?.[c])))
     } else {
       res = await dbExecute(rawOf(props.asset), sqlText)
       const sets=Array.isArray(res)?res:[res]
       const first=sets.find(s=>s?.columns?.length)||sets[0]||{}
-      resultCols.value=first.columns||[]; resultRows.value=(first.rows||[]).map(r=>Array.isArray(r)?r:resultCols.value.map(c=>r?.[c]))
+      resultCols.value=first.columns||[]; resultRows.value=markRaw((first.rows||[]).map(r=>Array.isArray(r)?r:resultCols.value.map(c=>r?.[c])))
     }
     runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · ')+Math.round(performance.now()-t0)+' ms'
   }catch(e){ resultCols.value=[]; resultRows.value=[]; queryError.value=errText(e); runMsg.value=$t('执行失败') }
@@ -551,7 +552,7 @@ function onFillEvent(e){ const d=e.detail
 // ---- 数据页 ----
 const connErr=ref(''), connecting=ref(false), loading=ref(false)
 const metaTables=ref([]), page=ref(1), pageSize=ref(50), total=ref(0), dataMs=ref(0), totalKnown=ref(true), hasNext=ref(false), totalCached=ref(false)
-const dataCols=ref([]), dataRows=ref([]), dataColTypes=ref([]), dataColComments=ref([]), selData=ref(null), selCell=ref(null)
+const dataCols=ref([]), dataRows=shallowRef([]), dataColTypes=ref([]), dataColComments=ref([]), selData=ref(null), selCell=ref(null)
 const editing=ref(null), draft=ref(null), dataMsg=ref('')
 const pendingEdits=ref({}), pendingDelete=ref(new Set())
 const filterCol=ref(null), filterText=ref(''), dataSort=ref({col:-1,dir:1}), autoRefresh=ref(false)
@@ -623,7 +624,7 @@ function openData(r){
   else {
     dataCols.value=[...MOCK_USERS.cols]
     dataColTypes.value=cfg.queryKind==='es'?['keyword',...MOCK_USERS.types]:[...MOCK_USERS.types]
-    dataRows.value=MOCK_USERS.rows.map(x=>cfg.queryKind==='es'?['doc-'+x[0],...x]:[...x]); page.value=1; dataMs.value=9
+    dataRows.value=markRaw(MOCK_USERS.rows.map(x=>cfg.queryKind==='es'?['doc-'+x[0],...x]:[...x])); page.value=1; dataMs.value=9
     applyMockColMeta(dataCols.value)
   }
 }
@@ -638,7 +639,7 @@ async function loadPage(p,opts={}){
     const r=await dbTablePage(rawOf(props.asset),sch,sel.value.name,page.value,pageSize.value,!!opts.force)
     if(seq!==loadSeq) return
     dataCols.value=r?.columns||[]
-    dataRows.value=(r?.rows||[]).map(row=>Array.isArray(row)?row:dataCols.value.map(c=>row?.[c]))
+    dataRows.value=markRaw((r?.rows||[]).map(row=>Array.isArray(row)?row:dataCols.value.map(c=>row?.[c])))
     total.value=r?.total??dataRows.value.length; totalKnown.value=r?.total_known!==false; hasNext.value=!!r?.has_next; totalCached.value=!!r?.total_cached; dataMs.value=Math.round(performance.now()-t0)
     selData.value=null; editing.value=null
     // R09：preserveDrafts 时保留新增草稿与待提交项（稳定行 ID 重绑）

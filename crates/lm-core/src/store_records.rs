@@ -43,15 +43,16 @@ impl AssetStore {
     /// - `asset_id` 非空时只看该连接的历史；
     /// - `only_favorite` 为真时只看收藏；
     /// - `limit` 为 0 时取默认 200，上限 1000。
+    /// 只回摘要（P04），不带 result_json 全文；详情走 history_get。
     pub fn history_list(
         &self,
         search: Option<&str>,
         asset_id: Option<&str>,
         only_favorite: bool,
         limit: usize,
-    ) -> Result<Vec<QueryHistory>> {
+    ) -> Result<Vec<QueryHistorySummary>> {
         let limit = if limit == 0 { 200 } else { limit.min(1000) };
-        let mut sql = format!("SELECT {HISTORY_COLUMNS} FROM query_history WHERE 1=1");
+        let mut sql = format!("SELECT {HISTORY_SUMMARY_COLUMNS} FROM query_history WHERE 1=1");
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
         if only_favorite {
             sql.push_str(" AND favorite != 0");
@@ -71,8 +72,20 @@ impl AssetStore {
         sql.push_str(" ORDER BY created_at DESC, rowid DESC LIMIT ?");
         values.push((limit as i64).into());
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(values), history_row)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), history_summary_row)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// 按 ID 取一条完整历史（含 result_json），列表展开时懒加载（P04）。
+    pub fn history_get(&self, id: &str) -> Result<Option<QueryHistory>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {HISTORY_COLUMNS} FROM query_history WHERE id = ?1"),
+                params![id],
+                history_row,
+            )
+            .optional()?)
     }
 
     /// 分页查询历史（审计四-16）：offset/limit + 总数 + 时间范围筛选，
@@ -86,7 +99,7 @@ impl AssetStore {
         to_ts: Option<i64>,
         offset: usize,
         limit: usize,
-    ) -> Result<(Vec<QueryHistory>, i64)> {
+    ) -> Result<(Vec<QueryHistorySummary>, i64)> {
         let limit = if limit == 0 { 100 } else { limit.min(500) };
         let mut where_sql = String::from(" WHERE 1=1");
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
@@ -119,13 +132,13 @@ impl AssetStore {
             |r| r.get(0),
         )?;
         let sql = format!(
-            "SELECT {HISTORY_COLUMNS} FROM query_history{where_sql} \
+            "SELECT {HISTORY_SUMMARY_COLUMNS} FROM query_history{where_sql} \
              ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?"
         );
         values.push((limit as i64).into());
         values.push((offset as i64).into());
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(values), history_row)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), history_summary_row)?;
         Ok((rows.collect::<std::result::Result<_, _>>()?, total))
     }
 
@@ -184,6 +197,27 @@ impl AssetStore {
             params![cutoff],
         )?;
         Ok(affected)
+    }
+
+    /// 低频版过期清理（P04）：距上次清理不足 6 小时直接跳过，
+    /// 查询热路径调用本方法，不再每次查询都扫表删除。
+    /// 手动「立即清理」仍走 history_cleanup 强制执行。
+    pub fn history_cleanup_maybe(&self, retention_days: Option<i64>) -> Result<usize> {
+        const INTERVAL_SECS: i64 = 6 * 3600;
+        if !matches!(retention_days, Some(days) if days > 0) {
+            return Ok(0);
+        }
+        let now = now_secs();
+        let last = self
+            .setting_get("query_history_last_cleanup_at")?
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        if now - last < INTERVAL_SECS {
+            return Ok(0);
+        }
+        let removed = self.history_cleanup(retention_days)?;
+        let _ = self.setting_set("query_history_last_cleanup_at", &now.to_string());
+        Ok(removed)
     }
 
     // -- 连接健康检查 -------------------------------------------------------

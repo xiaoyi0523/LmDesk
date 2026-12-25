@@ -473,6 +473,21 @@ fn history_cleanup_retention_and_favorite_exemption() {
 }
 
 #[test]
+fn history_cleanup_maybe_is_throttled() {
+    let db = TempDb::new();
+    let store = db.open();
+    let now = now_secs();
+    store.history_add(history("db-1", "A", "SELECT old", now - 40 * 86_400)).unwrap();
+    // 首次低频清理真删，6 小时内第二次跳过（新过期行也不删）
+    assert_eq!(store.history_cleanup_maybe(Some(30)).unwrap(), 1);
+    store.history_add(history("db-1", "A", "SELECT old2", now - 40 * 86_400)).unwrap();
+    assert_eq!(store.history_cleanup_maybe(Some(30)).unwrap(), 0);
+    assert_eq!(store.history_list(None, None, false, 0).unwrap().len(), 1);
+    // 强制清理不受节流
+    assert_eq!(store.history_cleanup(Some(30)).unwrap(), 1);
+}
+
+#[test]
 fn history_result_json_truncation() {
     let db = TempDb::new();
     let store = db.open();
@@ -495,11 +510,16 @@ fn history_result_json_truncation() {
     let big = store.history_add(big).unwrap();
     assert!(big.result_json.len() <= QUERY_HISTORY_RESULT_MAX_BYTES);
     assert!(big.result_json.ends_with(QUERY_HISTORY_TRUNCATION_MARKER));
-    let stored = store
+    // P04：列表只回摘要（result_bytes/has_result），详情按 ID 懒加载
+    let summary = store
         .history_list(Some("SELECT big"), None, false, 0)
         .unwrap()
         .remove(0);
+    assert_eq!(summary.result_bytes as usize, big.result_json.len());
+    assert!(summary.has_result);
+    let stored = store.history_get(&summary.id).unwrap().unwrap();
     assert_eq!(stored.result_json, big.result_json);
+    assert!(store.history_get("不存在").unwrap().is_none());
 
     // 多字节字符在截断边界不 panic、不断字
     let mut unicode = history("db-1", "A", "SELECT unicode", 0);

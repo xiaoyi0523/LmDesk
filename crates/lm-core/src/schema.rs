@@ -111,6 +111,11 @@ pub(crate) const TUNNEL_COLUMNS: &str = "id, name, kind, ssh_asset_id, bind_host
 pub(crate) const HISTORY_COLUMNS: &str = "id, asset_id, asset_name, kind, sql, result_json, \
                                duration_ms, success, error, favorite, created_at";
 
+/// 摘要列（P04）：不取 result_json 全文，只取长度。
+pub(crate) const HISTORY_SUMMARY_COLUMNS: &str =
+    "id, asset_id, asset_name, kind, sql, length(CAST(result_json AS BLOB)), \
+     duration_ms, success, error, favorite, created_at";
+
 pub(crate) const HEALTH_COLUMNS: &str =
     "asset_id, status, latency_ms, error, checked_at, last_success_at";
 

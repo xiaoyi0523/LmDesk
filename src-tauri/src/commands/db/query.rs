@@ -166,6 +166,9 @@ pub(crate) async fn db_execute(
             results.remove(0);
         }
         lm_db::truncate_results(&mut results, limit);
+        // P03 兜底：非流式驱动也按多语句共享字节预算封顶
+        // （流式驱动已在逐行准入时封顶，这里幂等）。
+        lm_db::apply_result_budget(&mut results);
         results
     });
     // DDL 成功后失效元数据缓存，下次展开连接重拉结构；
@@ -177,14 +180,16 @@ pub(crate) async fn db_execute(
         lm_db::invalidate_page_cache(&params);
     }
     let duration_ms = started.elapsed().as_millis() as i64;
-    // 查询历史：SQL 与结果一起存（结果 JSON 截断在 lm-core），失败也记。
+    // 查询历史（P04）：先在锁外生成有界摘要（恒 ≤256KB 合法 JSON），
+    // 再短暂持锁落盘；不再持 store mutex 序列化全结果。
     // 连接库未解锁时静默跳过，不影响查询本身。
+    let (success, result_json, error) = match &result {
+        Ok(rows) => (true, lm_db::bounded_history_json(
+            rows, lm_core::QUERY_HISTORY_RESULT_MAX_BYTES), None),
+        Err(e) => (false, String::new(), Some(e.to_string())),
+    };
     if let Ok(guard) = state.store.lock() {
         if let Some(store) = guard.as_ref() {
-            let (success, result_json, error) = match &result {
-                Ok(rows) => (true, serde_json::to_string(rows).unwrap_or_default(), None),
-                Err(e) => (false, String::new(), Some(e.to_string())),
-            };
             let _ = store.history_add(lm_core::QueryHistory {
                 asset_id: asset.id.clone(),
                 asset_name: asset.name.clone(),
@@ -196,10 +201,10 @@ pub(crate) async fn db_execute(
                 error,
                 ..Default::default()
             });
-            // 按保留天数设置顺手清理过期历史（收藏豁免）
+            // 过期清理低频化（6 小时一次，收藏豁免）
             if let Ok(Some(days)) = store.setting_get("query_history_retention_days") {
                 if let Ok(days) = days.trim().parse::<i64>() {
-                    let _ = store.history_cleanup(Some(days));
+                    let _ = store.history_cleanup_maybe(Some(days));
                 }
             }
         }

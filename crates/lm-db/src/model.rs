@@ -478,7 +478,19 @@ pub struct QueryResult {
     /// 截断时实际应用的行数上限（未截断为 None）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_limit: Option<usize>,
+    /// 因总字节预算截断（丢弃后续行）时为 true（P03）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub byte_truncated: bool,
+    /// 因单字段预览阈值被截断的单元格个数（P03）；>0 时这些值只是
+    /// 预览，绝不能当原值回写更新。
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub truncated_cells: usize,
+    /// 截断时实际应用的总字节预算（未因字节截断为 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_limit: Option<usize>,
 }
+
+fn is_zero_usize(v: &usize) -> bool { *v == 0 }
 
 impl QueryResult {
     pub fn new(columns: Vec<String>, rows: Vec<Vec<serde_json::Value>>) -> Self {
@@ -488,6 +500,9 @@ impl QueryResult {
             affected: 0,
             truncated: false,
             row_limit: None,
+            byte_truncated: false,
+            truncated_cells: 0,
+            byte_limit: None,
         }
     }
 
@@ -499,6 +514,9 @@ impl QueryResult {
             affected,
             truncated: false,
             row_limit: None,
+            byte_truncated: false,
+            truncated_cells: 0,
+            byte_limit: None,
         }
     }
 }

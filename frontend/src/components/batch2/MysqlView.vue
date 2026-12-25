@@ -245,7 +245,7 @@ import { useSqlComplete, tableOptions, collectColumns } from '../../utils/sql-co
 import { rememberLastDb, restoreLastDb } from '../../utils/last-db.js'
 import { toggleObjPin, isObjPinned, objPinsVersion } from '../../app-obj-pins.js'
 
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, shallowRef, markRaw, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { dbTestConnection, dbListDatabases, dbListTables, dbListColumns, dbTablePage, dbExecute, dbRealtimeInfo, dbUsers, dbIndexes } from '../../api/tauri.js'
 import { isReal, rawOf, quoteIdent, cloneCellText, fmtCell } from '../../api/real.js'
 import TransferDialog from '../shared/TransferDialog.vue'
@@ -387,7 +387,7 @@ function runSelected() {
 }
 const lines = computed(()=>sql.value.split('\n').length)
 const resultCols = ref(['id','order_no','user_id','amount','status','created_at','updated_at'])
-const resultRows = ref([]); const runMsg = ref(''); const limitSel = ref('无限制')
+const resultRows = shallowRef([]) // P03 大数组不做深层代理，整表替换触发更新; const runMsg = ref(''); const limitSel = ref('无限制')
 
 function toast(msg){ dispatchEvent(new CustomEvent('lmdesk:toast',{detail:msg})) }
 function saveQuery(){
@@ -403,7 +403,7 @@ function run(sqlText = sql.value){
   if(real) return runReal(sqlText)
   if(!sqlText.trim()){ runMsg.value=$t('请先输入 SQL'); toast($t('请先输入 SQL')); return }
   const lim = limitSel.value==='无限制' ? sampleRows.length : Math.min(sampleRows.length, Number(limitSel.value))
-  resultRows.value = sampleRows.slice(0,lim).map(r=>resultCols.value.map(c=>r[c]))
+  resultRows.value = markRaw(sampleRows.slice(0,lim).map(r=>resultCols.value.map(c=>r[c])))
   runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · 12 ms')
 }
 function explain(){
@@ -428,7 +428,7 @@ const real = isReal(props.asset)
 const connErr = ref(''), connecting = ref(false), loading = ref(false), connOk = ref(false)
 const metaTables = ref([]), page = ref(1), pageSize = ref(50), total = ref(0), totalCached = ref(false)
 const dataCols = ref([...resultCols.value])
-const dataRows = ref(sampleRows.map(r => resultCols.value.map(c => r[c])))
+const dataRows = shallowRef(markRaw(sampleRows.map(r => resultCols.value.map(c => r[c]))))
 const selData = ref(null), editing = ref(null), draft = ref(null), dataMsg = ref(''), dataSql = ref('')
 const dataColTypes = ref([]), dataColComments = ref([]), selCell = ref(null), pendingEdits = ref({}), pendingDelete = ref(new Set())
 const MOCK_COL_META = createMockColMeta()
@@ -609,11 +609,11 @@ function openData(r) {
   if(tab.value===$t('表')||tab.value===$t('视图')) currentCat.value=tab.value; tab.value = $t('数据'); rollbackPending(); selData.value=null; selCell.value=null; clearFilter()
   if (real) { if (!sel.value) { dataMsg.value = $t('请先在表列表中选择一张表'); return } loadColumnsFor(sel.value); loadPage(1) }
   else if (sel.value?.name==='users') {
-    dataCols.value=[...MOCK_USERS.cols]; dataRows.value=MOCK_USERS.rows.map(x=>[...x]); page.value=1
+    dataCols.value=[...MOCK_USERS.cols]; dataRows.value=markRaw(MOCK_USERS.rows.map(x=>[...x])); page.value=1
     applyMockColMeta(dataCols.value)
   } else {
     dataCols.value=[...resultCols.value]
-    dataRows.value=sampleRows.map(x=>resultCols.value.map(c=>x[c])); page.value=1
+    dataRows.value=markRaw(sampleRows.map(x=>resultCols.value.map(c=>x[c]))); page.value=1
     applyMockColMeta(dataCols.value)
   }
 }
@@ -626,7 +626,7 @@ async function loadPage(p, opts = {}) {
     const r = await dbTablePage(rawOf(props.asset), schema, sel.value.name, page.value, pageSize.value, !!opts.force)
     if (seq !== loadSeq) return
     dataCols.value = r?.columns || []
-    dataRows.value = (r?.rows || []).map(row => Array.isArray(row) ? row : dataCols.value.map(c => row?.[c]))
+    dataRows.value = markRaw((r?.rows || []).map(row => Array.isArray(row) ? row : dataCols.value.map(c => row?.[c])))
     total.value = r?.total ?? dataRows.value.length; totalCached.value = !!r?.total_cached
     selData.value = null; editing.value = null
     // R09：preserveDrafts 时保留新增草稿与待提交项（稳定行 ID 重绑）
@@ -648,7 +648,7 @@ async function runReal(sqlText = sql.value) {
     const sets = Array.isArray(res) ? res : [res]
     const first = sets.find(s => s?.columns?.length) || sets[0] || {}
     resultCols.value = first.columns || []
-    resultRows.value = (first.rows || []).map(row => Array.isArray(row) ? row : resultCols.value.map(c => row?.[c]))
+    resultRows.value = markRaw((first.rows || []).map(row => Array.isArray(row) ? row : resultCols.value.map(c => row?.[c])))
     const aff = sets.reduce((a, s) => a + (s?.affected || 0), 0)
     const ms = Math.round(performance.now() - t0)
     runMsg.value = $t('执行成功 · 返回 ') + resultRows.value.length + $t(' 行') + (aff ? $t(' · 影响 ') + aff + $t(' 行') : '')

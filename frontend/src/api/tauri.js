@@ -136,10 +136,13 @@ export async function dbExecute(asset, sql, opts = {}) {
     : await run()
   const truncated = Array.isArray(results) ? results.find(r => r?.truncated) : null
   if (truncated) {
-    const limit = truncated.row_limit || 1000
-    dispatchEvent(new CustomEvent('lmdesk:toast', {
-      detail: $t('结果已按单次查询行数上限截断为 {0} 行，可在设置 → 数据库中调整上限', [limit]),
-    }))
+    // P03：字节预算/单字段预览截断与行数截断分开提示；预览值不可当原值更新
+    const detail = truncated.byte_truncated
+      ? $t('结果已按总字节预算截断，仅显示前一部分；大字段为预览，不可当原值更新')
+      : truncated.truncated_cells
+        ? $t('有 {0} 个大字段仅显示预览（超过 64KiB 已截断），不可当原值更新', [truncated.truncated_cells])
+        : $t('结果已按单次查询行数上限截断为 {0} 行，可在设置 → 数据库中调整上限', [truncated.row_limit || 1000])
+    dispatchEvent(new CustomEvent('lmdesk:toast', { detail }))
   }
   return results
 }
@@ -531,6 +534,7 @@ export const tunnelStop = (id) => invoke('tunnel_stop', { id })
 export const tunnelStatus = () => invoke('tunnel_status')
 export const historyList = (search, assetId, onlyFavorite, limit) =>
   invoke('history_list', { search: search || null, assetId: assetId || null, onlyFavorite: !!onlyFavorite, limit: limit || 200 })
+export const historyGet = (id) => invoke('history_get', { id })
 export const historyDelete = (id) => invoke('history_delete', { id })
 export const historyClear = (keepFavorites, opts = {}) => guardedWrite(
   riskMeta({}, 'sql', '清空查询历史', $t('清空查询历史'), '', 'file_delete',

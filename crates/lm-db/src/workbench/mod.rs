@@ -115,12 +115,24 @@ pub fn value_literal(canonical: &str, value: &Value) -> Result<String> {
 
 /// FNV-1a 64 位校验和（备份清单/迁移核对用，标注算法不冒充加密哈希）。
 pub fn fnv1a_hex(data: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in data {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    let mut h = Fnv1a::new();
+    h.update(data);
+    h.hex()
+}
+
+/// 增量 FNV-1a（P05）：备份边写边算，不聚合整文件。
+#[derive(Debug, Clone)]
+pub struct Fnv1a { hash: u64 }
+impl Default for Fnv1a { fn default() -> Self { Self::new() } }
+impl Fnv1a {
+    pub fn new() -> Self { Self { hash: 0xcbf2_9ce4_8422_2325 } }
+    pub fn update(&mut self, data: &[u8]) {
+        for byte in data {
+            self.hash ^= u64::from(*byte);
+            self.hash = self.hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
     }
-    format!("fnv1a64:{hash:016x}")
+    pub fn hex(&self) -> String { format!("fnv1a64:{:016x}", self.hash) }
 }
 
 /// 当前 Unix 秒（草稿/备份时间戳）。

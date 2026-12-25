@@ -44,7 +44,7 @@
       <div v-if="loading" class="qh-state">{{ $t('加载中…') }}</div>
       <div v-else-if="!rows.length" class="qh-state">{{ $t('暂无查询历史') }}{{ search || onlyFavorite || assetFilter ? $t('（当前筛选下）') : '' }}</div>
       <div v-for="r in rows" :key="r.id" class="qh-item" :class="{ open: expandedId === r.id }">
-        <div class="qh-row" @click="expandedId = expandedId === r.id ? '' : r.id">
+        <div class="qh-row" @click="toggleExpand(r)">
           <input type="checkbox" :checked="selected.has(r.id)" @click.stop="toggleSelect(r)">
           <button class="lm-icon-btn" :title="r.favorite ? $t('取消收藏') : $t('收藏')" @click.stop="toggleFavorite(r)">
             <v-icon size="16" :color="r.favorite ? '#E8B93C' : undefined">{{ r.favorite ? 'mdi-star' : 'mdi-star-outline' }}</v-icon></button>
@@ -59,6 +59,7 @@
         <div v-if="expandedId === r.id" class="qh-detail">
           <pre class="lm-sql mono">{{ r.sql }}</pre>
           <div v-if="r.error" class="lm-msg warn" style="margin-top:8px">{{ r.error }}</div>
+          <div v-if="detailLoading[r.id]" class="muted" style="margin-top:8px">{{ $t('正在加载结果详情…') }}</div>
           <template v-if="replay(r)">
             <div class="qh-sec">{{ $t('结果回放') }}<span class="muted" style="font-weight:400">
               · {{ replay(r).rows.length }} {{ $t('行') }}{{ replay(r).truncated ? $t('（仅显示前 100 行）') : '' }}
@@ -102,7 +103,7 @@
 import { ref, reactive, onMounted } from 'vue'
 import LmDialog from './LmDialog.vue'
 import CanvasGrid from './CanvasGrid.vue'
-import { inTauriEnv, invoke, dbExecute, historyDelete, historyClear, historySetFavorite, historyCleanup } from '../../api/tauri.js'
+import { inTauriEnv, invoke, dbExecute, historyGet, historyDelete, historyClear, historySetFavorite, historyCleanup } from '../../api/tauri.js'
 import { copyMasked } from '../safety/safety-runtime.js'
 import { fmtCell } from '../../api/real.js'
 import { loadAssets, DB_KINDS, mockHistory, getSetting, setSetting, fmtTime } from '../../api/tools.js'
@@ -120,6 +121,7 @@ const PAGE = 100
 const search = ref(''), assetFilter = ref(props.asset ? String(props.asset.raw?.id ?? props.asset.id) : '')
 const onlyFavorite = ref(false), expandedId = ref(''), runningId = ref('')
 const runResult = reactive({})
+const detailCache = reactive({}), detailLoading = reactive({})
 const clearOpen = ref(false), keepFavorites = ref(true)
 const retentionOpen = ref(false), retention = ref(''), customDays = ref(''), retentionSaving = ref(false)
 const oneLine = s => String(s || '').replace(/\s+/g, ' ').trim()
@@ -222,9 +224,20 @@ onMounted(async () => {
     if (retention.value && ![7, 30, 90, 180, 365].includes(Number(retention.value))) customDays.value = retention.value
   } catch {}
 })
+async function toggleExpand(r) {
+  if (expandedId.value === r.id) { expandedId.value = ''; return }
+  expandedId.value = r.id
+  // P04：列表只回摘要，展开时按 ID 懒加载完整结果（模拟数据自带 result_json）
+  if (real && !detailCache[r.id] && r.has_result !== false) {
+    detailLoading[r.id] = true
+    try { detailCache[r.id] = await historyGet(r.id) } catch { detailCache[r.id] = null }
+    finally { detailLoading[r.id] = false }
+  }
+}
 function replay(r) {
-  if (!r.result_json) return null
-  let raw = typeof r.result_json === 'string' ? r.result_json : JSON.stringify(r.result_json)
+  const src = detailCache[r.id] || r
+  if (!src.result_json) return null
+  let raw = typeof src.result_json === 'string' ? src.result_json : JSON.stringify(src.result_json)
   // C07: 去掉截断标记后再解析；仍失败则返回空并可由 UI 提示
   const marker = '\n...[已截断：结果超过 256KB]'
   const truncatedFlag = raw.includes(marker)
