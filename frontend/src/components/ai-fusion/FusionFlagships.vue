@@ -1,43 +1,52 @@
 <template>
-  <!-- 五闭环入口：事故工作台在页签里，这里是其余四个旗舰入口 + 计划校验 -->
-  <section class="af-sec">
-    <h3 class="af-sec-t">{{ $t('旗舰闭环') }}</h3>
-    <div class="af-grid">
-      <div v-for="f in FLAGSHIPS" :key="f.key" class="af-mod">
-        <div class="af-mod-h"><span class="af-ico"><v-icon size="17">{{ f.icon }}</v-icon></span>{{ $t(f.title) }}</div>
-        <div class="af-mod-f">
-          <button class="lm-btn primary" @click="openFlagship(f)">{{ $t(f.openLabel) }}</button>
-          <button class="lm-btn" @click="askFlagship(f)">
-            <v-icon size="14">mdi-creation-outline</v-icon>{{ $t('问 AI') }}</button>
+  <!-- 四旗舰入口：整卡可点打开，问 AI 图标悬停；计划校验默认折叠 -->
+  <section class="flags">
+    <div class="grid">
+      <div v-for="f in FLAGSHIPS" :key="f.key" class="card" role="button" tabindex="0"
+        :title="$t(f.openLabel)" @click="openFlagship(f)" @keyup.enter="openFlagship(f)">
+        <div class="card-top">
+          <span class="ico"><v-icon size="19">{{ f.icon }}</v-icon></span>
+          <button class="ask" :title="$t('问 AI')" @click.stop="askFlagship(f)">
+            <v-icon size="16">mdi-creation-outline</v-icon></button>
         </div>
+        <div class="card-t">{{ $t(f.title) }}</div>
+        <div class="card-open">{{ $t(f.openLabel) }}
+          <v-icon size="14">mdi-arrow-right</v-icon></div>
       </div>
     </div>
-    <div class="af-card" style="margin-top:10px">
-      <div class="af-row">
-        <b>{{ $t('计划校验') }}</b>
-      </div>
-      <textarea v-model="planText" class="lm-input" rows="4" style="margin-top:8px;font-family:var(--mono,monospace)"
-        :placeholder="$t('粘贴计划 JSON')"></textarea>
-      <div class="af-row" style="margin-top:8px">
-        <button class="lm-btn primary" :disabled="!planText.trim() || validating" @click="validate">
-          {{ validating ? $t('校验中…') : $t('校验计划') }}</button>
-        <span v-if="result && result.valid != null" class="af-sev" :class="result.valid ? 'ok' : 'failed'">
+
+    <div class="plan">
+      <button class="plan-head" :title="planOpen ? $t('收起') : $t('展开')"
+        @click="planOpen = !planOpen">
+        <span class="ico sm"><v-icon size="16">mdi-clipboard-check-outline</v-icon></span>
+        <span class="plan-t">{{ $t('计划校验') }}</span>
+        <span v-if="result && result.valid != null" class="pill"
+          :class="result.valid ? 'ok' : 'bad'">
           {{ result.valid ? $t('校验通过') : $t('校验未通过') }}</span>
-        <span v-if="result?.requiresApproval" class="af-sev warning">
-          {{ $t('执行前需审批') }}</span>
-        <span v-if="result?.maxRisk" class="af-sev" :class="result.maxRisk">
-          {{ $t('最高风险') }}: {{ result.maxRisk }}</span>
-        <span v-if="result?.proposal?.steps" class="muted">
-          {{ $t('{0} 个步骤', [result.proposal.steps.length]) }}</span>
+        <span class="sp"></span>
+        <v-icon size="17" class="chev">{{ planOpen ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
+      </button>
+      <div v-if="planOpen" class="plan-body">
+        <textarea v-model="planText" class="lm-input plan-text" rows="4"
+          :placeholder="$t('粘贴计划 JSON')"></textarea>
+        <div class="plan-actions">
+          <button class="lm-btn primary" :disabled="!planText.trim() || validating" @click="validate">
+            {{ validating ? $t('校验中…') : $t('校验计划') }}</button>
+          <span v-if="result?.requiresApproval" class="pill warn">{{ $t('执行前需审批') }}</span>
+          <span v-if="result?.maxRisk" class="pill" :class="risk(result.maxRisk).tone">
+            {{ $t('最高风险') }}：{{ riskLabel(result.maxRisk) }}</span>
+          <span v-if="result?.proposal?.steps" class="chip">
+            {{ $t('{0} 个步骤', [result.proposal.steps.length]) }}</span>
+        </div>
+        <div v-if="error" class="af-err" role="alert">{{ error }}</div>
+        <template v-if="result">
+          <p v-if="result.summary" class="lead">{{ result.summary }}</p>
+          <div v-for="(e, i) in result.errors" :key="'e' + i" class="msg bad">
+            <v-icon size="15">mdi-alert-octagon-outline</v-icon><span>{{ e }}</span></div>
+          <div v-for="(w, i) in result.warnings" :key="'w' + i" class="msg warn">
+            <v-icon size="15">mdi-alert-outline</v-icon><span>{{ w }}</span></div>
+        </template>
       </div>
-      <div v-if="error" class="af-err" role="alert" style="margin-top:8px">{{ error }}</div>
-      <template v-if="result">
-        <p v-if="result.summary" style="margin:8px 0 0;color:var(--text-2)">{{ result.summary }}</p>
-        <ul v-if="result.errors.length" class="tight">
-          <li v-for="(e, i) in result.errors" :key="'e' + i" style="color:var(--danger)">{{ e }}</li></ul>
-        <ul v-if="result.warnings.length" class="tight">
-          <li v-for="(w, i) in result.warnings" :key="'w' + i">{{ w }}</li></ul>
-      </template>
     </div>
   </section>
 </template>
@@ -81,6 +90,7 @@ function openFlagship(f) {
 function askFlagship(f) {
   props.ask(f.scene, $t(f.ask), assetFor(f), { flagship: f.key })
 }
+const planOpen = ref(false)
 const planText = ref(''); const validating = ref(false)
 const result = ref(null); const error = ref('')
 async function validate() {
@@ -97,4 +107,48 @@ async function validate() {
   } catch (e) { error.value = $t('计划校验失败：{0}', [errText(e)]) }
   finally { validating.value = false }
 }
+
+const RISK = {
+  low: ['低风险', 'ok'], medium: ['中风险', 'warn'],
+  high: ['高风险', 'bad'], critical: ['严重', 'bad'],
+}
+const risk = (r) => ({ tone: RISK[r]?.[1] || 'mute' })
+const riskLabel = (r) => (RISK[r] ? $t(RISK[r][0]) : r)
 </script>
+<style scoped>
+.flags{margin-bottom:28px;display:flex;flex-direction:column;gap:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.card{border:1px solid var(--border-soft);border-radius:14px;padding:18px;background:var(--surface);cursor:pointer;display:flex;flex-direction:column;gap:14px;transition:border-color .15s,box-shadow .15s}
+.card:hover{border-color:var(--border);box-shadow:0 4px 16px rgba(20,30,50,.07)}
+.card:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+.card-top{display:flex;align-items:flex-start;justify-content:space-between}
+.ico{flex:none;width:40px;height:40px;border-radius:11px;display:inline-flex;align-items:center;justify-content:center;background:var(--primary-soft);color:var(--primary)}
+.ico.sm{width:32px;height:32px;border-radius:9px}
+.ask{flex:none;width:30px;height:30px;border:0;border-radius:7px;background:transparent;color:var(--muted);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;opacity:0;transition:opacity .15s,background .15s,color .15s}
+.card:hover .ask,.ask:focus-visible{opacity:1}
+.ask:hover{background:var(--primary-soft);color:var(--primary)}
+.card-t{font-size:14.5px;font-weight:650;line-height:1.4}
+.card-open{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);transition:color .15s}
+.card:hover .card-open{color:var(--primary)}
+.plan{border:1px solid var(--border-soft);border-radius:14px;background:var(--surface);overflow:hidden}
+.plan-head{display:flex;align-items:center;gap:11px;width:100%;padding:13px 16px;border:0;background:transparent;color:var(--text);cursor:pointer;text-align:left;transition:background .15s}
+.plan-head:hover{background:var(--hover)}
+.plan-t{font-size:13.5px;font-weight:600}
+.sp{flex:1}
+.chev{color:var(--muted)}
+.plan-body{padding:2px 16px 16px;display:flex;flex-direction:column;gap:12px}
+.plan-text{font-family:var(--mono,monospace);line-height:1.65;padding:10px 12px;border-radius:10px}
+.plan-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.pill,.chip{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:20px;font-size:11.5px;background:var(--surface-2);color:var(--muted);white-space:nowrap}
+.pill{font-weight:600}
+.pill.ok{background:color-mix(in srgb,var(--success) 14%,transparent);color:var(--success)}
+.pill.warn{background:color-mix(in srgb,var(--warning) 16%,transparent);color:var(--warning)}
+.pill.bad{background:color-mix(in srgb,var(--danger) 14%,transparent);color:var(--danger)}
+.lead{margin:0;font-size:13px;line-height:1.7;color:var(--muted)}
+.msg{display:flex;gap:8px;align-items:flex-start;padding:11px 14px;border-radius:10px;line-height:1.65;color:var(--text-2,var(--text))}
+.msg .v-icon{flex:none;margin-top:2px}
+.msg.bad{background:color-mix(in srgb,var(--danger) 10%,transparent)}
+.msg.bad .v-icon{color:var(--danger)}
+.msg.warn{background:color-mix(in srgb,var(--warning) 10%,transparent)}
+.msg.warn .v-icon{color:var(--warning)}
+</style>
