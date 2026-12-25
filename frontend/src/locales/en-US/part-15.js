@@ -597,4 +597,6 @@ export default {
   "服务未起或端口不对": "Service down or wrong port",
   "认证失败，核对凭证": "Auth failed; check credentials",
   "含少量异常字符，结合上下文判断": "A few abnormal characters; judge from context",
+  "关闭文件": "Close file",
+  "返回": "Back",
 }

@@ -294,7 +294,7 @@
     </LmDialog>
     <div v-if="composeOpen" class="compose-overlay">
       <div class="compose-head"><span>{{ $t('编辑 Docker-Compose 文件') }}</span><span class="spacer"></span>
-        <button class="lm-icon-btn" @click="composeOpen = false"><v-icon size="16">mdi-close</v-icon></button></div>
+        <button class="lm-icon-btn" :title="$t('关闭')" @click="composeOpen = false"><v-icon size="16">mdi-close</v-icon></button></div>
       <div class="compose-body"><DockerComposeEditor :asset="asset" /></div>
     </div>
   </div>

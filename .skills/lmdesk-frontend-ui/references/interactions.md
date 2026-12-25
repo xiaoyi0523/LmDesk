@@ -41,7 +41,7 @@
 
 - 筛选 chip 行见 §6.2；下拉筛选（如 Docker 运行状态）用 `select.lm-input` 宽自适应。筛选无结果必须给空状态 + 一键清除（§6.2），不要只留空白。
 - 状态点：8px 圆点，色义见 §1.2；检测中闪烁（0.9s）。连接健康点 hover 出 tooltip：名称·状态、延迟、最近检测、最近成功、失败原因，多行 `pre-line`，定位在点右侧、纵向钳制在视口内。出处：`App.vue` 的 `showHealthTip`。
-- Tooltip 规格：深色底（§1.5）、12px、行高 1.6、内边距 `6px 10px`、圆角 6px、最大宽 300px、8px 菱形箭头、z 3000、不响应鼠标；触发为 hover/focus，默认延迟 300ms。出处：`components/batch1/Tooltip.vue`。普通图标按钮的说明用原生 `title` 即可，富文本/多行才用此 tooltip。
+- Tooltip 规格：`--tooltip-bg` 底、12px、行高 1.6、内边距 `5px 10px`、圆角 4px、最大宽 300px、8px 菱形箭头、z 3000、不响应鼠标。桌面 WebView 不显示原生 `title`，全站由 `utils/global-tooltip.js` 统一接管：写 `:title="$t('…')"`（纯图标按钮无 title 时退到 `aria-label`）即自动 hover/focus 350ms 后自绘显示、贴目标上方（放不下翻下方）、点击/滚动/Esc 隐藏；不要再自造 tooltip 组件，个别元素可用 `data-no-tip` 豁免。
 - 收藏星默认隐藏、hover 行显示、已收藏常显黄色实心（`App.vue` 的 `.fav-btn`）——行内次要操作用此模式，不要常驻占位。
 
 ### 7.7 快捷键

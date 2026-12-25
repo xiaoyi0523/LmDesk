@@ -164,7 +164,7 @@
 
     <!-- 搜索设置（参考实现齿轮弹层） -->
     <div v-if="searchSettings" class="gear-pop lm-card" @click.stop>
-      <div class="gear-head">{{ $t('搜索设置') }}<button class="lm-icon-btn sm" @click="searchSettings = false"><v-icon size="14">mdi-close</v-icon></button></div>
+      <div class="gear-head">{{ $t('搜索设置') }}<button class="lm-icon-btn sm" :title="$t('关闭')" @click="searchSettings = false"><v-icon size="14">mdi-close</v-icon></button></div>
       <div class="gear-body">
         <div class="gear-label">{{ $t('搜索方式') }}</div>
         <div class="gear-radios">
