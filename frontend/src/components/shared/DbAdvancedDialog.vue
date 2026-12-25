@@ -281,12 +281,13 @@ async function findRefs(rename) {
   if (!sources.value.length) await scanFiles()
   if (!sources.value.length) return
   await run(async () => {
-    const target = { kind: targetKind.value, name: targetName.value,
-      table: targetTable.value.trim(), field: targetField.value.trim() }
-    const raw = findUsages(sources.value, target) || []
+    const target = { kind: targetKind.value === 'field' ? 'column' : 'table',
+      name: targetName.value, qualifier: targetTable.value.trim() || undefined }
+    const raw = findUsages(
+      sources.value.map(f => ({ id: f.path, label: f.path, text: f.text })), target) || []
     const byPath = new Map(sources.value.map(s => [s.path, s.text]))
     hits.value = asList(raw).map(h => {
-      const path = String(h.path || h.file || h.source || '')
+      const path = String(h.path || h.file || h.sourceId || h.label || h.source || '')
       const start = Number(h.start ?? h.offset ?? 0)
       const text = byPath.get(path) || ''
       const line = h.line ?? text.slice(0, start).split('\n').length

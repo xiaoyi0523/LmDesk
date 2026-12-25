@@ -30,7 +30,7 @@ test('objectsFromMeta 与 schemaForLint', () => {
   const objs = objectsFromMeta(tables, [
     { name: 'sp_calc', engine: 'PROCEDURE' }, { name: 'fn_x', engine: 'FUNCTION' }])
   assert.deepEqual(objs.map(o => o.kind), ['table', 'procedure', 'function'])
-  assert.equal(schemaForLint(tables).tables[0].columns[0].name, 'id')
+  assert.deepEqual(schemaForLint(tables).tables.users, ['id'])
   assert.equal(schemaForLint([{ name: 't', columns: [] }]), null)
   assert.equal(schemaForLint([]), null)
 })

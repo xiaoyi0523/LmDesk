@@ -46,6 +46,7 @@ export function relationsFromTables(tables) {
       out.push({
         leftTable: t.name, leftField: fromField,
         rightTable: fk.ref_table, rightField: toField,
+        fromTable: t.name, fromField, toTable: fk.ref_table, toField,
         from_table: t.name, from_columns: fk.columns || [fromField],
         to_table: fk.ref_table, to_columns: fk.ref_columns || [toField],
         name: fk.name || '',
@@ -76,7 +77,9 @@ export function objectsFromMeta(tables, routineRows) {
 export function schemaForLint(tables) {
   const list = (tables || []).filter(t => t?.name)
   if (!list.length || !list.some(t => t.columns?.length)) return null
-  return { tables: list.map(t => ({ name: t.name, columns: t.columns || [] })) }
+  const map = {}
+  for (const t of list) map[t.name] = (t.columns || []).map(c => typeof c === 'string' ? c : c.name).filter(Boolean)
+  return { tables: map }
 }
 
 export const lineOfOffset = (text, offset) =>
