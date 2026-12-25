@@ -96,7 +96,10 @@ fn ssh_params_from_extra_and_asset_parts() {
     let p = DockerParams::from_asset_parts(Some("192.168.1.21"), None, &serde_json::json!({}));
     assert!(matches!(&p.endpoint, DockerEndpoint::Tcp { addr } if addr == "192.168.1.21:2375"));
     let p = DockerParams::from_asset_parts(None, None, &serde_json::json!({}));
+    #[cfg(unix)]
     assert!(matches!(p.endpoint, DockerEndpoint::UnixSocket { .. }));
+    #[cfg(not(unix))]
+    assert!(matches!(p.endpoint, DockerEndpoint::NamedPipe { .. }));
 }
 
 #[test]
@@ -364,10 +367,13 @@ p.ssh = Some(DockerSshParams {
 });
 assert!(p.validate().is_err(), "无凭证跳板应失败");
 // 默认 endpoint 是本机 socket
+#[cfg(unix)]
 assert!(matches!(
     DockerEndpoint::default(),
     DockerEndpoint::UnixSocket { ref path } if path == "/var/run/docker.sock"
 ));
+#[cfg(not(unix))]
+assert!(matches!(DockerEndpoint::default(), DockerEndpoint::NamedPipe { .. }));
 let p = DockerParams::default();
 assert_eq!(p.timeout_secs, 30);
 assert!(p.ssh.is_none());
@@ -450,7 +456,10 @@ assert!(matches!(&p.endpoint, DockerEndpoint::Ssh { addr } if addr == "ssh://roo
 assert!(matches!(p.effective_ssh().unwrap(), Some(ref s) if s.host == "jump" && s.port == 2222));
 // 空白 host -> 默认本机 socket；effective_ssh 为 None
 let p = DockerParams::from_asset_parts(Some("  "), None, &serde_json::json!({}));
+#[cfg(unix)]
 assert!(matches!(p.endpoint, DockerEndpoint::UnixSocket { .. }));
+#[cfg(not(unix))]
+assert!(matches!(p.endpoint, DockerEndpoint::NamedPipe { .. }));
 assert!(p.effective_ssh().unwrap().is_none());
 // extra 显式 remote_* 时连接 host 不覆盖
 let extra = serde_json::json!({"ssh": {

@@ -72,7 +72,7 @@ fn serial_params(path: &str) -> SerialParams {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn serial_over_pty() {
     let mut pty = open_pty();
@@ -114,7 +114,7 @@ fn serial_over_pty() {
     assert_eq!(&buf[..n], b"via-clone");
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn serial_mark_space_parity_over_pty() {
     for parity in [Parity::Mark, Parity::Space] {
@@ -142,7 +142,7 @@ fn serial_mark_space_parity_over_pty() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn serial_session_over_pty() {
     let mut pty = open_pty();
