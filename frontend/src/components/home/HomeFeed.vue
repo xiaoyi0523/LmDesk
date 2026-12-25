@@ -23,50 +23,46 @@
         <button class="lm-btn" @click="refresh(true)">{{ $t('重试') }}</button>
       </div>
 
-      <!-- 右侧边栏形态（聊天时）：与聊天列表同规格的扁平列表，悬停出动作 -->
+      <!-- 右侧边栏形态（聊天时）：大数字卡片，布局自己说话 -->
       <template v-if="compact">
         <div class="side-head">
           <span class="side-title">{{ $t('动态') }}</span>
-          <span v-if="items.length" class="side-count">{{ items.length }}</span>
           <span v-if="simulated" class="feed-chip warn">{{ $t('浏览器模拟') }}</span>
-          <span style="flex:1"></span>
-          <button class="lm-icon-btn" :title="$t('刷新')" @click="refresh(true)">
+          <button class="lm-icon-btn side-refresh" :title="$t('刷新')" @click="refresh(true)">
             <v-icon size="15" :class="{ 'side-spin': loading }">mdi-refresh</v-icon></button>
-        </div>
-        <div v-if="items.length" class="side-seg" role="tablist">
-          <button v-for="f in sideFilters" :key="f.key" class="side-seg-btn"
-                  :class="{ on: sideFilter === f.key }" @click="sideFilter = f.key">
-            {{ $t(f.label) }}<span class="side-seg-n">{{ f.count }}</span>
-          </button>
+          <span style="flex:1"></span>
+          <div v-if="items.length" class="side-pills" role="tablist">
+            <button v-for="f in sideFilters" :key="f.key" class="side-pill"
+                    :class="{ on: sideFilter === f.key }" @click="sideFilter = f.key">
+              {{ $t(f.label) }}<template v-if="f.key !== 'all'"> {{ f.count }}</template>
+            </button>
+          </div>
         </div>
         <div class="side-list">
           <template v-if="loading && !items.length">
-            <div v-for="n in 3" :key="n" class="side-skel"><span></span><div><i></i><i></i></div></div>
+            <div v-for="n in 3" :key="n" class="side-skel"><i class="sk-num"></i><i class="sk-title"></i><i class="sk-sub"></i></div>
           </template>
-          <article v-for="(it, i) in sideItems" :key="it.id" class="side-row feed-card-item"
+          <article v-for="(it, i) in sideItems" :key="it.id" class="side-card feed-card-item"
                    :class="'lv-' + it.level" :style="{ '--lv': levelColor(it.level), animationDelay: (i * 40) + 'ms' }"
-                   tabindex="0"
+                   tabindex="0" :title="it.prediction || it.evidence || ''"
                    @click="emit('ask', it)" @keydown.enter="emit('ask', it)">
-            <span class="side-icon"><v-icon size="16">{{ it.icon || 'mdi-pulse' }}</v-icon></span>
-            <div class="side-main">
-              <div class="side-card-title">{{ it.title }}</div>
-              <div v-if="it.body" class="side-body">{{ it.body }}</div>
-              <div v-if="it.prediction" class="side-predict" :title="it.prediction">
-                <v-icon size="12">mdi-crystal-ball</v-icon><span>{{ it.prediction }}</span>
-                <b v-if="it.confidence">{{ Math.round(it.confidence * 100) }}%</b>
+            <div class="side-top">
+              <div class="side-left">
+                <div v-if="it.metric_value" class="side-num">{{ it.metric_value }}</div>
+                <span v-else class="side-icon"><v-icon size="20">{{ it.icon || 'mdi-pulse' }}</v-icon></span>
+                <div class="side-card-title">{{ it.title }}</div>
+                <div v-if="it.body" class="side-sub">{{ it.body }}</div>
               </div>
-              <div class="side-meta">
-                <span class="side-lv"><i></i>{{ levelLabel(it.level) }}</span>
-                <span v-if="it.metric_value" class="side-metric">{{ it.metric_label }} <b>{{ it.metric_value }}</b></span>
-                <Sparkline v-if="it.spark?.length > 1" :data="it.spark" :color="levelColor(it.level)" :w="44" :h="15" />
-                <span class="side-time">{{ ago(it.created_at_ms) }}</span>
-              </div>
+              <Sparkline v-if="it.spark?.length > 1" :data="it.spark" :color="levelColor(it.level)" :w="72" :h="28" />
+            </div>
+            <div v-if="pct(it) !== null" class="side-bar"><i :style="{ width: pct(it) + '%' }"></i></div>
+            <div class="side-foot">
+              <span class="side-time">{{ ago(it.created_at_ms) }}</span>
+              <button class="side-go" @click.stop="open(it)">{{ it.action?.label || $t('查看') }} ›</button>
             </div>
             <div class="side-acts">
               <button class="side-act" :title="$t('诊断')" @click.stop="aiCard(it)">
                 <v-icon size="14">mdi-creation-outline</v-icon></button>
-              <button class="side-act" :title="it.action?.label || $t('查看')" @click.stop="open(it)">
-                <v-icon size="15">mdi-chevron-right</v-icon></button>
               <button class="side-act danger" :title="$t('忽略')" @click.stop="dismiss(it)">
                 <v-icon size="14">mdi-close</v-icon></button>
             </div>
@@ -272,7 +268,6 @@ const sideItems = computed(() => sideFilter.value === 'all'
 const sideFilters = computed(() => [
   { key: 'all', label: '全部', count: items.value.length },
   { key: 'critical', label: '要紧', count: items.value.filter(i => i.level === 'critical').length },
-  { key: 'warning', label: '留意', count: items.value.filter(i => i.level === 'warning').length },
 ])
 const dragX = ref(0)
 let dragging = null
@@ -299,6 +294,12 @@ function ago(ms) {
   if (s < 3600) return $t('{0} 分钟前', [Math.floor(s / 60)])
   if (s < 86400) return $t('{0} 小时前', [Math.floor(s / 3600)])
   return $t('{0} 天前', [Math.floor(s / 86400)])
+}
+
+// 大数字是百分比时卡内画进度条（布局自己说话，不加标签）
+function pct(it) {
+  const m = String(it.metric_value || '').match(/^(\d+(?:\.\d+)?)%$/)
+  return m ? Math.max(0, Math.min(100, +m[1])) : null
 }
 
 // 卡堆几何：前卡居中，后卡下移+缩小+微旋露出边缘，已翻过的向左淡出
@@ -581,62 +582,59 @@ onUnmounted(() => {
 .feed-acc{display:flex;align-items:center;gap:4px}
 .feed-evidence{margin-top:4px;font-size:11.5px;line-height:1.6;color:var(--muted)}
 
-/* ---- 右侧边栏列表（聊天时动态收起形态）：对齐聊天列表/设置页的扁平规格 ---- */
+/* ---- 右侧边栏（聊天时动态收起形态）：大数字卡片 ---- */
 .feed-wrap.compact{padding:0;justify-content:flex-start}
 .feed-col.compact{width:100%;gap:0}
 .side-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:7px;
-  padding:14px 14px 10px;background:var(--surface)}
-.side-title{font-size:13.5px;font-weight:600;color:var(--text)}
-.side-count{font-size:11px;font-weight:600;color:var(--muted);background:var(--surface-2);
-  border-radius:100px;padding:1px 8px;font-variant-numeric:tabular-nums}
+  padding:16px 14px 12px;background:var(--surface)}
+.side-title{font-size:20px;font-weight:700;color:var(--text);line-height:1;white-space:nowrap;flex:none}
+.side-head .feed-chip{white-space:nowrap;flex:none}
+.side-refresh{width:26px;height:26px}
 .side-spin{animation:feed-rot .7s linear infinite}
-.side-seg{display:flex;gap:2px;margin:0 14px 10px;padding:2px;background:var(--surface-2);border-radius:8px}
-.side-seg-btn{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:5px;
-  height:26px;border-radius:6px;font-size:12px;color:var(--muted);cursor:pointer;
-  transition:background-color .15s var(--ease),color .15s var(--ease),box-shadow .15s var(--ease)}
-.side-seg-btn:hover{color:var(--text)}
-.side-seg-btn.on{background:var(--surface);color:var(--text);font-weight:600;
-  box-shadow:0 1px 4px rgba(0,0,0,.10)}
-.side-seg-n{font-size:10.5px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
-.side-list{display:flex;flex-direction:column;gap:2px;padding:0 8px 14px}
-.side-row{position:relative;display:flex;gap:10px;align-items:flex-start;padding:10px;
-  border-radius:10px;border:1px solid transparent;cursor:pointer;outline:none;
-  transition:background-color .15s var(--ease),border-color .15s var(--ease);
+.side-pills{display:flex;gap:6px}
+.side-pill{height:24px;padding:0 12px;white-space:nowrap;flex:none;border-radius:100px;font-size:11px;font-weight:700;
+  background:var(--surface-2);color:var(--muted);cursor:pointer;font-variant-numeric:tabular-nums;
+  transition:background-color .15s var(--ease),color .15s var(--ease)}
+.side-pill:hover{color:var(--text)}
+.side-pill.on{background:var(--text);color:var(--surface)}
+.side-list{display:flex;flex-direction:column;gap:10px;padding:2px 14px 16px}
+.side-card{position:relative;padding:16px;border-radius:16px;cursor:pointer;outline:none;
+  background:var(--surface);border:1px solid var(--border-soft);
+  transition:border-color .15s var(--ease),box-shadow .2s var(--ease),transform .2s var(--ease);
   animation:feed-in .35s var(--ease) both}
-.side-row:hover,.side-row:focus-visible{background:var(--surface-2)}
-.side-row:focus-visible{box-shadow:inset 0 0 0 1.5px var(--primary)}
-.side-row.lv-critical{background:color-mix(in srgb,var(--lv) 5%,var(--surface));
-  border-color:color-mix(in srgb,var(--lv) 22%,transparent)}
-.side-row.lv-critical:hover{background:color-mix(in srgb,var(--lv) 8%,var(--surface))}
-.side-icon{width:30px;height:30px;border-radius:8px;flex:none;display:flex;align-items:center;justify-content:center;
+.side-card:hover{border-color:var(--border);box-shadow:0 8px 22px -12px rgba(0,0,0,.22);transform:translateY(-1px)}
+.side-card:focus-visible{box-shadow:inset 0 0 0 1.5px var(--primary)}
+.side-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.side-left{flex:1;min-width:0}
+.side-num{font-size:28px;font-weight:700;line-height:1;color:var(--text);
+  font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-card.lv-critical .side-num{color:var(--danger)}
+.side-icon{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;
   background:color-mix(in srgb,var(--lv) 13%,var(--surface));color:var(--lv)}
-.side-main{flex:1;min-width:0}
-.side-card-title{font-size:13px;font-weight:600;line-height:1.45;color:var(--text);
+.side-card-title{margin-top:6px;font-size:13px;font-weight:700;line-height:1.45;color:var(--text);
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.side-body{margin-top:3px;font-size:12px;line-height:1.6;color:var(--muted);
-  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.side-predict{display:flex;align-items:center;gap:5px;overflow:hidden;margin-top:6px;font-size:11.5px;font-weight:600;color:var(--lv)}
-.side-predict span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.side-predict b{font-size:11px}
-.side-meta{display:flex;align-items:center;gap:9px;margin-top:7px;flex-wrap:wrap}
-.side-lv{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-size:11px;font-weight:600;color:var(--lv)}
-.side-lv i{width:6px;height:6px;border-radius:50%;background:var(--lv);flex:none}
-.side-metric{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.side-metric b{color:var(--text);font-size:12px;font-variant-numeric:tabular-nums}
-.side-time{margin-left:auto;font-size:11px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.side-sub{margin-top:3px;font-size:11px;line-height:1.5;color:var(--muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-bar{height:6px;border-radius:100px;background:var(--surface-2);margin-top:12px;overflow:hidden}
+.side-bar i{display:block;height:100%;border-radius:100px;background:var(--lv)}
+.side-foot{display:flex;justify-content:space-between;align-items:center;margin-top:10px}
+.side-time{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.side-go{font-size:11px;font-weight:700;color:var(--text);padding:2px 0 2px 10px;cursor:pointer}
+.side-go:hover{color:var(--primary)}
 .side-acts{position:absolute;top:8px;right:8px;display:none;align-items:center;gap:2px;
   padding:2px;border-radius:8px;background:var(--surface);border:1px solid var(--border-soft);
   box-shadow:0 4px 14px rgba(0,0,0,.10)}
-.side-row:hover .side-acts,.side-row:focus-visible .side-acts,.side-acts:focus-within{display:inline-flex}
+.side-card:hover .side-acts,.side-card:focus-visible .side-acts,.side-acts:focus-within{display:inline-flex}
 .side-act{width:24px;height:24px;padding:0;border-radius:6px;display:inline-flex;align-items:center;
   justify-content:center;color:var(--muted);cursor:pointer;transition:background-color .15s var(--ease),color .15s var(--ease)}
 .side-act:hover{background:var(--hover);color:var(--text)}
 .side-act.danger:hover{color:var(--danger)}
-.side-skel{display:flex;gap:10px;padding:10px}
-.side-skel>span{width:30px;height:30px;border-radius:8px;background:var(--surface-2);flex:none}
-.side-skel div{flex:1;display:flex;flex-direction:column;gap:7px;padding-top:2px}
-.side-skel i{display:block;height:11px;border-radius:4px;background:var(--surface-2)}
-.side-skel i:last-child{width:62%}
+.side-skel{display:flex;flex-direction:column;gap:8px;padding:16px;border-radius:16px;
+  border:1px solid var(--border-soft)}
+.side-skel i{display:block;border-radius:5px;background:var(--surface-2)}
+.side-skel .sk-num{width:72px;height:28px}
+.side-skel .sk-title{width:62%;height:13px}
+.side-skel .sk-sub{width:44%;height:11px}
 .side-empty{display:flex;flex-direction:column;align-items:center;gap:9px;padding:40px 12px;
   font-size:12.5px;color:var(--muted);text-align:center}
 .side-empty-ico{color:var(--success);opacity:.75}
