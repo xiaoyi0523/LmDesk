@@ -678,14 +678,39 @@ impl AiToolExecutor {
         )))
     }
 
+    /// 工具执行审计摘要：只留白名单关键参数（命令/SQL 只留首词），
+    /// 再过脱敏，不把文件内容/密钥/完整命令写进审计。
+    fn tool_audit_detail(name: &str, args: &serde_json::Value,
+        note: &str) -> String {
+        let scope = lm_core::ai_policy::canonical_scope(args);
+        let summary = lm_core::ai_policy::scope_audit_summary(&scope);
+        lm_core::guard::redact_str(&format!("工具 {name} {note} scope={summary}"))
+    }
+
     /// 工具执行入口（A10/A11/A14）：执行前复核实际目标，执行后给
     /// 结果标注数据来源资产（原文豁免逐结果判定）并给文件变更卡
     /// 补齐身份字段（远端带 asset_id/remote 且无本机 ledger_id，
-    /// 本机带 ledger_id）。
+    /// 本机带 ledger_id）。真执行成功/失败/复核拦截一律审计——
+    /// 此前只有放行/拦截判定有审计，工具到底执行成没成无记录。
     async fn dispatch(&self, name: &str, args: &serde_json::Value) -> Result<ToolOutcome, String> {
         let target = self.resolve_actual_target(name, args);
-        self.recheck_actual_target(name, args, &target)?;
-        let mut outcome = self.dispatch_inner(name, args).await?;
+        if let Err(e) = self.recheck_actual_target(name, args, &target) {
+            audit_event(&self.state, "ai", "ai_tool_execute",
+                lm_core::AuditResult::Failed, name,
+                &Self::tool_audit_detail(name, args,
+                    &format!("执行前复核拦截未执行：{e}")));
+            return Err(e);
+        }
+        let mut outcome = match self.dispatch_inner(name, args).await {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                audit_event(&self.state, "ai", "ai_tool_execute",
+                    lm_core::AuditResult::Failed, name,
+                    &Self::tool_audit_detail(name, args,
+                        &format!("执行失败：{}", e.chars().take(200).collect::<String>())));
+                return Err(e);
+            }
+        };
         // A11：来源标注。混合来源（scp 双侧/隧道本机绑定）不申请豁免；
         // 本机工具/无来源结果默认脱敏（不标注）。
         if let Some(asset_id) = &target.asset_id {
@@ -701,6 +726,12 @@ impl AiToolExecutor {
             outcome = outcome.with_source_asset(asset_id.clone(), allowed);
         }
         enrich_file_changes(&mut outcome, &target);
+        audit_event(&self.state, "ai", "ai_tool_execute",
+            if outcome.is_error { lm_core::AuditResult::Failed }
+            else { lm_core::AuditResult::Completed },
+            name,
+            &Self::tool_audit_detail(name, args,
+                if outcome.is_error { "执行返回错误结果" } else { "执行成功" }));
         Ok(outcome)
     }
 
@@ -763,7 +794,11 @@ impl ToolExecutor for AiToolExecutor {
     /// 审批文案明示「文本判定」。
     fn approval(&self, name: &str, args: &serde_json::Value) -> ApprovalDecision {
         let decision = lm_ai::classify_tool(name, args);
-        if matches!(decision, ApprovalDecision::Block(_)) {
+        if let ApprovalDecision::Block(reason) = &decision {
+            audit_event(&self.state, "ai", "ai_block_classify",
+                lm_core::AuditResult::Cancelled, name,
+                &Self::tool_audit_detail(name, args,
+                    &format!("硬规则拦截：{reason}")));
             return decision;
         }
         // A14：实际目标（bashOutput/killShell/隧道按 handle 查归属）
@@ -826,6 +861,10 @@ impl ToolExecutor for AiToolExecutor {
         if category.write {
             if let Some(asset) = &asset {
                 if ConnectionParams::from(asset).is_readonly() {
+                    audit_event(&self.state, "ai", "ai_block_readonly",
+                        lm_core::AuditResult::Cancelled, name,
+                        &Self::tool_audit_detail(name, args,
+                            &format!("只读连接拦截写操作（连接 {}）", asset.name)));
                     return ApprovalDecision::Block(format!(
                         "连接「{}」已开启只读模式，写操作被拦截（如需写入请先在连接配置中关闭只读模式）",
                         asset.name));
@@ -838,6 +877,10 @@ impl ToolExecutor for AiToolExecutor {
                 && lm_core::safety::env_of_extra(&a.extra).needs_protection()
                 && category.production_sensitive).unwrap_or(false);
         if matches!(decision, ApprovalDecision::Direct) && !category.needs_approval {
+            // 只读直行此前无审计：补一条，执行结果另有 ai_tool_execute。
+            audit_event(&self.state, "ai", "ai_readonly_direct",
+                lm_core::AuditResult::Completed, name,
+                &Self::tool_audit_detail(name, args, "只读判定直行"));
             return decision;
         }
         let mut reason = match &decision {

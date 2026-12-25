@@ -34,10 +34,47 @@ pub(crate) fn guard_state_get(state: State<'_, AppState>, key: String)
     -> Result<Option<lm_core::guard::GuardState>, String> {
     with_store(&state, |s| s.guard_state_get(&key).map_err(friendly))
 }
+/// 通用 guard 写校验：ai_always_allow 只能走专用命令
+/// （ai_always_rule_add/remove，规则须绑定真实已批准审批），
+/// 通用直写可伪造任意放行规则绕过绑定，一律拒绝；
+/// ai_silent_perms 无专用命令，做严格值校验（只认已知布尔开关，
+/// 未知键/非布尔拒绝），防塞入后端不认的放行字段。
+fn validate_guard_state_write(key: &str, value: &serde_json::Value)
+    -> Result<(), String> {
+    match key {
+        "ai_always_allow" => Err(
+            "ai_always_allow 禁止通用直写：always 规则只能经 ai_always_rule_add 绑定已批准审批创建、经 ai_always_rule_remove 撤销".into()),
+        "ai_silent_perms" => {
+            const KNOWN: &[&str] = &[
+                "aiSmartReview", "fullTrust", "silentRead", "silentWrite",
+                "silentSqlReadonly", "silentCommand", "blockUnmentioned",
+                "forbidLocal",
+            ];
+            let obj = value.as_object().ok_or_else(||
+                "ai_silent_perms 必须是开关对象".to_string())?;
+            for (k, v) in obj {
+                if !KNOWN.contains(&k.as_str()) {
+                    return Err(format!("ai_silent_perms 含未知开关 {k}，已拒绝写入"));
+                }
+                if !v.is_boolean() {
+                    return Err(format!("ai_silent_perms.{k} 必须是布尔值"));
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 #[tauri::command]
 pub(crate) fn guard_state_set(state: State<'_, AppState>, key: String,
     value: serde_json::Value, expected_version: Option<u64>)
     -> Result<lm_core::guard::GuardState, String> {
+    if let Err(e) = validate_guard_state_write(&key, &value) {
+        audit_event(state.inner(), "safety", "guard_state_set_rejected",
+            lm_core::AuditResult::Failed, &key, &e);
+        return Err(e);
+    }
     let out = with_store(&state, |s| {
         s.guard_state_set(&key, value, expected_version).map_err(friendly)
     })?;

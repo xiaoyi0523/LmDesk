@@ -138,3 +138,61 @@ test('A10 agentFileRef：ledger_id 优先，远端无账本拒绝', async () => 
   assert.throws(() => ai.agentFileRef({ path: '/etc/a', remote: true }), /不支持远端撤销/)
   await assert.rejects(() => ai.revertAgentFiles([{ path: '/etc/a', remote: true }]), /不支持远端撤销/)
 })
+
+test('extractToolEvidence：只收终局工具卡，账本 id 按路径挂回', () => {
+  const agent = { blocks: [
+    { type: 'command', tool: 'bash', status: 'done', summary: 'ls -la',
+      args: { asset_id: 's1', command: 'ls -la' } },
+    { type: 'diff', tool: 'write', status: 'done', summary: '/tmp/a.txt',
+      args: { path: '/tmp/a.txt' } },
+    { type: 'command', tool: 'bash', status: 'running', args: {} },
+    { type: 'command', tool: 'execute_sql', status: 'denied',
+      summary: 'DELETE', args: { asset_id: 'db1' } },
+    { type: 'command', tool: 'bash', status: 'error', endReason: 'exit_1',
+      summary: 'false', args: {} },
+    { type: 'text', text: '正文' },
+    { type: 'fileChanges', files: [
+      { path: '/tmp/a.txt', ledger_id: 'ledger-9', asset_id: null }] },
+  ] }
+  const ev = ai.extractToolEvidence(agent)
+  assert.equal(ev.length, 4)
+  assert.deepEqual(ev[0], { tool: 'bash', status: 'done', ledger_id: null,
+    asset_id: 's1', error_kind: null, summary: 'ls -la' })
+  assert.equal(ev[1].ledger_id, 'ledger-9')
+  assert.equal(ev[2].status, 'denied')
+  assert.equal(ev[3].error_kind, 'exit_1')
+  assert.deepEqual(ai.extractToolEvidence(null), [])
+  assert.deepEqual(ai.extractToolEvidence({ blocks: [] }), [])
+})
+
+test('resolveEnabledTools：非 Agent 场景/无审批处理器收窄为空工具面', () => {
+  // 生成类场景即使有人接审批也不暴露工具
+  assert.deepEqual(ai.resolveEnabledTools(
+    { scene: 'sql_generate', hasAgentHandler: true }), [])
+  assert.deepEqual(ai.resolveEnabledTools(
+    { scene: 'terminal_command', hasAgentHandler: true }), [])
+  assert.deepEqual(ai.resolveEnabledTools(
+    { scene: 'comment_generate', hasAgentHandler: false }), [])
+  // 通用场景无审批处理器（对话框/洞察）收窄，防审批卡满 120 秒
+  assert.deepEqual(ai.resolveEnabledTools(
+    { scene: 'general', hasAgentHandler: false }), [])
+  // Agent 场景有人接审批：后端默认全工具面
+  assert.equal(ai.resolveEnabledTools(
+    { scene: 'general', hasAgentHandler: true }), null)
+  // 显式名单尊重调用方（含明确空名单）
+  assert.deepEqual(ai.resolveEnabledTools(
+    { scene: 'sql_generate', enabledTools: ['list_assets'] }), ['list_assets'])
+  assert.deepEqual(ai.resolveEnabledTools(
+    { scene: 'general', enabledTools: [], hasAgentHandler: true }), [])
+})
+
+test('aiMessageAppend：工具证据随消息落库（mock 存储）', async () => {
+  const session = await ai.aiSessionCreate('证据会话', null)
+  const toolCalls = [{ tool: 'bash', status: 'done', ledger_id: null,
+    asset_id: 's1', error_kind: null, summary: 'ls' }]
+  await ai.aiMessageAppend(session.id, 'assistant', '做完了',
+    { tool_calls: toolCalls })
+  const list = await ai.aiMessagesList(session.id)
+  assert.equal(list.length, 1)
+  assert.deepEqual(list[0].tool_calls, toolCalls)
+})

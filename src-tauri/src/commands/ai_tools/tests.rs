@@ -652,3 +652,41 @@ async fn live_deepseek_tool_loop_sqlite() {
     assert_eq!(outcome.stopped_reason, "stop");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// 工具真执行成功/失败、只读直行都落审计（此前只有放行判定有审计）。
+#[tokio::test]
+async fn tool_execution_and_direct_allow_are_audited() {
+    let (executor, dir) = executor_with_store(vec![
+        asset("db1", AssetKind::Mysql, false),
+    ]);
+    // 只读直行判定审计
+    assert_eq!(
+        executor.approval("execute_sql",
+            &serde_json::json!({"asset_id": "db1", "sql": "SELECT 1"})),
+        ApprovalDecision::Direct
+    );
+    // 真执行成功审计（list_assets 本机真跑）
+    executor.dispatch("list_assets", &serde_json::json!({})).await.unwrap();
+    // 真执行失败审计（未知工具）
+    assert!(executor.dispatch("nope_tool", &serde_json::json!({})).await.is_err());
+    let entries = with_store_state(&executor.state, |s| {
+        s.audit_list(&lm_core::AuditFilter {
+            entrypoint: "ai".into(), limit: 50, ..Default::default()
+        }).map_err(friendly)
+    }).unwrap();
+    let has = |action: &str, result: lm_core::AuditResult, target: &str| {
+        entries.iter().any(|e| e.action == action
+            && e.result == result && e.target == target)
+    };
+    assert!(has("ai_readonly_direct", lm_core::AuditResult::Completed,
+        "execute_sql"), "{entries:?}");
+    assert!(has("ai_tool_execute", lm_core::AuditResult::Completed,
+        "list_assets"), "{entries:?}");
+    assert!(has("ai_tool_execute", lm_core::AuditResult::Failed,
+        "nope_tool"), "{entries:?}");
+    // 审计详情不含完整 SQL（只留首词）
+    let direct = entries.iter()
+        .find(|e| e.action == "ai_readonly_direct").unwrap();
+    assert!(!direct.detail.contains("SELECT 1"), "{}", direct.detail);
+    std::fs::remove_dir_all(&dir).ok();
+}

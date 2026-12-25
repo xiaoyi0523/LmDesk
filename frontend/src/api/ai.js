@@ -135,16 +135,21 @@ export async function aiMessagesList(sessionId) {
 if (aiReal()) return (await invoke('ai_messages_list', { sessionId})) || []
 return lsGet('lmdesk-ai-messages', {})[sessionId] || []
 }
-// meta: { usage, reasoning_content, images } 一并落库（用量圈/推理/多模态历史）
+// meta: { usage, reasoning_content, images, tool_calls } 一并落库
+// （用量圈/推理/多模态历史/工具证据 A16：此前 tool_calls 没透传，
+// 工具证据落库断裂，下一轮防重复执行的备注永远为空）
 export async function aiMessageAppend(sessionId, role, content, meta = {}) {
 if (!sessionId) return null
+const toolCalls = meta.tool_calls || meta.toolCalls || null
 if (aiReal()) return invoke('ai_message_append', { sessionId, role, content,
 reasoningContent: meta.reasoning_content || null,
 images: meta.images?.length ? meta.images : null,
-usage: meta.usage || null})
+usage: meta.usage || null,
+toolCalls: toolCalls?.length ? toolCalls : null})
 const all = lsGet('lmdesk-ai-messages', {})
 const msg = { id: uid('msg'), session_id: sessionId, role, content, created_at: Date.now(),
 reasoning_content: meta.reasoning_content || '', images: meta.images || [],
+tool_calls: toolCalls || [],
 prompt_tokens: meta.usage?.prompt_tokens ?? null,
 completion_tokens: meta.usage?.completion_tokens ?? null,
 total_tokens: meta.usage?.total_tokens ?? null}
@@ -419,6 +424,45 @@ export function createDeltaBatcher({ flushMs = 32, maxChars = 4096, emit } = {})
   return { push, flush }
 }
 
+/** 从 Agent 状态提取工具证据（A16 落库形状，与后端
+ *  AiToolEvidenceInput 对齐）：只收终局工具卡，摘要限长；
+ *  文件变更账本 id 按路径挂回对应工具卡。 */
+export function extractToolEvidence(agent) {
+  const blocks = agent?.blocks || []
+  const files = blocks.filter(b => b?.type === 'fileChanges')
+    .flatMap(b => b.files || [])
+  const terminal = { done: 'done', error: 'error', denied: 'denied',
+    cancelled: 'cancelled', unknown: 'unknown', blocked: 'blocked' }
+  const evidence = []
+  for (const card of blocks) {
+    if (!card?.tool || !terminal[card.status]) continue
+    const args = card.args || {}
+    const path = args.path || args.file_path || args.to || args.remote_path || ''
+    const file = path ? files.find(f => f.path === path && f.ledger_id) : null
+    evidence.push({
+      tool: String(card.tool),
+      status: terminal[card.status],
+      ledger_id: file?.ledger_id || card.ledger_id || null,
+      asset_id: args.asset_id || file?.asset_id || null,
+      error_kind: card.status === 'error'
+        ? String(card.endReason || 'tool_error') : null,
+      summary: String(card.summary || path || '').slice(0, 240),
+    })
+  }
+  return evidence
+}
+
+/** 非 Agent 场景（生成 SQL/命令/注释等纯文本产出）不暴露工具；
+ *  无审批事件处理器的调用方（对话框/洞察面板）同样收窄，
+ *  否则模型调危险工具后审批无人响应、卡满 120 秒超时。
+ *  显式传 enabledTools 时尊重名单（审批自动拒绝兜底见下）。 */
+export const NON_AGENT_SCENES = ['sql_generate', 'terminal_command', 'comment_generate']
+export function resolveEnabledTools({ scene = 'general', enabledTools = null, hasAgentHandler = false } = {}) {
+  if (Array.isArray(enabledTools)) return enabledTools
+  if (NON_AGENT_SCENES.includes(scene) || !hasAgentHandler) return []
+  return null // Agent 场景且有人接审批：后端默认全工具面
+}
+
 // 返回 { promise, cancel, requestId, mock, respondApproval }；
 // promise resolve { text, reasoning, usage, lastUsage, stoppedReason,
 //   mock, cancelled, requestId }。usage 为 Agent 全轮累计（A16），
@@ -426,7 +470,7 @@ export function createDeltaBatcher({ flushMs = 32, maxChars = 4096, emit } = {})
 // 上下文占用只能用 lastUsage，不得拿累计冒充。
 // onAgentEvent 收工具/图表/文件变更/审批等事件（thinking/text 仍走
 // onReasoning/onDelta，避免重复）。messages 的 user 项可带 images:[dataURL]
-export function createChatStream({ modelId, scene = 'general', presetId = null, messages = [], context = null, mentionedAssetIds = null, enabledTools = null, maxSteps = null, approvalTimeoutSecs = null, onDelta, onUsage, onReasoning, onAgentEvent } = {}) {
+export function createChatStream({ modelId, scene = 'general', presetId = null, messages = [], context = null, mentionedAssetIds = null, enabledTools = null, maxSteps = null, approvalTimeoutSecs = null, sessionId = null, toolEvidence = null, onDelta, onUsage, onReasoning, onAgentEvent } = {}) {
 // SAFE05 发送给 AI 出口：消息与上下文按 ai 策略脱敏后再发出（本地历史存原文）
 messages = (messages || []).map(m => m?.content
   ? { ...m, content: maskForCurrentExit(m.content, 'ai') } : m)
@@ -498,6 +542,8 @@ if (useMock) {
         if (step.text) await emitText(step.text)
         else if (step.approval) {
           onAgentEvent?.(step.approval)
+          // 无审批处理器：立即拒绝，不悬挂等待
+          if (!onAgentEvent) { await runSteps(step.onDeny || []); continue }
           const decision = await new Promise(resolve => {
             if (earlyApprovalDecisions.has(step.approval.id)) {
               resolve(earlyApprovalDecisions.get(step.approval.id))
@@ -556,7 +602,12 @@ const handlePayload = (p, channel) => {
     batcher.push({ type: 'tool_args',
       key: String(p.index ?? p.tool_call_id ?? p.id ?? ''),
       text: String(p.arguments_delta || ''), payload: p })
-  } else if (isAgent) { batcher.flush(); onAgentEvent?.(p) }
+  } else if (isAgent) { batcher.flush(); onAgentEvent?.(p)
+    // 显式给了工具但没人接审批事件：立即拒绝该审批，
+    // 不让后端等满 approvalTimeoutSecs（默认 120 秒）才按拒绝处理
+    if (!onAgentEvent && kind === 'approval_request' && p.approval_id)
+      invoke('ai_tool_approve', { approvalId: p.approval_id, approved: false }).catch(() => {})
+  }
   // 后端 AgentEvent: thinking/content 都用 delta 字段，靠 kind 分流；
   // 旧 ai-chat-data 用 delta / reasoning_delta 字段
   if (kind === 'thinking' && p.delta) { reasoning += p.delta; batcher.push({ type: 'reasoning', key: '', text: p.delta }) }
@@ -598,11 +649,18 @@ if (run.cancelled) {
 }
 let invokeError = null
 try {
+  const narrowedTools = resolveEnabledTools({ scene, enabledTools,
+    hasAgentHandler: !!onAgentEvent })
   const streamArgs = { requestId, modelId, scene, presetId: presetId || null, messages,
       context: context || null,
       mentionedAssetIds: mentionedAssetIds?.length ? mentionedAssetIds.map(String) : null,
-      enabledTools: enabledTools?.length ? enabledTools : null,
-      maxSteps: maxSteps || null, approvalTimeoutSecs: approvalTimeoutSecs || null }
+      // [] = 明确无工具（非 Agent 场景收窄）；null = 后端默认全工具面
+      enabledTools: narrowedTools,
+      maxSteps: maxSteps || null, approvalTimeoutSecs: approvalTimeoutSecs || null,
+      // 工具证据回流（A16）：sessionId 让后端读已落库证据，
+      // toolEvidence 直传本会话已完成工具记录，防重复执行
+      sessionId: sessionId || null,
+      toolEvidence: toolEvidence?.length ? toolEvidence : null }
   run.invokeStarted = true
   try {
     // Agent 工具循环流（后端 ai_agent_stream）；命令未注册时回退普通对话流
