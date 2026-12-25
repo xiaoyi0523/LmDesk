@@ -97,7 +97,7 @@ pub(crate) static TRAY_PENDING_NAV: std::sync::Mutex<Option<&'static str>> =
 
 /// 前端挂载后取走托盘跳转目标（取走即清）。
 #[tauri::command]
-pub(crate) fn tray_take_pending_nav() -> Option<String> {
+fn tray_take_pending_nav() -> Option<String> {
     TRAY_PENDING_NAV.lock().ok()
         .and_then(|mut guard| guard.take().map(str::to_string))
 }
