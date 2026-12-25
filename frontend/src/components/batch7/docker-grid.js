@@ -18,17 +18,17 @@ export function useDockerGrid({ sorted, tab, filteredContainers, filteredImages,
      : tab.value === 'images' ? selectedImage.value === r : selRow.value === r) ? i : -1).filter(i => i >= 0))
   const dockerGridCols = computed(() => {
     if (tab.value === 'containers') return [
-      { key: 'name', title: $t('名称'), width: 180 },
-      { key: 'id', title: 'Id', width: 150, mono: true, format: c => ({ text: c.id.slice(0, 10) + '…', muted: true, icons: [{ name: 'mdi-content-copy', size: 13 }] }) },
-      { key: 'image', title: $t('镜像'), width: 190, align: 'center', mono: true, format: c => ({ text: c.image, underline: true }) },
-      { key: 'cpu', align: 'center', title: 'CPU', width: 80, mono: true },
-      { key: 'mem', title: $t('内存'), width: 90, mono: true },
+      { key: 'name', title: $t('名称'), width: 210, bold: true },
+      { key: 'image', title: $t('镜像'), width: 220, mono: true, format: c => ({ text: c.image, underline: true }) },
+      { key: 'cpu', align: 'center', title: 'CPU', width: 90, mono: true },
+      { key: 'mem', title: $t('内存'), width: 110, mono: true },
       { key: 'state', title: $t('状态'), width: 110, align: 'center', format: c => { const ch = STATE_CHIP[c.state] || ['#EEE', '#999']
-          return { text: c.state, chip: { bg: ch[0], fg: ch[1], h: 22, pad: 10, mono: false } } } },
-      { key: 'ip', title: 'IP', width: 130, align: 'center', sortable: false, format: c => greyChip(c.ip) },
-      { key: 'ports', title: $t('端口'), width: 170, align: 'center', sortable: false, format: c => greyChip(c.ports === '-' ? '-' : (c.ports.includes('/') ? c.ports : 'tcp/' + c.ports)) },
-      { key: 'status', title: $t('运行状态'), width: 190, sortable: false, format: c => ({ text: c.status, muted: true, icons: isAbnormalContainer(c) ? [{ name: 'mdi-creation-outline', size: 14 }] : [] }) },
-      { key: 'created', title: $t('创建时间'), width: 150, sortable: false, mono: true, format: c => ({ text: c.created, muted: true }) },
+          const label = { running: $t('运行中'), exited: $t('已停止'), paused: $t('已暂停'),
+            restarting: $t('重启中'), created: $t('已创建') }[c.state] || c.state
+          return { text: label, chip: { bg: ch[0], fg: ch[1], h: 22, pad: 10, mono: false } } } },
+      { key: 'ports', title: $t('端口'), width: 200, align: 'center', sortable: false, format: c => greyChip(c.ports === '-' ? '-' : (c.ports.includes('/') ? c.ports : 'tcp/' + c.ports)) },
+      { key: 'status', title: $t('运行状态'), width: 210, sortable: false, format: c => ({ text: c.status, muted: true, icons: isAbnormalContainer(c) ? [{ name: 'mdi-creation-outline', size: 14 }] : [] }) },
+      { key: 'created', title: $t('创建时间'), width: 170, sortable: false, mono: true, format: c => ({ text: c.created, muted: true }) },
       { key: 'op', title: $t('操作'), width: 60, sortable: false, format: () => ({ text: '', icons: [{ name: 'mdi-dots-horizontal', size: 15 }] }) },
     ]
     if (tab.value === 'images') return [
@@ -57,9 +57,9 @@ export function useDockerGrid({ sorted, tab, filteredContainers, filteredImages,
     ]
   })
   function onDockerRowClick(r, i, e, ci) {
-    if (tab.value === 'containers' && ci === 10) { openMenu(e, 'containers', r); return }
-    if (tab.value === 'containers' && ci === 8 && isAbnormalContainer(r)) { diagnoseContainer?.(r); return }
-    if (tab.value === 'containers' && ci === 2) { ctxActionImage(r); return }
+    if (tab.value === 'containers' && ci === 8) { openMenu(e, 'containers', r); return }
+    if (tab.value === 'containers' && ci === 6 && isAbnormalContainer(r)) { diagnoseContainer?.(r); return }
+    if (tab.value === 'containers' && ci === 1) { ctxActionImage(r); return }
     rowClick(e, tab.value, r)
   }
   function onDockerRowDblClick(r) {

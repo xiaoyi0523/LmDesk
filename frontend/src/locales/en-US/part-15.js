@@ -628,4 +628,8 @@ export default {
   '清理候选': 'Cleanup candidates',
   '暂无收藏': 'No favorites',
   '暂无传输任务': 'No transfer tasks',
+  '重启中': 'Restarting',
+  '已创建': 'Created',
+  '失败自动恢复': 'Auto-restore on failure',
+  '恢复到新卷，原卷不动': 'Restores to a new volume; original untouched',
 }

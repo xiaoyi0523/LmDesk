@@ -17,14 +17,14 @@
           <button class="tb-btn blue" @click="pullOpen = true"><v-icon size="15">mdi-download-box-outline</v-icon>{{ $t('拉取镜像') }}</button>
           <button class="tb-btn red" @click="pruneOpen = true"><v-icon size="15">mdi-close-circle-outline</v-icon>{{ $t('清除未使用') }}</button>
         </template>
-        <span class="tb-status">{{ $t('已选择 {0} 个项目', [selectedCount]) }}<span v-if="notice" class="notice"> · {{ notice }}</span></span>
+        <span v-if="selectedCount" class="tb-chip">{{ $t('已选择 {0} 个项目', [selectedCount]) }}</span>
+        <span v-if="notice" class="tb-chip ok">{{ notice }}</span>
         <span class="spacer"></span>
-        <span class="vline"></span>
         <input v-model="filter" class="lm-input filter-input" :placeholder="filterPlaceholder">
       </div>
 
       <div class="grid-wrap cg-host" @contextmenu.prevent="openMenu($event, tab, null)">
-        <CanvasGrid :key="tab" :columns="dockerGridCols" :rows="dockerGridRows" :row-height="35" :header-height="30"
+        <CanvasGrid :key="tab" :columns="dockerGridCols" :rows="dockerGridRows" :row-height="38" :header-height="34"
           :cell-pad="8" fit-width sort-icon-mode="always" :sort-key="sortKey || undefined" :sort-dir="sortDir"
           :selected-indexes="dockerSelIdx"
           @sort="({key}) => sortBy(key)"
@@ -189,7 +189,6 @@
       </template>
     </LmDialog>
     <LmDialog v-model="pullOpen" :title="$t('拉取镜像')" :width="460">
-      <p class="confirm-text muted">{{ $t('拉取卡住时，可清理未使用镜像后重试。') }}</p>
       <label class="dlg-label">{{ $t('镜像名称') }}<input v-model="pullName" class="lm-input mono" placeholder="nginx:latest" @keyup.enter="doPull"></label>
       <label class="dlg-label">{{ $t('自定义仓库') }}<input v-model="pullRegistry" class="lm-input mono" :placeholder="$t('可选，如 registry.example.com')"></label>
       <template #footer>
@@ -205,7 +204,6 @@
       </template>
     </LmDialog>
     <LmDialog v-model="nameDlg.open" :title="nameDlg.title" :width="420">
-      <p class="confirm-text">{{ nameDlg.kind === 'network' ? $t('网络名称（bridge 驱动）') : $t('数据卷名称（local 驱动）') }}</p>
       <input v-model="nameDlg.name" class="lm-input mono" :placeholder="nameDlg.kind === 'network' ? 'my-net' : 'my-vol'" @keyup.enter="doCreateNamed">
       <template #footer>
         <button class="lm-btn" @click="nameDlg.open = false">{{ $t('取消') }}</button>

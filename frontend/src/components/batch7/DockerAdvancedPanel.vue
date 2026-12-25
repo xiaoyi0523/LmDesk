@@ -3,7 +3,7 @@
     <div class="seg">
       <button v-for="t in tabs" :key="t.key" :class="{ on: tab === t.key }" @click="tab = t.key">{{ $t(t.label || '') }}</button>
     </div>
-    <div v-if="!real" class="muted note">{{ $t('Docker 高级管理需要真实 Docker 连接，预览模式不展示模拟数据') }}</div>
+    <div v-if="!real" class="note-chip">{{ $t('Docker 高级管理需要真实 Docker 连接，预览模式不展示模拟数据') }}</div>
     <div v-if="err" class="err">{{ err }}</div>
     <div v-if="taskProgress" class="tools">
       <span class="muted">{{ $t(taskProgress.phase || '') }} {{ taskProgress.status }}
@@ -24,10 +24,9 @@
         <div><span>{{ $t('执行目标') }}</span><b>{{ binding.binding.target_label }} · {{ binding.binding.asset_name }}</b></div>
         <div><span>{{ $t('服务') }}</span><b>{{ binding.services.join('、') || '—' }}</b></div>
       </div>
-      <div class="muted small">
-        {{ $t('执行 Compose 前会核对绑定连接，切换到其他 Docker 连接时阻止执行，避免误操作本地服务') }}
-      </div>
-      <button class="lm-btn" :disabled="isBusy('compose_check') || !binding" @click="checkBinding">{{ $t('核对绑定目标') }}</button>
+      <button class="lm-btn" :disabled="isBusy('compose_check') || !binding"
+        :title="$t('执行 Compose 前会核对绑定连接，切换到其他 Docker 连接时阻止执行，避免误操作本地服务')"
+        @click="checkBinding">{{ $t('核对绑定目标') }}</button>
     </template>
 
     <!-- DOCKER02/03 更新与资源限制 -->
@@ -40,9 +39,7 @@
         <button class="lm-btn primary" :disabled="isBusy('update_container') || !real || !containerId || !newImage" @click="updateContainer">
           {{ $t('可恢复更新') }}</button>
       </div>
-      <div class="muted small">
-        {{ $t('更新前保存旧配置，重建后健康检查；失败自动恢复原镜像与配置。数据卷不删除，但新版本迁移过的卷内数据不能自动回滚') }}
-      </div>
+      <div class="warn-chip" :title="$t('更新前保存旧配置，重建后健康检查；失败自动恢复原镜像与配置。数据卷不删除，但新版本迁移过的卷内数据不能自动回滚')">{{ $t('失败自动恢复') }}</div>
       <div class="sec">{{ $t('资源限制与重启策略') }}</div>
       <div class="tools">
         <label>{{ $t('内存 MB（0 不限）') }}<input v-model.number="limits.memoryMb" type="number" class="lm-input num"></label>
@@ -56,7 +53,6 @@
         <button class="lm-btn" :disabled="isBusy('container_snapshot') || !real || !containerId" @click="loadSnapshot">{{ $t('读取当前值') }}</button>
         <button class="lm-btn primary" :disabled="isBusy('resources_apply') || !real || !containerId" @click="applyLimits">{{ $t('应用并核对') }}</button>
       </div>
-      <div class="muted small">{{ $t('CPU/内存/重启策略热生效无需重建；应用后以 inspect 实际值核对') }}</div>
       <pre v-if="updateResult" class="log mono">{{ updateResult }}</pre>
     </template>
 
@@ -69,9 +65,6 @@
         <button class="lm-btn primary" :disabled="isBusy('long:build') || !real || !dockerfile.trim() || !buildTag" @click="buildImage">
           {{ $t('构建镜像') }}</button>
         <button class="lm-btn" :disabled="isBusy('image_digest') || !real || !buildTag" @click="imageDigest">{{ $t('查镜像摘要') }}</button>
-      </div>
-      <div class="muted small">
-        {{ $t('私有仓库推送沿用镜像列表的推送入口（带仓库认证）；运行容器对应的镜像摘要可在更新对比中追溯') }}
       </div>
       <pre v-if="buildResult" class="log mono">{{ buildResult }}</pre>
     </template>
@@ -91,7 +84,7 @@
         <button class="lm-btn" :disabled="isBusy('container_upload') || !real || !localFile" @click="uploadFile">{{ $t('上传到该目录') }}</button>
       </div>
       <div class="log mono">
-        <div v-for="e in fileEntries" :key="e.name">{{ e.dir ? '📁' : '📄' }} {{ e.name }} <span class="muted">{{ e.size }} B</span></div>
+        <div v-for="e in fileEntries" :key="e.name" class="file-row"><v-icon size="15" color="#2496ED">{{ e.dir ? 'mdi-folder-outline' : 'mdi-file-outline' }}</v-icon>{{ e.name }} <span class="muted">{{ e.size }} B</span></div>
         <div v-if="!fileEntries.length" class="muted">{{ $t('暂无文件清单') }}</div>
       </div>
       <div class="sec">{{ $t('多容器日志聚合') }}</div>
@@ -120,9 +113,7 @@
       <input v-model="newVolumeName" class="lm-input" :placeholder="$t('恢复到的新卷名（不覆盖现有卷）')">
       <button class="lm-btn" :disabled="isBusy('long:volume_restore') || !real || !newVolumeName || !volumeTar" @click="restoreVolume">
         {{ $t('恢复到新卷并核对') }}</button>
-      <div class="muted small">
-        {{ $t('正在使用的卷会识别并给出一致性说明；数据库类卷建议停写后备份。恢复优先到新卷，原卷不动') }}
-      </div>
+      <div class="warn-chip" :title="$t('正在使用的卷会识别并给出一致性说明；数据库类卷建议停写后备份。恢复优先到新卷，原卷不动')">{{ $t('恢复到新卷，原卷不动') }}</div>
       <button class="lm-btn" @click="cleanupHelpers">{{ $t('回收遗留 helper 容器') }}</button>
       <pre v-if="volumeResult" class="log mono">{{ volumeResult }}</pre>
     </template>
@@ -306,25 +297,33 @@ async function selectNode(node) {
 }
 </script>
 <style scoped>
-.docker-adv{display:flex;flex-direction:column;gap:8px;font-size:12px;padding:10px}
-.seg{display:flex;flex-wrap:wrap;gap:4px}
-.seg button{padding:4px 10px;border:1px solid var(--border-soft);border-radius:6px;background:var(--surface);color:var(--muted);cursor:pointer}
-.seg button.on{background:var(--primary);color:#fff;border-color:var(--primary)}
-.tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.grow{flex:1;min-width:120px}
-.num{width:86px}
-.area{width:100%;resize:vertical;padding:6px 8px}
-.kv{display:flex;flex-direction:column;gap:4px}
-.kv>div{display:flex;gap:8px}
-.kv span{width:72px;color:var(--muted);flex:none}
-.kv b{font-weight:550;word-break:break-all}
-.sec{font-weight:650;margin-top:6px}
-.row-card{border:1px solid var(--border-soft);border-radius:8px;padding:7px 9px;display:flex;gap:8px;align-items:center;cursor:pointer}
-.row-card.on{border-color:var(--primary)}
-.log{max-height:300px;overflow:auto;background:var(--surface-2);border-radius:8px;padding:8px;white-space:pre-wrap;word-break:break-all;font-size:11px}
+.docker-adv{flex:1;display:flex;flex-direction:column;gap:10px;font-size:12.5px;padding:14px;overflow:auto;min-height:0}
+.docker-adv>.lm-input{max-width:560px;height:32px;border-radius:100px;padding:0 14px}
+.docker-adv>.lm-btn{align-self:flex-start;border-radius:100px;height:32px;padding:0 18px}
+.docker-adv .tools .lm-btn{border-radius:100px;height:32px;padding:0 16px}
+.docker-adv .tools .lm-input{height:32px;border-radius:100px;padding:0 14px}
+.seg{display:inline-flex;align-self:flex-start;flex-wrap:wrap;gap:2px;background:var(--surface);border:1px solid var(--border-soft);border-radius:100px;padding:3px}
+.seg button{height:30px;padding:0 16px;border-radius:100px;background:transparent;color:var(--muted);font-size:12.5px;cursor:pointer}
+.seg button.on{background:var(--text);color:var(--surface);font-weight:600}
+.tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:860px}
+.tools label{display:inline-flex;align-items:center;gap:7px;color:var(--muted)}
+.grow{flex:1;min-width:140px}
+.num{width:92px}
+.area{width:100%;max-width:860px;resize:vertical;padding:12px 14px;border-radius:12px}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;max-width:860px}
+.kv>div{display:flex;flex-direction:column;gap:5px;background:var(--surface);border:1px solid var(--border-soft);border-radius:12px;padding:12px 14px}
+.kv span{color:var(--muted);font-size:11px}
+.kv b{font-weight:600;word-break:break-all}
+.sec{font-size:11px;font-weight:600;color:var(--muted);margin-top:8px}
+.row-card{border:1px solid var(--border-soft);border-radius:12px;padding:11px 14px;display:flex;gap:10px;align-items:center;cursor:pointer;background:var(--surface);max-width:860px}
+.row-card:hover{border-color:var(--primary)}
+.row-card.on{border-color:var(--primary);background:var(--primary-soft)}
+.log{max-height:300px;overflow:auto;background:var(--surface);border:1px solid var(--border-soft);border-radius:12px;padding:12px 14px;white-space:pre-wrap;word-break:break-all;font-size:11.5px;line-height:1.65;max-width:860px}
+.file-row{display:flex;align-items:center;gap:7px;padding:3px 0}
 .err{color:var(--danger);word-break:break-all}
-.notice{color:#2E9E5B}
-.note{padding:6px 0}
+.notice{color:var(--success)}
+.note-chip{align-self:flex-start;background:rgba(217,147,13,.12);color:var(--warning);border-radius:100px;padding:5px 13px;font-size:11.5px;font-weight:550}
+.warn-chip{align-self:flex-start;background:rgba(217,147,13,.12);color:var(--warning);border-radius:100px;padding:4px 12px;font-size:11.5px;font-weight:550;cursor:help}
 .small{font-size:11px}
 .mono{font-family:ui-monospace,Menlo,Consolas,monospace}
 </style>

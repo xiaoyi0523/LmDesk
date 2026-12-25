@@ -3,8 +3,7 @@
     <div class="docker-compose-editor-toolbar">
       <div class="title">
         <v-icon size="18" color="#2496ED">mdi-docker</v-icon>
-        <span>Docker Compose</span>
-        <span class="lm-tag pro">{{ $t('专业版生效') }}</span>
+        <span :title="$t('Compose 绑定上方所选 Docker 连接（远程连接自动走 ssh/tcp 上下文，registry 代理同步注入）；未绑定时走本机 CLI 上下文。取消 up 会回滚本次新建资源。')">Docker Compose</span>
         <template v-if="real">
           <input v-model="filePath" class="lm-input mono compose-file-select" :placeholder="$t('compose 文件路径，如 /opt/app/docker-compose.yml')" @keyup.enter="loadFile">
           <button class="lm-btn" :disabled="loading || !filePath.trim()" @click="loadFile"><v-icon size="15">mdi-folder-open-outline</v-icon>{{ loading ? $t('载入中…') : $t('载入') }}</button>
@@ -30,7 +29,6 @@
       </div>
     </div>
 
-    <div class="compose-target-note">{{ $t('Compose 绑定上方所选 Docker 连接（远程连接自动走 ssh/tcp 上下文，registry 代理同步注入）；未绑定时走本机 CLI 上下文。取消 up 会回滚本次新建资源。') }}</div>
     <div class="compose-params">
       <input v-model="params.project_name" class="lm-input mono" :placeholder="$t('项目名（可选）')">
       <input v-model="params.servicesText" class="lm-input mono" :placeholder="$t('服务（逗号分隔，可选）')">
@@ -384,27 +382,27 @@ onUnmounted(() => { removeEventListener('lmdesk:hotkey', onEditorHotkey); timers
 </script>
 
 <style scoped>
-.docker-compose-editor{height:100%;display:flex;flex-direction:column;padding-top:10px;min-height:0}
-.compose-params{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 12px 8px;font-size:12px}
-.compose-params .lm-input{width:150px}
-.compose-target-note{flex:none;margin:0 12px 8px;padding:6px 10px;font-size:11.5px;line-height:1.5;color:var(--muted);background:var(--surface-2);border-radius:4px}
-.docker-compose-editor-toolbar{display:flex;justify-content:space-between;align-items:center;height:40px;padding-right:10px;flex:none;flex-wrap:wrap;gap:8px}
-.docker-compose-editor-toolbar .title{display:flex;align-items:center;gap:6px;font-size:16px;letter-spacing:1px;padding-left:10px}
-.title .pro{color:#D9930D;border-color:rgba(217,147,13,.4)}
-.compose-file-select{width:300px;margin-left:8px;letter-spacing:0}
+.docker-compose-editor{height:100%;display:flex;flex-direction:column;padding:6px 0 0;min-height:0}
+.compose-params{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 12px 10px;font-size:12px}
+.compose-params>*{flex:none}
+.compose-params label{display:inline-flex;gap:5px;align-items:center;height:28px;padding:0 11px;border-radius:100px;background:var(--surface);border:1px solid var(--border-soft);cursor:pointer;white-space:nowrap}
+.compose-params .lm-input{width:150px;height:28px;border-radius:100px;padding:0 12px}
+.docker-compose-editor-toolbar{display:flex;justify-content:space-between;align-items:center;min-height:44px;padding:4px 12px 8px;flex:none;flex-wrap:wrap;gap:8px 14px}
+.docker-compose-editor-toolbar .title{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:650;flex-wrap:wrap;min-width:0}
+.compose-file-select{width:300px;max-width:46vw;height:30px;border-radius:100px;padding:0 14px}
 .dirty-dot{width:8px;height:8px;border-radius:50%;background:var(--warning)}
-.btn-group{display:flex;gap:0}
-.btn-group .lm-btn{margin-left:10px}
-.docker-compose-editor-container{overflow:hidden;width:95%;margin:8px auto 0;flex:1;min-height:180px}
+.btn-group{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.btn-group .lm-btn{border-radius:100px;height:30px;padding:0 14px}
+.docker-compose-editor-container{overflow:hidden;margin:0 12px;flex:1;min-height:180px;border-radius:12px}
 .code-editor{height:100%}
 .code-editor :deep(.cm-editor){height:100%}
 .divider{height:9px;flex:none;cursor:row-resize;display:flex;align-items:center;justify-content:center}
 .divider::after{content:'';width:52px;height:3px;border-radius:2px;background:var(--border)}
-.log-view{width:95%;margin:0 auto 10px;flex:none;display:flex;flex-direction:column;overflow:hidden}
-.log-head{display:flex;align-items:center;gap:10px;padding:7px 12px;border-bottom:1px solid var(--border-soft);font-weight:600}
+.log-view{margin:0 12px 12px;flex:none;display:flex;flex-direction:column;overflow:hidden;border-radius:12px}
+.log-head{display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--border-soft);font-weight:600;flex-wrap:wrap}
 .log-head span:first-child{display:flex;gap:6px;align-items:center}
 .spacer{flex:1}
-.sm-btn{padding:3px 10px;font-size:12px}
+.sm-btn{padding:3px 12px;font-size:12px;border-radius:100px}
 .log-body{flex:1;overflow:auto;padding:8px 12px;font-size:12px;line-height:1.7;background:var(--terminal)}
 .log-body .cmd{font-weight:700}
 .log-body .ok{color:var(--success)}
