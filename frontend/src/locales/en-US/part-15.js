@@ -626,4 +626,6 @@ export default {
   '其余表（仅列名，需要结构时用 schema_index 查）：{0}': 'Other tables (names only; query schema_index for structure): {0}',
   '等待关闭': 'Waiting to close',
   '清理候选': 'Cleanup candidates',
+  '暂无收藏': 'No favorites',
+  '暂无传输任务': 'No transfer tasks',
 }

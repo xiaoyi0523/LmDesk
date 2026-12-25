@@ -2,7 +2,7 @@
   <div ref="rootEl" class="file-browser" :data-fb-side="local?'local':'remote'" :data-fb-path="path"
        :class="{ 'dnd-over': dndOver, 'dnd-source': fileDnd.active && fileDnd.side===(local?'local':'remote') }">
     <div class="fb-toolbar">
-      <span v-if="title" class="fb-title"><v-icon size="16">{{ local?'mdi-laptop':'mdi-server-network' }}</v-icon>{{ title }}</span>
+      <span v-if="title" class="fb-title"><span class="fb-tile"><v-icon size="15">{{ local?'mdi-laptop':'mdi-server-network' }}</v-icon></span>{{ title }}</span>
       <button class="lm-icon-btn" :title="$t('后退')" @click="goBack"><v-icon size="16">mdi-arrow-left</v-icon></button>
       <button class="lm-icon-btn" :title="$t('上级目录')" @click="goUp"><v-icon size="16">mdi-arrow-up</v-icon></button>
       <button class="lm-icon-btn" :title="$t('刷新')" :class="{spin:refreshing}" @click="refresh"><v-icon size="16">mdi-refresh</v-icon></button>
@@ -15,7 +15,7 @@
         <v-icon size="15">mdi-magnify</v-icon>
         <input v-model="keyword" class="path-input" :placeholder="$t('搜索当前目录')">
       </div>
-      <label class="hide-toggle" :title="$t('显示隐藏文件')"><input type="checkbox" v-model="showHidden" @change="setAppSetting('appearance-terminal/文件列表显示/显示隐藏文件',showHidden)">{{ $t('隐藏文件') }}</label>
+      <button class="lm-icon-btn" :class="{on:showHidden}" :title="$t('显示隐藏文件')" @click="showHidden=!showHidden;setAppSetting('appearance-terminal/文件列表显示/显示隐藏文件',showHidden)"><v-icon size="16">{{ showHidden?'mdi-eye-outline':'mdi-eye-off-outline' }}</v-icon></button>
       <button class="lm-icon-btn" :title="grid?$t('列表视图'):$t('网格视图')" @click="grid=!grid"><v-icon size="16">{{ grid?'mdi-format-list-bulleted':'mdi-view-grid-outline' }}</v-icon></button>
       <button class="lm-icon-btn" :title="$t('新建文件夹')" @click="openDlg('mkdir')"><v-icon size="16">mdi-folder-plus-outline</v-icon></button>
       <button class="lm-icon-btn" :title="$t('新建文件')" @click="openDlg('newfile')"><v-icon size="16">mdi-file-plus-outline</v-icon></button>
@@ -29,7 +29,7 @@
          @dragleave="onOsDragLeave"
          @drop.prevent="onOsDrop">
       <CanvasGrid v-if="!grid" :columns="gridCols" :rows="visible" selectable row-drag
-        :row-height="30" :header-height="30" :cell-pad="6" :sortable="true"
+        :row-height="34" :header-height="32" :cell-pad="8" stripe-mode="none" :sortable="true"
         :copy-shortcut="false" :sort-key="sortKey" :sort-dir="sortAsc ? 1 : -1" :selected-indexes="selIdx"
         :empty-text="$t('此目录为空')"
         @sort="({key}) => sortBy(key)" @selection="onGridSelection"
@@ -42,7 +42,7 @@
              draggable="true"
              @dragstart="onGridItemDragStart($event,f)"
              @click="select(f,$event)" @dblclick="open(f)" @contextmenu.prevent.stop="openMenu($event,f)">
-          <v-icon size="38" :color="iconColor(f)">{{ fileIcon(f) }}</v-icon><span>{{ f.name }}</span><small class="muted">{{ f.dir?$t('文件夹'):f.size }}</small>
+          <v-icon size="36" :color="iconColor(f)">{{ fileIcon(f) }}</v-icon><span class="grid-name" :title="f.name">{{ f.name }}</span><small class="muted">{{ f.dir?'':f.size }}</small>
         </div>
       </div>
       <div v-if="dndOver" class="fb-dnd-hint">{{ dndHint }}</div>
@@ -54,8 +54,8 @@
       </div>
     </Teleport>
     <div class="fb-foot">
-      <span>{{ $t('共 {0} 项', [visible.length]) }}</span>
-      <span v-if="selected.size">{{ $t('· 已选 {0} 项', [selected.size]) }}</span>
+      <span class="foot-chip" :title="$t('共 {0} 项', [visible.length])">{{ visible.length }}</span>
+      <span v-if="selected.size" class="foot-chip sel">{{ selected.size }}</span>
       <span v-if="notice" class="notice">· {{ notice }}</span>
       <span class="sp"></span><span class="muted mono">{{ path }}</span>
     </div>
@@ -280,7 +280,7 @@ function aiFile(row){ menu.value=null; if(!row) return
 function act(type,row){ menu.value=null; emit('action',{type,row,rows:selRows(row),side:props.local?'local':'remote',path:path.value});
   flash({copy:$t('已复制'),cut:$t('已剪切'),paste:$t('已粘贴'),compress:$t('正在压缩…'),download:$t('开始下载 ')+row?.name,upload:$t('开始上传 ')+row?.name}[type]||type) }
 function openMenu(e,row){ if(row && !selected.value.has(row.name)) select(row,{})
-  menu.value={x:Math.min(e.clientX,innerWidth-230),y:Math.max(8,Math.min(e.clientY,innerHeight-(row?640:340))),row} }
+  menu.value={x:Math.min(e.clientX,innerWidth-230),y:Math.max(8,Math.min(e.clientY,innerHeight-(row?768:340))),row} }
 function openDlg(kind,row){ dlg.value=kind; dlgRow.value=row||null
   if(kind==='rename') dlgName.value=row.name
   else if(kind==='compress'){ const rs=selRows(row); dlgName.value=(rs.length>1?(path.value.replace(/\/+$/,'').split('/').pop()||'archive'):row.name)+'.tar.gz' }
@@ -419,17 +419,20 @@ defineExpose({ navigate, refresh })
 </script>
 <style scoped>
 .file-browser{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--surface);container-type:inline-size}
-.fb-toolbar{display:flex;align-items:center;gap:3px;height:38px;padding:5px;border-bottom:1px solid var(--border-soft)}
-.fb-title{display:flex;align-items:center;gap:5px;font-weight:600;font-size:12px;margin-right:4px;white-space:nowrap}
-.path-box,.search-box{display:flex;align-items:center;gap:4px;height:28px;padding:0 6px;border:1px solid var(--input-border);border-radius:6px;background:var(--input-light-bg);color:var(--muted)}
-.path-box{flex:1;min-width:80px}.search-box{width:150px;flex:none}
+.fb-toolbar{display:flex;align-items:center;gap:4px;min-height:46px;padding:7px 10px}
+.fb-title{display:flex;align-items:center;gap:7px;font-weight:650;font-size:12.5px;margin-right:2px;white-space:nowrap}
+.fb-tile{width:28px;height:28px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:var(--primary-soft);color:var(--primary)}
+.lm-icon-btn.on{background:var(--primary-soft);color:var(--primary)}
+.path-box,.search-box{display:flex;align-items:center;gap:5px;height:30px;padding:0 10px;border:1px solid var(--border-soft);border-radius:100px;background:var(--surface-2);color:var(--muted)}
+.path-box:focus-within,.search-box:focus-within{border-color:var(--primary);box-shadow:0 0 0 2px var(--primary-soft);background:var(--surface)}
+.path-box{flex:1;min-width:80px}.search-box{width:122px;flex:none}
 .path-input{flex:1;min-width:0;border:none;outline:none;background:transparent;font-size:12px}
 .mini{width:18px;height:18px}
-.hide-toggle{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer}
 .spin :deep(.v-icon){animation:sp .45s linear}@keyframes sp{to{transform:rotate(360deg)}}
-.fb-quick{display:flex;gap:4px;min-height:30px;padding:3px 8px;align-items:center;border-bottom:1px solid var(--border-soft);overflow-x:auto}
-.quick{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px;border-radius:4px;transition:background-color .2s var(--ease),color .2s var(--ease);font-size:12px;color:var(--muted);white-space:nowrap}
-.quick:hover{background:var(--hover)}.quick.on{background:var(--primary-soft);color:var(--primary);font-weight:600}
+.fb-quick{display:flex;gap:6px;min-height:34px;padding:2px 10px 8px;align-items:center;overflow-x:auto;scrollbar-width:none}
+.fb-quick::-webkit-scrollbar{display:none}
+.quick{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 11px;border-radius:100px;background:var(--surface-2);border:1px solid transparent;transition:background-color .2s var(--ease),color .2s var(--ease);font-size:12px;color:var(--muted);white-space:nowrap}
+.quick:hover{background:var(--hover);color:var(--text)}.quick.on{background:var(--primary-soft);color:var(--primary);font-weight:650;border-color:color-mix(in srgb,var(--primary) 35%,transparent)}
 .fb-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;position:relative}
 .fb-body>:first-child{flex:1;min-height:0}
 .file-browser.dnd-over .fb-body,.fb-body.dnd-target{outline:2px solid var(--primary);outline-offset:-2px;background:color-mix(in srgb,var(--primary) 6%,transparent)}
@@ -439,10 +442,15 @@ defineExpose({ navigate, refresh })
 .grid-item.dnd-folder{outline:2px solid var(--primary);background:var(--primary-soft)}
 .sortable{cursor:pointer}.fname{display:flex;align-items:center;gap:7px;min-width:0}.fname span{overflow:hidden;text-overflow:ellipsis}.link{color:var(--primary)}
 .empty{text-align:center;color:var(--muted);font-size:12px;padding:28px!important}
-.fb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px;padding:12px}
-.grid-item{display:flex;flex-direction:column;align-items:center;gap:4px;padding:14px 6px;border-radius:4px;transition:background-color .2s var(--ease),color .2s var(--ease);text-align:center;font-size:12px;word-break:break-all}
-.grid-item:hover{background:var(--hover)}.grid-item.sel{background:var(--selected-list);color:var(--selected-font)}
-.fb-foot{display:flex;align-items:center;gap:4px;height:25px;padding:0 10px;font-size:11px;color:var(--muted);border-top:1px solid var(--border-soft)}
+.fb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:10px;padding:12px;align-content:start}
+.grid-item{display:flex;flex-direction:column;align-items:center;gap:5px;padding:16px 8px 12px;border:1px solid var(--border-soft);border-radius:12px;background:var(--surface);transition:border-color .2s var(--ease),box-shadow .2s var(--ease),background-color .2s var(--ease);text-align:center;font-size:12px;cursor:pointer}
+.grid-item:hover{border-color:color-mix(in srgb,var(--primary) 40%,transparent);box-shadow:0 2px 10px rgba(0,0,0,.07)}
+.grid-name{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all;line-height:1.35}
+.grid-item.sel{border-color:var(--primary);background:var(--primary-soft);box-shadow:0 0 0 1px var(--primary)}
+.fb-foot{display:flex;align-items:center;gap:6px;min-height:32px;padding:4px 10px;font-size:11px;color:var(--muted)}
+.foot-chip{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:100px;background:var(--surface-2);border:1px solid var(--border-soft);font-weight:650;font-variant-numeric:tabular-nums}
+.foot-chip.sel{background:var(--primary-soft);color:var(--primary);border-color:transparent}
+.fb-foot .mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sp{flex:1}.notice{color:var(--success)}
 .chk{display:flex;align-items:center;gap:6px;font-size:12px;margin-top:10px;cursor:pointer}
 .chmod-head,.chmod-row{display:grid;grid-template-columns:1fr 52px 52px 52px;align-items:center;text-align:center;padding:6px 0}
@@ -451,11 +459,11 @@ defineExpose({ navigate, refresh })
 .chmod-octal{display:flex;align-items:center;gap:8px;margin-top:12px}.octal{font-size:16px;font-weight:700}
 .chmod-octal .chk{margin:0 0 0 auto}
 .mi.danger{color:var(--danger)}
-.fb-ctx{width:210px;min-width:210px}
+.fb-ctx{width:222px;min-width:222px;border-radius:10px;padding:5px;max-height:min(760px,calc(100vh - 16px));overflow-y:auto}
 .fb-ctx .mi.disabled{color:var(--muted)}
 .mi-hotkey{margin-left:auto;font-size:11px;opacity:.65;padding-left:24px}
-.perm-sec{margin-bottom:10px}.perm-who{font-size:12px;padding:6px 2px;border-bottom:1px solid var(--border-soft)}
-.perm-row{display:flex;justify-content:space-around;padding:12px 0 4px}
+.perm-sec{margin-bottom:10px;background:var(--surface-2);border:1px solid var(--border-soft);border-radius:10px;padding:8px 12px}.perm-who{font-size:12px;font-weight:650;padding:2px}
+.perm-row{display:flex;justify-content:space-around;padding:10px 0 4px}
 .perm-chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer}
 .perm-chk input{width:16px;height:16px}.perm-chk.read input{accent-color:#12A594}.perm-chk.read input:checked{background-color:#12A594;border-color:#12A594}.perm-chk.write input{accent-color:#E8912D}.perm-chk.write input:checked{background-color:#E8912D;border-color:#E8912D}
 .perm-chk.dis{opacity:.45;cursor:not-allowed}.perm-text{padding:10px 2px 8px;font-size:12px}
