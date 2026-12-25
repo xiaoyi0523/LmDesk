@@ -3,10 +3,9 @@
 # 真机硬件验证仍需人工在对应平台执行）。
 name: 三平台测试
 
+# 2026-12-25 用户要求关闭三平台测试：仅手动触发，文件保留可恢复
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
