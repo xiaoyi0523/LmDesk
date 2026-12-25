@@ -185,12 +185,32 @@ fn verify_backup_streaming(
         .map_err(friendly)
 }
 
+/// D02 备份来源：计划自动备份带 plan_id 参加该计划清理；
+/// 手工/计划外备份 manual=true，永不被自动清理。
+#[derive(Clone, Default)]
+pub(crate) struct BackupOrigin {
+    pub plan_id: Option<String>,
+    pub manual: bool,
+}
+
 pub(crate) async fn create_backup(
     state: &AppState,
     asset: &Asset,
     schema: Option<&str>,
     scope: &wb::BackupScope,
     dir: &str,
+) -> Result<wb::BackupManifest, String> {
+    create_backup_with_origin(state, asset, schema, scope, dir,
+        &BackupOrigin { plan_id: None, manual: true }).await
+}
+
+pub(crate) async fn create_backup_with_origin(
+    state: &AppState,
+    asset: &Asset,
+    schema: Option<&str>,
+    scope: &wb::BackupScope,
+    dir: &str,
+    origin: &BackupOrigin,
 ) -> Result<wb::BackupManifest, String> {
     if !scope.include_structure && !scope.include_data {
         return Err("备份范围至少包含结构或数据之一".into());
@@ -328,6 +348,9 @@ pub(crate) async fn create_backup(
         constraint_count,
         trigger_count,
         created_at: now_secs(),
+        plan_id: origin.plan_id.clone(),
+        asset_id: Some(asset.id.clone()),
+        manual: origin.manual,
     };
     // 原子 rename + 分块回读校验，坏备份当场报错并清理半成品。
     if let Err(e) = std::fs::rename(&tmp_path, &sql_path) {
@@ -537,11 +560,27 @@ pub(crate) fn wb_backup_plan_save(plan: wb::BackupPlan) -> Result<wb::BackupPlan
     if plan.dir.trim().is_empty() {
         return Err("请填写备份目录".into());
     }
+    if !plan.scope.include_structure && !plan.scope.include_data {
+        return Err("备份范围至少包含结构或数据之一".into());
+    }
     let path = workbench_dir().join("backup-plans.json");
     let mut plans: Vec<wb::BackupPlan> = wb::load_json_collection(&path);
     let mut plan = plan;
     if plan.id.trim().is_empty() {
         plan.id = new_id("plan");
+        plan.version = 1;
+    } else if let Some(existing) = plans.iter().find(|p| p.id == plan.id) {
+        // D02 乐观并发：版本对不上说明计划已被别处编辑，拒绝覆盖
+        if plan.version != existing.version {
+            return Err(format!(
+                "备份计划已被修改（当前版本 {}，提交版本 {}），请刷新后重试",
+                existing.version, plan.version));
+        }
+        plan.version = existing.version + 1;
+        // last_run_at 以落盘为准，编辑保存不回滚执行记录
+        plan.last_run_at = existing.last_run_at;
+    } else {
+        plan.version = 1;
     }
     plans.retain(|p| p.id != plan.id);
     plans.push(plan.clone());
@@ -559,65 +598,8 @@ pub(crate) fn wb_backup_plan_delete(id: String) -> Result<bool, String> {
     Ok(plans.len() != before)
 }
 
-/// 执行到期备份计划并按保留策略清理（前端打开工作台时调用；
-/// 后台调度集成点见汇报）。
-#[tauri::command]
-pub(crate) async fn wb_backup_run_due(
-    state: State<'_, AppState>,
-) -> Result<Vec<String>, String> {
-    let path = workbench_dir().join("backup-plans.json");
-    let mut plans: Vec<wb::BackupPlan> = wb::load_json_collection(&path);
-    let now = now_secs();
-    let mut messages = Vec::new();
-    for plan in plans.iter_mut() {
-        if !wb::backup_plan_due(plan, now) {
-            continue;
-        }
-        let asset = {
-            let guard = state.store.lock().map_err(friendly)?;
-            let store = guard
-                .as_ref()
-                .ok_or_else(|| "连接库未解锁".to_string())?;
-            store
-                .list(None)
-                .map_err(friendly)?
-                .into_iter()
-                .find(|a| a.id == plan.asset_id)
-        };
-        let Some(asset) = asset else {
-            messages.push(format!("计划 {}：连接已不存在，跳过", plan.asset_name));
-            continue;
-        };
-        match create_backup(state.inner(), &asset, plan.schema.as_deref(), &plan.scope, &plan.dir)
-            .await
-        {
-            Ok(manifest) => {
-                plan.last_run_at = Some(now);
-                messages.push(format!(
-                    "已备份 {} -> {}",
-                    plan.asset_name, manifest.file
-                ));
-                if plan.keep > 0 {
-                    let manifests: Vec<wb::BackupManifest> = list_manifests(&plan.dir)
-                        .into_iter()
-                        .filter(|m| m.asset_name == plan.asset_name)
-                        .collect();
-                    for id in wb::backups_to_prune(&manifests, plan.keep) {
-                        if let Some(old) = manifests.iter().find(|m| m.id == id) {
-                            let _ = std::fs::remove_file(PathBuf::from(&plan.dir).join(&old.file));
-                            let _ = std::fs::remove_file(
-                                PathBuf::from(&plan.dir).join(format!("{id}.manifest.json")),
-                            );
-                        }
-                    }
-                }
-            }
-            Err(e) => messages.push(format!("计划 {} 备份失败: {e}", plan.asset_name)),
-        }
-    }
-    wb::save_json_collection(&path, &plans).map_err(friendly)?;
-    Ok(messages)
-}
+mod plan_run;
+pub(crate) use plan_run::wb_backup_run_due;
 
 // ---------------------------------------------------------------------------
 // DB08 连接库恢复向导
@@ -862,6 +844,47 @@ mod tests {
                 vec![serde_json::json!("008")]
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn d01_structure_only_backup_has_no_data_insert() {
+        let dir = std::env::temp_dir().join(format!("lm-wb-d01-{}", new_id("t")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src_path = dir.join("src.db");
+        let state = AppState::new();
+        let src = sqlite_asset(&src_path, "源库");
+        let driver = driver_for(src.kind).unwrap();
+        let params = resolve_db_params(&state, &src).await.unwrap();
+        driver.execute(&params,
+            "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, cover BLOB); \
+             INSERT INTO books VALUES (1, 'base64:SGVsbG8=', X'00FF')")
+            .await.unwrap();
+        // 整库（tables 空）+ 仅结构：不得出现数据 INSERT
+        let scope = wb::BackupScope {
+            tables: vec![], include_structure: true, include_data: false };
+        let manifest = create_backup(&state, &src, None, &scope,
+            dir.join("b1").to_str().unwrap()).await.unwrap();
+        assert!(manifest.manual && manifest.plan_id.is_none());
+        let sql = std::fs::read_to_string(dir.join("b1").join(&manifest.file)).unwrap();
+        assert!(sql.contains("CREATE TABLE"), "{sql}");
+        assert!(!sql.contains("INSERT INTO"), "结构包带出数据: {sql}");
+        // 指定表 + 仅数据：有 INSERT、无 CREATE；TEXT base64: 保持文本，
+        // BLOB 列写二进制字面量（D06）
+        let scope = wb::BackupScope {
+            tables: vec!["books".into()], include_structure: false, include_data: true };
+        let manifest = create_backup(&state, &src, None, &scope,
+            dir.join("b2").to_str().unwrap()).await.unwrap();
+        let sql = std::fs::read_to_string(dir.join("b2").join(&manifest.file)).unwrap();
+        assert!(sql.contains("INSERT INTO"), "{sql}");
+        assert!(!sql.contains("CREATE TABLE"), "{sql}");
+        assert!(sql.contains("'base64:SGVsbG8='"), "TEXT 被改类型: {sql}");
+        assert!(sql.contains("X'00FF'"), "BLOB 未写二进制: {sql}");
+        // 都不选拒绝
+        let scope = wb::BackupScope {
+            tables: vec![], include_structure: false, include_data: false };
+        assert!(create_backup(&state, &src, None, &scope,
+            dir.join("b3").to_str().unwrap()).await.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

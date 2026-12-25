@@ -230,6 +230,7 @@ pub(super) fn manifest(id: &str, created: i64) -> BackupManifest {
         constraint_count: 1,
         trigger_count: 1,
         created_at: created,
+        plan_id: Some("p".into()), asset_id: Some("a".into()), manual: false,
     }
 }
 
@@ -246,19 +247,36 @@ pub(super) fn backup_plan_prune_verify_matrix() {
         keep: 3,
         last_run_at: last,
         enabled,
+        version: 0,
     };
     assert!(!backup_plan_due(&plan(false, 1, None), 999999));
     assert!(!backup_plan_due(&plan(true, 0, None), 999999));
     assert!(backup_plan_due(&plan(true, 1, None), 0));
     assert!(!backup_plan_due(&plan(true, 2, Some(1000)), 1000 + 3600));
     assert!(backup_plan_due(&plan(true, 2, Some(1000)), 1000 + 7200));
-    // prune
+    // prune（D02：同计划内淘汰；无计划上下文的旧入口不删）
     let ms = vec![manifest("a", 100), manifest("b", 300), manifest("c", 200)];
-    assert!(backups_to_prune(&ms, 0).is_empty());
-    assert!(backups_to_prune(&ms, 3).is_empty());
-    assert!(backups_to_prune(&ms, 5).is_empty());
-    assert_eq!(backups_to_prune(&ms, 1), vec!["c", "a"]);
-    assert!(backups_to_prune(&[], 1).is_empty());
+    let mut prune_plan = plan(true, 1, None);
+    prune_plan.keep = 0;
+    assert!(backups_to_prune_for_plan(&ms, &prune_plan).is_empty());
+    prune_plan.keep = 3;
+    assert!(backups_to_prune_for_plan(&ms, &prune_plan).is_empty());
+    prune_plan.keep = 5;
+    assert!(backups_to_prune_for_plan(&ms, &prune_plan).is_empty());
+    prune_plan.keep = 1;
+    assert_eq!(backups_to_prune_for_plan(&ms, &prune_plan), vec!["c", "a"]);
+    assert!(backups_to_prune_for_plan(&[], &prune_plan).is_empty());
+    assert!(backups_to_prune(&ms, 1).is_empty(), "旧入口无隔离上下文不清理");
+    // 同名异连接 / 异库 / 异范围 / 手工都不参加清理
+    let mut alien = manifest("alien", 50);
+    alien.asset_id = Some("other-asset".into());
+    let mut other_schema = manifest("schema", 40);
+    other_schema.schema = Some("other_db".into());
+    let mut manual = manifest("manual", 30);
+    manual.manual = true;
+    let mut all = ms.clone();
+    all.extend([alien, other_schema, manual]);
+    assert_eq!(backups_to_prune_for_plan(&all, &prune_plan), vec!["c", "a"]);
     // verify file
     let m = manifest("a", 100);
     assert!(verify_backup_file(&m, b"abc").is_ok());

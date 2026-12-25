@@ -12,9 +12,9 @@
         <input v-model="xlsx.path" class="lm-input mono" style="flex:1" :placeholder="$t('选择 .xlsx 文件')">
         <button class="lm-btn" @click="pickXlsx">{{ $t('浏览…') }}</button>
         <select v-if="xlsx.preview" v-model="xlsx.sheet" class="lm-input" style="width:160px" @change="applySheet">
-          <option v-for="s in xlsx.preview.sheets" :key="s.name" :value="s.name">{{ s.name }}（{{ s.rows }} {{ $t('行') }}）</option>
+          <option v-for="s in xlsx.preview.sheets" :key="s.name" :value="s.name">{{ s.name }}（{{ s.row_count }} {{ $t('行') }}）</option>
         </select>
-        <label>{{ $t('表头行') }} <input v-model.number="xlsx.headerRow" type="number" min="1" class="lm-input" style="width:64px"></label>
+        <label>{{ $t('表头行') }} <input v-model.number="xlsx.headerRow" type="number" min="1" class="lm-input" style="width:64px" @change="applySheet"></label>
         <input v-model="xlsx.table" class="lm-input" style="width:160px" :placeholder="$t('目标表名')">
       </div>
       <div v-if="xlsx.preview" class="wbt-grid-wrap" style="max-height:180px">
@@ -43,12 +43,18 @@
       <div class="wbt-bar">
         <button class="lm-btn" :disabled="!xlsx.path || !xlsx.table" @click="runXlsxImport(false)">{{ $t('预览导入') }}</button>
         <button class="lm-btn primary" :disabled="!xlsx.path || !xlsx.table" @click="runXlsxImport(true)">{{ $t('执行导入') }}</button>
-        <span v-if="xlsx.report">{{ $t('成功 {0} 行，坏行 {1} 行', [xlsx.report.inserted, xlsx.report.bad_rows.length]) }}</span>
+        <span v-if="xlsx.report && !xlsx.report.applied">
+          {{ $t('预览可导入 {0} 行，坏行 {1} 行，跳过空行 {2} 行（尚未写入）',
+            [xlsx.report.previewRows, xlsx.report.badRows, xlsx.report.skippedEmpty]) }}
+        </span>
+        <span v-if="xlsx.report && xlsx.report.applied">
+          {{ $t('实写 {0} 行（预览可导入 {1} 行），坏行 {2} 行，跳过空行 {3} 行',
+            [xlsx.report.inserted, xlsx.report.previewRows, xlsx.report.badRows, xlsx.report.skippedEmpty]) }}
+        </span>
       </div>
-      <div v-for="(bad, i) in xlsx.report?.bad_rows || []" :key="i" class="wbt-msg err">
+      <div v-for="(bad, i) in xlsx.report?.errors || []" :key="i" class="wbt-msg err">
         {{ bad.sheet }} {{ $t('第 {0} 行', [bad.row]) }} {{ bad.column }}：{{ bad.message }}
       </div>
-      <div v-for="(w, i) in xlsx.report?.warnings || []" :key="'w' + i" class="wbt-msg warn">{{ w }}</div>
     </section>
 
     <!-- DB11 数据字典 -->
@@ -78,6 +84,7 @@
         <input v-model="mig.targetSchema" class="lm-input" style="width:150px" :placeholder="$t('目标库/模式（可空）')">
         <button class="lm-btn" :disabled="!mig.table || !mig.targetId" @click="planMigrate">{{ $t('生成迁移计划') }}</button>
       </div>
+      <p class="muted">{{ $t('目标只列不同引擎连接；同引擎请用结构/数据同步。覆盖时先写暂存表验证再切换，旧表保留可回滚。') }}</p>
       <template v-if="mig.plan">
         <div class="wbt-grid-wrap" style="max-height:220px">
           <table class="wbt-grid">
@@ -90,20 +97,25 @@
             </tbody>
           </table>
         </div>
-        <div v-for="(n, i) in mig.plan.notes" :key="i" class="wbt-msg warn">{{ n }}</div>
+        <div v-for="(n, i) in mig.plan.constraint_notes || []" :key="i" class="wbt-msg warn">{{ n }}</div>
+        <div v-if="migNeedsDecision" class="wbt-msg warn">{{ $t('计划含不可自动转换项，确认降级处理后才能执行') }}</div>
         <div class="wbt-bar">
-          <label class="wbt-check"><input type="checkbox" v-model="mig.replace">{{ $t('目标表存在时先删除（可重试）') }}</label>
-          <label v-if="mig.plan.needs_decision" class="wbt-check">
+          <label class="wbt-check"><input type="checkbox" v-model="mig.replace">{{ $t('目标表存在时覆盖（暂存验证后切换，旧表保留可回滚）') }}</label>
+          <label v-if="migNeedsDecision" class="wbt-check">
             <input type="checkbox" v-model="mig.confirm">{{ $t('已确认待决定项的降级处理') }}
           </label>
-          <button class="lm-btn primary" :disabled="mig.plan.needs_decision && !mig.confirm" @click="runMigrate">
+          <button class="lm-btn primary" :disabled="migNeedsDecision && !mig.confirm" @click="runMigrate">
             {{ $t('执行迁移并核对') }}
           </button>
         </div>
-        <div v-if="mig.result" class="wbt-msg">
-          {{ mig.result.message }} · {{ $t('源 {0} 行 / 目标 {1} 行', [mig.result.source_rows, mig.result.target_rows]) }}
-          · {{ mig.result.checksum_match ? $t('内容校验一致') : $t('内容校验不一致') }}
+        <div v-if="mig.result" class="wbt-msg" :class="{ err: !mig.result.matched }">
+          {{ $t('已拷贝 {0} 行', [mig.result.copiedRows]) }}
+          · {{ $t('源 {0} 行 / 目标 {1} 行', [mig.result.sourceRows, mig.result.targetRows]) }}
+          · {{ mig.result.matched ? $t('内容校验一致') : $t('内容校验不一致') }}
+          <span v-if="mig.result.rollbackTable"> · {{ $t('旧表保留为 {0} 可回滚', [mig.result.rollbackTable]) }}</span>
+          <span v-if="!mig.result.switched && mig.result.stagingTable"> · {{ $t('未切换，旧表未改动，暂存表 {0} 保留供排查', [mig.result.stagingTable]) }}</span>
         </div>
+        <div v-for="(n, i) in mig.result?.notes || []" :key="'mn' + i" class="wbt-msg warn">{{ n }}</div>
       </template>
     </section>
 
@@ -174,24 +186,27 @@
         <input v-model="backup.tables" class="lm-input" style="width:180px" :placeholder="$t('指定表（逗号分隔，空为整库）')">
         <label class="wbt-check"><input type="checkbox" v-model="backup.structure">{{ $t('结构') }}</label>
         <label class="wbt-check"><input type="checkbox" v-model="backup.data">{{ $t('数据') }}</label>
-        <button class="lm-btn primary" :disabled="!backup.dir" @click="createBackup">{{ $t('立即备份') }}</button>
+        <button class="lm-btn primary" :disabled="!backup.dir || (!backup.structure && !backup.data)" @click="createBackup">{{ $t('立即备份') }}</button>
         <button class="lm-btn" :disabled="!backup.dir" @click="listBackups">{{ $t('刷新列表') }}</button>
       </div>
       <div v-for="m in backup.manifests" :key="m.id" class="wbt-bar wbt-backup-row">
-        <span>{{ m.asset_name }} · {{ m.engine }} · {{ new Date(m.created_at * 1000).toLocaleString() }}</span>
-        <span class="muted">{{ (m.size / 1024).toFixed(1) }} KB · {{ $t('校验') }} {{ m.checksum.slice(0, 8) }}
-          · {{ m.table_rows.map(([t, n]) => t + ':' + n).join(' ') }}</span>
+        <span>{{ m.asset_name }} · {{ manifestDisplay(m).engine }} · {{ new Date(m.created_at * 1000).toLocaleString() }}
+          · {{ manifestDisplay(m).manual ? $t('手工') : $t('计划自动') }}</span>
+        <span class="muted">{{ manifestDisplay(m).sizeKb }} KB · {{ $t('校验') }} {{ manifestDisplay(m).checksum }}
+          · {{ (m.table_rows || []).map(([t, n]) => t + ':' + n).join(' ') }}</span>
         <span style="flex:1"></span>
         <button class="lm-btn" @click="restoreBackup(m)">{{ $t('恢复到当前连接') }}</button>
       </div>
       <div class="wbt-bar">
         <span>{{ $t('备份计划') }}：</span>
         <label>{{ $t('每') }} <input v-model.number="backup.intervalHours" type="number" min="1" class="lm-input" style="width:64px"> {{ $t('小时') }}</label>
-        <label>{{ $t('保留') }} <input v-model.number="backup.retain" type="number" min="1" class="lm-input" style="width:64px"> {{ $t('份') }}</label>
-        <button class="lm-btn" :disabled="!backup.dir" @click="savePlan">{{ $t('保存计划') }}</button>
-        <span class="muted">{{ $t('打开工作台时自动执行到期计划并按保留份数清理') }}</span>
+        <label>{{ $t('保留') }} <input v-model.number="backup.retain" type="number" min="0" class="lm-input" style="width:64px"> {{ $t('份（0=不清理）') }}</label>
+        <button class="lm-btn" :disabled="!backup.dir || (!backup.structure && !backup.data)" @click="savePlan">{{ $t('保存计划') }}</button>
+        <span class="muted">{{ $t('打开工作台时自动执行到期计划，只清理本计划的自动备份，手工备份不删') }}</span>
       </div>
       <div v-if="backup.message" class="wbt-msg">{{ backup.message }}</div>
+      <div v-for="(line, i) in backup.restoreLines" :key="'rl' + i" class="wbt-msg"
+        :class="{ err: line.kind === 'err', warn: line.kind === 'warn' }">{{ line.text }}</div>
     </section>
 
     <!-- DB08 连接库恢复 -->
@@ -215,7 +230,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { t as $t } from '../../locales/index.js'
 import { errText } from '../../utils/errors.js'
 import { assetList } from '../../api/tauri.js'
@@ -224,7 +239,10 @@ import {
   wbXlsxPreview, wbXlsxImport, wbDictionaryExport, wbMigratePlan, wbMigrateExecute,
   wbTestdataPreview, wbTestdataApply, wbTestdataCleanup, wbTableFilter,
   wbBatchEditPreview, wbBatchEditApply, wbBackupCreate, wbBackupList, wbBackupRestore,
-  wbBackupPlanSave, wbStoreBackupPreview, wbStoreRestore,
+  wbBackupPlanSave, wbBackupPlansList, wbStoreBackupPreview, wbStoreRestore,
+  buildBackupScope, buildBackupPlan, buildXlsxMappings, normalizeXlsxReport,
+  migrateNeedsDecision, migrateBindingKey, normalizeMigrateResult,
+  restoreResultLines, manifestDisplay,
 } from '../../api/db-workbench.js'
 
 const props = defineProps({
@@ -277,11 +295,12 @@ function applySheet() {
 }
 async function runXlsxImport(apply) {
   await guard(async () => {
-    xlsx.report = await wbXlsxImport(
+    const result = await wbXlsxImport(
       props.asset, xlsx.path, xlsx.sheet, xlsx.headerRow,
-      xlsx.mappings.map((m) => ({ ...m, null_marker: m.null_marker || null })),
+      buildXlsxMappings(xlsx.mappings),
       props.database || null, xlsx.table.trim(), apply,
     )
+    xlsx.report = normalizeXlsxReport(result, apply)
     toast(apply ? $t('导入完成') : $t('预览完成，尚未写入'))
   })
 }
@@ -299,19 +318,34 @@ async function exportDictionary() {
 }
 
 const targetAssets = ref([])
-const mig = reactive({ table: '', targetId: '', targetSchema: '', plan: null, replace: false, confirm: false, result: null })
+const mig = reactive({ table: '', targetId: '', targetSchema: '', plan: null, planKey: '', replace: false, confirm: false, result: null })
+const migNeedsDecision = computed(() => migrateNeedsDecision(mig.plan))
+const migKey = () => migrateBindingKey({
+  sourceId: props.asset.id, sourceSchema: props.database, table: mig.table,
+  targetId: mig.targetId, targetSchema: mig.targetSchema, replace: mig.replace })
+// D04：表/目标/模式/覆盖任一变化，旧预览与确认立即失效
+watch(() => [mig.table, mig.targetId, mig.targetSchema, mig.replace], () => {
+  if (mig.plan && mig.planKey !== migKey()) { mig.plan = null; mig.result = null; mig.confirm = false }
+})
 const targetAsset = () => targetAssets.value.find((a) => a.id === mig.targetId)
 async function planMigrate() {
   await guard(async () => {
     mig.result = null
+    mig.confirm = false
     mig.plan = await wbMigratePlan(props.asset, props.database || null, mig.table.trim(),
       targetAsset(), mig.targetSchema || null)
+    mig.planKey = migKey()
   })
 }
 async function runMigrate() {
   await guard(async () => {
-    mig.result = await wbMigrateExecute(props.asset, props.database || null, mig.table.trim(),
+    if (!mig.plan || mig.planKey !== migKey()) {
+      mig.plan = null
+      throw new Error($t('迁移预览已失效（表/目标/模式已变化），请重新生成计划'))
+    }
+    const result = await wbMigrateExecute(props.asset, props.database || null, mig.table.trim(),
       targetAsset(), mig.targetSchema || null, mig.replace, mig.confirm)
+    mig.result = normalizeMigrateResult(result)
   })
 }
 
@@ -403,7 +437,7 @@ async function applyBatch() {
 
 const backup = reactive({
   dir: '', tables: '', structure: true, data: true, manifests: [],
-  intervalHours: 24, retain: 7, message: '',
+  intervalHours: 24, retain: 7, message: '', restoreLines: [], plan: null,
 })
 async function pickBackupDir() {
   const { open } = await import('@tauri-apps/plugin-dialog')
@@ -411,13 +445,12 @@ async function pickBackupDir() {
   if (path) { backup.dir = path; await listBackups() }
 }
 function backupScope() {
-  const tables = backup.tables.split(',').map((s) => s.trim()).filter(Boolean)
-  return { tables: tables.length ? tables : null, structure: backup.structure, data: backup.data }
+  return buildBackupScope(backup.tables, backup.structure, backup.data)
 }
 async function createBackup() {
   await guard(async () => {
     const manifest = await wbBackupCreate(props.asset, props.database || null, backupScope(), backup.dir)
-    backup.message = $t('备份完成：{0}（{1} 字节）', [manifest.file, manifest.size])
+    backup.message = $t('备份完成：{0}（{1} 字节）', [manifest.file, manifest.bytes])
     await listBackups()
   })
 }
@@ -428,17 +461,17 @@ async function restoreBackup(manifest) {
   if (!confirm($t('将备份恢复到当前连接「{0}」，同名表会被覆盖。确定？', [props.assetName]))) return
   await guard(async () => {
     const report = await wbBackupRestore(props.asset, backup.dir, manifest.id)
-    backup.message = report.message
+    backup.restoreLines = restoreResultLines(report)
+    backup.message = '' 
   })
 }
 async function savePlan() {
   await guard(async () => {
-    await wbBackupPlanSave({
-      id: '', asset_id: props.asset.id || '', asset_name: props.assetName,
-      schema: props.database || null, scope: backupScope(), dir: backup.dir,
-      interval_hours: backup.intervalHours, retain: backup.retain,
-      last_run_at: null, enabled: true,
-    })
+    backup.plan = await wbBackupPlanSave(buildBackupPlan({
+      existing: backup.plan, assetId: props.asset.id, assetName: props.assetName,
+      schema: props.database, scope: backupScope(), dir: backup.dir,
+      intervalHours: backup.intervalHours, retain: backup.retain,
+    }))
     toast($t('备份计划已保存'))
   })
 }
@@ -466,9 +499,27 @@ async function restoreStore() {
 
 onMounted(async () => {
   try {
+    // 已有计划回填（避免重复建计划）；存量 keep=0 不猜测意图，提示重确认
+    const plans = await wbBackupPlansList()
+    const mine = (plans || []).find((p) => p.asset_id === props.asset.id)
+    if (mine) {
+      backup.plan = mine
+      backup.dir = mine.dir || ''
+      backup.intervalHours = mine.interval_hours || 24
+      backup.retain = mine.keep || 0
+      backup.tables = (mine.scope?.tables || []).join(',')
+      backup.structure = mine.scope?.include_structure !== false
+      backup.data = mine.scope?.include_data !== false
+      if (!mine.keep) {
+        backup.message = $t('已有备份计划保留份数为 0（不清理），请确认后重新保存')
+      }
+      if (backup.dir) await listBackups()
+    }
+  } catch { /* 计划列表不可用不阻塞工具页 */ }
+  try {
     const assets = await assetList()
     targetAssets.value = (assets || []).filter((a) =>
-      ['mysql', 'postgres', 'sqlite'].includes(a.kind) && a.id !== props.asset.id)
+      ['mysql', 'postgres', 'sqlite'].includes(a.kind) && a.id !== props.asset.id && a.kind !== props.asset.kind)
   } catch { targetAssets.value = [] }
 })
 </script>

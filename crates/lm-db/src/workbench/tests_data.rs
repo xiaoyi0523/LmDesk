@@ -156,6 +156,23 @@ fn xlsx_import_mapping_errors_located() {
     assert_eq!(mapped.errors[0].row, 3);
     assert_eq!(mapped.errors[0].column, "B");
     assert_eq!(mapped.skipped_empty, 1);
+    // D03 非首行表头 + 旧字段名拒绝
+    let mut sheet2 = sheet.clone();
+    sheet2.rows.insert(0, vec![
+        XlsxCell { value: json!("标题行"), is_text: true, is_date: false },
+        XlsxCell { value: Value::Null, is_text: false, is_date: false },
+    ]);
+    let mapped2 = map_xlsx_import(&sheet2, 2, &mappings).unwrap();
+    assert_eq!(mapped2.rows, vec![vec![json!("007"), json!(3)]]);
+    assert!(serde_json::from_value::<XlsxColumnMapping>(serde_json::json!({
+        "source_column": "编号", "target_column": "code"
+    })).is_err());
+    let ok: XlsxColumnMapping = serde_json::from_value(serde_json::json!({
+        "source_index": 0, "source_name": "编号", "target": "code",
+        "target_type": "text", "nullable": true, "null_token": "NULL",
+        "keep_empty_string": false
+    })).unwrap();
+    assert_eq!(ok.target, "code");
 }
 
 #[test]
@@ -199,9 +216,28 @@ fn migration_plan_maps_types_and_flags_decisions() {
     // 同种类拒绝
     assert!(plan_migration("mysql", "mysql", &sample_table(), None).is_err());
     // 核对
-    let rows = vec![vec![json!(1), json!("a")]];
+    let rows = vec![vec![json!(1), json!("a")], vec![json!(2), json!("b")]];
     assert!(verify_migration(&rows, &rows).matched);
     assert!(!verify_migration(&rows, &[]).matched);
+    // D05 指纹核对行序无关；切换语句旧表保留
+    let hashes: Vec<String> = rows.iter().map(|r| row_fingerprint(r)).collect();
+    let mut reversed = hashes.clone();
+    reversed.reverse();
+    assert!(verify_migration_fingerprints(&hashes, &reversed).matched);
+    assert!(!verify_migration_fingerprints(&hashes, &hashes[..1]).matched);
+    let mysql = migration_switch_sql("mysql", Some("shop"), "orders",
+        "orders__lm_staging_1", "orders__lm_rollback_1", true);
+    assert_eq!(mysql.len(), 1);
+    assert!(mysql[0].contains("orders__lm_rollback_1"), "{}", mysql[0]);
+    let pg = migration_switch_sql("postgres", Some("public"), "orders",
+        "orders__lm_staging_1", "orders__lm_rollback_1", true);
+    assert_eq!(pg.len(), 2);
+    assert!(pg[0].contains("orders__lm_rollback_1"), "{}", pg[0]);
+    assert!(migration_rollback_sql("postgres", Some("public"), "orders",
+        "orders__lm_rollback_1").contains("orders"));
+    let staging_sql = migration_create_sql(&plan, Some("public"), "orders__lm_staging_1");
+    assert!(staging_sql.contains("orders__lm_staging_1"), "{staging_sql}");
+    assert!(staging_sql.contains("PRIMARY KEY"));
 }
 
 #[test]
@@ -383,6 +419,7 @@ fn backup_manifest_verify_retention_and_due() {
         constraint_count: 1,
         trigger_count: 1,
         created_at: 1000,
+        plan_id: Some("p1".into()), asset_id: Some("a1".into()), manual: false,
     };
     assert!(verify_backup_file(&manifest, content).is_ok());
     assert!(verify_backup_file(&manifest, b"tampered!").is_err());
@@ -396,23 +433,54 @@ fn backup_manifest_verify_retention_and_due() {
     let mut older = manifest.clone();
     older.id = "b0".into();
     older.created_at = 500;
-    assert_eq!(backups_to_prune(&[manifest.clone(), older], 1), vec!["b0"]);
-    assert!(backups_to_prune(&[manifest], 0).is_empty());
 
     let plan = BackupPlan {
         id: "p1".into(),
         asset_id: "a1".into(),
         asset_name: "生产库".into(),
-        schema: None,
+        schema: Some("shop".into()),
         scope: BackupScope::default(),
         dir: "/tmp/backups".into(),
         interval_hours: 24,
         keep: 7,
         last_run_at: Some(0),
         enabled: true,
+        version: 0,
     };
     assert!(!backup_plan_due(&plan, 3600));
     assert!(backup_plan_due(&plan, 24 * 3600));
+    // D02：只清同计划自动备份；手工/异计划/旧清单受保护
+    let mut keep1 = plan.clone();
+    keep1.keep = 1;
+    let mut manual = older.clone();
+    manual.id = "manual".into();
+    manual.manual = true;
+    manual.plan_id = None;
+    let mut other_plan = older.clone();
+    other_plan.id = "other".into();
+    other_plan.plan_id = Some("p2".into());
+    let mut legacy: BackupManifest = serde_json::from_value(serde_json::json!({
+        "id": "legacy", "asset_name": "生产库", "kind": "mysql",
+        "scope": {"tables": [], "include_structure": true, "include_data": true},
+        "file": "legacy.sql", "bytes": 1, "checksum": "x", "created_at": 1
+    })).unwrap();
+    assert!(legacy.manual && legacy.plan_id.is_none(), "旧清单默认保护");
+    legacy.created_at = 1;
+    assert_eq!(
+        backups_to_prune_for_plan(
+            &[manifest.clone(), older, manual, other_plan, legacy], &keep1),
+        vec!["b0"]);
+    // D01：未知字段拒绝，tables:null 拒绝、[] 为整库
+    assert!(serde_json::from_value::<BackupScope>(serde_json::json!(
+        {"tables": [], "structure": true, "data": false})).is_err());
+    assert!(serde_json::from_value::<BackupScope>(serde_json::json!(
+        {"tables": null, "include_structure": true, "include_data": false})).is_err());
+    let scope: BackupScope = serde_json::from_value(serde_json::json!(
+        {"tables": [], "include_structure": true, "include_data": false})).unwrap();
+    assert!(scope.tables.is_empty() && scope.include_structure && !scope.include_data);
+    assert!(serde_json::from_value::<BackupPlan>(serde_json::json!({
+        "id": "p", "asset_id": "a", "scope": {}, "dir": "/tmp", "retain": 7
+    })).is_err(), "retain 误传必须报错而不是静默失效");
 }
 
 /// 外部验证用：写出样本 xlsx 供 openpyxl/Excel 打开核对（默认忽略）。

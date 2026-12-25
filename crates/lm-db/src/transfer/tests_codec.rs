@@ -167,11 +167,19 @@ fn sql_literal_and_insert_per_kind() {
     assert_eq!(sql_value_literal("mysql", &json!("a\\b")), "'a\\\\b'");
     assert_eq!(sql_value_literal("postgres", &json!("a\\b")), "'a\\b'");
     assert_eq!(sql_value_literal("clickhouse", &json!("a\\b")), "'a\\\\b'");
-    // B08: 驱动展示的 base64: 二进制还原为方言字面量
-    assert_eq!(sql_value_literal("sqlite", &json!("base64:AP8=")), "X'00FF'");
-    assert_eq!(sql_value_literal("postgres", &json!("base64:AP8=")), "'\\x00FF'");
-    assert_eq!(sql_value_literal("mysql", &json!("base64:")), "X''");
+    // D06: 普通文本形似 base64: 永不改类型；带 $lm_blob 标记才解码
+    assert_eq!(sql_value_literal("sqlite", &json!("base64:SGVsbG8=")), "'base64:SGVsbG8='");
+    assert_eq!(sql_value_literal("sqlite", &crate::blob_value("AP8=")), "X'00FF'");
+    assert_eq!(sql_value_literal("postgres", &crate::blob_value("AP8=")), "'\\x00FF'");
+    assert_eq!(sql_value_literal("mysql", &crate::blob_value("")), "X''");
     assert_eq!(sql_value_literal("sqlite", &json!("base64:not!!")), "'base64:not!!'");
+    // 列类型确认后打标记：二进制列展示串 -> 标记，文本列原样
+    let tagged = crate::tag_binary_value("blob", json!("base64:AP8="));
+    assert_eq!(sql_value_literal("sqlite", &tagged), "X'00FF'");
+    let text = crate::tag_binary_value("text", json!("base64:AP8="));
+    assert_eq!(sql_value_literal("sqlite", &text), "'base64:AP8='");
+    // 无效标记内容不冒充二进制
+    assert_eq!(crate::blob_base64(&json!({"$lm_blob": "not!!"})), None);
     // 标识符注入转义
     assert_eq!(
         build_insert("mysql", None, "t`x", &["a`b".to_string()], &[vec![json!(1)]]),
