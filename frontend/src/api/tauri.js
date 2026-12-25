@@ -144,7 +144,7 @@ export async function dbExecute(asset, sql, opts = {}) {
   return results
 }
 export const assetUpdate = (asset) => invoke('asset_update', { asset })
-export const dbTablePage = (asset, schema, table, page, pageSize) => invoke('db_table_page', { asset, schema: schema || null, table, page, pageSize })
+export const dbTablePage = (asset, schema, table, page, pageSize, force = false) => invoke('db_table_page', { asset, schema: schema || null, table, page, pageSize, force })
 
 // ---- SAFE02/03/06 入口接线辅助 ----
 function previewOf(asset, summary, changes = [], extra = {}) {

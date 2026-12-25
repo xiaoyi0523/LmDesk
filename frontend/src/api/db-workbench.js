@@ -30,8 +30,8 @@ export const wbQueryExportResult = (taskId, outcomeIndex, format, path) =>
 export const wbTxAction = (asset, tabId, action) => invoke('wb_tx_action', { asset, tabId, action })
 export const wbTxState = (tabId) => invoke('wb_tx_state', { tabId })
 export const wbSessionClose = (tabId, force) => invoke('wb_session_close', { tabId, force: !!force })
-export const wbTableFilter = (asset, schema, table, conditions, sorts, tiebreakers, page, pageSize) =>
-  invoke('wb_table_filter', { asset, schema: schema || null, table, conditions, sorts, tiebreakers, page, pageSize })
+export const wbTableFilter = (asset, schema, table, conditions, sorts, tiebreakers, page, pageSize, cursor = null) =>
+  invoke('wb_table_filter', { asset, schema: schema || null, table, conditions, sorts, tiebreakers, page, pageSize, cursor })
 export const wbFilterPresetsList = () => invoke('wb_filter_presets_list')
 export const wbFilterPresetSave = (preset) => invoke('wb_filter_preset_save', { preset })
 export const wbFilterPresetDelete = (id) => invoke('wb_filter_preset_delete', { id })

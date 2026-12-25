@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use lm_db::{
-is_read_query, normalize_page, page_offset, qualified_name, split_sql_statements, ConnCache,
-ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, TablePage, TableStats,
-TreeNode,
+cached_table_meta, cached_table_total, is_read_query, keyset_where_sql, next_scan_cursor,
+normalize_page, page_offset, qualified_name, split_sql_statements, stable_order_sql,
+store_table_meta, store_table_total, ConnCache, ConnectionParams, DbDriver, DbError, IdentQuote,
+QueryResult, Result, ScanBatch, ScanCursor, TableMeta, TablePage, TableStats, TreeNode,
 };
 use serde_json::{json, Value as Json};
 use sqlx::pool::PoolConnection;
@@ -318,6 +319,134 @@ fn table_node(row: TableRow) -> TreeNode {
         .with_stats(Some(stats))
 }
 
+
+// ---------------------------------------------------------------------------
+// P01/P02：列元信息/总数缓存 + 稳定排序 + keyset 扫描
+// ---------------------------------------------------------------------------
+
+/// 查列名 + 稳定排序键。SQLite 历史表主键可含 NULL（非 INTEGER 主键
+/// 且未声明 NOT NULL）：这类键只做稳定排序，keyset_safe=false，
+/// 扫描回退 OFFSET，避免元组比较遇 NULL 漏行。无主键时取全部列
+/// 非空的唯一索引（部分/表达式索引排除）。
+async fn fetch_table_meta(
+    conn: &mut PoolConnection<Sqlite>,
+    table: &str,
+) -> Result<TableMeta> {
+    let pragma = format!(
+        "PRAGMA table_info({})",
+        qualified_name(None, table, IdentQuote::DoubleQuote)
+    );
+    let rows = sqlx::query(&pragma)
+        .fetch_all(&mut **conn)
+        .await
+        .map_err(query_err)?;
+    // (列名, 类型, 是否非空, 主键序 0=非主键)
+    let cols: Vec<(String, String, bool, i64)> = rows
+        .iter()
+        .filter_map(|r| {
+            Some((
+                r.try_get::<String, _>(1).ok()?,
+                r.try_get::<String, _>(2).unwrap_or_default(),
+                r.try_get::<i64, _>(3).unwrap_or(0) != 0,
+                r.try_get::<i64, _>(5).unwrap_or(0),
+            ))
+        })
+        .collect();
+    let columns: Vec<String> = cols.iter().map(|(c, _, _, _)| c.clone()).collect();
+    let mut pk: Vec<&(String, String, bool, i64)> =
+        cols.iter().filter(|(_, _, _, pk)| *pk > 0).collect();
+    pk.sort_by_key(|(_, _, _, seq)| *seq);
+    if !pk.is_empty() {
+        let key_columns: Vec<String> = pk.iter().map(|(c, _, _, _)| c.clone()).collect();
+        // 单列 INTEGER 主键是 rowid 别名永不为 NULL；其余须声明 NOT NULL
+        let keyset_safe = pk.iter().all(|(_, ty, not_null, _)| {
+            *not_null || (pk.len() == 1 && ty.eq_ignore_ascii_case("INTEGER"))
+        });
+        return Ok(TableMeta {
+            columns,
+            key_columns,
+            keyset_safe,
+        });
+    }
+    // 唯一索引兜底
+    let list_pragma = format!(
+        "PRAGMA index_list({})",
+        qualified_name(None, table, IdentQuote::DoubleQuote)
+    );
+    let index_rows = sqlx::query(&list_pragma)
+        .fetch_all(&mut **conn)
+        .await
+        .map_err(query_err)?;
+    let mut candidates: Vec<Vec<String>> = Vec::new();
+    for row in &index_rows {
+        // (seq, name, unique, origin, partial)
+        let unique = row.try_get::<i64, _>(2).unwrap_or(0) != 0;
+        let partial = row.try_get::<i64, _>(4).unwrap_or(0) != 0;
+        let name = match row.try_get::<String, _>(1) {
+            Ok(name) => name,
+            Err(_) => continue,
+        };
+        if !unique || partial {
+            continue;
+        }
+        let info_pragma = format!(
+            "PRAGMA index_info({})",
+            qualified_name(None, &name, IdentQuote::DoubleQuote)
+        );
+        let info_rows = sqlx::query(&info_pragma)
+            .fetch_all(&mut **conn)
+            .await
+            .map_err(query_err)?;
+        let mut key: Vec<String> = Vec::new();
+        let mut usable = !info_rows.is_empty();
+        for info in &info_rows {
+            // 表达式索引列名为 NULL，不可用
+            match info.try_get::<Option<String>, _>(2) {
+                Ok(Some(column)) => {
+                    let not_null = cols
+                        .iter()
+                        .find(|(c, _, _, _)| c.eq_ignore_ascii_case(&column))
+                        .map(|(_, _, nn, _)| *nn)
+                        .unwrap_or(false);
+                    if !not_null {
+                        usable = false;
+                        break;
+                    }
+                    key.push(column);
+                }
+                _ => {
+                    usable = false;
+                    break;
+                }
+            }
+        }
+        if usable {
+            candidates.push(key);
+        }
+    }
+    candidates.sort_by_key(|cols| cols.len());
+    Ok(TableMeta::new(
+        columns,
+        candidates.into_iter().next().unwrap_or_default(),
+    ))
+}
+
+/// 元信息走缓存（TTL/DDL 失效见 lm_db::paging），未命中才查 PRAGMA。
+/// 注意 :memory: 库每次操作新连接、表不跨操作存在，缓存命中的
+/// 元信息只影响列名/排序键，数据查询仍会在无表时如实报错。
+async fn table_meta(
+    p: &ConnectionParams,
+    conn: &mut PoolConnection<Sqlite>,
+    table: &str,
+) -> Result<TableMeta> {
+    if let Some(meta) = cached_table_meta("sqlite", p, None, table) {
+        return Ok(meta);
+    }
+    let meta = fetch_table_meta(conn, table).await?;
+    store_table_meta("sqlite", p, None, table, meta.clone());
+    Ok(meta)
+}
+
 #[async_trait]
 impl DbDriver for SqliteDriver {
 fn kind(&self) -> &'static str {
@@ -418,34 +547,88 @@ validate_ident(table)?;
 let (page, page_size) = normalize_page(page, page_size);
 let qualified = qualified_name(None, table, IdentQuote::DoubleQuote);
 let mut conn = connect(p).await?;
-
-let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {qualified}"))
-.fetch_one(&mut *conn)
-.await
-.map_err(query_err)?;
-
-// 列名从 PRAGMA 取，空页时也能返回完整列名
-let pragma = format!("PRAGMA table_info({qualified})");
-let col_rows = sqlx::query(&pragma)
-.fetch_all(&mut *conn)
-.await
-.map_err(query_err)?;
-let mut columns: Vec<String> = col_rows
-.iter()
-.filter_map(|r| r.try_get::<String, _>(1).ok())
-.collect();
-
-let rows = sqlx::query(&format!("SELECT * FROM {qualified} LIMIT? OFFSET?"))
+// P01：列元信息与总数都走缓存，翻页只剩数据查询一条 SQL；
+// 总数命中缓存时 total_cached=true 标注可能滞后，刷新失效重查
+let meta = table_meta(p, &mut conn, table).await?;
+let (total, total_cached) = match cached_table_total("sqlite", p, None, table) {
+    Some(total) => (total, true),
+    None => {
+        let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {qualified}"))
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(query_err)?;
+        store_table_total("sqlite", p, None, table, total);
+        (total, false)
+    }
+};
+// 有主键/唯一键时稳定排序，OFFSET 精确跳页保留
+let order = stable_order_sql(&meta.key_columns, IdentQuote::DoubleQuote);
+let rows = sqlx::query(&format!("SELECT * FROM {qualified}{order} LIMIT ? OFFSET ?"))
 .bind(i64::from(page_size))
 .bind(page_offset(page, page_size) as i64)
 .fetch_all(&mut *conn)
 .await
 .map_err(query_err)?;
 let result = rows_to_result(&rows);
-if columns.is_empty() {
-columns = result.columns;
+let columns = if meta.columns.is_empty() { result.columns } else { meta.columns };
+let mut page_result = TablePage::new(columns, result.rows, total);
+page_result.total_cached = total_cached;
+Ok(page_result)
 }
-Ok(TablePage::new(columns, result.rows, total))
+
+async fn table_scan(
+&self,
+p: &ConnectionParams,
+_schema: Option<&str>,
+table: &str,
+cursor: Option<&str>,
+limit: u32,
+) -> Result<ScanBatch> {
+validate_ident(table)?;
+let limit = limit.clamp(1, lm_db::MAX_PAGE_SIZE);
+let qualified = qualified_name(None, table, IdentQuote::DoubleQuote);
+let mut conn = connect(p).await?;
+// P02：扫描无 COUNT；元信息缓存命中时每批只剩数据查询
+let meta = table_meta(p, &mut conn, table).await?;
+let cursor = cursor.and_then(ScanCursor::decode);
+let offset = cursor.as_ref().map(|c| c.offset).unwrap_or(0);
+let order = stable_order_sql(&meta.key_columns, IdentQuote::DoubleQuote);
+// keyset 续读优先；无键/可空主键/键值不可用回退 OFFSET
+let keyset = cursor
+    .as_ref()
+    .and_then(|c| c.key_values.as_ref())
+    .and_then(|values| {
+        keyset_where_sql("sqlite", meta.scan_key_columns(), values, IdentQuote::DoubleQuote, false)
+    });
+let rows = match &keyset {
+    Some(predicate) => {
+        sqlx::query(&format!(
+            "SELECT * FROM {qualified} WHERE {predicate}{order} LIMIT ?"
+        ))
+        .bind(i64::from(limit))
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(query_err)?
+    }
+    None => {
+        sqlx::query(&format!("SELECT * FROM {qualified}{order} LIMIT ? OFFSET ?"))
+            .bind(i64::from(limit))
+            .bind(offset as i64)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(query_err)?
+    }
+};
+let result = rows_to_result(&rows);
+let next_cursor = next_scan_cursor(
+    meta.scan_key_columns(),
+    if meta.columns.is_empty() { &result.columns } else { &meta.columns },
+    &result.rows,
+    offset,
+    limit,
+);
+let columns = if meta.columns.is_empty() { result.columns } else { meta.columns };
+Ok(ScanBatch { columns, rows: result.rows, next_cursor })
 }
 
 async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {

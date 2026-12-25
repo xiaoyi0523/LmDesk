@@ -268,12 +268,12 @@ pub(crate) async fn wb_migrate_execute(
         .await
         .map_err(|e| format!("目标建表失败（表可能已存在，可勾选覆盖重试）: {}", friendly(e)))?;
 
-    // 分页拷贝
+    // 扫描拷贝（P02：table_scan 无 COUNT、keyset 续读）
     let mut converted_rows: Vec<Vec<serde_json::Value>> = Vec::new();
-    let mut page = 1u32;
+    let mut cursor: Option<String> = None;
     loop {
         let result = source_driver
-            .table_page(&source_params, schema.as_deref(), &table, page, 1000)
+            .table_scan(&source_params, schema.as_deref(), &table, cursor.as_deref(), 1000)
             .await
             .map_err(friendly)?;
         if result.rows.is_empty() {
@@ -304,10 +304,10 @@ pub(crate) async fn wb_migrate_execute(
                 .collect();
             converted_rows.push(converted);
         }
-        if result.rows.len() < 1000 {
-            break;
+        match result.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
         }
-        page += 1;
     }
     let columns: Vec<String> = plan.columns.iter().map(|c| c.name.clone()).collect();
     let mut copied = 0u64;
@@ -330,10 +330,10 @@ pub(crate) async fn wb_migrate_execute(
     }
     // 读回核对（行数 + 内容校验和；排序按主键/首列稳定）
     let mut target_rows: Vec<Vec<serde_json::Value>> = Vec::new();
-    let mut page = 1u32;
+    let mut cursor: Option<String> = None;
     loop {
         let result = target_driver
-            .table_page(&target_params, target_schema.as_deref(), &table, page, 1000)
+            .table_scan(&target_params, target_schema.as_deref(), &table, cursor.as_deref(), 1000)
             .await
             .map_err(friendly)?;
         if result.rows.is_empty() {
@@ -354,10 +354,10 @@ pub(crate) async fn wb_migrate_execute(
                     .collect(),
             );
         }
-        if result.rows.len() < 1000 {
-            break;
+        match result.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
         }
-        page += 1;
     }
     // 校验和与行序相关：两边按首列字符串排序后对比
     let sort_rows = |rows: &mut Vec<Vec<serde_json::Value>>| {

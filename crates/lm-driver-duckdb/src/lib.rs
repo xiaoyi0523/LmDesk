@@ -13,9 +13,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 use duckdb::types::{TimeUnit, Value as DuckValue};
 use lm_db::{
-normalize_page, page_offset, qualified_name, split_sql_statements, ConnCache,
-ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, TablePage, TableStats,
-TreeNode,
+cached_table_meta, cached_table_total, keyset_where_sql, next_scan_cursor, normalize_page,
+page_offset, qualified_name, split_sql_statements, stable_order_sql, store_table_meta,
+store_table_total, ConnCache, ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult,
+Result, ScanBatch, ScanCursor, TableMeta, TablePage, TableStats, TreeNode,
 };
 use serde_json::{json, Map, Value as Json};
 
@@ -390,6 +391,90 @@ fn table_node(r: &[String]) -> TreeNode {
     node
 }
 
+
+// ---------------------------------------------------------------------------
+// P01/P02：列元信息/总数缓存 + 稳定排序 + keyset 扫描
+// ---------------------------------------------------------------------------
+
+/// 查列名 + 稳定排序键（主键优先；无主键时取全部列非空的唯一约束）。
+/// 约束目录查询失败时回退无键（OFFSET），不让分页整体失败。
+fn fetch_table_meta(conn: &duckdb::Connection, schema: &str, table: &str) -> Result<TableMeta> {
+    let esc = |v: &str| v.replace('\'', "''");
+    let col_rows = query_strings(
+        conn,
+        &format!(
+            "SELECT column_name, is_nullable FROM information_schema.columns \
+             WHERE table_schema='{}' AND table_name='{}' ORDER BY ordinal_position",
+            esc(schema),
+            esc(table)
+        ),
+    )?;
+    let columns: Vec<String> = col_rows
+        .iter()
+        .filter_map(|r| r.first().cloned())
+        .collect();
+    let not_null: Vec<String> = col_rows
+        .iter()
+        .filter(|r| r.get(1).is_some_and(|v| v.eq_ignore_ascii_case("NO")))
+        .filter_map(|r| r.first().cloned())
+        .collect();
+    let constraints = query_strings(
+        conn,
+        &format!(
+            "SELECT constraint_type, array_to_string(constraint_column_names, chr(1)) \
+             FROM duckdb_constraints() \
+             WHERE schema_name='{}' AND table_name='{}' \
+               AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')",
+            esc(schema),
+            esc(table)
+        ),
+    )
+    .unwrap_or_default();
+    let parse_cols = |row: &Vec<String>| -> Vec<String> {
+        row.get(1)
+            .map(|joined| {
+                joined
+                    .split('\u{1}')
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let key_columns = constraints
+        .iter()
+        .find(|r| r.first().is_some_and(|t| t == "PRIMARY KEY"))
+        .map(&parse_cols)
+        .filter(|cols| !cols.is_empty())
+        .or_else(|| {
+            let mut unique: Vec<Vec<String>> = constraints
+                .iter()
+                .filter(|r| r.first().is_some_and(|t| t == "UNIQUE"))
+                .map(&parse_cols)
+                .filter(|cols| {
+                    !cols.is_empty()
+                        && cols.iter().all(|c| {
+                            not_null.iter().any(|n| n.eq_ignore_ascii_case(c))
+                        })
+                })
+                .collect();
+            unique.sort_by_key(|cols| cols.len());
+            unique.into_iter().next()
+        })
+        .unwrap_or_default();
+    Ok(TableMeta::new(columns, key_columns))
+}
+
+fn resolve_schema(schema: Option<&str>) -> Result<String> {
+    let schema = schema
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main")
+        .to_string();
+    validate_ident(&schema)?;
+    Ok(schema)
+}
+
 #[async_trait]
 impl DbDriver for DuckdbDriver {
 fn kind(&self) -> &'static str {
@@ -521,59 +606,133 @@ page: u32,
 page_size: u32,
 ) -> Result<TablePage> {
 validate_ident(table)?;
-if let Some(schema) = schema {
-validate_ident(schema)?;
-}
-let schema = schema
-.map(str::trim)
-.filter(|s|!s.is_empty())
-.unwrap_or("main")
-.to_string();
+let schema = resolve_schema(schema)?;
 let table = table.to_string();
 let (page, page_size) = normalize_page(page, page_size);
 let offset = page_offset(page, page_size) as i64;
-
-run_blocking(p, move |conn| {
-let qualified = qualified_name(Some(&schema), &table, IdentQuote::DoubleQuote);
-
-let total: i64 = conn
-.query_row(&format!("SELECT COUNT(*) FROM {qualified}"), [], |r| {
-r.get(0)
+// P01：列元信息与总数都走缓存，翻页只剩数据查询；
+// 总数命中缓存时 total_cached=true 标注可能滞后，刷新失效重查
+let cached_meta = cached_table_meta("duckdb", p, Some(&schema), &table);
+let cached_total = cached_table_total("duckdb", p, Some(&schema), &table);
+let params = p.clone();
+let schema_for_store = schema.clone();
+let table_for_store = table.clone();
+let (page_result, fetched_meta, fetched_total) = run_blocking(p, move |conn| {
+    let qualified = qualified_name(Some(&schema), &table, IdentQuote::DoubleQuote);
+    let (meta, fetched_meta) = match cached_meta {
+        Some(meta) => (meta, None),
+        None => {
+            let meta = fetch_table_meta(conn, &schema, &table)?;
+            (meta.clone(), Some(meta))
+        }
+    };
+    let (total, total_cached, fetched_total) = match cached_total {
+        Some(total) => (total, true, None),
+        None => {
+            let total: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {qualified}"), [], |r| r.get(0))
+                .map_err(query_err)?;
+            (total, false, Some(total))
+        }
+    };
+    // 有主键/唯一键时稳定排序，OFFSET 精确跳页保留
+    let order = stable_order_sql(&meta.key_columns, IdentQuote::DoubleQuote);
+    let result = run_query_params(
+        conn,
+        &format!("SELECT * FROM {qualified}{order} LIMIT ? OFFSET ?"),
+        duckdb::params![i64::from(page_size), offset],
+    )?;
+    let columns = if meta.columns.is_empty() { result.columns } else { meta.columns };
+    let mut page_result = TablePage::new(columns, result.rows, total);
+    page_result.total_cached = total_cached;
+    Ok((page_result, fetched_meta, fetched_total))
 })
-.map_err(query_err)?;
-
-// 列名从 information_schema 取，空页时也能返回完整列名
-let col_rows = {
-let mut stmt = conn
-.prepare(
-"SELECT column_name FROM information_schema.columns \
-WHERE table_schema =? AND table_name =? \
-ORDER BY ordinal_position",
-)
-.map_err(query_err)?;
-let mapped = stmt
-.query_map(duckdb::params![schema, table], |r| r.get::<_, String>(0))
-.map_err(query_err)?;
-let mut cols = Vec::new();
-for c in mapped {
-cols.push(c.map_err(query_err)?);
+.await?;
+if let Some(meta) = fetched_meta {
+    store_table_meta("duckdb", &params, Some(&schema_for_store), &table_for_store, meta);
 }
-cols
-};
+if let Some(total) = fetched_total {
+    store_table_total("duckdb", &params, Some(&schema_for_store), &table_for_store, total);
+}
+Ok(page_result)
+}
 
-let result = run_query_params(
-conn,
-&format!("SELECT * FROM {qualified} LIMIT? OFFSET?"),
-duckdb::params![i64::from(page_size), offset],
-)?;
-let columns = if col_rows.is_empty() {
-result.columns
-} else {
-col_rows
-};
-Ok(TablePage::new(columns, result.rows, total))
+async fn table_scan(
+&self,
+p: &ConnectionParams,
+schema: Option<&str>,
+table: &str,
+cursor: Option<&str>,
+limit: u32,
+) -> Result<ScanBatch> {
+validate_ident(table)?;
+let schema = resolve_schema(schema)?;
+let table = table.to_string();
+let limit = limit.clamp(1, lm_db::MAX_PAGE_SIZE);
+let cursor = cursor.and_then(ScanCursor::decode);
+// P02：扫描无 COUNT；元信息缓存命中时每批只剩数据查询
+let cached_meta = cached_table_meta("duckdb", p, Some(&schema), &table);
+let params = p.clone();
+let schema_for_store = schema.clone();
+let table_for_store = table.clone();
+let (batch, fetched_meta) = run_blocking(p, move |conn| {
+    let qualified = qualified_name(Some(&schema), &table, IdentQuote::DoubleQuote);
+    let (meta, fetched_meta) = match cached_meta {
+        Some(meta) => (meta, None),
+        None => {
+            let meta = fetch_table_meta(conn, &schema, &table)?;
+            (meta.clone(), Some(meta))
+        }
+    };
+    let offset = cursor.as_ref().map(|c| c.offset).unwrap_or(0);
+    let order = stable_order_sql(&meta.key_columns, IdentQuote::DoubleQuote);
+    // keyset 续读优先；无键/键值不可用回退 OFFSET
+    let keyset = cursor
+        .as_ref()
+        .and_then(|c| c.key_values.as_ref())
+        .and_then(|values| {
+            keyset_where_sql(
+                "duckdb",
+                meta.scan_key_columns(),
+                values,
+                IdentQuote::DoubleQuote,
+                false,
+            )
+        });
+    let result = match &keyset {
+        Some(predicate) => run_query_params(
+            conn,
+            &format!("SELECT * FROM {qualified} WHERE {predicate}{order} LIMIT ?"),
+            duckdb::params![i64::from(limit)],
+        )?,
+        None => run_query_params(
+            conn,
+            &format!("SELECT * FROM {qualified}{order} LIMIT ? OFFSET ?"),
+            duckdb::params![i64::from(limit), offset as i64],
+        )?,
+    };
+    let next_cursor = next_scan_cursor(
+        meta.scan_key_columns(),
+        if meta.columns.is_empty() { &result.columns } else { &meta.columns },
+        &result.rows,
+        offset,
+        limit,
+    );
+    let columns = if meta.columns.is_empty() { result.columns } else { meta.columns };
+    Ok((
+        ScanBatch {
+            columns,
+            rows: result.rows,
+            next_cursor,
+        },
+        fetched_meta,
+    ))
 })
-.await
+.await?;
+if let Some(meta) = fetched_meta {
+    store_table_meta("duckdb", &params, Some(&schema_for_store), &table_for_store, meta);
+}
+Ok(batch)
 }
 
 async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {

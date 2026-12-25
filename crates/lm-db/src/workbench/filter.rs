@@ -284,3 +284,148 @@ pub fn build_filtered_page_sql(
         order_sql,
     })
 }
+
+/// 筛选扫描 SQL（P01 keyset 版）：无 COUNT，`LIMIT page_size+1`
+/// 探 has_more（调用方截断多出的一行），游标续读不深 OFFSET。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilteredScanSql {
+    pub page_sql: String,
+    pub where_sql: String,
+    pub order_sql: String,
+    /// 本次是否带了 keyset 谓词（首批为 false）。
+    pub keyset_applied: bool,
+}
+
+/// 构建服务端筛选 keyset 扫描 SQL。
+///
+/// - 排序 = `sorts` + `key_columns` 兜底（同 [`build_filtered_page_sql`]）；
+/// - `cursor_values` 为上一批最后一行的键列值。仅当实际排序列恰为
+///   键列同序、方向一致（或无显式排序、按key升序）时 keyset 谓词
+///   才与排序同构；否则返回错误，调用方回退 OFFSET 分页——绝不
+///   生成与排序不一致的谓词漏行/重行。反向排序（键列全 DESC）
+///   谓词自动取 `<`。
+/// - 键列须为非空唯一键（主键/非空唯一索引）；游标值含 NULL/非标量
+///   同样报错回退。无键列时只能首批（无游标），续读请走 OFFSET。
+pub fn build_filtered_scan_sql(
+    kind: &str,
+    schema: Option<&str>,
+    table: &str,
+    conditions: &[FilterCondition],
+    sorts: &[SortKey],
+    key_columns: &[String],
+    cursor_values: Option<&[Value]>,
+    page_size: u32,
+) -> Result<FilteredScanSql> {
+    let canonical = workbench_kind(kind)?;
+    if table.trim().is_empty() {
+        return Err(DbError::Query("表名为空".into()));
+    }
+    let qualified = qualified_name(schema, table.trim(), quote_style(canonical));
+    let mut parts: Vec<String> = conditions
+        .iter()
+        .map(|c| condition_sql(canonical, c))
+        .collect::<Result<_>>()?;
+
+    // 排序列序（显式 sorts + 未出现的键列兜底），与 page 版同规则
+    let mut order_parts: Vec<String> = Vec::new();
+    let mut order_cols: Vec<(String, bool)> = Vec::new(); // (列名小写, descending)
+    for sort in sorts {
+        let column = sort.column.trim();
+        if column.is_empty() {
+            return Err(DbError::Query("排序列名为空".into()));
+        }
+        let col = quote_ident(column, quote_style(canonical));
+        let dir = if sort.descending { "DESC" } else { "ASC" };
+        let nulls = match sort.nulls_first {
+            Some(true) if matches!(canonical, "postgres" | "duckdb" | "sqlite") => " NULLS FIRST",
+            Some(false) if matches!(canonical, "postgres" | "duckdb" | "sqlite") => " NULLS LAST",
+            Some(first) => {
+                let expr = format!("({col} IS NULL) {}", if first { "DESC" } else { "ASC" });
+                order_parts.push(expr);
+                ""
+            }
+            None => "",
+        };
+        order_parts.push(format!("{col} {dir}{nulls}"));
+        order_cols.push((column.to_ascii_lowercase(), sort.descending));
+    }
+    for key in key_columns {
+        let column = key.trim();
+        if column.is_empty()
+            || order_cols
+                .iter()
+                .any(|(c, _)| c == &column.to_ascii_lowercase())
+        {
+            continue;
+        }
+        order_parts.push(format!(
+            "{} ASC",
+            quote_ident(column, quote_style(canonical))
+        ));
+        order_cols.push((column.to_ascii_lowercase(), false));
+    }
+    let order_sql = if order_parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ORDER BY {}", order_parts.join(", "))
+    };
+
+    let mut keyset_applied = false;
+    if let Some(values) = cursor_values {
+        // 排序须恰为键列同序同向，谓词才与 ORDER BY 同构
+        let key_lower: Vec<String> = key_columns
+            .iter()
+            .map(|c| c.trim().to_ascii_lowercase())
+            .collect();
+        let order_names: Vec<&str> = order_cols.iter().map(|(c, _)| c.as_str()).collect();
+        let uniform_desc = order_cols.iter().all(|(_, d)| *d);
+        let uniform_asc = order_cols.iter().all(|(_, d)| !*d);
+        if key_lower.is_empty()
+            || order_names != key_lower.iter().map(String::as_str).collect::<Vec<_>>()
+            || !(uniform_asc || uniform_desc)
+        {
+            return Err(DbError::Query(
+                "当前排序与键列不一致，keyset 续读不可用，请回退 OFFSET 分页".into(),
+            ));
+        }
+        let predicate = crate::keyset_where_sql(
+            canonical,
+            key_columns,
+            values,
+            quote_style(canonical),
+            uniform_desc,
+        )
+        .ok_or_else(|| {
+            DbError::Query("游标键值含空值或非标量，keyset 续读不可用，请回退 OFFSET 分页".into())
+        })?;
+        parts.push(predicate);
+        keyset_applied = true;
+    }
+    let where_sql = if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", parts.join(" AND "))
+    };
+
+    let (_, page_size) = crate::normalize_page(1, page_size);
+    let probe = page_size + 1; // +1 探 has_more，调用方截断
+    let page_sql = match canonical {
+        "sql_server" => {
+            let order = if order_sql.is_empty() {
+                " ORDER BY (SELECT NULL)".to_string()
+            } else {
+                order_sql.clone()
+            };
+            format!(
+                "SELECT TOP ({probe}) * FROM {qualified}{where_sql}{order}"
+            )
+        }
+        _ => format!("SELECT * FROM {qualified}{where_sql}{order_sql} LIMIT {probe}"),
+    };
+    Ok(FilteredScanSql {
+        page_sql,
+        where_sql,
+        order_sql,
+        keyset_applied,
+    })
+}

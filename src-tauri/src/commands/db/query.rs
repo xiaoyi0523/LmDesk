@@ -82,9 +82,15 @@ pub(crate) async fn db_table_page(
     table: String,
     page: u32,
     page_size: u32,
+    // P01：显式刷新时失效该连接的列元信息/总数缓存后重查；
+    // 普通翻页走缓存（总数命中标注 total_cached）
+    force: Option<bool>,
 ) -> Result<TablePage, String> {
     let driver = driver_for(asset.kind)?;
     let params = resolve_db_params(state.inner(), &asset).await?;
+    if force.unwrap_or(false) {
+        lm_db::invalidate_page_cache(&params);
+    }
     driver
         .table_page(&params, schema.as_deref(), &table, page, page_size)
         .await
@@ -162,9 +168,13 @@ pub(crate) async fn db_execute(
         lm_db::truncate_results(&mut results, limit);
         results
     });
-    // DDL 成功后失效元数据缓存，下次展开连接重拉结构
+    // DDL 成功后失效元数据缓存，下次展开连接重拉结构；
+    // P01：DDL/DML 同时失效分页列元信息与总数缓存，翻页总数不滞后
     if result.is_ok() && lm_db::sql_changes_metadata(&sql) {
         state.metadata_cache.invalidate(&params);
+        lm_db::invalidate_page_cache(&params);
+    } else if result.is_ok() && lm_db::is_write_statement(&sql) {
+        lm_db::invalidate_page_cache(&params);
     }
     let duration_ms = started.elapsed().as_millis() as i64;
     // 查询历史：SQL 与结果一起存（结果 JSON 截断在 lm-core），失败也记。

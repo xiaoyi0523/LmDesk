@@ -14,9 +14,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use lm_db::{
-is_read_query, normalize_page, page_offset, qualified_name, split_sql_statements,
-ConnCache, ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, SslVerify,
-TablePage, TableStats, TreeNode,
+cached_table_meta, cached_table_total, is_read_query, keyset_where_sql, next_scan_cursor,
+normalize_page, page_offset, qualified_name, split_sql_statements, stable_order_sql,
+store_table_meta, store_table_total, ConnCache, ConnectionParams, DbDriver, DbError, IdentQuote,
+QueryResult, Result, ScanBatch, ScanCursor, SslVerify, TableMeta, TablePage, TableStats,
+TreeNode,
 };
 use serde_json::{json, Value as Json};
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlRow, MySqlSslMode};
@@ -437,6 +439,101 @@ fn enrich_stats(
     if stats.is_empty() { None } else { Some(stats) }
 }
 
+
+// ---------------------------------------------------------------------------
+// P01/P02：列元信息/总数缓存 + 稳定排序 + keyset 扫描
+// ---------------------------------------------------------------------------
+
+/// 查列名 + 稳定排序键（主键优先；无主键时取全部列非空的唯一索引，
+/// 含可空列的唯一索引在 MySQL 允许多个 NULL，不能当唯一键）。
+async fn fetch_table_meta(
+    conn: &mut PoolConnection<MySql>,
+    schema: &str,
+    table: &str,
+) -> Result<TableMeta> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT CAST(COLUMN_NAME AS CHAR), CAST(COLUMN_KEY AS CHAR) \
+         FROM information_schema.COLUMNS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(&mut **conn)
+    .await
+    .map_err(query_err)?;
+    let columns: Vec<String> = rows.iter().map(|(c, _)| c.clone()).collect();
+    let mut key_columns: Vec<String> = rows
+        .iter()
+        .filter(|(_, k)| k.as_deref() == Some("PRI"))
+        .map(|(c, _)| c.clone())
+        .collect();
+    if key_columns.is_empty() && !columns.is_empty() {
+        // 唯一索引兜底：拉全部唯一索引列 + 可空标记，Rust 侧分组判定
+        let idx_rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT CAST(s.INDEX_NAME AS CHAR), CAST(s.COLUMN_NAME AS CHAR), \
+             CAST(c.IS_NULLABLE AS CHAR) \
+             FROM information_schema.STATISTICS s \
+             JOIN information_schema.COLUMNS c \
+               ON c.TABLE_SCHEMA = s.TABLE_SCHEMA AND c.TABLE_NAME = s.TABLE_NAME \
+              AND c.COLUMN_NAME = s.COLUMN_NAME \
+             WHERE s.TABLE_SCHEMA = ? AND s.TABLE_NAME = ? \
+               AND s.NON_UNIQUE = 0 AND s.INDEX_NAME <> 'PRIMARY' \
+             ORDER BY s.INDEX_NAME, s.SEQ_IN_INDEX",
+        )
+        .bind(schema)
+        .bind(table)
+        .fetch_all(&mut **conn)
+        .await
+        .map_err(query_err)?;
+        let mut groups: Vec<(String, Vec<String>, bool)> = Vec::new();
+        for (index, column, nullable) in idx_rows {
+            match groups.iter_mut().find(|(name, _, _)| *name == index) {
+                Some((_, cols, all_not_null)) => {
+                    cols.push(column);
+                    *all_not_null &= nullable.eq_ignore_ascii_case("NO");
+                }
+                None => groups.push((
+                    index,
+                    vec![column],
+                    nullable.eq_ignore_ascii_case("NO"),
+                )),
+            }
+        }
+        // 列数最少的合格唯一键优先（谓词/排序成本最低）
+        groups.retain(|(_, _, ok)| *ok);
+        groups.sort_by_key(|(_, cols, _)| cols.len());
+        if let Some((_, cols, _)) = groups.into_iter().next() {
+            key_columns = cols;
+        }
+    }
+    Ok(TableMeta::new(columns, key_columns))
+}
+
+/// 元信息走缓存（TTL/DDL 失效见 lm_db::paging），未命中才查目录。
+async fn table_meta(
+    p: &ConnectionParams,
+    conn: &mut PoolConnection<MySql>,
+    schema: &str,
+    table: &str,
+) -> Result<TableMeta> {
+    if let Some(meta) = cached_table_meta("mysql", p, Some(schema), table) {
+        return Ok(meta);
+    }
+    let meta = fetch_table_meta(conn, schema, table).await?;
+    store_table_meta("mysql", p, Some(schema), table, meta.clone());
+    Ok(meta)
+}
+
+fn resolve_schema<'a>(p: &'a ConnectionParams, schema: Option<&'a str>) -> Result<&'a str> {
+    let schema = schema
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| p.database.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .ok_or_else(|| DbError::Query("未指定数据库（schema）".to_string()))?;
+    validate_ident(schema)?;
+    Ok(schema)
+}
+
 #[async_trait]
 impl DbDriver for MysqlDriver {
 fn kind(&self) -> &'static str {
@@ -577,44 +674,93 @@ page: u32,
 page_size: u32,
 ) -> Result<TablePage> {
 validate_ident(table)?;
-let schema = schema
-.map(str::trim)
-.filter(|s|!s.is_empty())
-.or_else(|| p.database.as_deref().map(str::trim).filter(|s|!s.is_empty()))
-.ok_or_else(|| DbError::Query("未指定数据库（schema）".to_string()))?;
-validate_ident(schema)?;
+let schema = resolve_schema(p, schema)?;
 let (page, page_size) = normalize_page(page, page_size);
 let qualified = qualified_name(Some(schema), table, IdentQuote::Backtick);
 let mut conn = connect(p).await?;
-
-let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {qualified}"))
-.fetch_one(&mut *conn)
-.await
-.map_err(query_err)?;
-
-// 列名从 information_schema 取，空页时也能返回完整列名
-let col_rows: Vec<(String,)> = sqlx::query_as(
-"SELECT COLUMN_NAME FROM information_schema.COLUMNS \
-WHERE TABLE_SCHEMA =? AND TABLE_NAME =? ORDER BY ORDINAL_POSITION",
-)
-.bind(schema)
-.bind(table)
-.fetch_all(&mut *conn)
-.await
-.map_err(query_err)?;
-let mut columns: Vec<String> = col_rows.into_iter().map(|(c,)| c).collect();
-
-let rows = sqlx::query(&format!("SELECT * FROM {qualified} LIMIT? OFFSET?"))
+// P01：列元信息与总数都走缓存，翻页只剩数据查询一条 SQL；
+// 总数命中缓存时 total_cached=true 标注可能滞后，刷新失效重查
+let meta = table_meta(p, &mut conn, schema, table).await?;
+let (total, total_cached) = match cached_table_total("mysql", p, Some(schema), table) {
+    Some(total) => (total, true),
+    None => {
+        let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {qualified}"))
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(query_err)?;
+        store_table_total("mysql", p, Some(schema), table, total);
+        (total, false)
+    }
+};
+// 有主键/唯一键时稳定排序，OFFSET 精确跳页保留
+let order = stable_order_sql(&meta.key_columns, IdentQuote::Backtick);
+let rows = sqlx::query(&format!("SELECT * FROM {qualified}{order} LIMIT ? OFFSET ?"))
 .bind(i64::from(page_size))
 .bind(page_offset(page, page_size) as i64)
 .fetch_all(&mut *conn)
 .await
 .map_err(query_err)?;
 let result = rows_to_result(&rows);
-if columns.is_empty() {
-columns = result.columns;
+let columns = if meta.columns.is_empty() { result.columns } else { meta.columns };
+let mut page_result = TablePage::new(columns, result.rows, total);
+page_result.total_cached = total_cached;
+Ok(page_result)
 }
-Ok(TablePage::new(columns, result.rows, total))
+
+async fn table_scan(
+&self,
+p: &ConnectionParams,
+schema: Option<&str>,
+table: &str,
+cursor: Option<&str>,
+limit: u32,
+) -> Result<ScanBatch> {
+validate_ident(table)?;
+let schema = resolve_schema(p, schema)?;
+let limit = limit.clamp(1, lm_db::MAX_PAGE_SIZE);
+let qualified = qualified_name(Some(schema), table, IdentQuote::Backtick);
+let mut conn = connect(p).await?;
+// P02：扫描无 COUNT；元信息缓存命中时每批只剩数据查询
+let meta = table_meta(p, &mut conn, schema, table).await?;
+let cursor = cursor.and_then(ScanCursor::decode);
+let offset = cursor.as_ref().map(|c| c.offset).unwrap_or(0);
+let order = stable_order_sql(&meta.key_columns, IdentQuote::Backtick);
+// keyset 续读优先（深扫不重扫前行）；无键/键值不可用回退 OFFSET
+let keyset = cursor
+    .as_ref()
+    .and_then(|c| c.key_values.as_ref())
+    .and_then(|values| {
+        keyset_where_sql("mysql", meta.scan_key_columns(), values, IdentQuote::Backtick, false)
+    });
+let rows = match &keyset {
+    Some(predicate) => {
+        sqlx::query(&format!(
+            "SELECT * FROM {qualified} WHERE {predicate}{order} LIMIT ?"
+        ))
+        .bind(i64::from(limit))
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(query_err)?
+    }
+    None => {
+        sqlx::query(&format!("SELECT * FROM {qualified}{order} LIMIT ? OFFSET ?"))
+            .bind(i64::from(limit))
+            .bind(offset as i64)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(query_err)?
+    }
+};
+let result = rows_to_result(&rows);
+let next_cursor = next_scan_cursor(
+    meta.scan_key_columns(),
+    if meta.columns.is_empty() { &result.columns } else { &meta.columns },
+    &result.rows,
+    offset,
+    limit,
+);
+let columns = if meta.columns.is_empty() { result.columns } else { meta.columns };
+Ok(ScanBatch { columns, rows: result.rows, next_cursor })
 }
 
 async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {

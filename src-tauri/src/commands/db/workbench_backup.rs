@@ -184,19 +184,11 @@ pub(crate) async fn create_backup(
         _ => lm_db::IdentQuote::DoubleQuote,
     };
     for table in &tables {
-        let count = scalar_count(
-            driver.as_ref(),
-            &params,
-            &format!(
-                "SELECT COUNT(*) FROM {}",
-                lm_db::qualified_name(schema, table, style)
-            ),
-        )
-        .await;
-        table_rows.push((table.clone(), count));
         if scope.include_data {
+            // P02：导出走 table_scan 无计数扫描，清单行数用实际
+            // 写出行数（比预查 COUNT 更准，也省一次全表计数）
             writeln!(content, "-- 表 {table} 数据").map_err(friendly)?;
-            lm_db::transfer::export_table(
+            let exported = lm_db::transfer::export_table(
                 driver.as_ref(),
                 &params,
                 schema,
@@ -207,6 +199,19 @@ pub(crate) async fn create_backup(
             .await
             .map_err(friendly)?;
             content.push(b'\n');
+            table_rows.push((table.clone(), exported));
+        } else {
+            // 只备结构时清单仍要行数，单表一次 COUNT（非每批）
+            let count = scalar_count(
+                driver.as_ref(),
+                &params,
+                &format!(
+                    "SELECT COUNT(*) FROM {}",
+                    lm_db::qualified_name(schema, table, style)
+                ),
+            )
+            .await;
+            table_rows.push((table.clone(), count));
         }
     }
 

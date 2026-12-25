@@ -36,7 +36,7 @@ assert!(history.iter().any(|h| !h.success && h.error.is_some()));
 
 let tree = db_metadata(state.clone(), asset.clone()).await.unwrap();
 assert!(format!("{tree:?}").contains("users"), "{tree:?}");
-let page = db_table_page(state.clone(), asset.clone(), None, "users".into(), 1, 1).await.unwrap();
+let page = db_table_page(state.clone(), asset.clone(), None, "users".into(), 1, 1, None).await.unwrap();
 assert_eq!(page.total, 2);
 assert_eq!(page.rows.len(), 1);
 

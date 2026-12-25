@@ -716,6 +716,11 @@ pub(crate) struct WbFilterResult {
     pub order_sql: String,
     pub count_sql: String,
     pub page_sql: String,
+    /// 下一页 keyset 游标（本页最后一行键列值）；无键/键值不可用
+    /// 为 None，前端顺序翻页时回传、否则走 OFFSET 精确跳页。
+    pub next_cursor: Option<Vec<serde_json::Value>>,
+    /// 本次是否走了 keyset 续读（无 COUNT、无 OFFSET）。
+    pub keyset_applied: bool,
 }
 
 #[tauri::command]
@@ -729,9 +734,56 @@ pub(crate) async fn wb_table_filter(
     tiebreakers: Vec<String>,
     page: u32,
     page_size: u32,
+    // P01：顺序翻下一页时回传上一页 next_cursor，走 keyset 续读
+    // 不再 COUNT + 深 OFFSET；None/空/排序与键不一致回退 OFFSET。
+    cursor: Option<Vec<serde_json::Value>>,
 ) -> Result<WbFilterResult, String> {
     let driver = driver_for(asset.kind)?;
     let params = resolve_db_params(state.inner(), &asset).await?;
+    if let Some(values) = cursor.as_deref().filter(|v| !v.is_empty()) {
+        if let Ok(scan) = wb::build_filtered_scan_sql(
+            asset.kind.as_str(),
+            schema.as_deref(),
+            &table,
+            &conditions,
+            &sorts,
+            &tiebreakers,
+            Some(values),
+            page_size,
+        ) {
+            let results = driver
+                .execute(&params, &scan.page_sql)
+                .await
+                .map_err(friendly)?;
+            let mut page_result = results.into_iter().next().unwrap_or_default();
+            let (_, size) = lm_db::normalize_page(1, page_size);
+            // LIMIT size+1 探 has_more，多出的一行截断不展示
+            let has_next = page_result.rows.len() > size as usize;
+            page_result.rows.truncate(size as usize);
+            let next_cursor = page_result
+                .rows
+                .last()
+                .and_then(|row| lm_db::extract_key_values(&tiebreakers, &page_result.columns, row));
+            let (page_no, _) = lm_db::normalize_page(page, page_size);
+            let lower_bound =
+                i64::from(page_no - 1) * i64::from(size) + page_result.rows.len() as i64;
+            return Ok(WbFilterResult {
+                page: TablePage::unknown_total(
+                    page_result.columns,
+                    page_result.rows,
+                    lower_bound,
+                    has_next,
+                ),
+                where_sql: scan.where_sql,
+                order_sql: scan.order_sql,
+                count_sql: String::new(),
+                page_sql: scan.page_sql,
+                next_cursor,
+                keyset_applied: scan.keyset_applied,
+            });
+        }
+        // 排序与键列不一致/游标键值含 NULL：落回下方 OFFSET 分页
+    }
     let sql = wb::build_filtered_page_sql(
         asset.kind.as_str(),
         schema.as_deref(),
@@ -758,12 +810,18 @@ pub(crate) async fn wb_table_filter(
         })
         .unwrap_or(0);
     let page_result = results.get(1).cloned().unwrap_or_default();
+    let next_cursor = page_result
+        .rows
+        .last()
+        .and_then(|row| lm_db::extract_key_values(&tiebreakers, &page_result.columns, row));
     Ok(WbFilterResult {
         page: TablePage::new(page_result.columns, page_result.rows, total),
         where_sql: sql.where_sql,
         order_sql: sql.order_sql,
         count_sql: sql.count_sql,
         page_sql: sql.page_sql,
+        next_cursor,
+        keyset_applied: false,
     })
 }
 

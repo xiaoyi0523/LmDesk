@@ -50,6 +50,95 @@ fn table_node(row: TableRow) -> (String, TreeNode) {
 }
 
 
+
+// ---------------------------------------------------------------------------
+// P01/P02：列元信息/总数缓存 + 稳定排序 + keyset 扫描
+// ---------------------------------------------------------------------------
+
+/// 查列名 + 稳定排序键（主键优先；无主键时取全部列非空的唯一索引，
+/// 部分索引/表达式索引不构成全表唯一键，排除）。
+async fn fetch_table_meta(
+    conn: &mut PoolConnection<Postgres>,
+    schema: &str,
+    table: &str,
+) -> Result<TableMeta> {
+    let col_rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT column_name FROM information_schema.columns \
+         WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(&mut **conn)
+    .await
+    .map_err(query_err)?;
+    let columns: Vec<String> = col_rows.into_iter().map(|(c,)| c).collect();
+    // (索引名, 列名, 是否主键, 是否非空) 按索引内列序
+    let idx_rows: Vec<(String, String, bool, bool)> = sqlx::query_as(
+        "SELECT ic.relname, a.attname, ix.indisprimary, a.attnotnull \
+         FROM pg_index ix \
+         JOIN pg_class c ON c.oid = ix.indrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         JOIN pg_class ic ON ic.oid = ix.indexrelid \
+         JOIN unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true \
+         JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum \
+         WHERE n.nspname = $1 AND c.relname = $2 \
+           AND (ix.indisprimary OR ix.indisunique) \
+           AND ix.indpred IS NULL AND ix.indexprs IS NULL \
+         ORDER BY ix.indisprimary DESC, ic.relname, k.ord",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(&mut **conn)
+    .await
+    .map_err(query_err)?;
+    let mut groups: Vec<(String, Vec<String>, bool, bool)> = Vec::new();
+    for (index, column, primary, not_null) in idx_rows {
+        match groups.iter_mut().find(|(name, _, _, _)| *name == index) {
+            Some((_, cols, _, all_not_null)) => {
+                cols.push(column);
+                *all_not_null &= not_null;
+            }
+            None => groups.push((index, vec![column], primary, not_null)),
+        }
+    }
+    let key_columns = groups
+        .iter()
+        .find(|(_, _, primary, _)| *primary)
+        .map(|(_, cols, _, _)| cols.clone())
+        .or_else(|| {
+            let mut unique: Vec<&Vec<String>> = groups
+                .iter()
+                .filter(|(_, _, _, all_not_null)| *all_not_null)
+                .map(|(_, cols, _, _)| cols)
+                .collect();
+            unique.sort_by_key(|cols| cols.len());
+            unique.first().map(|cols| (*cols).clone())
+        })
+        .unwrap_or_default();
+    Ok(TableMeta::new(columns, key_columns))
+}
+
+/// 元信息走缓存（TTL/DDL 失效见 lm_db::paging），未命中才查目录。
+async fn table_meta(
+    p: &ConnectionParams,
+    conn: &mut PoolConnection<Postgres>,
+    schema: &str,
+    table: &str,
+) -> Result<TableMeta> {
+    if let Some(meta) = cached_table_meta("postgres", p, Some(schema), table) {
+        return Ok(meta);
+    }
+    let meta = fetch_table_meta(conn, schema, table).await?;
+    store_table_meta("postgres", p, Some(schema), table, meta.clone());
+    Ok(meta)
+}
+
+fn resolve_schema<'a>(schema: Option<&'a str>) -> Result<&'a str> {
+    let schema = schema.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("public");
+    validate_ident(schema)?;
+    Ok(schema)
+}
+
 #[async_trait]
 impl DbDriver for PostgresDriver {
 fn kind(&self) -> &'static str {
@@ -164,43 +253,93 @@ page: u32,
 page_size: u32,
 ) -> Result<TablePage> {
 validate_ident(table)?;
-let schema = schema
-.map(str::trim)
-.filter(|s|!s.is_empty())
-.unwrap_or("public");
-validate_ident(schema)?;
+let schema = resolve_schema(schema)?;
 let (page, page_size) = normalize_page(page, page_size);
 let qualified = qualified_name(Some(schema), table, IdentQuote::DoubleQuote);
 let mut conn = connect(p).await?;
-
-let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {qualified}"))
-.fetch_one(&mut *conn)
-.await
-.map_err(query_err)?;
-
-// 列名从 information_schema 取，空页时也能返回完整列名
-let col_rows: Vec<(String,)> = sqlx::query_as(
-"SELECT column_name FROM information_schema.columns \
-WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position",
-)
-.bind(schema)
-.bind(table)
-.fetch_all(&mut *conn)
-.await
-.map_err(query_err)?;
-let mut columns: Vec<String> = col_rows.into_iter().map(|(c,)| c).collect();
-
-let rows = sqlx::query(&format!("SELECT * FROM {qualified} LIMIT $1 OFFSET $2"))
+// P01：列元信息与总数都走缓存，翻页只剩数据查询一条 SQL；
+// 总数命中缓存时 total_cached=true 标注可能滞后，刷新失效重查
+let meta = table_meta(p, &mut conn, schema, table).await?;
+let (total, total_cached) = match cached_table_total("postgres", p, Some(schema), table) {
+    Some(total) => (total, true),
+    None => {
+        let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {qualified}"))
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(query_err)?;
+        store_table_total("postgres", p, Some(schema), table, total);
+        (total, false)
+    }
+};
+// 有主键/唯一键时稳定排序，OFFSET 精确跳页保留
+let order = stable_order_sql(&meta.key_columns, IdentQuote::DoubleQuote);
+let rows = sqlx::query(&format!("SELECT * FROM {qualified}{order} LIMIT $1 OFFSET $2"))
 .bind(i64::from(page_size))
 .bind(page_offset(page, page_size) as i64)
 .fetch_all(&mut *conn)
 .await
 .map_err(query_err)?;
 let result = rows_to_result(&rows);
-if columns.is_empty() {
-columns = result.columns;
+let columns = if meta.columns.is_empty() { result.columns } else { meta.columns };
+let mut page_result = TablePage::new(columns, result.rows, total);
+page_result.total_cached = total_cached;
+Ok(page_result)
 }
-Ok(TablePage::new(columns, result.rows, total))
+
+async fn table_scan(
+&self,
+p: &ConnectionParams,
+schema: Option<&str>,
+table: &str,
+cursor: Option<&str>,
+limit: u32,
+) -> Result<ScanBatch> {
+validate_ident(table)?;
+let schema = resolve_schema(schema)?;
+let limit = limit.clamp(1, lm_db::MAX_PAGE_SIZE);
+let qualified = qualified_name(Some(schema), table, IdentQuote::DoubleQuote);
+let mut conn = connect(p).await?;
+// P02：扫描无 COUNT；元信息缓存命中时每批只剩数据查询
+let meta = table_meta(p, &mut conn, schema, table).await?;
+let cursor = cursor.and_then(ScanCursor::decode);
+let offset = cursor.as_ref().map(|c| c.offset).unwrap_or(0);
+let order = stable_order_sql(&meta.key_columns, IdentQuote::DoubleQuote);
+// keyset 续读优先（深扫不重扫前行）；无键/键值不可用回退 OFFSET
+let keyset = cursor
+    .as_ref()
+    .and_then(|c| c.key_values.as_ref())
+    .and_then(|values| {
+        keyset_where_sql("postgres", meta.scan_key_columns(), values, IdentQuote::DoubleQuote, false)
+    });
+let rows = match &keyset {
+    Some(predicate) => {
+        sqlx::query(&format!(
+            "SELECT * FROM {qualified} WHERE {predicate}{order} LIMIT $1"
+        ))
+        .bind(i64::from(limit))
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(query_err)?
+    }
+    None => {
+        sqlx::query(&format!("SELECT * FROM {qualified}{order} LIMIT $1 OFFSET $2"))
+            .bind(i64::from(limit))
+            .bind(offset as i64)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(query_err)?
+    }
+};
+let result = rows_to_result(&rows);
+let next_cursor = next_scan_cursor(
+    meta.scan_key_columns(),
+    if meta.columns.is_empty() { &result.columns } else { &meta.columns },
+    &result.rows,
+    offset,
+    limit,
+);
+let columns = if meta.columns.is_empty() { result.columns } else { meta.columns };
+Ok(ScanBatch { columns, rows: result.rows, next_cursor })
 }
 
 async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {

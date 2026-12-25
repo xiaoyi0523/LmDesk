@@ -125,7 +125,7 @@
       <button class="lm-icon-btn" :title="$t('刷新')" @click="refreshData"><v-icon size="14">mdi-refresh</v-icon></button>
       <button class="lm-icon-btn" :title="$t('导出')" @click="openTransfer('export','table')"><v-icon size="14">mdi-export</v-icon></button>
       <span class="sp"></span>
-      <span>{{ $t('已选择{0}条,当前第{1}条,共{2}条,共{3}页', [selData===null?0:1, selData===null?0:selData+1, totalRows, totalPages]) }}</span>
+      <span>{{ $t('已选择{0}条,当前第{1}条,共{2}条,共{3}页', [selData===null?0:1, selData===null?0:selData+1, totalRows, totalPages]) }}{{ totalCached ? $t('（总数缓存）') : '' }}</span>
       <span class="pager-sep"></span>
       <label class="auto-refresh"><v-icon size="13">mdi-refresh</v-icon>{{ $t('自动刷新') }} <input type="checkbox" v-model="autoRefresh"></label>
       <button class="pager-btn" :disabled="page<=1" :title="$t('首页')" @click="gotoPage(1)"><v-icon size="14">mdi-chevron-double-left</v-icon></button>
@@ -426,7 +426,7 @@ const { metrics, procs, accounts } = mysqlMock
 // ---- 真数据对接：Tauri + 真连接走真命令，浏览器/模拟连接保留上方模拟数据 ----
 const real = isReal(props.asset)
 const connErr = ref(''), connecting = ref(false), loading = ref(false), connOk = ref(false)
-const metaTables = ref([]), page = ref(1), pageSize = ref(50), total = ref(0)
+const metaTables = ref([]), page = ref(1), pageSize = ref(50), total = ref(0), totalCached = ref(false)
 const dataCols = ref([...resultCols.value])
 const dataRows = ref(sampleRows.map(r => resultCols.value.map(c => r[c])))
 const selData = ref(null), editing = ref(null), draft = ref(null), dataMsg = ref(''), dataSql = ref('')
@@ -623,11 +623,11 @@ async function loadPage(p, opts = {}) {
   page.value = Math.max(1, p); loading.value = true; dataMsg.value = ''
   try {
     const schema = sel.value.schema && sel.value.schema !== '—' ? sel.value.schema : null
-    const r = await dbTablePage(rawOf(props.asset), schema, sel.value.name, page.value, pageSize.value)
+    const r = await dbTablePage(rawOf(props.asset), schema, sel.value.name, page.value, pageSize.value, !!opts.force)
     if (seq !== loadSeq) return
     dataCols.value = r?.columns || []
     dataRows.value = (r?.rows || []).map(row => Array.isArray(row) ? row : dataCols.value.map(c => row?.[c]))
-    total.value = r?.total ?? dataRows.value.length
+    total.value = r?.total ?? dataRows.value.length; totalCached.value = !!r?.total_cached
     selData.value = null; editing.value = null
     // R09：preserveDrafts 时保留新增草稿与待提交项（稳定行 ID 重绑）
     if (!opts.preserveDrafts) draft.value = null
@@ -639,7 +639,7 @@ async function loadPage(p, opts = {}) {
     dataMsg.value = $t('加载表数据失败：') + errText(e); dataCols.value = []; dataRows.value = []; total.value = 0
   } finally { if (seq === loadSeq) loading.value = false }
 }
-function refreshData() { if (real) loadPage(page.value, { preserveDrafts: true }); else refresh() }
+function refreshData() { if (real) loadPage(page.value, { preserveDrafts: true, force: true }); else refresh() }
 async function runReal(sqlText = sql.value) {
   queryError.value = ''; runMsg.value = $t('执行中…')
   const t0 = performance.now()

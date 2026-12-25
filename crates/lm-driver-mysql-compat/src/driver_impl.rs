@@ -44,6 +44,65 @@ fn stats_columns(prefix: &str) -> String {
     .join(", ")
 }
 
+
+/// P01/P02 元信息：列名 + 键列（COLUMN_KEY='PRI'）。Doris/StarRocks
+/// 的 key 列在 duplicate 模型下不保证唯一，keyset 续读会漏行，
+/// 故 keyset_safe=false：只稳定排序，扫描走 OFFSET 无计数。
+async fn fetch_table_meta<C: MysqlCompatConfig>(
+    conn: &mut PoolConnection<MySql>,
+    schema: &str,
+    table: &str,
+) -> Result<TableMeta> {
+    let rows = fetch_all(
+        conn,
+        &format!(
+            "SELECT COLUMN_NAME, COLUMN_KEY FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} ORDER BY ORDINAL_POSITION",
+            string_literal(schema),
+            string_literal(table)
+        ),
+    )
+    .await?;
+    let mut columns = Vec::new();
+    let mut key_columns = Vec::new();
+    for row in &rows {
+        let name = text_cell(row, 0);
+        if text_cell(row, 1) == "PRI" {
+            key_columns.push(name.clone());
+        }
+        columns.push(name);
+    }
+    Ok(TableMeta {
+        columns,
+        key_columns,
+        keyset_safe: false,
+    })
+}
+
+async fn table_meta<C: MysqlCompatConfig>(
+    p: &ConnectionParams,
+    conn: &mut PoolConnection<MySql>,
+    schema: &str,
+    table: &str,
+) -> Result<TableMeta> {
+    if let Some(meta) = cached_table_meta(C::KIND, p, Some(schema), table) {
+        return Ok(meta);
+    }
+    let meta = fetch_table_meta::<C>(conn, schema, table).await?;
+    store_table_meta(C::KIND, p, Some(schema), table, meta.clone());
+    Ok(meta)
+}
+
+fn resolve_schema<'a>(p: &'a ConnectionParams, schema: Option<&'a str>) -> Result<&'a str> {
+    let schema = schema
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| p.database.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .ok_or_else(|| DbError::Query("未指定数据库（schema）".to_string()))?;
+    validate_ident(schema)?;
+    Ok(schema)
+}
+
 #[async_trait]
 impl<C: MysqlCompatConfig> DbDriver for MysqlCompatDriver<C> {
     fn kind(&self) -> &'static str {
@@ -298,49 +357,84 @@ impl<C: MysqlCompatConfig> DbDriver for MysqlCompatDriver<C> {
         page_size: u32,
     ) -> Result<TablePage> {
         validate_ident(table)?;
-        let schema = schema
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| p.database.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-            .ok_or_else(|| DbError::Query("未指定数据库（schema）".to_string()))?;
-        validate_ident(schema)?;
+        let schema = resolve_schema(p, schema)?;
         let (page, page_size) = normalize_page(page, page_size);
         let qualified = qualified_name(Some(schema), table, IdentQuote::Backtick);
         let mut conn = connect::<C>(p).await?;
-
-        let count_rows = fetch_all(&mut conn, &format!("SELECT COUNT(*) FROM {qualified}")).await?;
-        let total: i64 = count_rows
-            .first()
-            .and_then(|r| r.try_get::<Option<i64>, _>(0).ok().flatten())
-            .unwrap_or(0);
-
-        // 列名从 information_schema 取，空页时也能返回完整列名
-        let col_rows = fetch_all(
-            &mut conn,
-            &format!(
-                "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
-                 WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} ORDER BY ORDINAL_POSITION",
-                string_literal(schema),
-                string_literal(table)
-            ),
-        )
-        .await?;
-        let mut columns: Vec<String> = col_rows.iter().map(|r| text_cell(r, 0)).collect();
-
+        // P01：列元信息与总数走缓存，翻页只剩数据查询；
+        // 总数命中缓存标注 total_cached，刷新失效重查
+        let meta = table_meta::<C>(p, &mut conn, schema, table).await?;
+        let (total, total_cached) = match cached_table_total(C::KIND, p, Some(schema), table) {
+            Some(total) => (total, true),
+            None => {
+                let count_rows =
+                    fetch_all(&mut conn, &format!("SELECT COUNT(*) FROM {qualified}")).await?;
+                let total: i64 = count_rows
+                    .first()
+                    .and_then(|r| r.try_get::<Option<i64>, _>(0).ok().flatten())
+                    .unwrap_or(0);
+                store_table_total(C::KIND, p, Some(schema), table, total);
+                (total, false)
+            }
+        };
+        let order = stable_order_sql(&meta.key_columns, IdentQuote::Backtick);
         // LIMIT/OFFSET 只内联归一化后的整数，无注入面
         let rows = fetch_all(
             &mut conn,
             &format!(
-                "SELECT * FROM {qualified} LIMIT {page_size} OFFSET {}",
+                "SELECT * FROM {qualified}{order} LIMIT {page_size} OFFSET {}",
                 page_offset(page, page_size)
             ),
         )
         .await?;
         let result = rows_to_result(&rows);
-        if columns.is_empty() {
-            columns = result.columns;
-        }
-        Ok(TablePage::new(columns, result.rows, total))
+        let columns = if meta.columns.is_empty() {
+            result.columns
+        } else {
+            meta.columns
+        };
+        let mut page_result = TablePage::new(columns, result.rows, total);
+        page_result.total_cached = total_cached;
+        Ok(page_result)
+    }
+
+    async fn table_scan(
+        &self,
+        p: &ConnectionParams,
+        schema: Option<&str>,
+        table: &str,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<ScanBatch> {
+        validate_ident(table)?;
+        let schema = resolve_schema(p, schema)?;
+        let limit = limit.clamp(1, lm_db::MAX_PAGE_SIZE);
+        let qualified = qualified_name(Some(schema), table, IdentQuote::Backtick);
+        let mut conn = connect::<C>(p).await?;
+        // P02：扫描无 COUNT；键列不保证唯一，OFFSET + 稳定排序续读
+        let meta = table_meta::<C>(p, &mut conn, schema, table).await?;
+        let offset = cursor
+            .and_then(ScanCursor::decode)
+            .map(|c| c.offset)
+            .unwrap_or(0);
+        let order = stable_order_sql(&meta.key_columns, IdentQuote::Backtick);
+        let rows = fetch_all(
+            &mut conn,
+            &format!("SELECT * FROM {qualified}{order} LIMIT {limit} OFFSET {offset}"),
+        )
+        .await?;
+        let result = rows_to_result(&rows);
+        let columns = if meta.columns.is_empty() {
+            result.columns
+        } else {
+            meta.columns
+        };
+        let next_cursor = next_scan_cursor(&[], &columns, &result.rows, offset, limit);
+        Ok(ScanBatch {
+            columns,
+            rows: result.rows,
+            next_cursor,
+        })
     }
 
     async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {

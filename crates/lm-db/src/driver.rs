@@ -64,6 +64,39 @@ pub trait DbDriver: Send + Sync {
         page_size: u32,
     ) -> Result<TablePage>;
 
+    /// 全表顺序扫描一批（P02：导出/同步/迁移专用，不借用交互分页）。
+    ///
+    /// 契约：不做 `COUNT(*)`（结果不带总数，进度按已写行累计）、
+    /// schema 只在首批确定、后续批列序与首批一致；`cursor` 为上一批
+    /// 返回的不透明游标（None=从头），`next_cursor=None` 表示读完。
+    /// 调用方须全程用同一 `limit`（OFFSET 回退靠偏移对齐）。
+    ///
+    /// 默认实现按偏移借 [`DbDriver::table_page`]（仍可能计数，仅作
+    /// 未覆写驱动的回退）；MySQL/PG/SQLite/DuckDB 已覆写为
+    /// keyset/OFFSET 无计数扫描，见 `paging` 模块。
+    async fn table_scan(
+        &self,
+        p: &ConnectionParams,
+        schema: Option<&str>,
+        table: &str,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<ScanBatch> {
+        let limit = limit.clamp(1, MAX_PAGE_SIZE);
+        let offset = cursor
+            .and_then(ScanCursor::decode)
+            .map(|c| c.offset)
+            .unwrap_or(0);
+        let page = u32::try_from(offset / u64::from(limit) + 1).unwrap_or(u32::MAX);
+        let result = self.table_page(p, schema, table, page, limit).await?;
+        let next_cursor = next_scan_cursor(&[], &result.columns, &result.rows, offset, limit);
+        Ok(ScanBatch {
+            columns: result.columns,
+            rows: result.rows,
+            next_cursor,
+        })
+    }
+
     /// 执行 SQL（可含多条语句），每条语句对应一个 [`QueryResult`]。
     async fn execute(&self, p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>>;
 

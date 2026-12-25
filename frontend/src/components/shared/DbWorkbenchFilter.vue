@@ -46,9 +46,9 @@
     <div v-if="error" class="wbf-msg err">{{ error }}</div>
     <template v-if="result">
       <div class="wbf-bar">
-        <span>{{ $t('共 {0} 行', [result.page.total]) }} · {{ $t('第 {0} 页', [page]) }}</span>
+        <span>{{ $t('共 {0} 行', [knownTotal ?? result.page.total]) }} · {{ $t('第 {0} 页', [page]) }}</span>
         <button class="lm-btn ghost" :disabled="page <= 1 || loading" @click="search(page - 1)">{{ $t('上一页') }}</button>
-        <button class="lm-btn ghost" :disabled="page * pageSize >= result.page.total || loading" @click="search(page + 1)">{{ $t('下一页') }}</button>
+        <button class="lm-btn ghost" :disabled="loading || (knownTotal !== null ? page * pageSize >= knownTotal : !result.page.has_next)" @click="search(page + 1)">{{ $t('下一页') }}</button>
         <select v-model.number="pageSize" class="lm-input" style="width:90px" @change="search(1)">
           <option :value="20">20</option><option :value="50">50</option>
           <option :value="100">100</option><option :value="500">500</option>
@@ -127,24 +127,46 @@ function buildConditions() {
     })
 }
 
+// P01：首查/跳页走 COUNT+OFFSET 拿确切总数；顺序翻下一页回传
+// 上一页游标走 keyset 续读（无 COUNT、无深 OFFSET），总数沿用首查值。
+// 条件/排序/表/页大小任一变化签名即失效，自动回退 OFFSET。
+const knownTotal = ref(null)
+const cursorState = ref(null) // { signature, page, cursor }
 async function search(targetPage) {
   loading.value = true
   error.value = ''
+  const conditions = buildConditions()
+  const sortList = sorts.value.filter((s) => s.column.trim()).map((s) => ({ column: s.column.trim(), descending: !!s.descending }))
+  const tiebreakers = pkText.value.split(',').map((s) => s.trim()).filter(Boolean)
+  const signature = JSON.stringify([schema.value || null, table.value.trim(), conditions, sortList, tiebreakers, pageSize.value])
+  const useCursor = cursorState.value
+    && cursorState.value.signature === signature
+    && cursorState.value.page === targetPage - 1
+    && cursorState.value.cursor?.length
+    ? cursorState.value.cursor
+    : null
   page.value = targetPage
   try {
     result.value = await wbTableFilter(
       props.asset,
       schema.value || null,
       table.value.trim(),
-      buildConditions(),
-      sorts.value.filter((s) => s.column.trim()).map((s) => ({ column: s.column.trim(), descending: !!s.descending })),
-      pkText.value.split(',').map((s) => s.trim()).filter(Boolean),
+      conditions,
+      sortList,
+      tiebreakers,
       targetPage,
       pageSize.value,
+      useCursor,
     )
+    if (result.value.page.total_known !== false) knownTotal.value = result.value.page.total
+    else if (!useCursor) knownTotal.value = null
+    cursorState.value = result.value.next_cursor?.length
+      ? { signature, page: targetPage, cursor: result.value.next_cursor }
+      : null
   } catch (e) {
     error.value = errText(e)
     result.value = null
+    cursorState.value = null
   } finally {
     loading.value = false
   }

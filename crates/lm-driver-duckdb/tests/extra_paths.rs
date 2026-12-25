@@ -206,3 +206,59 @@ async fn extra_path_fallback() {
     assert_eq!(page.rows[0][0], json!(9));
     cleanup(&path);
 }
+
+#[tokio::test]
+async fn paging_cache_and_keyset_scan() {
+    let path = temp_db("paging");
+    let mut p = params(&path);
+    p.asset_id = Some(format!("paging-test-{}", path.display()));
+    let d = DuckdbDriver;
+    d.execute(
+        &p,
+        "CREATE TABLE comp (tenant VARCHAR NOT NULL, id INTEGER NOT NULL, \
+         PRIMARY KEY (tenant, id)); \
+         INSERT INTO comp VALUES ('b',2),('a',3),('a',1),('b',1),('a',2)",
+    )
+    .await
+    .unwrap();
+    lm_db::invalidate_page_cache(&p);
+
+    let page1 = d.table_page(&p, None, "comp", 1, 2).await.unwrap();
+    assert_eq!(page1.total, 5);
+    assert!(!page1.total_cached);
+    assert_eq!(page1.rows[0], vec![json!("a"), json!(1)]);
+    let page2 = d.table_page(&p, None, "comp", 2, 2).await.unwrap();
+    assert!(page2.total_cached);
+    assert_eq!(page2.rows[0], vec![json!("a"), json!(3)]);
+
+    // keyset 扫描全量有序不重不漏
+    let mut seen: Vec<(String, i64)> = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let batch = d
+            .table_scan(&p, None, "comp", cursor.as_deref(), 2)
+            .await
+            .unwrap();
+        for row in &batch.rows {
+            seen.push((
+                row[0].as_str().unwrap().to_string(),
+                row[1].as_i64().unwrap(),
+            ));
+        }
+        match batch.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(
+        seen,
+        vec![
+            ("a".into(), 1),
+            ("a".into(), 2),
+            ("a".into(), 3),
+            ("b".into(), 1),
+            ("b".into(), 2),
+        ]
+    );
+    cleanup(&path);
+}

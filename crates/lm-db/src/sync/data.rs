@@ -21,24 +21,22 @@ pub(crate) async fn fetch_all_rows(
 ) -> Result<(Vec<String>, Vec<Vec<Value>>)> {
     let mut columns: Vec<String> = Vec::new();
     let mut rows: Vec<Vec<Value>> = Vec::new();
-    let mut page: u32 = 1;
+    // P02 同款：全表拉取走 table_scan（无 COUNT、keyset 续读），
+    // 不再每批借交互分页重复计数
+    let mut cursor: Option<String> = None;
     loop {
         let result = driver
-            .table_page(params, schema, table, page, DATA_PAGE_SIZE)
+            .table_scan(params, schema, table, cursor.as_deref(), DATA_PAGE_SIZE)
             .await?;
-        if page == 1 {
+        if cursor.is_none() {
             columns = result.columns.clone();
         }
         let fetched = result.rows.len();
-        let total = result.total;
         rows.extend(result.rows);
-        if fetched < DATA_PAGE_SIZE as usize {
-            break;
+        match result.next_cursor {
+            Some(next) if fetched > 0 => cursor = Some(next),
+            _ => break,
         }
-        if total > 0 && rows.len() as i64 >= total {
-            break;
-        }
-        page += 1;
     }
     Ok((columns, rows))
 }
@@ -178,7 +176,7 @@ pub(crate) fn display_value(value: &Value) -> String {
 /// - `kind` 仅支持 mysql / postgres / sqlite（源目标须同种类，
 ///   由调用方保证），其他返回 [`DbError::Unsupported`]；
 /// - 先 [`fetch_schema`] 两边（同一 `schema`），再逐表全量拉行
-///   （`table_page` 分页 1000）；`tables` 为空表示源中全部表；
+///   （`table_scan` 每批 1000 行无计数扫描）；`tables` 为空表示源中全部表；
 /// - 有主键表按主键对齐生成 `insert_row` / `update_row`（只 SET
 ///   变化列）/ `delete_row`，执行顺序为删 → 改 → 插（避免唯一键冲突）；
 ///   主键取源表主键，源无主键时退用目标主键（其列须在源中存在）；
@@ -650,7 +648,7 @@ pub(crate) async fn compare_table_data(
     Ok(finish(primary_key, items, warnings))
 }
 
-/// 把 table_page 的行按列名对齐到同步列序；驱动未返回某列时报错
+/// 把扫描批次的行按列名对齐到同步列序；驱动未返回某列时报错
 /// （宁可失败也不生成错位数据的同步 SQL）。
 pub(crate) fn align_rows(
     page_columns: &[String],
@@ -659,7 +657,7 @@ pub(crate) fn align_rows(
     table: &str,
     side: &str,
 ) -> Result<Vec<Vec<Value>>> {
-    // table_page 列名为空时按同步列序兜底（部分驱动空表不返回列名）
+    // 扫描列名为空时按同步列序兜底（部分驱动空表不返回列名）
     if page_columns.is_empty() {
         return Ok(rows
             .iter()

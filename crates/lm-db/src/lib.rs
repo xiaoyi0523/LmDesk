@@ -28,6 +28,7 @@ pub use conn_config::{ProxyConfig, ProxyMode, SslConfig, SslVerify};
 
 // 按功能拆分的子模块（单文件 ≤1000 行规范）；公开 API 经此处原样再导出，路径不变。
 mod model;
+mod paging;
 mod cache;
 mod tree;
 mod driver;
@@ -38,6 +39,7 @@ mod format_sql;
 mod encoding;
 
 pub use model::*;
+pub use paging::*;
 pub use cache::*;
 pub use tree::*;
 pub use driver::*;

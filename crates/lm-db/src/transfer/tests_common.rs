@@ -36,6 +36,9 @@ pub(crate) struct FakeDriver {
     pub(crate) fail_batch_insert: bool,
     /// 含此子串的语句失败
     pub(crate) fail_contains: Option<&'static str>,
+    /// table_page/table_scan 调用计数（P02：导出不得走交互分页）
+    pub(crate) page_calls: Arc<Mutex<u64>>,
+    pub(crate) scan_calls: Arc<Mutex<u64>>,
 }
 
 impl FakeDriver {
@@ -49,6 +52,8 @@ impl FakeDriver {
             answers: Mutex::new(VecDeque::new()),
             fail_batch_insert: false,
             fail_contains: None,
+            page_calls: Arc::new(Mutex::new(0)),
+            scan_calls: Arc::new(Mutex::new(0)),
         }
     }
     pub(crate) fn calls(&self) -> Vec<String> {
@@ -75,6 +80,7 @@ impl DbDriver for FakeDriver {
         page: u32,
         page_size: u32,
     ) -> Result<crate::TablePage> {
+        *self.page_calls.lock().unwrap() += 1;
         let offset = ((page.max(1) - 1) * page_size) as usize;
         let rows: Vec<Vec<Value>> = self
             .rows
@@ -88,6 +94,34 @@ impl DbDriver for FakeDriver {
             rows,
             self.rows.len() as i64,
         ))
+    }
+    async fn table_scan(
+        &self,
+        _p: &ConnectionParams,
+        _schema: Option<&str>,
+        _table: &str,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<crate::ScanBatch> {
+        *self.scan_calls.lock().unwrap() += 1;
+        let offset = cursor
+            .and_then(crate::ScanCursor::decode)
+            .map(|c| c.offset as usize)
+            .unwrap_or(0);
+        let rows: Vec<Vec<Value>> = self
+            .rows
+            .iter()
+            .skip(offset)
+            .take(limit as usize)
+            .cloned()
+            .collect();
+        let next_cursor =
+            crate::next_scan_cursor(&[], &self.columns, &rows, offset as u64, limit);
+        Ok(crate::ScanBatch {
+            columns: self.columns.clone(),
+            rows,
+            next_cursor,
+        })
     }
     async fn execute(&self, _p: &ConnectionParams, sql: &str) -> Result<Vec<QueryResult>> {
         self.executed.lock().unwrap().push(sql.to_string());

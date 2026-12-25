@@ -150,7 +150,7 @@
       <button v-else class="lm-icon-btn" :title="$t('刷新')" @click="refreshData"><v-icon size="14">mdi-refresh</v-icon></button>
       <button class="lm-icon-btn" :title="$t('导出')" @click="openTransfer('export','table')"><v-icon size="14">mdi-export</v-icon></button>
       <span class="sp"></span>
-      <span>{{ $t('已选择') }}{{ selData===null?0:1 }}{{ $t('条,当前第') }}{{ selData===null?0:selData+1 }}{{ $t('条,') }}{{ totalKnown===false ? $t('至少')+totalRows+$t('条') : $t('共')+totalRows+$t('条') }},{{ totalKnown===false ? $t('第')+page+$t('页')+(hasNext?$t('（还有下一页）'):'') : $t('共')+totalPages+$t('页') }}</span>
+      <span>{{ $t('已选择') }}{{ selData===null?0:1 }}{{ $t('条,当前第') }}{{ selData===null?0:selData+1 }}{{ $t('条,') }}{{ totalKnown===false ? $t('至少')+totalRows+$t('条') : $t('共')+totalRows+$t('条')+(totalCached?$t('（总数缓存）'):'') }},{{ totalKnown===false ? $t('第')+page+$t('页')+(hasNext?$t('（还有下一页）'):'') : $t('共')+totalPages+$t('页') }}</span>
       <span class="pager-sep"></span>
       <label class="auto-refresh"><v-icon size="13">mdi-refresh</v-icon>{{ $t('自动刷新') }} <input type="checkbox" v-model="autoRefresh"></label>
       <button class="pager-btn" :disabled="page<=1" :title="$t('首页')" @click="gotoPage(1)"><v-icon size="14">mdi-chevron-double-left</v-icon></button>
@@ -550,7 +550,7 @@ function onFillEvent(e){ const d=e.detail
     onFillSql(d.sql,d.run) }
 // ---- 数据页 ----
 const connErr=ref(''), connecting=ref(false), loading=ref(false)
-const metaTables=ref([]), page=ref(1), pageSize=ref(50), total=ref(0), dataMs=ref(0), totalKnown=ref(true), hasNext=ref(false)
+const metaTables=ref([]), page=ref(1), pageSize=ref(50), total=ref(0), dataMs=ref(0), totalKnown=ref(true), hasNext=ref(false), totalCached=ref(false)
 const dataCols=ref([]), dataRows=ref([]), dataColTypes=ref([]), dataColComments=ref([]), selData=ref(null), selCell=ref(null)
 const editing=ref(null), draft=ref(null), dataMsg=ref('')
 const pendingEdits=ref({}), pendingDelete=ref(new Set())
@@ -635,11 +635,11 @@ async function loadPage(p,opts={}){
   try{
     const sch = cfg.queryKind ? (db.value||null)
       : (sel.value.schema&&sel.value.schema!=='—'?sel.value.schema:(cfg.schemaLevel?schema.value:null))
-    const r=await dbTablePage(rawOf(props.asset),sch,sel.value.name,page.value,pageSize.value)
+    const r=await dbTablePage(rawOf(props.asset),sch,sel.value.name,page.value,pageSize.value,!!opts.force)
     if(seq!==loadSeq) return
     dataCols.value=r?.columns||[]
     dataRows.value=(r?.rows||[]).map(row=>Array.isArray(row)?row:dataCols.value.map(c=>row?.[c]))
-    total.value=r?.total??dataRows.value.length; totalKnown.value=r?.total_known!==false; hasNext.value=!!r?.has_next; dataMs.value=Math.round(performance.now()-t0)
+    total.value=r?.total??dataRows.value.length; totalKnown.value=r?.total_known!==false; hasNext.value=!!r?.has_next; totalCached.value=!!r?.total_cached; dataMs.value=Math.round(performance.now()-t0)
     selData.value=null; editing.value=null
     // R09：preserveDrafts 时保留新增草稿与待提交项（稳定行 ID 重绑）
     if(!opts.preserveDrafts) draft.value=null
@@ -648,7 +648,7 @@ async function loadPage(p,opts={}){
     dataMsg.value=$t('加载数据失败：')+errText(e); dataCols.value=[]; dataRows.value=[]; total.value=0
   }finally{ if(seq===loadSeq) loading.value=false }
 }
-function refreshData(){ if(real) loadPage(page.value,{preserveDrafts:true}); else refresh() }
+function refreshData(){ if(real) loadPage(page.value,{preserveDrafts:true,force:true}); else refresh() }
 const dataGridRef = ref(null)
 const { qualName, coords, execWrite, addRow: addRowCore, delRow, saveEdit, rollbackPending, commitPending } = useDbDataWrite({ props, cfg, real, sel, db, schema, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, loadPage })
 function onAddRow(){

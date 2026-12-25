@@ -529,4 +529,5 @@ export default {
  "索引下钻，未重新扫描": "Index drill-down, no rescan",
  "暂无历史扫描；真实扫描会按数据源与根目录保留最近两次，同目录再扫一次即可对比增长": "No scan history yet; real scans keep the last two per source and root folder, scan the same folder again to compare growth",
  "只有一次真实扫描，暂不可比；同目录再扫一次即可看增长（历史按数据源与根目录保存）": "Only one real scan so far; scan the same folder again to see growth (history is kept per source and root folder)",
+ "（总数缓存）": " (cached total)",
 }

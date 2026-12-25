@@ -280,8 +280,10 @@ impl<'a, W: Write> ExportWriter<'a, W> {
 // 导出引擎
 // ---------------------------------------------------------------------------
 
-/// 导出整张表：`table_page` 每批 1000 行分页拉取、流式写入，
-/// 返回导出行数。SQL 格式的 INSERT 目标为该表（带 schema 限定）。
+/// 导出整张表：经 [`DbDriver::table_scan`] 每批 1000 行顺序扫描
+/// （P02：无 COUNT、无重复 metadata，keyset 续读优先）、流式写入，
+/// 返回实际导出行数（进度口径=已写行，不预查总数）。
+/// SQL 格式的 INSERT 目标为该表（带 schema 限定）。
 pub async fn export_table<W: Write + Send>(
     driver: &dyn DbDriver,
     params: &ConnectionParams,
@@ -290,37 +292,55 @@ pub async fn export_table<W: Write + Send>(
     format: ExportFormat,
     writer: &mut W,
 ) -> Result<u64> {
+    export_table_with_progress(driver, params, schema, table, format, writer, |_| {}).await
+}
+
+/// 同 [`export_table`]，每写完一批回调累计已写行数（进度上报用，
+/// 不依赖预查总数）。
+pub async fn export_table_with_progress<W: Write + Send>(
+    driver: &dyn DbDriver,
+    params: &ConnectionParams,
+    schema: Option<&str>,
+    table: &str,
+    format: ExportFormat,
+    writer: &mut W,
+    mut on_progress: impl FnMut(u64) + Send,
+) -> Result<u64> {
     let mut sink = ExportWriter::new(writer, format, driver.kind(), schema, table);
     let mut exported: u64 = 0;
-    let mut page: u32 = 1;
+    let mut cursor: Option<String> = None;
+    let mut batch_no: u64 = 0;
     loop {
         let result = driver
-            .table_page(params, schema, table, page, EXPORT_PAGE_SIZE)
+            .table_scan(params, schema, table, cursor.as_deref(), EXPORT_PAGE_SIZE)
             .await?;
-        if page == 1 {
+        batch_no += 1;
+        if batch_no == 1 {
+            // schema 只在首批确定，后续批按首批列序对齐
             sink.begin(result.columns.clone())?;
             sink.write_rows(&result.rows)?;
         } else {
-            // B07: 后续页按列名对齐到首批列序；出现新列则终止，避免错位
+            // B07: 后续批按列名对齐到首批列序；出现新列则终止，避免错位
             for col in &result.columns {
                 if !sink.columns.iter().any(|c| c == col) {
                     return Err(DbError::Query(format!(
-                        "导出第 {page} 页出现新列 {col}，首批列无法容纳；请缩小范围或改用文档级导出"
+                        "导出第 {batch_no} 批出现新列 {col}，首批列无法容纳；请缩小范围或改用文档级导出"
                     )));
                 }
             }
-            let aligned = align_export_rows(&sink.columns, &result.columns, &result.rows);
-            sink.write_rows(&aligned)?;
+            if result.columns == sink.columns {
+                sink.write_rows(&result.rows)?;
+            } else {
+                let aligned = align_export_rows(&sink.columns, &result.columns, &result.rows);
+                sink.write_rows(&aligned)?;
+            }
         }
-        let batch = result.rows.len() as u64;
-        exported += batch;
-        if batch < u64::from(EXPORT_PAGE_SIZE) {
-            break;
+        exported += result.rows.len() as u64;
+        on_progress(exported);
+        match result.next_cursor {
+            Some(next) if !result.rows.is_empty() => cursor = Some(next),
+            _ => break,
         }
-        if result.total > 0 && exported >= result.total as u64 {
-            break;
-        }
-        page += 1;
     }
     sink.finish()?;
     Ok(exported)

@@ -64,7 +64,7 @@
               <button class="lm-btn" @click="openTransfer('import','csv')"><v-icon size="14">mdi-import</v-icon>{{ $t('导入') }}</button>
               <span style="flex:1"></span><span v-if="loading" class="muted">{{ $t('加载中…') }}</span>
               <button class="lm-btn" :disabled="page<=1||loading" @click="loadPage(page-1)">{{ $t('上一页') }}</button>
-              <span class="muted">{{ $t('第 {0} / {1} 页 · 共 {2} 行', [page, totalPages, total]) }}</span>
+              <span class="muted">{{ $t('第 {0} / {1} 页 · 共 {2} 行', [page, totalPages, total]) }}{{ totalCached ? $t('（总数缓存）') : '' }}</span>
               <button class="lm-btn" :disabled="page>=totalPages||loading" @click="loadPage(page+1)">{{ $t('下一页') }}</button>
               <select v-model.number="pageSize" class="lm-input" style="width:auto" @change="loadPage(1)"><option :value="20">{{ $t('20/页') }}</option><option :value="50">{{ $t('50/页') }}</option><option :value="100">{{ $t('100/页') }}</option><option :value="200">{{ $t('200/页') }}</option></select>
             </div>
@@ -270,7 +270,7 @@ function run(sqlText = sql.value){ if(real) return runReal(sqlText); ran.value=$
 const real = isReal(props.asset)
 const connErr = ref(''), connecting = ref(false), loading = ref(false)
 const metaTables = ref([]), curTable = ref(null)
-const page = ref(1), pageSize = ref(50), total = ref(0)
+const page = ref(1), pageSize = ref(50), total = ref(0), totalCached = ref(false)
 const dataCols = ref([]), dataRows = ref([]), selData = ref(null), editing = ref(null), draft = ref(null)
 const dataMsg = ref(''), dataSql = ref(''), qCols = ref([]), qRows = ref([])
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
@@ -389,16 +389,16 @@ function openRow(r) {
   if (!t) { msg.value = $t('未找到对应表对象'); return }
   curTable.value = t; sel.value = t.name; if (t.db) rememberLastDb(props.asset, t.db); tab.value = $t('数据'); loadPage(1)
 }
-async function loadPage(p) {
+async function loadPage(p, force = false) {
   if (!real || !curTable.value) return
   const seq = ++loadSeq
   page.value = Math.max(1, p); loading.value = true; dataMsg.value = ''
   try {
-    const r = await dbTablePage(rawOf(props.asset), curTable.value.schema || null, curTable.value.name, page.value, pageSize.value)
+    const r = await dbTablePage(rawOf(props.asset), curTable.value.schema || null, curTable.value.name, page.value, pageSize.value, force)
     if (seq !== loadSeq) return
     dataCols.value = r?.columns || []
     dataRows.value = (r?.rows || []).map(row => Array.isArray(row) ? row : dataCols.value.map(c => row?.[c]))
-    total.value = r?.total ?? dataRows.value.length
+    total.value = r?.total ?? dataRows.value.length; totalCached.value = !!r?.total_cached
     selData.value = null; editing.value = null; draft.value = null
     dataSql.value = 'SELECT * FROM ' + qualName() + ' LIMIT ' + pageSize.value + ' OFFSET ' + (page.value - 1) * pageSize.value
     if (!dataRows.value.length && total.value > 0 && page.value > totalPages.value) return loadPage(totalPages.value)
@@ -407,7 +407,7 @@ async function loadPage(p) {
     dataMsg.value = $t('加载表数据失败：') + errText(e); dataCols.value = []; dataRows.value = []; total.value = 0
   } finally { if (seq === loadSeq) loading.value = false }
 }
-function refreshData() { if (real) loadPage(page.value) }
+function refreshData() { if (real) loadPage(page.value, true) }
 async function runReal(sqlText = sql.value) {
   queryError.value = ''; ran.value = $t('执行中…')
   const t0 = performance.now()

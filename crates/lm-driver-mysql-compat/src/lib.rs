@@ -17,9 +17,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use lm_db::{
-    is_read_query, normalize_page, page_offset, qualified_name, split_sql_statements,
-    ConnCache, ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult, Result, SslVerify,
-    TablePage, TableStats, TreeNode,
+    cached_table_meta, cached_table_total, is_read_query, next_scan_cursor, normalize_page,
+    page_offset, qualified_name, split_sql_statements, stable_order_sql, store_table_meta,
+    store_table_total, ConnCache, ConnectionParams, DbDriver, DbError, IdentQuote, QueryResult,
+    Result, ScanBatch, ScanCursor, SslVerify, TableMeta, TablePage, TableStats, TreeNode,
 };
 use serde_json::{json, Value as Json};
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlRow, MySqlSslMode};
@@ -447,6 +448,17 @@ macro_rules! mysql_compat_driver {
                 page_size: u32,
             ) -> lm_db::Result<lm_db::TablePage> {
                 lm_db::DbDriver::table_page(&$crate::MysqlCompatDriver::<Config>::default(), p, schema, table, page, page_size)
+                    .await
+            }
+            async fn table_scan(
+                &self,
+                p: &lm_db::ConnectionParams,
+                schema: Option<&str>,
+                table: &str,
+                cursor: Option<&str>,
+                limit: u32,
+            ) -> lm_db::Result<lm_db::ScanBatch> {
+                lm_db::DbDriver::table_scan(&$crate::MysqlCompatDriver::<Config>::default(), p, schema, table, cursor, limit)
                     .await
             }
             async fn execute(

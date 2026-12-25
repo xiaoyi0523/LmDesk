@@ -147,7 +147,7 @@ fn normalize_rows(rows: Vec<Vec<serde_json::Value>>) -> Vec<Vec<serde_json::Valu
 
 /// 反序列化行数据时同样归一化（历史记录/旧载荷里的裸大整数
 /// 不绕过标签直达前端）。
-fn de_normalized_rows<'de, D>(deserializer: D) -> std::result::Result<Vec<Vec<serde_json::Value>>, D::Error>
+pub(crate) fn de_normalized_rows<'de, D>(deserializer: D) -> std::result::Result<Vec<Vec<serde_json::Value>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -522,6 +522,10 @@ pub struct TablePage {
     /// 是否还有下一页（仅 `total_known=false` 时由驱动填写）。
     #[serde(default)]
     pub has_next: bool,
+    /// `total` 来自总数缓存（P01：TTL 内翻页不重复 COUNT），
+    /// 可能滞后于外部写入；前端标注「缓存」，显式刷新失效重查。
+    #[serde(default)]
+    pub total_cached: bool,
 }
 
 pub(crate) fn default_total_known() -> bool {
@@ -536,6 +540,7 @@ impl Default for TablePage {
             total: 0,
             total_known: true,
             has_next: false,
+            total_cached: false,
         }
     }
 }
@@ -548,6 +553,7 @@ impl TablePage {
             total,
             total_known: true,
             has_next: false,
+            total_cached: false,
         }
     }
 
@@ -564,6 +570,7 @@ impl TablePage {
             total: total_lower_bound,
             total_known: false,
             has_next,
+            total_cached: false,
         }
     }
 }

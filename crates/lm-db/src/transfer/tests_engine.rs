@@ -52,6 +52,34 @@ fn export_table_paginates_and_streams() {
     .unwrap();
     let text = String::from_utf8(buf).unwrap();
     assert_eq!(text.matches("INSERT INTO `app`.`users`").count(), 25);
+
+    // P02：三次导出全走 table_scan（2500 行 = 3 批/次），
+    // 从不借交互分页 table_page（无每批 COUNT）
+    assert_eq!(*driver.page_calls.lock().unwrap(), 0);
+    assert_eq!(*driver.scan_calls.lock().unwrap(), 9);
+}
+
+#[test]
+fn export_table_progress_reports_written_rows() {
+    let mut driver = FakeDriver::new("mysql");
+    driver.columns = vec!["id".to_string()];
+    driver.rows = (0..2500).map(|i| vec![json!(i)]).collect();
+    let progress = Arc::new(Mutex::new(Vec::new()));
+    let sink = progress.clone();
+    let mut buf: Vec<u8> = Vec::new();
+    let rows = block_on(export_table_with_progress(
+        &driver,
+        &params(),
+        Some("app"),
+        "users",
+        ExportFormat::Csv,
+        &mut buf,
+        move |written| sink.lock().unwrap().push(written),
+    ))
+    .unwrap();
+    assert_eq!(rows, 2500);
+    // 进度按已写行累计，不预查总数
+    assert_eq!(*progress.lock().unwrap(), vec![1000, 2000, 2500]);
 }
 
 #[test]

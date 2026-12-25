@@ -142,6 +142,68 @@ fn filter_sql_server_side_conditions_and_stable_order() {
 }
 
 #[test]
+fn filtered_scan_keyset_sql_and_fallbacks() {
+    let key = vec!["tenant".to_string(), "id".to_string()];
+    // 首批：无游标、无 COUNT、LIMIT page_size+1 探 has_more
+    let first = build_filtered_scan_sql("mysql", Some("shop"), "orders", &[], &[], &key, None, 50)
+        .unwrap();
+    assert!(!first.keyset_applied);
+    assert!(!first.page_sql.contains("COUNT"));
+    assert!(first.page_sql.ends_with("ORDER BY `tenant` ASC, `id` ASC LIMIT 51"), "{}", first.page_sql);
+    // 复合键续读：元组谓词与排序同构
+    let next = build_filtered_scan_sql(
+        "mysql", Some("shop"), "orders", &[], &[], &key,
+        Some(&[json!("t1"), json!(42)]), 50,
+    )
+    .unwrap();
+    assert!(next.keyset_applied);
+    assert!(next.where_sql.contains("(`tenant`, `id`) > ('t1', 42)"), "{}", next.where_sql);
+    // 反向排序：键列全 DESC 时谓词取 <
+    let desc_sorts = vec![
+        SortKey { column: "tenant".into(), descending: true, nulls_first: None },
+        SortKey { column: "id".into(), descending: true, nulls_first: None },
+    ];
+    let desc = build_filtered_scan_sql(
+        "postgres", Some("public"), "orders", &[], &desc_sorts, &key,
+        Some(&[json!("t1"), json!(42)]), 50,
+    )
+    .unwrap();
+    assert!(desc.where_sql.contains("(\"tenant\", \"id\") < ('t1', 42)"), "{}", desc.where_sql);
+    // 排序与键列不一致（多出排序列）→ 明确报错回退 OFFSET，不生成错谓词
+    let other_sorts = vec![SortKey { column: "created_at".into(), descending: true, nulls_first: None }];
+    assert!(build_filtered_scan_sql(
+        "mysql", Some("shop"), "orders", &[], &other_sorts, &key,
+        Some(&[json!("t1"), json!(42)]), 50,
+    )
+    .is_err());
+    // 游标含 NULL → 报错回退（元组比较会漏行）
+    assert!(build_filtered_scan_sql(
+        "mysql", Some("shop"), "orders", &[], &[], &key,
+        Some(&[json!("t1"), Value::Null]), 50,
+    )
+    .is_err());
+    // 无键列带游标 → 报错回退
+    assert!(build_filtered_scan_sql(
+        "mysql", Some("shop"), "orders", &[], &[], &[],
+        Some(&[json!(1)]), 50,
+    )
+    .is_err());
+    // 筛选条件与 keyset 谓词 AND 组合
+    let conds = vec![FilterCondition {
+        column: "status".into(),
+        op: FilterOp::Eq,
+        value: Some(json!("paid")),
+        values: vec![],
+    }];
+    let combo = build_filtered_scan_sql(
+        "mysql", Some("shop"), "orders", &conds, &[], &key,
+        Some(&[json!("t1"), json!(42)]), 50,
+    )
+    .unwrap();
+    assert!(combo.where_sql.contains("`status` = 'paid' AND (`tenant`, `id`) >"), "{}", combo.where_sql);
+}
+
+#[test]
 fn draft_store_roundtrip_and_corrupt_quarantine() {
     let dir = std::env::temp_dir().join(format!("lm-workbench-draft-{}-{}", std::process::id(), now_secs()));
     let store = DraftStore::new(&dir);
