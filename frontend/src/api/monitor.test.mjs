@@ -306,3 +306,18 @@ test('R06 代际：删源/改主机后迟到结果丢弃、不复活 entry', asy
   assert.equal(await refreshSource(src2, { force: true }), null)
   assert.equal(entryOf('ssh:r06'), null)
 })
+
+test('P13 并发预算：多源同时刷新排队不死锁、全部落帧', async () => {
+  const assets = Array.from({ length: 10 }, (_, i) => ({
+    id: 'budget' + i, name: 'srv' + i, type: 'SSH', host: '10.0.1.' + i,
+    raw: { kind: 'ssh', id: 'budget' + i, host: '10.0.1.' + i, port: 22, username: 'root' },
+  }))
+  syncSources(assets)
+  const sources = monitorState.sources.filter(s => s.kind === 'ssh')
+  assert.equal(sources.length, 10)
+  const results = await Promise.all(sources.map(s => refreshSource(s)))
+  assert.ok(results.every(r => r && r.cpu), '排队刷新最终全部完成')
+  assert.ok(sources.every(s => entryOf(s.id)?.status === 'ok'))
+  assert.ok(sources.every(s => !entryOf(s.id)?.fetching), 'fetching 标记全部释放')
+  syncSources([])
+})

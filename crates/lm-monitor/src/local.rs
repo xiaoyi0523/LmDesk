@@ -12,7 +12,7 @@ use sysinfo::{
 
 use crate::model::*;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SampleOptions {
     pub include_processes: bool,
     /// 进程条数上限，0 = 全部
@@ -35,7 +35,16 @@ pub struct LocalCollector {
     last_sample_at: Instant,
     /// pid -> (累计读, 累计写)，算进程磁盘速率
     prev_proc_io: HashMap<u32, (u64, u64)>,
+    /// P13 短 TTL 采样缓存：(采样时刻, 选项, 结果)。sampler 推送、
+    /// 详情轮询、告警常驻、进程页会在同一瞬间多次 sample()，
+    /// 原先每次都排队等 collector 锁 + 补睡到 200ms + 全量
+    /// refresh。TTL 内同选项（或进程超集）直接复用克隆。
+    cache: Option<(Instant, SampleOptions, LocalSample)>,
 }
+
+/// 采样缓存 TTL：与 sysinfo CPU 最小刷新间隔同量级，复用帧的
+/// 差分口径不变（last_sample_at 不被缓存命中推进）。
+const SAMPLE_CACHE_TTL: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl Default for LocalCollector {
     fn default() -> Self {
@@ -61,10 +70,32 @@ impl LocalCollector {
             users: Users::new_with_refreshed_list(),
             last_sample_at: Instant::now(),
             prev_proc_io: HashMap::new(),
+            cache: None,
         }
     }
 
     pub fn sample(&mut self, opts: SampleOptions) -> LocalSample {
+        if let Some((at, cached_opts, cached)) = &self.cache {
+            if at.elapsed() < SAMPLE_CACHE_TTL {
+                // 同选项直接复用；缓存带进程而请求不带、或缓存进程
+                // 条数覆盖请求上限且排序一致时，截断克隆复用。
+                let superset = cached_opts.sort == opts.sort
+                    && (!opts.include_processes
+                        || (cached_opts.include_processes
+                            && (cached_opts.process_limit == 0
+                                || (opts.process_limit > 0
+                                    && cached_opts.process_limit >= opts.process_limit))));
+                if *cached_opts == opts || superset {
+                    let mut hit = cached.clone();
+                    if !opts.include_processes {
+                        hit.processes.clear();
+                    } else if opts.process_limit > 0 {
+                        hit.processes.truncate(opts.process_limit);
+                    }
+                    return hit;
+                }
+            }
+        }
         // CPU% 需要两次刷新间隔 >= MINIMUM_CPU_UPDATE_INTERVAL（200ms）；
         // 调用间隔更短时补睡，避免读到 0% 假数据。
         let since = self.last_sample_at.elapsed();
@@ -217,7 +248,7 @@ impl LocalCollector {
         };
 
         let load = System::load_average();
-        LocalSample {
+        let sample = LocalSample {
             sampled_at_ms: now_ms(),
             host_name: System::host_name(),
             os_name: System::name(),
@@ -244,7 +275,9 @@ impl LocalCollector {
             gpu_percent: crate::platform::collect_gpu().gpus.first()
                 .and_then(|g| g.usage_percent),
             gpu_sampled_at_ms: now_ms(),
-        }
+        };
+        self.cache = Some((Instant::now(), opts, sample.clone()));
+        sample
     }
 
     fn collect_processes(
@@ -317,6 +350,7 @@ impl LocalCollector {
     /// 拦截 pid 0/1（Windows 另拦 4=System）与自身进程，防误杀。
     pub fn kill_process_verified(&mut self, pid: u32, force: bool,
         expected_start_secs: Option<u64>) -> Result<(), String> {
+        self.cache = None;
         if let Some(expected) = expected_start_secs {
             self.sys.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true,
@@ -482,6 +516,25 @@ mod tests {
             ..Default::default()
         });
         assert!(limited.processes.len() <= 3);
+    }
+
+    #[test]
+    fn sample_cache_ttl_reuse_and_superset() {
+        let mut collector = LocalCollector::new();
+        let first = collector.sample(SampleOptions::default());
+        // TTL 内同选项：同一帧（sampled_at 不变），不重复 refresh
+        let again = collector.sample(SampleOptions::default());
+        assert_eq!(again.sampled_at_ms, first.sampled_at_ms);
+        assert_eq!(again.processes.len(), first.processes.len());
+        // 超集复用：不带进程 / 限条数都从缓存帧派生
+        let light = collector.sample(SampleOptions {
+            include_processes: false, ..Default::default() });
+        assert!(light.processes.is_empty());
+        assert_eq!(light.sampled_at_ms, first.sampled_at_ms);
+        let limited = collector.sample(SampleOptions {
+            process_limit: 2, ..Default::default() });
+        assert!(limited.processes.len() <= 2);
+        assert_eq!(limited.sampled_at_ms, first.sampled_at_ms);
     }
 
     #[test]

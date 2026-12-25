@@ -161,6 +161,75 @@ impl DiskIndexBuilder {
             allocated, apparent, 1, mtime, hardlinks, cat);
     }
 
+    pub fn node_count(&self) -> usize { self.index.nodes.len() }
+
+    /// 把另一线程的局部索引嫁接进本索引（P06 阶段性 reduce）：
+    /// 同名目录合并为一个节点、文件节点直接拷贝，不重走路径哈希
+    /// ensure_dir。other 必须是未 finish 的 builder（目录大小仍为
+    /// 0，聚合统一在本索引 finish 时逆序累加）；新节点父先于子
+    /// 追加，finish 的逆序聚合不变量保持。超节点上限时跳过剩余
+    /// 子树并标记不完整（与单线程超限同口径，合计不受影响）。
+    pub fn merge_from(&mut self, other: DiskIndexBuilder) {
+        self.index.complete &= other.index.complete;
+        if other.index.nodes.len() <= 1 { return; }
+        let cat_map: Vec<u16> = other.index.cats.iter()
+            .map(|c| self.cat_id(c)).collect();
+        // 全局目录 -> 其目录子项名映射，合并期间缓存，避免每目录
+        // 线性扫兄弟链（大目录多线程分片合并时是平方级）。
+        let mut dir_children: HashMap<u32, HashMap<String, u32>> = HashMap::new();
+        // (other 目录下标, 对应的全局目录下标)；根对根。
+        let mut stack: Vec<(u32, u32)> = vec![(0, 0)];
+        while let Some((o_dir, g_dir)) = stack.pop() {
+            let mut kids: Vec<u32> = Vec::new();
+            let mut child = other.index.nodes[o_dir as usize].first_child;
+            while child != NONE {
+                kids.push(child);
+                child = other.index.nodes[child as usize].next_sibling;
+            }
+            for k in kids {
+                let n = &other.index.nodes[k as usize];
+                let name = other.index.name(k);
+                if n.is_dir {
+                    if !dir_children.contains_key(&g_dir) {
+                        let mut map = HashMap::new();
+                        let mut c = self.index.nodes[g_dir as usize].first_child;
+                        while c != NONE {
+                            let cn = &self.index.nodes[c as usize];
+                            if cn.is_dir {
+                                map.insert(self.index.name(c).to_string(), c);
+                            }
+                            c = cn.next_sibling;
+                        }
+                        dir_children.insert(g_dir, map);
+                    }
+                    if let Some(&existing) = dir_children[&g_dir].get(name) {
+                        if n.mtime != 0
+                            && self.index.nodes[existing as usize].mtime == 0 {
+                            self.index.nodes[existing as usize].mtime = n.mtime;
+                        }
+                        stack.push((k, existing));
+                        continue;
+                    }
+                    let idx = self.push_node(g_dir, name, true,
+                        0, 0, 0, n.mtime, 1, u16::MAX);
+                    if idx == NONE { continue; }
+                    dir_children.get_mut(&g_dir).expect("just built")
+                        .insert(name.to_string(), idx);
+                    // 维持 dir_map 完整：合并后若再走 add_dir/add_file
+                    // 的 ensure_dir，不会重复建同名目录节点。
+                    self.dir_map.insert(
+                        PathBuf::from(other.index.path_of(k)), idx);
+                    stack.push((k, idx));
+                } else {
+                    let cat = if n.cat == u16::MAX { u16::MAX }
+                        else { cat_map[n.cat as usize] };
+                    self.push_node(g_dir, name, false, n.allocated,
+                        n.apparent, n.file_count, n.mtime, n.hardlinks, cat);
+                }
+            }
+        }
+    }
+
     /// 逆序把子项大小/文件数累加到父目录（父必先于子创建）。
     pub fn finish(mut self) -> DiskIndex {
         for i in (1..self.index.nodes.len()).rev() {

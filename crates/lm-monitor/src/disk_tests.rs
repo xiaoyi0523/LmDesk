@@ -412,3 +412,78 @@ fn remote_index_covers_all_levels_and_empty_dirs() {
     assert_eq!(app.children[0].name, "a.log");
     assert!(scan.children.iter().any(|c| c.name == "empty"));
 }
+
+#[test]
+fn acc_merge_overlapping_dirs_index_and_topn() {
+    // 两线程局部聚合：同名目录分片、文件不重叠，reduce 后索引
+    // 目录合并为一个节点、合计/TopN 精确。
+    let root = Path::new("/scan");
+    let mut a = Acc::with_index(root, false);
+    a.add_dir(&root.join("sub"), 0);
+    a.add_file(root, &root.join("sub/a.bin"), 100, 100, 0, 1);
+    a.add_file(root, &root.join("top.bin"), 50, 50, 0, 1);
+    let mut b = Acc::with_index(root, false);
+    b.add_dir(&root.join("sub"), 0);
+    b.add_dir(&root.join("sub/nested"), 0);
+    b.add_file(root, &root.join("sub/b.bin"), 200, 200, 0, 1);
+    b.add_file(root, &root.join("sub/nested/c.bin"), 300, 300, 0, 1);
+    a.merge(b);
+    assert_eq!(a.total_alloc, 650);
+    assert_eq!(a.scanned, 4);
+    assert_eq!(a.child.get(Path::new("/scan/sub")).copied(), Some((600, 600, 3)));
+    let scan = finish(root, "test", a, std::time::Instant::now(), false, Vec::new());
+    assert_eq!(scan.largest[0].allocated, 300);
+    let index = scan.index.expect("index");
+    assert!(index.complete);
+    let view = index.view("/scan/sub").unwrap();
+    assert_eq!(view.total_allocated, 600);
+    assert_eq!(view.file_count, 3);
+    let names: Vec<&str> = view.children.iter().map(|c| c.name.as_str()).collect();
+    assert!(names.contains(&"a.bin") && names.contains(&"b.bin")
+        && names.contains(&"nested"), "{names:?}");
+    let nested = index.view("/scan/sub/nested").unwrap();
+    assert_eq!(nested.total_allocated, 300);
+}
+
+#[cfg(unix)]
+#[test]
+fn scan_local_hardlink_counted_once_across_dirs() {
+    let dir = tmpdir("hardlink");
+    std::fs::create_dir_all(dir.join("x")).unwrap();
+    std::fs::create_dir_all(dir.join("y")).unwrap();
+    std::fs::write(dir.join("x/big.bin"), vec![3u8; 50_000]).unwrap();
+    std::fs::hard_link(dir.join("x/big.bin"), dir.join("y/big-link.bin")).unwrap();
+    std::fs::write(dir.join("y/small.bin"), vec![1u8; 1_000]).unwrap();
+    let cancel = AtomicBool::new(false);
+    let scan = scan_local(dir.to_str().unwrap(), &cancel, &|_, _| {}).unwrap();
+    // 硬链接两份只计一份：scanned=2，合计约 51k 而非 101k
+    assert_eq!(scan.scanned, 2, "硬链接第二份不应计入 scanned");
+    assert!(scan.total_allocated < 70_000, "total={}", scan.total_allocated);
+    assert!(scan.total_allocated >= 50_000);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn scan_local_stage_flush_many_files() {
+    // 超过单线程局部 flush 阈值（32768）的文件量：阶段性 reduce
+    // 后合计/scanned/索引完整性不丢。
+    let dir = tmpdir("many");
+    let per_dir = 4_000usize;
+    let dirs = 10usize;
+    for d in 0..dirs {
+        let sub = dir.join(format!("d{d}"));
+        std::fs::create_dir_all(&sub).unwrap();
+        for i in 0..per_dir {
+            std::fs::write(sub.join(format!("f{i}.bin")), b"x").unwrap();
+        }
+    }
+    let cancel = AtomicBool::new(false);
+    let progress_calls = AtomicU64::new(0);
+    let scan = scan_local(dir.to_str().unwrap(), &cancel,
+        &|_, _| { progress_calls.fetch_add(1, Ordering::Relaxed); }).unwrap();
+    assert_eq!(scan.scanned, (per_dir * dirs) as u64);
+    assert_eq!(scan.children.len(), dirs);
+    assert!(scan.index_complete, "索引应完整");
+    assert!(progress_calls.load(Ordering::Relaxed) >= 1, "至少终值进度回调");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -427,23 +427,56 @@ pub fn read_log_chunk(path: &Path, offset: u64, max_bytes: usize) -> Result<LogC
 }
 
 /// 内容搜索定位：返回命中字节偏移列表（上限 limit）。
+///
+/// P13 流式分块：64KiB 一块顺序读，不再整文件驻内存；块间保留
+/// needle.len()-1 字节重叠尾，跨界命中不漏。命中含重叠匹配
+/// （与旧逐字节窗口口径一致，命中后只前进 1 字节）；达到 limit
+/// 立即停读，大文件搜首个命中不再扫全文件。内存上限约
+/// 64KiB + needle 长度。
 pub fn search_in_file(path: &Path, keyword: &str, limit: usize) -> Result<Vec<u64>> {
     if keyword.is_empty() {
         return Err(TransferError::InvalidParams("搜索关键词不能为空".into()));
     }
-    let data = std::fs::read(path)?;
     let needle = keyword.as_bytes();
-    let mut out = Vec::new();
-    if needle.len() > data.len() {
-        return Ok(out);
-    }
-    for i in 0..=data.len() - needle.len() {
-        if &data[i..i + needle.len()] == needle {
-            out.push(i as u64);
-            if out.len() >= limit.max(1) {
-                break;
+    let limit = limit.max(1);
+    let mut file = std::fs::File::open(path)?;
+    const CHUNK: usize = 64 * 1024;
+    let overlap = needle.len() - 1;
+    let mut buf: Vec<u8> = Vec::with_capacity(CHUNK + overlap);
+    let mut chunk = vec![0u8; CHUNK];
+    // buf[0] 在文件中的绝对偏移
+    let mut base: u64 = 0;
+    let mut out: Vec<u64> = Vec::new();
+    loop {
+        let n = file.read(&mut chunk)?;
+        if n == 0 { break; }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() >= needle.len() {
+            // 首字节锚定扫描：只在首字节命中处做全串比对，
+            // 避免每个偏移都切窗口比较。
+            let last_start = buf.len() - needle.len();
+            let mut i = 0usize;
+            while i <= last_start {
+                match buf[i..=last_start].iter().position(|&b| b == needle[0]) {
+                    Some(rel) => {
+                        i += rel;
+                        if &buf[i..i + needle.len()] == needle {
+                            out.push(base + i as u64);
+                            if out.len() >= limit { return Ok(out); }
+                        }
+                        i += 1;
+                    }
+                    None => break,
+                }
             }
         }
+        // 只保留可能与下一块拼成命中的重叠尾；已确认无命中的
+        // 前缀全部丢弃（其中起始的命中都已判定完毕）。
+        let keep = overlap.min(buf.len());
+        let drop = buf.len() - keep;
+        buf.drain(..drop);
+        base += drop as u64;
+        // 短读不等于 EOF，只认 n==0
     }
     Ok(out)
 }
@@ -594,6 +627,31 @@ mod tests {
         assert_eq!(restored.content, "v1");
         assert!(remote_conflict("basehash", "otherhash"));
         assert!(!remote_conflict("basehash", "basehash"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn search_in_file_streaming_boundary_overlap_limit() {
+        let dir = std::env::temp_dir().join(format!("lm-search-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 跨 64KiB 块边界命中：needle 起点在块尾前 2 字节
+        let mut data = vec![b'x'; 64 * 1024 - 2];
+        data.extend_from_slice(b"NEEDLE");
+        data.extend_from_slice(&vec![b'y'; 1000]);
+        data.extend_from_slice(b"NEEDLE");
+        let f = dir.join("big.log");
+        std::fs::write(&f, &data).unwrap();
+        let hits = search_in_file(&f, "NEEDLE", 10).unwrap();
+        assert_eq!(hits, vec![(64 * 1024 - 2) as u64, (64 * 1024 + 4 + 1000) as u64]);
+        // limit=1 早停只回首个
+        assert_eq!(search_in_file(&f, "NEEDLE", 1).unwrap().len(), 1);
+        // 重叠匹配与旧口径一致
+        std::fs::write(dir.join("o.txt"), "aaaa").unwrap();
+        assert_eq!(search_in_file(&dir.join("o.txt"), "aa", 10).unwrap(), vec![0, 1, 2]);
+        // needle 比文件长 / 单字节 / 空关键词
+        assert!(search_in_file(&dir.join("o.txt"), "aaaaa", 10).unwrap().is_empty());
+        assert_eq!(search_in_file(&dir.join("o.txt"), "a", 2).unwrap(), vec![0, 1]);
+        assert!(search_in_file(&dir.join("o.txt"), "", 10).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 

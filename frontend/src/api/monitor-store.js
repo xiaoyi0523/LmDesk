@@ -67,7 +67,12 @@ function pushSeries(entry, s) {
 export function ingest(source, sample, token = null) {
   if (!sample) return false
   if (token && !isCurrent(source, token.gen, token.seq)) return false
-  const entry = monitorState.byId[source.id] || (monitorState.byId[source.id] = blankEntry())
+  // 新建 entry 必须经 reactive 代理回读：赋值表达式返回的是原始
+  // 对象，与代理 !==，会导致 refreshSource 的 fetching 永不清除、
+  // 后续非 force 轮询全部短路（首帧后冻结），且原始对象上的
+  // 赋值不触发响应式。ingest/refreshSource 两处同此处理。
+  if (!monitorState.byId[source.id]) monitorState.byId[source.id] = blankEntry()
+  const entry = monitorState.byId[source.id]
   // C04+R06: 仅「未测」（基础帧缺字段）才保留上一帧慢指标；「已测
   // 为空」（ports:[]/GPU 无设备）必须清空，旧端口不能继续显示在线。
   // 无 measured 标记的样本按已测处理（形状完整即视为实测结果）。
@@ -160,17 +165,43 @@ export function stopResidentAlertSampling() {
   residentTimer = null
 }
 
+// P13 全局并发预算：overview 每 5 秒巡检全部源、常驻 30 秒采样、
+// 详情轮询三路叠加时，原先每源各自 firing，N 个 SSH 源同时建连
+// 采集。非优先刷新全局在途上限 4，其余排队（每源 fetching 标记
+// 保证同源不重复排队）；选中源与用户手动 force 优先直通。
+export const MAX_CONCURRENT_REFRESH = 4
+let inFlightRefresh = 0
+const refreshWaiters = []
+async function acquireRefreshSlot(priority) {
+  if (priority || inFlightRefresh < MAX_CONCURRENT_REFRESH) {
+    inFlightRefresh++
+    return
+  }
+  // 槽位由 release 直接转交，醒来时计数已含本请求，不再自增
+  await new Promise(resolve => refreshWaiters.push(resolve))
+}
+function releaseRefreshSlot() {
+  const next = refreshWaiters.shift()
+  if (next) next() // 转交槽位，inFlightRefresh 不变
+  else inFlightRefresh--
+}
+
 export async function refreshSource(source, { force = false } = {}) {
   const gen = genById.get(source.id) || 0
   // 源已被删/已改主机：不启动、不复活 entry
   if (!isCurrent(source, gen)) return null
-  const entry = monitorState.byId[source.id] || (monitorState.byId[source.id] = blankEntry())
+  if (!monitorState.byId[source.id]) monitorState.byId[source.id] = blankEntry()
+  const entry = monitorState.byId[source.id]
   if (entry.fetching && !force) return entry.sample
   const seq = (seqById.get(source.id) || 0) + 1
   seqById.set(source.id, seq)
   entry.fetching = true
   if (!entry.sample) entry.status = 'loading'
+  await acquireRefreshSlot(force || source.id === monitorState.selectedId)
   try {
+    // 排队期间源被删/改主机/被更新请求取代：不再真采
+    if (!isCurrent(source, gen, seq))
+      return monitorState.byId[source.id]?.sample || null
     const sample = await fetchSnapshot(source)
     // await 期间源被删/改主机/有更新的请求：迟到结果丢弃（R06）
     if (!isCurrent(source, gen, seq)) return monitorState.byId[source.id]?.sample || null
@@ -183,6 +214,7 @@ export async function refreshSource(source, { force = false } = {}) {
     entry.error = String(e?.message || e || '')
     return entry.sample
   } finally {
+    releaseRefreshSlot()
     // 只有仍是最新请求且 entry 未被换掉时才清 fetching，
     // 旧请求收尾不能误清新请求的在途标记
     if (seqById.get(source.id) === seq && monitorState.byId[source.id] === entry)
@@ -272,7 +304,11 @@ export function setMonitorInterval(ms) {
 function tick() {
   if (monitorState.paused || document.hidden) return
   const now = Date.now(), sel = selectedSource()
-  for (const source of monitorState.sources) {
+  // 选中源排前面先拿并发槽位，overview 其余源随后排队
+  const ordered = sel
+    ? [sel, ...monitorState.sources.filter(x => x.id !== sel.id)]
+    : monitorState.sources
+  for (const source of ordered) {
     const isSel = sel && source.id === sel.id
     if (!isSel && !overviewMode()) continue
     // 仅当该源自身有新鲜推送时跳过轮询（本机事件不挡 SSH）

@@ -163,7 +163,6 @@ pub(crate) struct Acc {
     unread: Vec<String>,
     unread_count: u64,
     scanned: u64,
-    seen_inodes: HashSet<(u64, u64)>,
 }
 
 impl Acc {
@@ -172,7 +171,37 @@ impl Acc {
             total_alloc: 0, total_app: 0, child: HashMap::new(), index: None,
             largest: TopN::new(LARGEST_CAP), root_files: TopN::new(ROOT_FILES_CAP),
             keep_root_files, cats: HashMap::new(),
-            unread: Vec::new(), unread_count: 0, scanned: 0, seen_inodes: HashSet::new(),
+            unread: Vec::new(), unread_count: 0, scanned: 0,
+        }
+    }
+
+    /// 阶段性 reduce：把一线程的局部聚合合并进全局（P06）。
+    /// 合计/分类/直属子目录逐项相加，TopN 逐个过堆顶门槛，
+    /// 目录索引走嫁接合并；硬链接去重不在此层（遍历时已用分片
+    /// 集合判定，局部聚合里不会有重复 inode 的第二份）。
+    fn merge(&mut self, other: Acc) {
+        self.total_alloc += other.total_alloc;
+        self.total_app += other.total_app;
+        self.scanned += other.scanned;
+        self.unread_count += other.unread_count;
+        for p in other.unread {
+            if self.unread.len() < 50 { self.unread.push(p); }
+        }
+        for (dir, (alloc, app, count)) in other.child {
+            let slot = self.child.entry(dir).or_default();
+            slot.0 += alloc;
+            slot.1 += app;
+            slot.2 += count;
+        }
+        for (cat, v) in other.cats {
+            *self.cats.entry(cat).or_default() += v;
+        }
+        for e in other.largest.iter() { self.largest.push(e.clone()); }
+        for e in other.root_files.iter() { self.root_files.push(e.clone()); }
+        match (&mut self.index, other.index) {
+            (Some(ix), Some(other_ix)) => ix.merge_from(other_ix),
+            (slot @ None, other_ix) => *slot = other_ix,
+            (_, None) => {}
         }
     }
 
@@ -282,7 +311,22 @@ pub(crate) fn finish(root: &Path, engine: &str, mut acc: Acc, started: std::time
 }
 
 /// 本地扫描：Windows 整卷先试 MFT，其余并行遍历。progress(scanned, bytes)。
+///
+/// P06 并发结构：每线程持局部 Acc（聚合/分类/TopN/目录索引全在
+/// 本地无锁累加），攒满 LOCAL_FLUSH_ENTRIES 条才锁全局做一次
+/// reduce；不再每文件争抢同一把 Acc 锁。硬链接去重走 64 分片
+/// 集合（仅 nlink>1 的文件触碰），判定在计入局部聚合之前，
+/// 跨线程同 inode 只计第一份，合计口径不变。目录队列批量
+/// pop/push + Condvar 等待（无 2ms 轮询），子目录一部分留本地
+/// 栈减少队列往返。进度回调按 150ms 节流、锁外发送，结束补发
+/// 一次终值。
 pub fn scan_local(root: &str, cancel: &AtomicBool, progress: &(dyn Fn(u64, u64) + Sync)) -> Result<DiskScan, String> {
+    /// 局部聚合阶段性 reduce 的条目阈值（文件+目录）：8 线程时
+    /// 局部索引驻留上限约 8×此值个节点，不随整盘规模膨胀。
+    const LOCAL_FLUSH_ENTRIES: u64 = 32_768;
+    const PROGRESS_THROTTLE_MS: u64 = 150;
+    const INODE_SHARDS: usize = 64;
+
     let root_path = PathBuf::from(root);
     if !root_path.exists() { return Err(format!("路径不存在：{root}")); }
     let started = std::time::Instant::now();
@@ -298,71 +342,159 @@ pub fn scan_local(root: &str, cancel: &AtomicBool, progress: &(dyn Fn(u64, u64) 
     notes.push("APFS 克隆/快照/purgeable 会让预计释放与实际不同；无完全磁盘访问时部分目录未读".into());
     #[cfg(windows)]
     notes.push("MFT 直读不可用（需管理员且整卷 NTFS），已回退并行遍历".into());
-    let acc = Arc::new(Mutex::new(Acc::with_index(&root_path, false)));
-    let queue = Arc::new(Mutex::new(vec![root_path.clone()]));
-    let active = Arc::new(AtomicU64::new(1));
+
+    let global = Arc::new(Mutex::new(Acc::with_index(&root_path, false)));
+    // 目录队列：dirs 待处理，active = 正在处理或本地栈有活的线程数。
+    // 队列空且 active==0 即全部完成，唤醒所有等待者退出。
+    struct WorkQueue { dirs: Vec<PathBuf>, active: usize }
+    let queue = Arc::new((Mutex::new(WorkQueue { dirs: vec![root_path.clone()], active: 0 }),
+        std::sync::Condvar::new()));
+    let inode_shards: Arc<Vec<Mutex<HashSet<(u64, u64)>>>> =
+        Arc::new((0..INODE_SHARDS).map(|_| Mutex::new(HashSet::new())).collect());
     let scanned = Arc::new(AtomicU64::new(0));
     let bytes = Arc::new(AtomicU64::new(0));
+    let last_progress_ms = Arc::new(AtomicU64::new(0));
     let root_dev = dev_of(&root_path);
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
     std::thread::scope(|s| {
         for _ in 0..threads {
-            let (acc, queue, active, scanned, bytes) = (acc.clone(), queue.clone(), active.clone(), scanned.clone(), bytes.clone());
+            let (global, queue, inode_shards, scanned, bytes, last_progress_ms) = (
+                global.clone(), queue.clone(), inode_shards.clone(),
+                scanned.clone(), bytes.clone(), last_progress_ms.clone());
             let root_path = root_path.clone();
-            s.spawn(move || loop {
-                if cancel.load(Ordering::Relaxed) { break; }
-                let dir = { queue.lock().unwrap().pop() };
-                let Some(dir) = dir else {
-                    if active.load(Ordering::Relaxed) == 0 { break; }
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                    continue;
-                };
-                let rd = match std::fs::read_dir(&dir) {
-                    Ok(r) => r,
-                    Err(_) => {
-                        let mut a = acc.lock().unwrap();
-                        a.unread_count += 1;
-                        if a.unread.len() < 50 { a.unread.push(dir.to_string_lossy().to_string()); }
-                        active.fetch_sub(1, Ordering::Relaxed);
-                        continue;
-                    }
-                };
-                for e in rd.flatten() {
+            s.spawn(move || {
+                let mut local = Acc::with_index(&root_path, false);
+                let mut local_entries: u64 = 0;
+                let mut local_stack: Vec<PathBuf> = Vec::new();
+                let mut busy = false; // 本线程是否已计入 queue.active
+                let mut since_progress_check: u64 = 0;
+                'outer: loop {
                     if cancel.load(Ordering::Relaxed) { break; }
-                    let p = e.path();
-                    let Ok(ft) = e.file_type() else { continue };
-                    if ft.is_symlink() { continue; }
-                    if ft.is_dir() {
-                        if dev_of(&p) != root_dev && root_dev.is_some() { continue; }
-                        let mtime = e.metadata().and_then(|m| m.modified()).ok()
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs() as i64).unwrap_or(0);
-                        acc.lock().unwrap().add_dir(&p, mtime);
-                        queue.lock().unwrap().push(p);
-                        active.fetch_add(1, Ordering::Relaxed);
-                    } else if ft.is_file() {
-                        let Ok(md) = e.metadata() else { continue };
-                        let (alloc, hardlinks, inode_key) = file_alloc(&md);
-                        let mut a = acc.lock().unwrap();
-                        if hardlinks > 1 {
-                            if let Some(k) = inode_key {
-                                if !a.seen_inodes.insert(k) { continue; }
+                    if local_stack.is_empty() {
+                        let (lock, cvar) = &*queue;
+                        let mut q = lock.lock().unwrap();
+                        if busy {
+                            q.active -= 1;
+                            busy = false;
+                            if q.active == 0 && q.dirs.is_empty() { cvar.notify_all(); }
+                        }
+                        loop {
+                            if cancel.load(Ordering::Relaxed) { break 'outer; }
+                            if !q.dirs.is_empty() {
+                                // 批量取活：一次锁拿多个目录进本地栈
+                                let take = q.dirs.len().min(16);
+                                let split = q.dirs.len() - take;
+                                local_stack.extend(q.dirs.drain(split..));
+                                q.active += 1;
+                                busy = true;
+                                break;
+                            }
+                            if q.active == 0 {
+                                cvar.notify_all();
+                                break 'outer;
+                            }
+                            // 超时只为复查 cancel，正常靠 notify 唤醒
+                            let (guard, _) = cvar.wait_timeout(q,
+                                std::time::Duration::from_millis(50)).unwrap();
+                            q = guard;
+                        }
+                    }
+                    let dir = local_stack.pop().expect("stack checked non-empty");
+                    let rd = match std::fs::read_dir(&dir) {
+                        Ok(r) => r,
+                        Err(_) => {
+                            local.unread_count += 1;
+                            if local.unread.len() < 50 {
+                                local.unread.push(dir.to_string_lossy().to_string());
+                            }
+                            continue;
+                        }
+                    };
+                    let mut subdirs: Vec<PathBuf> = Vec::new();
+                    for e in rd.flatten() {
+                        if cancel.load(Ordering::Relaxed) { break; }
+                        let p = e.path();
+                        let Ok(ft) = e.file_type() else { continue };
+                        if ft.is_symlink() { continue; }
+                        if ft.is_dir() {
+                            if dev_of(&p) != root_dev && root_dev.is_some() { continue; }
+                            let mtime = e.metadata().and_then(|m| m.modified()).ok()
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|d| d.as_secs() as i64).unwrap_or(0);
+                            local.add_dir(&p, mtime);
+                            local_entries += 1;
+                            subdirs.push(p);
+                        } else if ft.is_file() {
+                            let Ok(md) = e.metadata() else { continue };
+                            let (alloc, hardlinks, inode_key) = file_alloc(&md);
+                            if hardlinks > 1 {
+                                if let Some(k) = inode_key {
+                                    let shard = ((k.1.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                                        ^ k.0.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) >> 58)
+                                        as usize % INODE_SHARDS;
+                                    if !inode_shards[shard].lock().unwrap().insert(k) {
+                                        continue; // 硬链接第二份不计
+                                    }
+                                }
+                            }
+                            let mtime = md.modified().ok()
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|d| d.as_secs() as i64).unwrap_or(0);
+                            local.add_file(&root_path, &p, alloc, md.len(), mtime, hardlinks);
+                            local_entries += 1;
+                            scanned.fetch_add(1, Ordering::Relaxed);
+                            bytes.fetch_add(alloc, Ordering::Relaxed);
+                            since_progress_check += 1;
+                            if since_progress_check >= 512 {
+                                since_progress_check = 0;
+                                let now_ms = started.elapsed().as_millis() as u64;
+                                let last = last_progress_ms.load(Ordering::Relaxed);
+                                if now_ms.saturating_sub(last) >= PROGRESS_THROTTLE_MS
+                                    && last_progress_ms.compare_exchange(last, now_ms,
+                                        Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                                    // 锁外发送：此处不持任何锁
+                                    progress(scanned.load(Ordering::Relaxed),
+                                        bytes.load(Ordering::Relaxed));
+                                }
                             }
                         }
-                        let mtime = md.modified().ok()
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs() as i64).unwrap_or(0);
-                        a.add_file(&root_path, &p, alloc, md.len(), mtime, hardlinks);
-                        let n = scanned.fetch_add(1, Ordering::Relaxed);
-                        bytes.fetch_add(alloc, Ordering::Relaxed);
-                        if n % 2000 == 0 { progress(n, bytes.load(Ordering::Relaxed)); }
+                    }
+                    // 子目录分发：本地栈不深时留几个自己接着干，
+                    // 其余批量入队一次锁 + 一次唤醒。
+                    if !subdirs.is_empty() {
+                        let keep = if local_stack.len() < 16 {
+                            subdirs.len().min(4)
+                        } else { 0 };
+                        let split = subdirs.len() - keep;
+                        let push: Vec<PathBuf> = subdirs.drain(..split).collect();
+                        local_stack.extend(subdirs);
+                        if !push.is_empty() {
+                            let (lock, cvar) = &*queue;
+                            lock.lock().unwrap().dirs.extend(push);
+                            cvar.notify_all();
+                        }
+                    }
+                    if local_entries >= LOCAL_FLUSH_ENTRIES {
+                        local_entries = 0;
+                        let done = std::mem::replace(&mut local,
+                            Acc::with_index(&root_path, false));
+                        global.lock().unwrap().merge(done);
                     }
                 }
-                active.fetch_sub(1, Ordering::Relaxed);
+                if busy {
+                    let (lock, cvar) = &*queue;
+                    let mut q = lock.lock().unwrap();
+                    q.active -= 1;
+                    if q.active == 0 { cvar.notify_all(); }
+                }
+                // 终局 reduce：局部剩余全部并入全局
+                global.lock().unwrap().merge(local);
             });
         }
     });
-    let acc = Arc::try_unwrap(acc).map(|m| m.into_inner().unwrap()).unwrap_or_else(|_| Acc::with_index(&root_path, false));
+    progress(scanned.load(Ordering::Relaxed), bytes.load(Ordering::Relaxed));
+    let acc = Arc::try_unwrap(global).map(|m| m.into_inner().unwrap())
+        .unwrap_or_else(|_| Acc::with_index(&root_path, false));
     Ok(finish(&root_path, if cfg!(windows) { "并行遍历（MFT 回退）" } else { "并行遍历" },
         acc, started, cancel.load(Ordering::Relaxed), notes))
 }

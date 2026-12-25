@@ -364,6 +364,35 @@ function mockAgentScript(messages) {
   return null
 }
 
+/** P13 流式 delta 合并器：同 type+key 的连续分片在 flushMs 窗口
+ *  内合并为一段再 emit（text 拼接；tool_args 的 payload 取首片
+ *  字段、arguments_delta 拼接）。类型/key 切换、满 maxChars、
+ *  显式 flush() 都立即发出，段间顺序与到达顺序一致。 */
+export function createDeltaBatcher({ flushMs = 32, maxChars = 4096, emit } = {}) {
+  let pending = null, timer = null
+  const flush = () => {
+    if (timer) { clearTimeout(timer); timer = null }
+    if (!pending) return
+    const seg = pending; pending = null
+    emit?.(seg)
+  }
+  const push = (seg) => {
+    if (!seg?.text && seg?.type !== 'tool_args') return
+    if (pending && (pending.type !== seg.type || pending.key !== seg.key)) flush()
+    if (!pending) {
+      pending = { ...seg }
+      timer = setTimeout(flush, flushMs)
+    } else {
+      pending.text += seg.text
+      if (pending.type === 'tool_args')
+        pending.payload = { ...pending.payload,
+          arguments_delta: pending.text }
+    }
+    if (pending.text.length >= maxChars) flush()
+  }
+  return { push, flush }
+}
+
 // 返回 { promise, cancel, requestId, mock, respondApproval }；
 // promise resolve { text, reasoning, usage, lastUsage, stoppedReason,
 //   mock, cancelled, requestId }。usage 为 Agent 全轮累计（A16），
@@ -392,6 +421,7 @@ const cancelImpl = () => {
   approvalWaiter?.resolve('deny'); approvalWaiter = null; earlyApprovalDecisions.clear()
   // 未启动 invoke 时不发取消命令（后端无此 request，避免误伤其他运行）
   if (!useMock && run.invokeStarted) invoke('ai_chat_cancel', { requestId }).catch(() => {})
+  run.flushPending?.() // 取消前把已收到的待合并 delta 落到 UI，不丢尾巴
   if (run.finish && !run.settled) { run.settled = true
     run.unlisteners.forEach(u => { try { u() } catch {} }); run.finish(null) }
 }
@@ -464,8 +494,22 @@ if (useMock) {
     mock: true, cancelled: run.cancelled, requestId }
 }
 let text = '', reasoning = '', usage = null, lastUsage = null, stoppedReason = ''
+// P13 delta 合并：后端每个 SSE 分片都发一个 Tauri 事件，逐片直达
+// UI 会让 Markdown 重渲染/scrollBottom 以 token 速率跑。同类连续
+// 分片（content/thinking/tool_args）合并 32ms 或满 4K 字符再发
+// 一次 UI 更新；类型切换、非分片事件、终局、取消都先 flush 保序。
+const batcher = createDeltaBatcher({
+  flushMs: 32, maxChars: 4096,
+  emit: (seg) => {
+    if (seg.type === 'text') onDelta?.(seg.text, text)
+    else if (seg.type === 'reasoning') onReasoning?.(seg.text, reasoning)
+    else onAgentEvent?.(seg.payload)
+  },
+})
+run.flushPending = () => batcher.flush()
 const settle = (err) => {
   if (run.settled) return
+  batcher.flush()
   run.settled = true
   run.unlisteners.forEach(u => { try { u() } catch {} })
   run.finish?.(err)
@@ -480,12 +524,18 @@ const handlePayload = (p, channel) => {
   const isAgent = kind && !['text', 'content', 'delta', 'thinking', 'reasoning', 'reasoning_delta'].includes(kind)
   // 后端每事件只经一条通道发一次（Agent 走 ai-agent-data、普通对话走
   // ai-chat-data），不做签名去重：tool_args 分片同 id 连续到达，去重会丢片
-  if (isAgent) onAgentEvent?.(p)
+  if (kind === 'tool_args') {
+    // 工具参数分片同 index/id 合并，arguments_delta 拼接与逐片
+    // applyAgentEvent 的 argsText 累加等价
+    batcher.push({ type: 'tool_args',
+      key: String(p.index ?? p.tool_call_id ?? p.id ?? ''),
+      text: String(p.arguments_delta || ''), payload: p })
+  } else if (isAgent) { batcher.flush(); onAgentEvent?.(p) }
   // 后端 AgentEvent: thinking/content 都用 delta 字段，靠 kind 分流；
   // 旧 ai-chat-data 用 delta / reasoning_delta 字段
-  if (kind === 'thinking' && p.delta) { reasoning += p.delta; onReasoning?.(p.delta, reasoning) }
-  else if (p.delta) { text += p.delta; onDelta?.(p.delta, text) }
-  if (p.reasoning_delta) { reasoning += p.reasoning_delta; onReasoning?.(p.reasoning_delta, reasoning) }
+  if (kind === 'thinking' && p.delta) { reasoning += p.delta; batcher.push({ type: 'reasoning', key: '', text: p.delta }) }
+  else if (p.delta) { text += p.delta; batcher.push({ type: 'text', key: '', text: p.delta }) }
+  if (p.reasoning_delta) { reasoning += p.reasoning_delta; batcher.push({ type: 'reasoning', key: '', text: p.reasoning_delta }) }
   if (p.stopped_reason || p.stoppedReason) stoppedReason = String(p.stopped_reason || p.stoppedReason)
   const payloadLast = p.last_usage || p.lastUsage || p.context_usage || p.contextUsage
   if (payloadLast) lastUsage = payloadLast

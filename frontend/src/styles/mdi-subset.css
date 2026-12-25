@@ -1,7 +1,7 @@
-/* 由 scripts/gen-mdi-subset.mjs 生成，勿手改。图标 331 个（全量约 7000 个）。 */
+/* 由 scripts/gen-mdi-subset.mjs 生成，勿手改。图标 331 个（全量约 7000 个），字体已子集化。 */
 @font-face {
   font-family: "Material Design Icons";
-  src: url("../../node_modules/@mdi/font/fonts/materialdesignicons-webfont.woff2") format("woff2");
+  src: url("./materialdesignicons-subset.woff2") format("woff2");
   font-weight: normal; font-style: normal; font-display: block;
 }
 .mdi::before, .mdi-set { display: inline-block; font: normal normal normal 24px/1 "Material Design Icons"; font-size: inherit; text-rendering: auto; line-height: inherit; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }

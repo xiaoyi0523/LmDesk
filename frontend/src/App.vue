@@ -424,9 +424,11 @@ import SceneReturn from './components/shared/SceneReturn.vue'
 import SafetyConfirmHost from './components/safety/SafetyConfirmHost.vue'
 import LockScreen from './components/shared/LockScreen.vue'
 import { transferPanelOpen } from './api/transfers.js'
-import AssetConfigEditor from './components/shared/AssetConfigEditor.vue'
 // 隧道/查询历史/同步弹窗懒加载，不进首屏包
 import { defineAsyncComponent } from 'vue'
+// P14 连接编辑器仅 v-if 打开时渲染，连同 asset-config 定义表
+// （合计约 53kB 源码）懒加载，不进首屏入口 chunk
+const AssetConfigEditor = defineAsyncComponent(() => import('./components/shared/AssetConfigEditor.vue'))
 const TunnelManager = defineAsyncComponent(() => import('./components/shared/TunnelManager.vue'))
 const QueryHistory = defineAsyncComponent(() => import('./components/shared/QueryHistory.vue'))
 const SyncDialog = defineAsyncComponent(() => import('./components/shared/SyncDialog.vue'))
