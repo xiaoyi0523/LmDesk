@@ -36,8 +36,12 @@
               <button v-if="t.status === 'running' || t.status === 'queued'" class="tp-act" :title="$t('暂停（可继续）')" @click="pauseTransfer(t)">
                 <v-icon size="14">mdi-pause</v-icon>
               </button>
+              <button v-if="speedAnomaly(t)" class="tp-act" :title="$t('速度解读')" @click="aiSpeed(t)">
+                <v-icon size="14">mdi-creation-outline</v-icon>
+              </button>
               <input v-if="['running','paused','interrupted'].includes(t.status)" type="number" min="0"
-                class="lm-input tp-rate-in" :title="$t('单任务限速 KB/s（0 不限）')" :value="Math.round((t.rateBps||0)/1024)"
+                class="lm-input tp-rate-in" :title="$t('单任务限速 KB/s（0 不限）')"
+                :value="rateDraft[t.id] ?? Math.round((t.rateBps||0)/1024)"
                 @change="e => applyRate(t, e.target.value)">
               <button v-if="['paused','interrupted','cancelled'].includes(t.status)" class="tp-act" :title="$t('继续（.part 续传）')" @click="resumeTransfer(t)">
                 <v-icon size="14">mdi-play</v-icon>
@@ -65,6 +69,7 @@ import { t as $t } from '../../locales/index.js'
 import { transferFailureActions } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
 import { auditAppend } from '../../api/safety-tasks.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 const props = defineProps({ open: { type: Boolean, default: false } })
 const focusId = ref('')
 watch(() => props.open, (v) => {
@@ -100,8 +105,25 @@ function failAction(t, a) {
   }
   if (a.intent) { dispatchSceneIntent(a.intent); emit('close') }
 }
+const rateDraft = ref({})
+const speedAnomaly = (t) => t.status === 'running'
+  && ((t.rateBps > 0 && t.speed >= t.rateBps * 0.9) || !t.speed || t.speed < 50 * 1024)
+function aiSpeed(t) {
+  runAiAction('transfer.speed', { task: t, peers: transferTasks, title: '速度解读',
+    objectName: t.name, selection: t.error || '',
+    evidence: [
+      { label: $t('方向'), value: t.direction === 'upload' ? $t('上传') : $t('下载') },
+      { label: $t('连接'), value: t.assetName || '—' },
+      { label: $t('速度'), value: t.speed ? fmtSize(t.speed) + '/s' : '0 B/s' },
+      { label: $t('限速'), value: t.rateBps ? fmtSize(t.rateBps) + '/s' : $t('不限速') },
+      { label: $t('已传'), value: fmtSize(t.transferred) + ' / ' + fmtSize(t.total) },
+    ],
+    applyLabel: $t('预填限速框'),
+    onApply: () => { rateDraft.value = { ...rateDraft.value, [t.id]: 0 } } })
+}
 async function applyRate(t, kb) {
   try { await setTransferRate(t, Math.max(0, Number(kb) || 0) * 1024) } catch {}
+  const { [t.id]: _gone, ...rest } = rateDraft.value; rateDraft.value = rest
 }
 const emit = defineEmits(['close'])
 const tabs = [

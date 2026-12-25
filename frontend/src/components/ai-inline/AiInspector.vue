@@ -23,14 +23,14 @@
           </div>
         </div>
         <div v-if="inspector.draft" class="draft">
-          <div class="draft-label">{{ inspector.draft.label }}</div>
+          <div class="draft-label">{{ $t(inspector.draft.label) }}</div>
           <pre class="before">{{ inspector.draft.before }}</pre>
           <pre class="after">{{ inspector.draft.after }}</pre>
         </div>
         <div v-if="inspector.prefill" class="draft">
           <pre :class="{ danger: inspector.prefill.danger?.length }">{{ inspector.prefill.text }}</pre>
           <div v-for="(d, i) in inspector.prefill.danger || []" :key="i" class="finding bad">
-            <span class="dot"></span><span>{{ d }}</span>
+            <span class="dot"></span><span>{{ $t(d) }}</span>
           </div>
         </div>
       </div>

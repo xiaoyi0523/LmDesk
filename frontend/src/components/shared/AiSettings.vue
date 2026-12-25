@@ -24,6 +24,9 @@
               </div>
               <span class="value">
                 <button class="lm-btn ghost sm" :disabled="busy" @click="testModel(m)">{{ $t('测试连接') }}</button>
+                <button class="lm-icon-btn" :title="$t('连通性诊断')" :disabled="busy" @click="aiDiagnoseModel(m)">
+                  <v-icon size="15">mdi-creation-outline</v-icon>
+                </button>
                 <button v-if="m.id!==defaultId" class="lm-btn ghost sm" :disabled="busy" @click="setDefault(m)">{{ $t('设为默认') }}</button>
                 <button class="lm-btn ghost sm" @click="editModel(m)">{{ $t('编辑') }}</button>
                 <button class="lm-btn ghost sm danger-text" :disabled="busy" @click="deleteModel(m)">{{ $t('删除') }}</button>
@@ -215,6 +218,9 @@
               <div class="item-head"><span class="setting-tip">{{ $t('当前暴露工具（随开关动态）：') }}{{ (mcp.tools || []).join('、') }}{{ $t('。数据工具只读，写操作请回应用内。') }}</span></div>
               <div class="item-body" style="gap:6px;flex-wrap:wrap">
                 <button class="lm-btn ghost" :disabled="busy" @click="loadMcp"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新状态') }}</button>
+                <button class="lm-icon-btn" :title="$t('权限解读')" @click="aiMcpExposure">
+                  <v-icon size="15">mdi-creation-outline</v-icon>
+                </button>
                 <button class="lm-btn ghost" :disabled="busy || !mcp.running" @click="selfTestMcp">{{ $t('测试连接') }}</button>
                 <span v-if="mcpSelfTest" class="setting-tip">{{ mcpSelfTest }}</span>
               </div>
@@ -314,6 +320,7 @@ import { AI_MODEL_TEMPLATES, templateById, applyTemplateToForm, applyTemplateMod
 import McpClientSettings from './McpClientSettings.vue'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 defineProps({ section: { type: String, default: 'model' } })
 const real = aiReal()
@@ -441,6 +448,35 @@ async function testModel(m) {
   try { show(String(await aiModelTest(m.id, null) || $t('连接成功'))) }
   catch (e) { show($t('测试连接失败：') + errText(e), false) }
   finally { busy.value = false }
+}
+const safeUrl = (u) => { try { const x = new URL(u); return x.origin + x.pathname } catch { return String(u || '—') } }
+async function aiDiagnoseModel(m) {
+  busy.value = true; show($t('正在测试连接「') + (m.name || m.model) + '」…')
+  let test
+  try { test = { ok: true, text: String(await aiModelTest(m.id, null) || $t('连接成功')) } }
+  catch (e) { test = { ok: false, text: errText(e) } }
+  finally { busy.value = false }
+  show(test.ok ? test.text : $t('测试连接失败：') + test.text, test.ok)
+  runAiAction('model.connectivity', { model: m, test, title: '连通性诊断',
+    objectName: m.name || m.model, selection: test.ok ? '' : test.text,
+    evidence: [
+      { label: $t('模型'), value: m.model || '—' },
+      { label: $t('地址'), value: safeUrl(m.base_url) },
+      { label: $t('密钥'), value: m.has_api_key ? $t('已设密钥') : $t('未设密钥') },
+      { label: $t('代理'), value: m.proxy_set ? (m.proxy_display || $t('已配置')) : $t('未配置') },
+    ] })
+}
+function aiMcpExposure() {
+  runAiAction('mcp.exposure', {
+    state: { ...mcp.value, allow_sql: mcpAllowSql.value,
+      allow_terminal: mcpAllowTerminal.value, ssh_mode: mcpSshMode.value,
+      asset_allowlist: mcpAllowlist.value },
+    logs: mcpLogs.value, title: '权限解读', objectName: 'MCP',
+    evidence: [
+      { label: $t('状态'), value: mcp.value.running ? $t('运行中') : $t('已停止') },
+      { label: $t('端口'), value: mcp.value.port || mcpPort.value },
+      { label: $t('会话'), value: mcp.value.session_count || 0 },
+    ] })
 }
 async function testForm() {
   const err = validateForm(); if (err) return show(err, false)

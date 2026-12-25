@@ -16,6 +16,7 @@ import { invoke } from './api/tauri.js'
 import { dispatchSceneIntent } from './app-intent.js'
 import { notifySystem } from './api/system-notify.js'
 import { transferPanelOpen } from './api/transfers.js'
+import { runAiAction } from './components/ai-inline/ai-inline.js'
 
 export function useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, confirmBox, allFlatAssets, closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice, closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset, loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups, feedOpen, openSchedule, closeSchedule }){
 const route = ref('home')
@@ -184,7 +185,10 @@ function onAlertEvent(e){
     body:$t('{0} {1} {2}%（阈值 {3}%）', [incident.source_name || $t('本机'),
       label, Math.round(event.value), event.threshold]),
     target:{ kind:'monitor', sourceId:incident.source_id || 'local',
-      tab: incident.metric==='disk' ? 'disk' : 'processes' } })
+      tab: incident.metric==='disk' ? 'disk' : 'processes',
+      inspector:{ title:'诊断', objectName:incident.source_name || $t('本机'),
+        text:$t('{0} {1} {2}%（阈值 {3}%）', [incident.source_name || $t('本机'),
+          label, Math.round(event.value), event.threshold]) } } })
   dispatchEvent(new CustomEvent('lmdesk:schedule-feed',{ detail:{ alert:true } }))
 }
 // 任务失败通知点击直达那次运行日志（open-run），不只打开应用
@@ -200,7 +204,9 @@ function onTaskFailed(e){
   notifySystem({ category:'automation', level:'warning',
     title:$t('自动化执行失败'), body:String(p.title || p.error || ''),
     dedupeKey:'task-failed:'+runId,
-    target:{ kind:'open-run', taskId, runId } })
+    target:{ kind:'open-run', taskId, runId,
+      inspector:{ title:'失败诊断', objectName:String(p.title || ''),
+        text:String(p.error || p.title || '') } } })
 }
 function onScheduleToast(e){
   const p = e.detail || {}
@@ -216,7 +222,9 @@ function onScheduleToast(e){
       level: p.level==='info' ? 'info' : 'warning',
       title:String(p.title || $t('自动化通知')), body:String(p.text || ''),
       dedupeKey:'schedule-toast:'+(runId || text),
-      target:{ kind:'open-run', taskId, runId } })
+      target:{ kind:'open-run', taskId, runId,
+        inspector:{ title:'失败诊断', objectName:String(p.title || ''),
+          text:String(p.text || '') } } })
 }
 function onBackupFinished(e){
   const p = e.detail || {}
@@ -227,7 +235,9 @@ function onBackupFinished(e){
   } else {
     showToast($t('自动备份失败：{0}', [p.error || '']))
     notifySystem({ category:'backup', level:'warning', title:$t('自动备份失败'),
-      body:String(p.error || ''), target:{ kind:'setting' } })
+      body:String(p.error || ''), target:{ kind:'setting',
+        inspector:{ title:'诊断', objectName:$t('自动备份'),
+          text:String(p.error || '') } } })
   }
 }
 function onTransferFinished(e){
@@ -236,14 +246,18 @@ function onTransferFinished(e){
   notifySystem({ category:'transfer', level: done ? 'info' : 'warning',
     title: done ? $t('传输完成') : $t('传输失败'),
     body: done ? String(p.name || '') : [p.name, p.error].filter(Boolean).join('：'),
-    dedupeKey:'transfer:'+p.id, target:{ kind:'transfers' } })
+    dedupeKey:'transfer:'+p.id, target:{ kind:'transfers',
+      ...(done ? {} : { inspector:{ title:'诊断',
+        objectName:String(p.name || ''), text:String(p.error || '') } }) } })
 }
 function onConnectionStatus(e){
   const p = e.detail || {}
   if(p.status==='offline')
     notifySystem({ category:'connection', level:'warning',
       title:$t('连接断开'), body:[p.name, p.error].filter(Boolean).join('：'),
-      dedupeKey:'conn-off:'+p.asset_id, target:{ kind:'home' } })
+      dedupeKey:'conn-off:'+p.asset_id, target:{ kind:'home',
+        inspector:{ title:'诊断', objectName:String(p.name || ''),
+          text:String(p.error || p.name || '') } } })
   else
     notifySystem({ category:'connection', level:'info',
       title:$t('连接已恢复'), body:String(p.name || ''),
@@ -266,6 +280,13 @@ function onSystemNotifyClick(e){
   else if(t.kind==='setting') setAppHash(hashSetting('general'))
   else if(t.kind==='transfers') transferPanelOpen.open = true
   else if(t.kind==='home') setAppHash(hashHome())
+  // 通知直达检查器：与跳转并行，诊断结果原位呈现不进聊天框
+  const ins = t.inspector
+  if(ins && typeof ins === 'object')
+    runAiAction('generic.analyze', { text:String(ins.text || ''),
+      title:ins.title || '诊断', objectName:String(ins.objectName || ''),
+      selection:String(ins.text || ''),
+      evidence:[{ label:$t('通知'), value:String(ins.text || '—') }] })
 }
 // 统一确认通道（confirm-execute）：各模块发 lmdesk:confirm，壳层弹窗
 function onConfirmEvent(e){

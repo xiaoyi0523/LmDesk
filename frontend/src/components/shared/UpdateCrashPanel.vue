@@ -14,7 +14,13 @@
             {{ checking ? $t('正在检查…') : $t('检查更新') }}
           </button>
         </div>
-        <div v-if="postUpdateNote" class="uc-status">{{ postUpdateNote }}</div>
+        <div v-if="postUpdateNote" class="uc-row">
+          <div class="uc-main uc-status">{{ postUpdateNote }}</div>
+          <button v-if="postUpdateNotes" class="lm-icon-btn" :title="$t('变更摘要')"
+            @click="aiUpdateSummary(postUpdateNotes)">
+            <v-icon size="15">mdi-creation-outline</v-icon>
+          </button>
+        </div>
         <div v-if="updateStatus" class="uc-status" :class="{ err: updateError }">{{ updateStatus }}</div>
         <template v-if="update">
           <div class="uc-row">
@@ -22,6 +28,10 @@
               <div class="uc-name">{{ $t('发现新版本') }} <span class="mono">v{{ update.version }}</span>
                 <span v-if="update.date" class="uc-date">{{ update.date.slice(0, 10) }}</span></div>
             </div>
+            <button v-if="update.notes" class="lm-icon-btn" :title="$t('变更摘要')"
+              @click="aiUpdateSummary(update.notes)">
+              <v-icon size="15">mdi-creation-outline</v-icon>
+            </button>
             <button v-if="downloading" class="lm-btn" @click="onCancelDownload">{{ $t('取消下载') }}</button>
             <button v-else-if="!installed && info?.install_kind === 'deb'" class="lm-btn primary" @click="onDownloadDeb">
               {{ $t('下载 .deb 安装包') }}
@@ -60,6 +70,9 @@
           <button class="uc-log-name mono" @click="toggleLog(log)">{{ log.name }}</button>
           <span class="uc-tip">{{ formatBytes(log.size) }}<template v-if="log.modified"> · {{ fmtTime(log.modified) }}</template></span>
           <span class="uc-log-actions">
+            <button class="lm-icon-btn" :title="$t('崩溃分类')" @click="aiCrash(log)">
+              <v-icon size="15">mdi-creation-outline</v-icon>
+            </button>
             <button class="lm-btn ghost" @click="copyLog(log)">{{ $t('复制') }}</button>
             <button class="lm-btn ghost" @click="exportLogs(log)">{{ $t('导出') }}</button>
           </span>
@@ -79,6 +92,7 @@ import { onEvent } from '../../api/tauri.js'
 import { friendlyError } from '../../utils/errors.js'
 import { buildInfoSummary } from '../../api/build-info.js'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const realEnv = inTauriEnv()
 const currentVersion = ref('')
@@ -92,6 +106,7 @@ const updateError = ref(false)
 const progress = ref({ downloaded: 0, total: 0, percent: null })
 const info = ref(null)
 const postUpdateNote = ref('')
+const postUpdateNotes = ref('')
 const channel = computed(() => appSettings['general/基本/更新通道'] || 'stable')
 const channelLabel = computed(() => channel.value === 'beta' ? $t('测试版 (beta)') : $t('稳定版 (stable)'))
 // 通道切换立即按新通道重查（审计四-5）
@@ -293,6 +308,38 @@ async function clearLogs() {
   }
 }
 
+function usedTypes() {
+  try {
+    const rows = JSON.parse(localStorage.getItem('lmdesk-gs-recent') || '[]')
+    return [...new Set((Array.isArray(rows) ? rows : []).map(r => r.type).filter(Boolean))]
+  } catch { return [] }
+}
+function aiUpdateSummary(notes) {
+  const used = usedTypes()
+  runAiAction('update.summary', { notes, usedTypes: used, title: '变更摘要',
+    objectName: 'v' + (update.value?.version || currentVersion.value || '—'),
+    evidence: [
+      { label: $t('版本'), value: 'v' + (update.value?.version || currentVersion.value || '—') },
+      { label: $t('通道'), value: channelLabel.value },
+      { label: $t('最近使用类型'), value: used.length ? used.join('、') : $t('无记录') },
+    ] })
+}
+async function aiCrash(log) {
+  let text
+  try { text = await readLog(log) }
+  catch (e) { setLogStatus($t('读取崩溃日志失败：') + friendlyError(e), true); return }
+  runAiAction('crash.classify', { text, name: log.name, title: '崩溃分类',
+    objectName: log.name, selection: text.slice(0, 500),
+    evidence: [
+      { label: $t('大小'), value: formatBytes(log.size) },
+      { label: $t('修改时间'), value: log.modified ? fmtTime(log.modified) : '—' },
+    ],
+    applyLabel: $t('复制反馈草稿'),
+    onApply: async (draft) => {
+      try { await navigator.clipboard.writeText(draft); setLogStatus($t('反馈草稿已复制，确认内容后自行发送')) }
+      catch { setLogStatus($t('复制失败，请手动复制'), true) }
+    } })
+}
 onMounted(async () => {
   if (realEnv) {
     try {
@@ -313,6 +360,7 @@ onMounted(async () => {
       if (realEnv) {
         try { const st = await invoke('data_dir_status'); selfCheck = st?.current ? $t('数据目录正常') : $t('数据目录异常') } catch { selfCheck = $t('数据自检未完成') }
       }
+      postUpdateNotes.value = notes
       postUpdateNote.value = $t('已更新到 v{0}（{1}）', [currentVersion.value, selfCheck])
         + (notes ? '\n' + notes.slice(0, 600) : '')
       localStorage.removeItem('lmdesk-pending-update-notes')

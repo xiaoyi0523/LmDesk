@@ -38,6 +38,9 @@
                 <span class="setting-tip">{{ tool.description || tool.policy_reason }}</span>
                 <span class="setting-tip">{{ tool.policy_reason }}</span>
               </div>
+              <button class="lm-icon-btn" :title="$t('权限解读')" @click="aiPermission(s, tool)">
+                <v-icon size="15">mdi-creation-outline</v-icon>
+              </button>
               <button class="lm-btn ghost sm" :disabled="busy || !tool.read_only"
                 @click="pickTool(s, tool)">{{ $t('调用') }}</button>
             </div>
@@ -121,6 +124,7 @@ import { aiMcpClientConfigGet, aiMcpClientConfigSave,
   aiMcpClientTools, aiMcpClientCall } from '../../api/ai.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const emit = defineEmits(['message'])
 const busy = ref(false)
@@ -211,6 +215,15 @@ async function listTools(s) {
     show($t('已连接「{0}」，共 {1} 个工具', [s.name, toolsOf.value[s.id].length]))
   } catch (e) { show($t('连接外部 MCP 服务失败：') + errText(e), false) }
   finally { busy.value = false }
+}
+function aiPermission(server, tool) {
+  runAiAction('mcp.permission', { tool, server, title: '权限解读',
+    objectName: tool.name, selection: tool.policy_reason || '',
+    evidence: [
+      { label: $t('服务'), value: server.name || '—' },
+      { label: $t('工具'), value: tool.name },
+      { label: $t('权限'), value: tool.read_only ? $t('只读可调用') : $t('已拦截') },
+    ] })
 }
 function pickTool(server, tool) {
   callTarget.value = { server, tool }

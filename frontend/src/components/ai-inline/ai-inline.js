@@ -4,6 +4,7 @@ import { reactive } from 'vue'
 import * as rules from './ai-rules.js'
 import { buildContext, fusionDiagnose, errText } from '../../api/ai-fusion.js'
 import { inTauriEnv } from '../../api/invoke.js'
+import { t as $t } from '../../locales/index.js'
 
 export const inspector = reactive({
   open: false, title: '', objectName: '', findings: [], evidence: [],
@@ -25,7 +26,7 @@ export async function openInspector(payload = {}) {
     onApply: payload.onApply || null, checked: {},
   })
   if (payload.askModel === false) return
-  if (!inTauriEnv()) { inspector.modelNote = '浏览器预览：规则层结果'; return }
+  if (!inTauriEnv()) { inspector.modelNote = $t('浏览器预览：规则层结果'); return }
   inspector.busy = true
   try {
     const context = buildContext({
@@ -38,9 +39,9 @@ export async function openInspector(payload = {}) {
     const summary = diag?.summary || diag?.conclusion || ''
     if (summary) inspector.findings = [...inspector.findings,
       { level: 'info', text: summary }]
-    if (res?.fallback_reason) inspector.modelNote = '无模型：规则层结果'
+    if (res?.fallback_reason) inspector.modelNote = $t('无模型：规则层结果')
   } catch (e) {
-    inspector.modelNote = `模型未返回：${errText(e).slice(0, 120)}（规则层结果）`
+    inspector.modelNote = $t('模型未返回：{0}（规则层结果）', [errText(e).slice(0, 120)])
   } finally { inspector.busy = false }
 }
 
@@ -60,6 +61,16 @@ export const AI_ACTIONS = [
   { id: 'redis.key', kind: 'redis', label: '解读', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.redisKey(c.meta) },
   { id: 'conn.diagnose', kind: 'conn', label: '诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.connFailure(c.text) },
   { id: 'generic.analyze', kind: 'generic', label: '分析', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.classifyError(c.text) },
+  { id: 'terminal.frame', kind: 'frame', label: '编码/协议解读', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.frameInterpret(c.text, c.charset) },
+  { id: 'tunnel.diagnose', kind: 'tunnel', label: '诊断', icon: 'mdi-creation-outline', risk: 'draft', run: c => rules.tunnelDiagnose(c.status, c.tunnel) },
+  { id: 'transfer.speed', kind: 'transfer', label: '速度解读', icon: 'mdi-creation-outline', risk: 'draft', run: c => rules.transferSpeed(c.task, c.peers) },
+  { id: 'task-center.diagnose', kind: 'task-center', label: '失败诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.taskCenterDiagnose(c.task) },
+  { id: 'model.connectivity', kind: 'model', label: '连通性诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.modelConnectivity(c.model, c.test) },
+  { id: 'usage.interpret', kind: 'usage', label: '用量解读', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.usageInterpret(c.usage, c.budget) },
+  { id: 'mcp.permission', kind: 'mcp', label: '权限解读', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.mcpPermission(c.tool, c.server) },
+  { id: 'mcp.exposure', kind: 'mcp', label: '权限解读', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.mcpExposure(c.state, c.logs) },
+  { id: 'crash.classify', kind: 'crash', label: '崩溃分类', icon: 'mdi-creation-outline', risk: 'draft', run: c => rules.crashClassify(c.text, c.name) },
+  { id: 'update.summary', kind: 'update', label: '变更摘要', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.updateSummary(c.notes, c.usedTypes) },
 ]
 export const actionsFor = kind => AI_ACTIONS.filter(a => a.kind === kind)
 export const actionById = id => AI_ACTIONS.find(a => a.id === id)
@@ -79,4 +90,20 @@ export function runAiAction(id, ctx = {}) {
     applyLabel: ctx.applyLabel, onApply: ctx.onApply,
     askModel: ctx.askModel,
   })
+}
+
+// 选中浮条状态：各终端在 mouseup 时捕获选区与位置，动作点击后隐藏。
+export function createSelectionBar() {
+  const bar = reactive({ x: 0, y: 0, text: '' })
+  return {
+    bar,
+    show(e, text) {
+      const t = String(text || '').trim()
+      if (!t) { bar.text = ''; return }
+      bar.text = t
+      bar.x = Math.max(8, Math.min(e.clientX, innerWidth - 240))
+      bar.y = Math.max(8, e.clientY - 44)
+    },
+    hide() { bar.text = '' },
+  }
 }

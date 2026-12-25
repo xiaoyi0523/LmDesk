@@ -20,6 +20,9 @@
           <button class="lm-btn" @click="confirmPaste('line')">{{ $t('逐行发送') }}</button>
           <button class="lm-btn primary" @click="confirmPaste('direct')">{{ $t('直接粘贴') }}</button></div></div>
     </div>
+    <AiSelectionBar v-if="selBar.bar.text" class="ai-sel"
+      :actions="[...actionsFor('terminal'), ...actionsFor('frame')]"
+      :style="{ left: selBar.bar.x + 'px', top: selBar.bar.y + 'px' }" @action="aiSelAction" />
     <div v-if="note" class="term-notice">{{ note }}</div>
     <div v-if="ctxMenu" class="lm-menu" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @click.stop>
       <div class="mi disabled">{{ $t('操作') }}</div><div class="sep"></div>
@@ -48,6 +51,8 @@ import { getAppSetting, settingBool, settingNum, onSettingsChange } from '../../
 import TelnetView from './TelnetView.vue'
 import { t as $t } from '../../locales/index.js'
 import { confirmTerminalCommand, copyMasked } from '../safety/safety-runtime.js'
+import AiSelectionBar from '../ai-inline/AiSelectionBar.vue'
+import { actionsFor, runAiAction, createSelectionBar } from '../ai-inline/ai-inline.js'
 import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 import { telnetOpen, telnetWrite, telnetResize, telnetClose, onTelnetData, onTelnetClosed } from '../../api/remote-ext.js'
 const props = defineProps({ asset: Object, preview: Boolean, embedded: Boolean })
@@ -95,7 +100,16 @@ function logLines(texts){
   if(!logFile) logFile='telnet-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.log'
   invoke('terminal_log_append',{fileName:logFile,content:texts.join('\n')+'\n'}).catch(()=>{})
 }
-function onMouseUpCopy(){
+const selBar = createSelectionBar()
+function aiSelAction(id){
+  const text = selBar.bar.text; selBar.hide()
+  runAiAction(id, { text, charset: charset.value,
+    title: id === 'terminal.frame' ? '编码/协议解读' : '分析原因',
+    objectName: host.value + ':' + port.value, asset: props.asset, selection: text,
+    evidence: [{ label: $t('字符编码'), value: charset.value }] })
+}
+function onMouseUpCopy(e){
+  selBar.show(e, String(getSelection()||''))
   if(!settingBool('ssh/终端/选中即复制')) return
   const sel=String(getSelection()||'')
   if(sel) copyMasked(sel).catch(()=>{})
@@ -376,6 +390,7 @@ watch(()=>props.asset?.id, async ()=>{ emitState(); if(real.value){ if(sessionId
 .input-line{display:flex;align-items:center;gap:2px}
 .prompt{color:var(--success);font-weight:600;flex:none}
 .term-input{flex:1;border:none;outline:none;background:none;font-size:13px;padding:0;font-family:var(--mono);color:var(--text);caret-color:var(--text)}
+.ai-sel{position:fixed;z-index:60}
 .term-notice{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:var(--text);color:var(--bg);
   padding:7px 14px;border-radius:4px;font-size:12px;box-shadow:var(--shadow);z-index:50}
 .sub-arrow{color:var(--muted)}

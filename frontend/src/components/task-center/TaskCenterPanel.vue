@@ -33,6 +33,10 @@
               <template v-else>—</template></td>
             <td>{{ fmtTime(task.startedAt || task.started_at) }}<div class="rh-sub">{{ durationText(task) }}</div></td>
             <td class="rh-row">
+              <button v-if="['failed', 'unknown'].includes(task.status)" class="lm-icon-btn"
+                :title="$t('失败诊断')" @click="aiDiagnose(task)">
+                <v-icon size="15">mdi-creation-outline</v-icon>
+              </button>
               <button class="lm-btn ghost" @click="showDetail(task)">{{ $t('详情') }}</button>
               <button v-if="task.status === 'running'" class="lm-btn ghost" @click="act(task, 'pause')">{{ $t('暂停') }}</button>
               <button v-if="task.status === 'paused'" class="lm-btn ghost" @click="act(task, 'resume')">{{ $t('继续') }}</button>
@@ -162,6 +166,7 @@ import { TASK_STATUS, SCHEDULE_EXIT_NOTE, taskRegistry, filterTasks, clearFinish
 import { taskList, taskClearFinished, taskReconcile, taskGet, taskAction,
   scheduleList, scheduleUpsert, scheduleDelete, scheduleRunNow } from '../../api/safety-tasks.js'
 import '../roadmap-d/roadmap-d.css'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 defineProps({ assets: { type: Array, default: () => [] } })
 const emit = defineEmits(['retry'])
 const project = ref(''); const status = ref(''); const error = ref('')
@@ -200,6 +205,18 @@ async function clearHistory() {
   clearFinished()
   try { await taskClearFinished() } catch (e) { error.value = String(e?.message || e) }
   refresh()
+}
+function aiDiagnose(task) {
+  runAiAction('task-center.diagnose', { task, title: '失败诊断',
+    objectName: task.title || task.kind || task.id,
+    selection: task.error || '',
+    evidence: [
+      { label: 'ID', value: task.id },
+      { label: $t('状态'), value: $t(TASK_STATUS[task.status] || task.status) },
+      { label: $t('目标'), value: task.target || '—' },
+      { label: $t('尝试'), value: '#' + (task.attempt ?? 1) },
+      { label: $t('耗时'), value: durationText(task) || '—' },
+    ] })
 }
 async function showDetail(task) {
   try { detail.value = await taskGet(task.id) || task }
