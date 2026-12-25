@@ -4,13 +4,13 @@
        A09：pie 真实现扇形+图例+百分比；无效/空数值标示不伪造 0；
        未知类型明示不支持，不静默变柱状图。 -->
   <div class="chart-card">
-    <div v-if="block.title" class="chart-title">{{ $t(titleText) }}</div>
-    <div v-if="block.subtitle" class="chart-subtitle">{{ subtitleText }}</div>
+    <div v-if="block?.title" class="chart-title">{{ $t(titleText) }}</div>
+    <div v-if="block?.subtitle" class="chart-subtitle">{{ subtitleText }}</div>
     <div class="chart-plot">
-      <div v-if="unsupported" class="chart-empty">{{ $t('不支持的图表类型：{0}', [block.chartType]) }}</div>
+      <div v-if="unsupported" class="chart-empty">{{ $t('不支持的图表类型：{0}', [block?.chartType]) }}</div>
       <template v-else-if="isPie">
         <div v-if="pieSlices.length" class="pie-wrap">
-          <svg class="pie-svg" viewBox="0 0 200 200" role="img" :aria-label="block.title || $t('饼图')">
+          <svg class="pie-svg" viewBox="0 0 200 200" role="img" :aria-label="block?.title || $t('饼图')">
             <circle v-if="pieSlices.length === 1" cx="100" cy="100" r="88" :fill="color(pieSlices[0].i, .75)">
               <title>{{ pieSlices[0].label }}: {{ fmtVal(pieSlices[0].value) }} (100%)</title>
             </circle>
@@ -38,7 +38,7 @@
         </div>
         <!-- 长标签（如 Redis key）竖柱必重叠：改横向条形，标签左列截断、悬停看全名、条尾标数值 -->
         <svg v-if="hasData && horizontal" class="chart-svg hbar" :viewBox="`0 0 ${W} ${hH}`"
-             :style="{ height: hH + 'px' }" role="img" :aria-label="block.title || $t('图表')">
+             :style="{ height: hH + 'px' }" role="img" :aria-label="block?.title || $t('图表')">
           <g v-for="(row, i) in hRows" :key="i">
             <text :x="H_LABEL_W - 8" :y="row.cy + 3.5" class="axis-text" text-anchor="end">
               {{ truncateLabel(row.label, 26) }}<title>{{ row.label }}</title>
@@ -54,14 +54,14 @@
         </svg>
         <svg v-else-if="hasData" class="chart-svg" :viewBox="`0 0 ${W} ${vH}`" :style="{ height: vH + 'px' }"
              preserveAspectRatio="none" role="img"
-             :aria-label="block.title || $t('图表')">
+             :aria-label="block?.title || $t('图表')">
           <g v-for="(tick, i) in ticks" :key="i">
             <line :x1="PAD_L" :x2="W - PAD_R" :y1="y(tick)" :y2="y(tick)" class="grid-line" />
             <text :x="PAD_L - 6" :y="y(tick) + 3" class="axis-text" text-anchor="end">{{ fmtVal(tick) }}</text>
           </g>
           <text v-if="yNameText" :x="12" :y="H / 2" class="axis-text" text-anchor="middle"
                 :transform="`rotate(-90 12 ${H / 2})`">{{ yNameText }}</text>
-          <template v-if="block.chartType === 'line'">
+          <template v-if="block?.chartType === 'line'">
             <polyline v-for="(seg, si) in lineSegments" :key="si" :points="seg.points"
                       fill="none" :stroke="color(seg.series)" stroke-width="2" />
             <circle v-for="(p, i) in lineDots" :key="'d' + i" :cx="p.x" :cy="p.y" r="3"
@@ -73,12 +73,12 @@
               <title>{{ $t(bar.label || '') }}: {{ fmtVal(bar.value) }}</title>
             </rect>
           </template>
-          <text v-for="(label, i) in block.labels" :key="'x' + i" :x="xCenter(i)" :y="H - PAD_B + 16"
+          <text v-for="(label, i) in labels" :key="'x' + i" :x="xCenter(i)" :y="H - PAD_B + 16"
                 class="axis-text" :text-anchor="rotateLabels ? 'end' : 'middle'"
                 :transform="rotateLabels ? `rotate(-30 ${xCenter(i)} ${H - PAD_B + 16})` : undefined">
             {{ truncateLabel(label, rotateLabels ? 16 : labelChars) }}<title>{{ label }}</title>
           </text>
-          <text v-if="block.xName" :x="W / 2" :y="vH - 2" class="axis-text" text-anchor="middle">{{ legendLabel(block.xName) }}</text>
+          <text v-if="block?.xName" :x="W / 2" :y="vH - 2" class="axis-text" text-anchor="middle">{{ legendLabel(block?.xName) }}</text>
         </svg>
         <div v-else class="chart-empty">{{ $t('暂无图表数据') }}</div>
       </template>
@@ -90,9 +90,13 @@ import { computed } from 'vue'
 import { t as $t } from '../../../locales/index.js'
 import {
   isByteChart, fmtChartValue, legendLabel, needsHorizontal, truncateLabel,
+  chartLabels, chartSeries,
 } from './agent-chart-format.js'
 
-const props = defineProps({ block: { type: Object, required: true } })
+const props = defineProps({ block: { type: Object, default: () => ({}) } })
+// series/labels 一律走安全归一化：缺失/非数组收成空，显示「暂无图表数据」不崩页
+const series = computed(() => chartSeries(props.block))
+const labels = computed(() => chartLabels(props.block))
 const W = 520, H = 230, PAD_L = 48, PAD_R = 14, PAD_T = 12, PAD_B = 34
 const PALETTE = ['#3671E8', '#4CAF50', '#FFA000', '#D84315', '#7E57C2', '#26A69A']
 const color = (i, alpha) => {
@@ -103,21 +107,21 @@ const color = (i, alpha) => {
 }
 const byteMode = computed(() => isByteChart(props.block))
 const fmtVal = (v) => fmtChartValue(v, byteMode.value)
-const isPie = computed(() => props.block.chartType === 'pie')
-const unsupported = computed(() => !['bar', 'line', 'pie'].includes(props.block.chartType || 'bar'))
-const legend = computed(() => props.block.series.map(s => legendLabel(s.name)).filter(Boolean))
-const yNameText = computed(() => legendLabel(props.block.yName || ''))
+const isPie = computed(() => props.block?.chartType === 'pie')
+const unsupported = computed(() => !['bar', 'line', 'pie'].includes(props.block?.chartType || 'bar'))
+const legend = computed(() => series.value.map(s => legendLabel(s.name)).filter(Boolean))
+const yNameText = computed(() => legendLabel(props.block?.yName || ''))
 const zhBytes = (s) => String(s || '').replace(/\bbytes?\b/gi, '字节')
-const titleText = computed(() => zhBytes(props.block.title))
-const subtitleText = computed(() => zhBytes(props.block.subtitle))
+const titleText = computed(() => zhBytes(props.block?.title))
+const subtitleText = computed(() => zhBytes(props.block?.subtitle))
 // 长标签柱状图改横向；折线长标签旋转 -30° 并截断，悬停看全名
-const horizontal = computed(() => (props.block.chartType || 'bar') === 'bar'
-  && needsHorizontal(props.block.labels))
+const horizontal = computed(() => (props.block?.chartType || 'bar') === 'bar'
+  && needsHorizontal(labels.value))
 const rotateLabels = computed(() => !horizontal.value
-  && props.block.labels.some(l => String(l || '').length > 8))
+  && labels.value.some(l => String(l || '').length > 8))
 const vH = computed(() => H + (rotateLabels.value ? 34 : 0))
 // 无效/空数值在 normalizeChart 已保留为 null，这里一律跳过不画 0
-const finiteValues = computed(() => props.block.series.flatMap(s => s.data)
+const finiteValues = computed(() => series.value.flatMap(s => s.data)
   .filter(v => typeof v === 'number' && Number.isFinite(v)))
 const hasData = computed(() => finiteValues.value.length > 0)
 // 刻度取整步长（参考实现 0/10/…/70），不用等分小数
@@ -138,17 +142,17 @@ const ticks = computed(() => {
   return Array.from({ length: n + 1 }, (_, i) => Math.round(tickStep.value * i * 100) / 100)
 })
 const y = (v) => PAD_T + (H - PAD_T - PAD_B) * (1 - v / maxVal.value)
-const slotW = computed(() => (W - PAD_L - PAD_R) / Math.max(1, props.block.labels.length
-  || Math.max(0, ...props.block.series.map(s => s.data.length))))
+const slotW = computed(() => (W - PAD_L - PAD_R) / Math.max(1, labels.value.length
+  || Math.max(0, ...series.value.map(s => s.data.length))))
 const xCenter = (i) => PAD_L + slotW.value * (i + .5)
 const bars = computed(() => {
-  const out = [], nSeries = Math.max(1, props.block.series.length)
+  const out = [], nSeries = Math.max(1, series.value.length)
   const bw = Math.min(44, slotW.value * .55 / nSeries)
-  props.block.series.forEach((s, si) => s.data.forEach((v, i) => {
+  series.value.forEach((s, si) => s.data.forEach((v, i) => {
     if (typeof v !== 'number' || !Number.isFinite(v)) return
     const x = xCenter(i) - bw * nSeries / 2 + bw * si
     out.push({ x, y: y(Math.max(0, v)), w: bw, h: Math.max(0, y(0) - y(Math.max(0, v))),
-      si, value: v, label: props.block.labels[i] || '' })
+      si, value: v, label: labels.value[i] || '' })
   }))
   return out
 })
@@ -159,8 +163,8 @@ const hRows = computed(() => {
   const out = []
   const max = Math.max(0, ...finiteValues.value)
   const trackW = W - H_LABEL_W - 74
-  props.block.labels.forEach((label, i) => {
-    props.block.series.forEach((s, si) => {
+  labels.value.forEach((label, i) => {
+    series.value.forEach((s, si) => {
       const v = s.data[i]
       if (typeof v !== 'number' || !Number.isFinite(v)) return
       const row = out.length
@@ -175,7 +179,7 @@ const hH = computed(() => Math.max(60, 12 + hRows.value.length * H_ROW))
 // 折线遇 null 断开成段，不连到伪造的 0
 const lineSegments = computed(() => {
   const out = []
-  props.block.series.forEach((s, si) => {
+  series.value.forEach((s, si) => {
     let seg = []
     const flush = () => { if (seg.length > 1) out.push({ series: si, points: seg.join(' ') }); seg = [] }
     s.data.forEach((v, i) => {
@@ -186,18 +190,18 @@ const lineSegments = computed(() => {
   })
   return out
 })
-const lineDots = computed(() => props.block.series.flatMap((s, si) =>
+const lineDots = computed(() => series.value.flatMap((s, si) =>
   s.data.map((v, i) => ({ v, x: xCenter(i), y: typeof v === 'number' ? y(v) : 0, si }))
     .filter(p => typeof p.v === 'number' && Number.isFinite(p.v))))
 /* 饼图：第一组 series + labels；负数/null/非有限标「无有效数值」不入扇形，
    真 0 保留图例 0% 但无扇形。 */
 const pieEntries = computed(() => {
-  const data = props.block.series[0]?.data || []
+  const data = series.value[0]?.data || []
   const total = data.reduce((sum, v) =>
     sum + (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0), 0)
   return data.map((v, i) => {
     const valid = typeof v === 'number' && Number.isFinite(v) && v >= 0
-    return { i, label: props.block.labels[i] || '', value: valid ? v : null, valid,
+    return { i, label: labels.value[i] || '', value: valid ? v : null, valid,
       pct: valid && total > 0 ? Math.round(v / total * 1000) / 10 : 0 }
   })
 })

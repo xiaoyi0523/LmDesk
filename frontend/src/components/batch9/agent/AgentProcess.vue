@@ -15,7 +15,7 @@
       <v-icon size="15" class="head-chev">{{ expanded ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon>
     </button>
 
-    <template v-for="b in state.blocks" :key="b.id">
+    <template v-for="b in blocks" :key="b.id">
       <!-- 上下文注入 -->
       <div v-if="b.type === 'context' && expanded" class="step-row">
         <span class="step-ico" :class="b.status">
@@ -60,7 +60,7 @@
       <slot v-else-if="b.type === 'text'" name="text" :block="b" />
     </template>
 
-    <div v-if="state.status === 'running' && !state.blocks.length" class="step-row">
+    <div v-if="state.status === 'running' && !blocks.length" class="step-row">
       <span class="step-ico running"><v-icon size="13" class="mdi-spin">mdi-loading</v-icon></span>
       <span>{{ $t('上下文注入中') }}</span>
     </div>
@@ -95,9 +95,12 @@ const now = ref(Date.now())
 let timer = null
 
 const isTool = (b) => TOOL_CARD_TYPES.has(b.type)
-const toolCount = computed(() => props.state.blocks.filter(isTool).length)
+// blocks 缺失/非数组（历史恢复旧形态）收成空，不让 state.blocks.filter 崩页
+const blocks = computed(() => (Array.isArray(props.state?.blocks)
+  ? props.state.blocks.filter(b => b && typeof b === 'object') : []))
+const toolCount = computed(() => blocks.value.filter(isTool).length)
 const showHeader = computed(() => hasProcess(props.state) || props.state.status === 'running'
-  || props.state.blocks.some(b => b.type === 'context' || b.type === 'skill'))
+  || blocks.value.some(b => b.type === 'context' || b.type === 'skill'))
 const durationText = computed(() => {
   const end = props.state.endedAt || now.value
   return formatDurationParts(end - props.state.startedAt)
@@ -123,8 +126,8 @@ const approvalFor = (card) =>
 // 思考块后还没有正文/工具且整轮在跑 = 正在思考
 function isThinking(b) {
   if (props.state.status !== 'running') return false
-  const idx = props.state.blocks.indexOf(b)
-  return !props.state.blocks.slice(idx + 1).some(x => x.type !== 'thinking')
+  const idx = blocks.value.indexOf(b)
+  return !blocks.value.slice(idx + 1).some(x => x.type !== 'thinking')
 }
 function thinkingDuration(b) {
   if (!b.startedAt) return ''

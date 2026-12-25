@@ -2,10 +2,33 @@
 // AI 给的 labels/series 名不可控，渲染层统一收拾，不改原始数据。
 import { fmtBytes } from '../../../utils/table-meta.js'
 
+/** 图表块安全归一化：历史恢复/旧形态的 block 可能缺 series/labels，
+ * 或 series 不是数组、单组缺 data——一律收成空数组，渲染「暂无图表数据」，
+ * 绝不让 block.series.map 之类直接崩掉整页（0.1.7 崩溃日志）。
+ * series 缺失但留有 values/data 数值数组时合成一组，不丢数据。 */
+export function chartLabels(block) {
+  const raw = block?.labels ?? block?.categories ?? block?.x
+  return Array.isArray(raw) ? raw.map(l => String(l ?? '')) : []
+}
+export function chartSeries(block) {
+  if (Array.isArray(block?.series)) {
+    return block.series
+      .filter(s => s && typeof s === 'object')
+      .map(s => ({ name: String(s.name ?? s.label ?? ''),
+        data: Array.isArray(s.data) ? s.data
+          : Array.isArray(s.values) ? s.values : [] }))
+  }
+  const points = block?.values ?? block?.data ?? block?.points
+  if (Array.isArray(points) && points.length)
+    return [{ name: String(block?.seriesName ?? block?.series_name ?? block?.name ?? ''),
+      data: points }]
+  return []
+}
+
 /** 标题/副标题/轴名/系列名出现 bytes/字节/MEMORY USAGE/内存占用 → 按字节格式化。 */
 export function isByteChart(block) {
   const text = [block?.title, block?.subtitle, block?.yName, block?.xName,
-    ...(block?.series || []).map(s => s?.name)].filter(Boolean).join(' ')
+    ...chartSeries(block).map(s => s.name)].filter(Boolean).join(' ')
   return /bytes?\b|字节|memory\s*usage|内存占用/i.test(text)
 }
 
@@ -48,7 +71,7 @@ export function legendLabel(name) {
 
 /** x 轴标签太长/太多时竖柱必重叠，改横向条形。 */
 export function needsHorizontal(labels) {
-  const list = (labels || []).map(l => String(l || ''))
+  const list = (Array.isArray(labels) ? labels : []).map(l => String(l || ''))
   if (!list.length) return false
   const max = Math.max(...list.map(l => l.length))
   const avg = list.reduce((a, l) => a + l.length, 0) / list.length

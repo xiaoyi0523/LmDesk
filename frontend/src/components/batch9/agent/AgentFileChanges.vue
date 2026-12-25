@@ -3,9 +3,9 @@
        过程折叠时仍可见。 -->
   <div class="files-card">
     <div class="files-head">
-      <span class="files-title">{{ $t('{0} files changed', [block.files.length]) }}</span>
-      <span v-if="block.additions != null" class="add">+{{ block.additions }}</span>
-      <span v-if="block.deletions != null" class="del">-{{ block.deletions }}</span>
+      <span class="files-title">{{ $t('{0} files changed', [files.length]) }}</span>
+      <span v-if="block?.additions != null" class="add">+{{ block?.additions }}</span>
+      <span v-if="block?.deletions != null" class="del">-{{ block?.deletions }}</span>
       <span class="sp"></span>
       <button class="icon-btn" :title="revertAllTitle" :disabled="!revertableCount"
               @click="$emit('revert-all', block)"><v-icon size="15">mdi-undo-variant</v-icon></button>
@@ -13,7 +13,7 @@
         <v-icon size="16">{{ open ? 'mdi-chevron-up' : 'mdi-chevron-down' }}</v-icon></button>
     </div>
     <template v-if="open">
-      <div v-for="f in block.files" :key="f.key || f.path" class="file-item" :class="{ reverted: f.reverted }">
+      <div v-for="f in files" :key="f.key || f.path" class="file-item" :class="{ reverted: f.reverted }">
         <div class="file-row">
           <span class="file-path mono" :title="f.path">{{ f.path }}</span>
           <span v-if="f.remote" class="scope-tag">{{ $t('远端') }}<template v-if="f.asset_id"> · {{ f.asset_id }}</template></span>
@@ -46,16 +46,19 @@ import { ref, computed } from 'vue'
 import { parseDiffLines, fileChangeRevertable } from './agent-events.js'
 import { t as $t } from '../../../locales/index.js'
 
-const props = defineProps({ block: { type: Object, required: true } })
+const props = defineProps({ block: { type: Object, default: () => ({}) } })
+// files 缺失/非数组（历史恢复旧形态）收成空，不让 block.files.filter 崩页
+const files = computed(() => (Array.isArray(props.block?.files)
+  ? files.value.filter(f => f && typeof f === 'object') : []))
 defineEmits(['revert-file', 'revert-all', 'redo-file'])
 const open = ref(true)
 const expanded = ref('')
 const revertable = (f) => fileChangeRevertable(f)
 const rowKey = (f) => f.key || f.path
 const revertableCount = computed(() =>
-  props.block.files.filter(f => !f.reverted && revertable(f)).length)
+  files.value.filter(f => !f.reverted && revertable(f)).length)
 const revertAllTitle = computed(() => {
-  const skipped = props.block.files.filter(f => !f.reverted && !revertable(f)).length
+  const skipped = files.value.filter(f => !f.reverted && !revertable(f)).length
   if (!revertableCount.value && skipped) return $t('远端文件无账本记录，不支持远端撤销')
   return skipped
     ? $t('撤销全部可撤销更改（{0} 个远端文件不支持撤销，将跳过）', [skipped])

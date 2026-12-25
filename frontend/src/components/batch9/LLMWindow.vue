@@ -740,8 +740,9 @@ async function onRedoFile(block, file) {
 }
 async function onRevertAll(block) {
   // 逐项撤销并逐项标记（A10）：远端无账本跳过并明示，单项失败不连坐
-  const targets = block.files.filter(f => !f.reverted && !(f.remote && !f.ledger_id))
-  const skipped = block.files.filter(f => !f.reverted && f.remote && !f.ledger_id).length
+  const files = Array.isArray(block?.files) ? block.files : []
+  const targets = files.filter(f => !f.reverted && !(f.remote && !f.ledger_id))
+  const skipped = files.filter(f => !f.reverted && f.remote && !f.ledger_id).length
   const failures = []
   for (const f of targets) {
     try { await revertAgentFiles([f]); f.reverted = true; f.redoable = true }

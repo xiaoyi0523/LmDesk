@@ -150,9 +150,10 @@ export function deriveSources(state) {
     if (!text || seen.has(kind + ':' + text)) return
     seen.add(kind + ':' + text); out.push({ kind, label: text })
   }
-  for (const b of state?.blocks || []) {
+  for (const b of (Array.isArray(state?.blocks) ? state.blocks : [])) {
+    if (!b || typeof b !== 'object') continue
     if (b.type === 'context' && b.status === 'done')
-      for (const it of b.items || []) if (it.source) push(it.kind || 'context', it.source)
+      for (const it of (Array.isArray(b.items) ? b.items : [])) if (it?.source) push(it.kind || 'context', it.source)
     if (!TOOL_CARD_TYPES.has(b.type) || b.status !== 'done') continue
     const kind = toolDisplayKind(b)
     if (kind === 'database') push('database', parseTableName(b) ? parseTableName(b) + ' 表' : (b.args?.database || b.args?.schema || b.summary))
@@ -468,6 +469,9 @@ function appendTextBlock(state, type, text, now = Date.now()) {
  * 返回归一化事件（approval 时含 .approval），无法识别返回 null。
  */
 export function applyAgentEvent(state, raw, opts = {}) {
+  // 历史恢复的 state 可能缺 blocks/approvals，后续 .some/.find/.push 会崩，先补齐
+  if (!Array.isArray(state.blocks)) state.blocks = []
+  if (!Array.isArray(state.approvals)) state.approvals = []
   const ev = normalizeAgentEvent(raw)
   if (!ev) return null
   const now = opts.now ?? Date.now()
@@ -587,6 +591,7 @@ export function applyAgentEvent(state, raw, opts = {}) {
       const id = ev.id || 'fileChanges'
       const existing = state.blocks.find((b) => b.id === id)
       const block = existing || { id, type: 'fileChanges', standalone: true, files: [] }
+      if (!Array.isArray(block.files)) block.files = []
       for (const f of files) {
         const sameTarget = (x) => x.path === f.path && x.asset_id === f.asset_id
           && x.scope === f.scope && !!x.remote === !!f.remote
@@ -734,6 +739,8 @@ export function applyAgentEvent(state, raw, opts = {}) {
 
 /** 用户作出审批决定后回写状态：拒绝→工具行 denied，允许→running。 */
 export function resolveApproval(state, approvalId, decision) {
+  if (!Array.isArray(state.approvals)) state.approvals = []
+  if (!Array.isArray(state.blocks)) state.blocks = []
   const i = state.approvals.findIndex((a) => a.id === approvalId)
   if (i >= 0) state.approvals.splice(i, 1)
   const card = state.blocks.find((b) => b.approvalId === approvalId || b.id === approvalId)
@@ -747,7 +754,8 @@ export function resolveApproval(state, approvalId, decision) {
 /** 连续工具卡归为一个「操作集」组；thinking/text/独立卡打断分组。 */
 export function groupBlocks(blocks) {
   const groups = []
-  for (const b of blocks || []) {
+  for (const b of (Array.isArray(blocks) ? blocks : [])) {
+    if (!b || typeof b !== 'object') continue
     if (TOOL_CARD_TYPES.has(b.type)) {
       const last = groups[groups.length - 1]
       if (last && last.kind === 'ops') last.cards.push(b)
@@ -761,8 +769,9 @@ export function groupBlocks(blocks) {
 
 /** 操作集摘要计数：SQL 条数 + 其他操作数（参考实现「1 条 SQL，1 个其他操作」）。 */
 export function opSummary(cards) {
-  const sql = (cards || []).filter((c) => c.isSql).length
-  return { sql, other: (cards || []).length - sql, total: (cards || []).length }
+  const list = Array.isArray(cards) ? cards : []
+  const sql = list.filter((c) => c?.isSql).length
+  return { sql, other: list.length - sql, total: list.length }
 }
 
 /** 时长 → [{v, unit}]，unit 为中文源串（秒/分/时），组件走 $t。 */
@@ -775,4 +784,4 @@ export function formatDurationParts(ms) {
   return restMin ? [{ v: hour, unit: '时' }, { v: restMin, unit: '分' }] : [{ v: hour, unit: '时' }]
 }
 
-export const hasProcess = (state) => !!state && state.blocks.some((b) => !STANDALONE_TYPES.has(b.type) && b.type !== 'text')
+export const hasProcess = (state) => !!state && Array.isArray(state.blocks) && state.blocks.some((b) => !STANDALONE_TYPES.has(b.type) && b.type !== 'text')

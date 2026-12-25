@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   isByteChart, fmtChartValue, legendLabel, needsHorizontal, truncateLabel,
+  chartLabels, chartSeries,
 } from './agent-chart-format.js'
 
 test('字节图表识别与 KB/MB 格式化', () => {
@@ -33,4 +34,24 @@ test('长标签判定横向与截断', () => {
   assert.equal(needsHorizontal(['一月', '二月', '三月']), false)
   assert.equal(truncateLabel('asyncq:working:lingmeng', 10), 'asyncq:wo…')
   assert.equal(truncateLabel('短', 10), '短')
+})
+
+test('series/labels 缺失或非数组不崩，收成空（0.1.7 崩溃回归）', () => {
+  assert.deepEqual(chartSeries({ title: 'Redis 内存' }), [])
+  assert.deepEqual(chartSeries({ series: undefined }), [])
+  assert.deepEqual(chartSeries({ series: 'nope' }), [])
+  assert.deepEqual(chartSeries(null), [])
+  assert.deepEqual(chartLabels({}), [])
+  assert.deepEqual(chartLabels({ labels: 'a,b' }), [])
+  assert.equal(isByteChart({ title: 'x', series: 'nope' }), false)
+  assert.equal(needsHorizontal('nope'), false)
+})
+
+test('series 单组缺 data/混入坏项收拾干净，values 旧形态合成一组', () => {
+  assert.deepEqual(
+    chartSeries({ series: [{ name: 'a' }, null, { label: 'b', values: [1, 2] }] }),
+    [{ name: 'a', data: [] }, { name: 'b', data: [1, 2] }])
+  assert.deepEqual(chartSeries({ values: [3, 4], series_name: '数量' }),
+    [{ name: '数量', data: [3, 4] }])
+  assert.deepEqual(chartLabels({ categories: ['一月', 2, null] }), ['一月', '2', ''])
 })
