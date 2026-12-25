@@ -15,6 +15,7 @@
 // SELECT * 收集为 name='*'（COUNT(*) 不算）；CTE 引用仍在 tables 里，调用方用 ctes 过滤。
 
 
+import { t as $t } from '../locales/index.js'
 const KEYWORDS = new Set((
   'SELECT FROM WHERE JOIN INNER LEFT RIGHT FULL OUTER CROSS NATURAL ON USING ' +
   'GROUP ORDER BY HAVING LIMIT OFFSET FETCH FIRST NEXT ROWS ONLY UNION INTERSECT ' +
@@ -71,7 +72,7 @@ function tokenizeInternal(sql) {
       let j = i + 2
       while (j < s.length && !(s[j] === '*' && s[j + 1] === '/')) j++
       if (j >= s.length) {
-        errors.push({ start: i, end: s.length, code: 'unclosed-comment', message: '块注释未闭合' })
+        errors.push({ start: i, end: s.length, code: 'unclosed-comment', message: $t('块注释未闭合') })
         push('comment', s.slice(i), i, s.length)
         i = s.length
       } else {
@@ -99,7 +100,7 @@ function tokenizeInternal(sql) {
         value += ch
         j++
       }
-      if (!closed) errors.push({ start, end: s.length, code: 'unclosed-quote', message: '字符串引号未闭合' })
+      if (!closed) errors.push({ start, end: s.length, code: 'unclosed-quote', message: $t('字符串引号未闭合') })
       push('string', value, start, j)
       i = j
       continue
@@ -120,7 +121,7 @@ function tokenizeInternal(sql) {
         value += s[j]
         j++
       }
-      if (!closed) errors.push({ start: i, end: s.length, code: 'unclosed-quote', message: '标识符引号未闭合' })
+      if (!closed) errors.push({ start: i, end: s.length, code: 'unclosed-quote', message: $t('标识符引号未闭合') })
       push('ident', value, i, j)
       i = j
       continue
@@ -740,11 +741,11 @@ export function parseSql(sql) {
     if (isPunct(t, '(')) stack.push(t)
     else if (isPunct(t, ')')) {
       if (stack.length) stack.pop()
-      else errors.push({ start: t.start, end: t.end, code: 'unclosed-bracket', message: '右括号没有对应的左括号' })
+      else errors.push({ start: t.start, end: t.end, code: 'unclosed-bracket', message: $t('右括号没有对应的左括号') })
     }
   }
   for (const t of stack) {
-    errors.push({ start: t.start, end: t.end, code: 'unclosed-bracket', message: '左括号未闭合' })
+    errors.push({ start: t.start, end: t.end, code: 'unclosed-bracket', message: $t('左括号未闭合') })
   }
   errors.sort((a, b) => a.start - b.start)
   // 按深度 0 的分号切语句

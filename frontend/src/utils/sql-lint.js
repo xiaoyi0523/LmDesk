@@ -21,6 +21,7 @@
 // （SELECT amount AS amt ... ORDER BY amt）不按真实字段检查。
 
 import { parseSql, tokenizeSql } from './sql-ast.js'
+import { t as $t } from '../locales/index.js'
 
 const PSEUDO_QUALIFIERS = new Set(['new', 'old', 'excluded'])
 
@@ -133,8 +134,8 @@ export function lintSql(sql, schema = null) {
         if (schemaMap.has(t.name.toLowerCase())) continue
         const cand = closest(t.name, [...schemaMap.values()].map(v => v.name))
         push(t.start, t.end, 'error', 'unknown-table',
-          cand ? `表「${t.name}」不存在，是否指「${cand}」？` : `表「${t.name}」不存在`,
-          cand ? { start: t.start, end: t.end, text: cand, label: `改为 ${cand}` } : null)
+          cand ? $t('表「{0}」不存在，是否指「{1}」？', [t.name, cand]) : $t('表「{0}」不存在', [t.name]),
+          cand ? { start: t.start, end: t.end, text: cand, label: $t('改为 {0}', [cand]) } : null)
       }
     }
 
@@ -142,7 +143,7 @@ export function lintSql(sql, schema = null) {
     if ((stmt.kind === 'delete' || stmt.kind === 'update') && !hasTopLevelWhere(s, stmt)) {
       const verb = stmt.kind === 'delete' ? 'DELETE' : 'UPDATE'
       push(stmt.start, stmt.start + verb.length, 'warning', 'missing-where',
-        `${verb} 没有 WHERE 条件，将影响整张表`)
+        $t('{0} 没有 WHERE 条件，将影响整张表', [verb]))
     }
 
     // ---- 字段检查
@@ -160,16 +161,16 @@ export function lintSql(sql, schema = null) {
           if (col.qualifier) {
             const t = aliasOf.get(col.qualifier.toLowerCase())
             const text = t && !cteSet.has(t.name.toLowerCase()) ? expandFor(t) : null
-            if (text) fix = { start: col.qualifierStart, end: col.end, text, label: '展开为字段列表' }
+            if (text) fix = { start: col.qualifierStart, end: col.end, text, label: $t('展开为字段列表') }
           } else if (realTables.length && knownTables.length === realTables.length) {
             const parts = realTables.map(expandFor)
             if (parts.every(Boolean)) {
-              fix = { start: col.start, end: col.end, text: parts.join(', '), label: '展开为字段列表' }
+              fix = { start: col.start, end: col.end, text: parts.join(', '), label: $t('展开为字段列表') }
             }
           }
         }
         push(col.qualifier ? col.qualifierStart : col.start, col.end, 'warning', 'select-star',
-          '不建议使用 SELECT *，请明确列出需要的字段', fix)
+          $t('不建议使用 SELECT *，请明确列出需要的字段'), fix)
         continue
       }
 
@@ -181,8 +182,8 @@ export function lintSql(sql, schema = null) {
           // 限定符既不是表名/别名，也不是派生表/CTE 别名
           const cand = closest(col.qualifier, [...aliasOf.keys(), ...derivedSet])
           push(col.qualifierStart, col.qualifierEnd, 'error', 'unknown-alias',
-            cand ? `别名「${col.qualifier}」未定义，是否指「${cand}」？` : `别名「${col.qualifier}」未定义`,
-            cand ? { start: col.qualifierStart, end: col.qualifierEnd, text: cand, label: `改为 ${cand}` } : null)
+            cand ? $t('别名「{0}」未定义，是否指「{1}」？', [col.qualifier, cand]) : $t('别名「{0}」未定义', [col.qualifier]),
+            cand ? { start: col.qualifierStart, end: col.qualifierEnd, text: cand, label: $t('改为 {0}', [cand]) } : null)
           continue
         }
         if (schemaMap && t && !cteSet.has(t.name.toLowerCase())) {
@@ -191,9 +192,9 @@ export function lintSql(sql, schema = null) {
             const cand = closest(col.name, info.columns)
             push(col.start, col.end, 'error', 'unknown-column',
               cand
-                ? `表「${t.name}」没有字段「${col.name}」，是否指「${cand}」？`
-                : `表「${t.name}」没有字段「${col.name}」`,
-              cand ? { start: col.start, end: col.end, text: cand, label: `改为 ${cand}` } : null)
+                ? $t('表「{0}」没有字段「{1}」，是否指「{2}」？', [t.name, col.name, cand])
+                : $t('表「{0}」没有字段「{1}」', [t.name, col.name]),
+              cand ? { start: col.start, end: col.end, text: cand, label: $t('改为 {0}', [cand]) } : null)
           }
         }
         continue
@@ -206,20 +207,20 @@ export function lintSql(sql, schema = null) {
         schemaMap.get(t.name.toLowerCase()).colSet.has(col.name.toLowerCase()))
       if (owners.length >= 2 && !stmt.hasSubquery) {
         push(col.start, col.end, 'error', 'ambiguous-column',
-          `字段「${col.name}」在多张表中都存在（${owners.map(t => t.name).join('、')}），请用别名限定`)
+          $t('字段「{0}」在多张表中都存在（{1}），请用别名限定', [col.name, owners.map(t => t.name).join('、')]))
       } else if (owners.length === 1) {
         if (realTables.length >= 2 && !stmt.hasSubquery) {
           const qual = owners[0].alias || owners[0].name
           push(col.start, col.end, 'warning', 'unqualified-column',
-            `字段「${col.name}」未加表别名限定`,
-            { start: col.start, end: col.end, text: `${qual}.${col.name}`, label: `补上别名 ${qual}.` })
+            $t('字段「{0}」未加表别名限定', [col.name]),
+            { start: col.start, end: col.end, text: `${qual}.${col.name}`, label: $t('补上别名 {0}.', [qual]) })
         }
       } else if (!hasUnknownSource) {
         const allCols = [...new Set(knownTables.flatMap(t => schemaMap.get(t.name.toLowerCase()).columns))]
         const cand = closest(col.name, allCols)
         push(col.start, col.end, 'error', 'unknown-column',
-          cand ? `字段「${col.name}」不存在，是否指「${cand}」？` : `字段「${col.name}」不存在`,
-          cand ? { start: col.start, end: col.end, text: cand, label: `改为 ${cand}` } : null)
+          cand ? $t('字段「{0}」不存在，是否指「{1}」？', [col.name, cand]) : $t('字段「{0}」不存在', [col.name]),
+          cand ? { start: col.start, end: col.end, text: cand, label: $t('改为 {0}', [cand]) } : null)
       }
     }
   }

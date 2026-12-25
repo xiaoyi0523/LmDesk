@@ -268,8 +268,8 @@ function parseLiteral(toks, idx) {
 }
 
 function parseCondition(toks, connector, allowAgg) {
-  let idx = 0
-  let ref = null
+  let idx
+  let ref
   let agg = null
   // 聚合字段：AGG(...) 后跟运算符
   if (allowAgg && toks[0]?.type === 'ident' && AGGS.has(toks[0].value.toUpperCase()) && isPunct(toks[1], '(')) {
