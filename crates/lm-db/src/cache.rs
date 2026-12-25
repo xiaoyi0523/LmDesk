@@ -326,7 +326,15 @@ impl MetadataCache {
                 guard.remove(&key);
                 None
             }
-            None => None,
+            None => {
+                // 键含指纹：同资产改了参数后旧条目键不同、永不命中，
+                // 顺手清掉，避免占容量（旧语义：指纹不匹配即失效移除）
+                if let Some(id) = params.asset_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                    let prefix = format!("asset:{}|", id.trim());
+                    guard.retain(|k, _| !k.starts_with(&prefix));
+                }
+                None
+            }
         }
     }
 
