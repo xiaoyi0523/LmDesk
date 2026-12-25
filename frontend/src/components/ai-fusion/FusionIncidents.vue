@@ -116,6 +116,29 @@
                 <li v-for="(m, i) in diagnosis.missingEvidence" :key="i">{{ m }}</li>
               </ul>
             </template>
+            <template v-if="diagnosis.proposal?.steps?.length">
+              <b>{{ $t('计划（审批后执行）') }}</b>
+              <ul class="tight">
+                <li v-for="st in diagnosis.proposal.steps" :key="st.id">
+                  <label v-if="st.side_effect === 'write' || st.side_effect === 'destructive'">
+                    <input type="checkbox" :value="st.id" v-model="confirmedSteps">
+                    {{ $t('确认执行') }}</label>
+                  {{ st.title || st.tool || st.id }}
+                  <span class="muted">({{ st.side_effect || 'read' }}{{ st.tool ? ` · ${st.tool}` : '' }})</span>
+                  <span v-if="st.expected_effect" class="muted"> — {{ st.expected_effect }}</span>
+                </li>
+              </ul>
+              <button class="lm-btn primary" :disabled="executing" @click="executePlan">
+                {{ executing ? $t('执行中…') : $t('执行计划') }}</button>
+              <div v-if="planResult" class="muted" style="margin-top:6px">
+                {{ $t('执行结果') }}: {{ planResult.status || planResult.run?.status || '' }}
+                <ul class="tight">
+                  <li v-for="o in (planResult.outcomes || planResult.steps || [])" :key="o.step_id">
+                    {{ o.step_id }} · {{ o.status }}<span v-if="o.detail"> — {{ o.detail }}</span></li>
+                </ul>
+              </div>
+              <div v-if="planError" class="af-err" role="alert">{{ planError }}</div>
+            </template>
             <h4 class="af-sec-t" style="margin-top:14px">
               {{ $t('证据') }}（{{ diagnosis.evidence.length }}）</h4>
             <div v-if="!diagnosis.evidence.length" class="muted">
@@ -174,7 +197,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { t as $t } from '../../locales/index.js'
-import { fusionIncidentList, fusionDiagnose, fusionRunCreate,
+import { fusionIncidentList, fusionDiagnose, fusionRunCreate, fusionPlanExecute,
   buildContext, errText, fmtTime } from '../../api/ai-fusion.js'
 
 const props = defineProps({
@@ -187,6 +210,8 @@ const items = ref([]); const current = ref(null); const notes = ref([])
 const loading = ref(false); const error = ref('')
 const diagnosing = ref(false); const diagnosis = ref(null); const diagError = ref('')
 const creatingRun = ref(false)
+const confirmedSteps = ref([]); const executing = ref(false)
+const planResult = ref(null); const planError = ref('')
 async function load() {
   loading.value = true; error.value = ''
   try {
@@ -198,7 +223,7 @@ async function load() {
   finally { loading.value = false }
 }
 onMounted(load)
-function select(it) { current.value = it; diagnosis.value = null; diagError.value = '' }
+function select(it) { current.value = it; diagnosis.value = null; diagError.value = ''; planResult.value = null; planError.value = ''; confirmedSteps.value = [] }
 function assetOf(id) {
   return props.assets.find(a => String(a.id) === String(id)) || null
 }
@@ -215,6 +240,15 @@ async function diagnose() {
       { incidentId: current.value.id, context: contextOf(current.value) })
   } catch (e) { diagError.value = errText(e) }
   finally { diagnosing.value = false }
+}
+async function executePlan() {
+  executing.value = true; planError.value = ''
+  try {
+    planResult.value = await fusionPlanExecute(diagnosis.value.runId,
+      diagnosis.value.proposal, confirmedSteps.value)
+    props.toast($t('计划已执行，结果见下方'))
+  } catch (e) { planError.value = errText(e) }
+  finally { executing.value = false }
 }
 async function createRun() {
   creatingRun.value = true

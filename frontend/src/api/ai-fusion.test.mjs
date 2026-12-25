@@ -18,7 +18,7 @@ test('契约命令清单完整', () => {
     'ai_fusion_run_get', 'ai_fusion_incident_list',
     'ai_fusion_knowledge_search', 'ai_fusion_knowledge_add',
     'ai_fusion_model_console', 'ai_fusion_diagnose',
-    'ai_fusion_plan_validate'])
+    'ai_fusion_plan_validate', 'ai_fusion_plan_execute'])
 })
 
 test('buildContext 产出后端 ContextEnvelope 形状', () => {

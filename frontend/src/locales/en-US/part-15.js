@@ -123,4 +123,8 @@ export default {
   "近 7 天调用": "Calls (7d)",
   "预算窗口": "Budget window",
   "原始事件 {0} 条，去重合并 {1} 条；知识库 {2} 条，已配置模型 {3} 个，工具目录 {4} 个": "{0} raw events, {1} deduplicated; {2} knowledge entries, {3} configured models, {4} catalog tools",
+  "计划（审批后执行）": "Plan (execute after approval)",
+  "执行中…": "Executing…",
+  "执行结果": "Execution result",
+  "计划已执行，结果见下方": "Plan executed, see result below",
 }

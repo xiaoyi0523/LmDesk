@@ -13,7 +13,7 @@ export const FUSION_COMMANDS = [
   'ai_fusion_overview', 'ai_fusion_run_create', 'ai_fusion_run_list',
   'ai_fusion_run_get', 'ai_fusion_incident_list', 'ai_fusion_knowledge_search',
   'ai_fusion_knowledge_add', 'ai_fusion_model_console', 'ai_fusion_diagnose',
-  'ai_fusion_plan_validate',
+  'ai_fusion_plan_validate', 'ai_fusion_plan_execute',
 ]
 
 async function call(cmd, args = {}) {
@@ -397,6 +397,9 @@ export function normalizeDiagnosis(res) {
       requiresApproval: !!t?.requires_approval,
       scenes: asArray(t?.scenes).map(String),
     })).filter((t) => t.name),
+    proposal: (res?.proposal && typeof res.proposal === 'object')
+      ? res.proposal : (run?.proposal || null),
+    deduplicated: num(res?.deduplicated),
     plan: null,
     raw: res,
   }
@@ -652,6 +655,13 @@ export const fusionPlanValidate = async (plan, planText = '', context = null) =>
   return normalizePlanValidation(await call('ai_fusion_plan_validate',
     { context: ctx, proposal: buildProposal(plan, planText, ctx) }))
 }
+
+export const fusionPlanExecute = async (runId, proposal = null,
+  confirmedStepIds = [], approvalNote = '') =>
+  call('ai_fusion_plan_execute', { runId: String(runId),
+    proposal: proposal || null,
+    confirmedStepIds: asArray(confirmedStepIds).map(String),
+    approvalNote: approvalNote || null })
 
 export const errText = (e) => String(e?.message || e || '')
 export const fmtTime = (ms) => {
