@@ -79,6 +79,7 @@
         <div class="mi" @click="act('copyName',menu.row)"><v-icon size="15">mdi-form-textbox</v-icon>{{ $t('复制名称') }}</div>
         <div class="sep"></div>
         <div v-if="menu.row.dir" class="mi" @click="act('calcSize',menu.row)"><v-icon size="15">mdi-folder-information-outline</v-icon>{{ $t('计算文件夹大小') }}</div>
+        <div class="mi" @click="aiFile(menu.row)"><v-icon size="15">mdi-creation-outline</v-icon>{{ $t('解读') }}</div>
         <div class="mi" @click="act('properties',menu.row)"><v-icon size="15">mdi-information-outline</v-icon>{{ $t('属性') }}</div>
         <div class="mi" @click="act('terminalCd',menu.row)"><v-icon size="15">mdi-console-line</v-icon>{{ $t('终端切到当前目录') }}</div>
         <div v-if="local" class="mi" @click="act('reveal',menu.row)"><v-icon size="15">mdi-folder-search-outline</v-icon>{{ $t('在文件管理器中显示') }}</div>
@@ -153,6 +154,7 @@ import { crossModuleMenuItems } from '../../scene-actions2.js'
 import { getAppSetting, settingBool, setAppSetting, onSettingsChange } from '../../api/app-settings.js'
 import { fileDnd, fbRegistry, beginFileDnd, moveFileDnd, setFileDndOver, endFileDnd, hitFolderInPane } from '../../api/file-dnd.js'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:Boolean, title:String, local:Boolean,
   initialPath:{type:String,default:''}, files:{type:Array,default:null},
   canPaste:{type:Boolean,default:false}, favLabel:{type:String,default:$t('收藏路径')} })
@@ -270,6 +272,11 @@ function sceneItems(row){
   return crossModuleMenuItems('file',
     { asset: props.local ? null : props.asset, path: full })
 }
+// 原位 AI：文件/目录行内解读只读，删除仍走原确认
+function aiFile(row){ menu.value=null; if(!row) return
+  runAiAction('file.explain', { title: $t('解读'), asset: props.local ? null : props.asset,
+    objectName: row.name, file: row, dir: path.value,
+    evidence: [{ label: $t('路径'), value: path.value }] }) }
 function act(type,row){ menu.value=null; emit('action',{type,row,rows:selRows(row),side:props.local?'local':'remote',path:path.value});
   flash({copy:$t('已复制'),cut:$t('已剪切'),paste:$t('已粘贴'),compress:$t('正在压缩…'),download:$t('开始下载 ')+row?.name,upload:$t('开始上传 ')+row?.name}[type]||type) }
 function openMenu(e,row){ if(row && !selected.value.has(row.name)) select(row,{})

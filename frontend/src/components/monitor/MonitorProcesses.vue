@@ -29,7 +29,7 @@
         <CanvasGrid :columns="gridCols" :rows="rows" selectable :row-height="32"
           :header-height="52" :sort-key="sortKey" :sort-dir="sortDir"
           :selected-indexes="selectedIndexes" :empty-text="emptyText"
-          @sort="onSort" @selection="onSelection" @row-click="onRowClick"
+          @sort="onSort" @selection="onSelection" @row-click="onRowClick" @cell-click="onCellClick"
           @row-contextmenu="onRowCtx" @row-dblclick="onRowDbl" />
       </div>
     </div>
@@ -45,6 +45,7 @@ import { refreshSource } from '../../api/monitor-store.js'
 import { takePendingIntent, markIntentConsumed, dispatchSceneIntent } from '../../app-intent.js'
 import { monitorContainerIntent } from '../../scene-actions2.js'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const props = defineProps({
   source: { type: Object, required: true },
@@ -89,6 +90,8 @@ const gridCols = computed(() => [
     format: p => ({ text: p.diskReadBps ? fmtRate(p.diskReadBps) : '0', align: 'right', muted: !p.diskReadBps }) },
   { key: 'diskWriteBps', title: $t('磁盘写'), sub: fmtRate(sumDiskWrite.value), width: 110,
     format: p => ({ text: p.diskWriteBps ? fmtRate(p.diskWriteBps) : '0', align: 'right', muted: !p.diskWriteBps }) },
+  { key: '_ai', title: '', width: 36, sortable: false, format: () => ({ text: '',
+      icons: [{ name: 'mdi-creation-outline', size: 15, hoverOnly: true, color: 'var(--muted)' }] }) },
   { key: 'status', title: $t('状态'), width: 110, sortable: false, format: (p) => ({
       text: $t(statusLabel(p.status)),
       icons: [{ name: 'mdi-circle', size: 8,
@@ -102,6 +105,13 @@ const selectedIndexes = computed(() =>
 function onSort({ key, dir }) { sortKey.value = key; sortDir.value = dir }
 function onSelection(indexes) {
   checked.value = new Set([...indexes].map(i => rows.value[i]?.pid).filter(v => v != null))
+}
+// 原位 AI：进程行诊断只读，结束进程走现有确认
+function onCellClick(row, _i, _e, colIndex) {
+  if (gridCols.value[colIndex]?.key !== '_ai' || !row) return
+  runAiAction('monitor.process', { title: $t('进程诊断'),
+    objectName: `${row.name} (${row.pid})`, process: row,
+    evidence: [{ label: 'CPU', value: fmtPct(row.cpu, 1) }] })
 }
 function onRowClick(row) {
   selRow.value = row

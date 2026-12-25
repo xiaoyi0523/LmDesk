@@ -33,6 +33,7 @@ import { killProcess, metricColor } from '../../api/monitor.js'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import { refreshSource } from '../../api/monitor-store.js'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const props = defineProps({
   source: { type: Object, required: true },
@@ -75,6 +76,8 @@ const gridCols = computed(() => [
       icons: [{ name: 'mdi-circle', size: 8,
         color: stateCls(p.state) === 'ok' ? '#2ea36b'
           : stateCls(p.state) === 'warn' ? '#d98a1f' : '#999' }] }) },
+  { key: '_ai', title: '', width: 36, sortable: false, format: () => ({ text: '',
+      icons: [{ name: 'mdi-creation-outline', size: 15, hoverOnly: true, color: 'var(--muted)' }] }) },
   { key: '_act', title: '', width: 44, sortable: false, format: (p) => p.pid
       ? { text: '', icons: [{ name: 'mdi-close-circle-outline', size: 16, hoverOnly: true, color: '#d9534f' }] }
       : '' },
@@ -83,7 +86,11 @@ const emptyText = computed(() => all.value.length
   ? $t('没有匹配当前筛选的连接') : $t('暂无连接数据（后端未返回端口列表，或当前源不支持）'))
 function onSort({ key, dir }) { sortKey.value = key; sortDir.value = dir }
 function onCellClick(row, _i, _e, colIndex) {
-  if (gridCols.value[colIndex]?.key === '_act' && row.pid) killHolder(row)
+  const key = gridCols.value[colIndex]?.key
+  if (key === '_act' && row.pid) killHolder(row)
+  else if (key === '_ai' && row) runAiAction('monitor.port',
+    { title: $t('端口诊断'), objectName: `${row.localAddr || '*'}:${row.localPort}`,
+      port: row, evidence: [{ label: $t('状态'), value: row.state || '—' }] })
 }
 const rows = computed(() => {
   const kw = keyword.value.trim().toLowerCase()

@@ -43,6 +43,9 @@
                 <v-icon size="14">mdi-play</v-icon>
               </button>
               <template v-if="t.status === 'failed'">
+                <button class="tp-act" :title="$t('失败原因')" @click="aiFail(t)">
+                  <v-icon size="14">mdi-creation-outline</v-icon>
+                </button>
                 <button v-for="a in transferFailureActions(t)" :key="a.key"
                   class="tp-act" :title="$t(a.label || '')" @click="failAction(t, a)">
                   <v-icon size="14">{{ a.icon }}</v-icon>
@@ -65,6 +68,7 @@ import { t as $t } from '../../locales/index.js'
 import { transferFailureActions } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
 import { auditAppend } from '../../api/safety-tasks.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 const props = defineProps({ open: { type: Boolean, default: false } })
 const focusId = ref('')
 watch(() => props.open, (v) => {
@@ -80,6 +84,12 @@ watch(() => props.open, (v) => {
   } catch {}
 }, { immediate: true })
 // 阶段 2 传输失败三角：重试 confirm+审计 / 打开目标目录 / 问 AI
+// 原位 AI：失败原因与重试策略草稿，应用仍走重试确认+审计
+function aiFail(t) {
+  runAiAction('transfer.failure', { title: $t('失败原因'), objectName: t.name, task: t,
+    evidence: [{ label: $t('连接'), value: t.assetName || '—' }],
+    applyLabel: $t('按策略重试'), onApply: () => failAction(t, { key: 'retry' }) })
+}
 function failAction(t, a) {
   if (a.key === 'retry') {
     dispatchEvent(new CustomEvent('lmdesk:confirm', { detail: {

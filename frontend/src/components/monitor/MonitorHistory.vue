@@ -13,6 +13,8 @@
             <i :style="{background:m.color}"></i>{{ $t(m.label || '') }} <b>{{ m.current }}</b></button>
         </div>
         <span style="flex:1"></span>
+        <button v-if="viewRange" class="lm-btn ghost" @click="aiRange">
+          <v-icon size="13">mdi-creation-outline</v-icon>{{ $t('时间段诊断') }}</button>
         <span v-if="loading" class="mon-sub">{{ $t('加载历史…') }}</span>
         <span v-else-if="note" class="mon-chip warn">{{ note }}</span>
       </div>
@@ -98,6 +100,7 @@ import { ref, reactive, computed, watch, onMounted } from 'vue'
 import MetricChart from './MetricChart.vue'
 import { fetchHistory, fmtBytes, fmtRate, fmtPct, fmtTime, heatLevel, heatCellClass, metricColor, historyConfig, historyPrune, historyPrunePreview, historyStats } from '../../api/monitor.js'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const props = defineProps({
   source: { type: Object, required: true },
@@ -151,6 +154,15 @@ const viewRange = ref(null) // [startIdx, endIdx] 含端点，null 全量
 const viewPoints = computed(() => viewRange.value
   ? points.value.slice(viewRange.value[0], viewRange.value[1] + 1) : points.value)
 const viewLabels = computed(() => viewPoints.value.map(p => fmtTime(p.ts)))
+// 原位 AI：刷选时间段诊断，事件按段内时间过滤
+function aiRange() {
+  const pts = viewPoints.value; if (!pts.length) return
+  const [a, b] = [pts[0].ts, pts[pts.length - 1].ts]
+  runAiAction('monitor.range', { title: $t('时间段诊断'),
+    objectName: `${fmtTime(a)} ~ ${fmtTime(b)}`, points: pts,
+    events: events.value.filter(e => e.ts >= a && e.ts <= b),
+    evidence: [{ label: $t('采样点'), value: pts.length }] })
+}
 const brushSeries = computed(() => [{ data: points.value.map(p => p.cpu), color: metricColor('cpu') }])
 const brushStyle = computed(() => {
   const n = points.value.length

@@ -287,6 +287,9 @@
 .mdi-server-network::before {
   content: "\F048D";
 }
+.mdi-server-network-outline::before {
+  content: "\F1C99";
+}
 .mdi-server-outline::before {
   content: "\F1C9A";
 }

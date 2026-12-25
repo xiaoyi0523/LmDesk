@@ -43,7 +43,7 @@
         <button v-if="renameTo !== current.key" class="lm-btn sm-btn" @click="doRename">{{ $t('保存重命名') }}</button>
         <button class="ttl-box mono" :title="$t('设置TTL')" @click="openTtl(current)">{{ ttlCountdown }}</button>
         <span class="detail-actions">
-          <button class="lm-icon-btn" :title="$t('刷新')" @click="selectKey(current)"><v-icon size="16" color="#2E9E8B">mdi-refresh</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('解读')" @click="aiKey"><v-icon size="16" color="#2E9E8B">mdi-creation-outline</v-icon></button><button class="lm-icon-btn" :title="$t('刷新')" @click="selectKey(current)"><v-icon size="16" color="#2E9E8B">mdi-refresh</v-icon></button>
           <button class="lm-icon-btn" :title="$t('复制值')" @click="copyText(valueText)"><v-icon size="16" color="#2E9E8B">mdi-content-copy</v-icon></button>
           <button class="lm-icon-btn" :title="$t('删除')" @click="askDelete([current.key])"><v-icon size="16" color="#D64545">mdi-delete-outline</v-icon></button>
         </span>
@@ -317,7 +317,7 @@ import { useRedisConsole } from './redis-console.js'
 import { useRedisGrid } from './redis-grid.js'
 import { takePendingDbNav, clearPendingDbNav } from '../../api/tools.js'
 import { typeChip, q, fmtBytes, ttlText, expireAt } from './redis-format.js'
-import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
+import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'; import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const props = defineProps({ asset: Object, preview: Boolean })
 const real = computed(() => isReal(props.asset))
@@ -515,6 +515,9 @@ const { addOpen, newKey, doAdd, ttlOpen, ttlTarget, ttlSeconds, ttlAt, ttlError,
 const { runCmd, historyUp } = useRedisConsole({ cmd, cmdHistory, consoleLines, real, selectDb, execLines, loadKeys, values, keys, consoleBody })
 
 // ---- 一比一形态：列表 / 键详情 / 控制台 + 面板 db 树同步 ----
+// 原位 AI：选中键解读，草稿命令预填控制台不执行
+function aiKey() { const k = current.value; if (!k) return; const m = String(k.size || '').match(/([\d.]+)\s*(B|KB|MB|GB)/i)
+  runAiAction('redis.key', { title: $t('解读'), asset: props.asset, objectName: k.key, meta: { key: k.key, type: k.type, ttl: k.ttl, sizeBytes: m ? Number(m[1]) * 1024 ** 'B KB MB GB'.split(' ').indexOf(m[2].toUpperCase()) : null }, evidence: [{ label: 'TTL', value: ttlText(k.ttl) }], prefillText: `MEMORY USAGE ${k.key}`, prefillLabel: $t('预填'), applyLabel: $t('预填到控制台'), onApply: t => { cmd.value = t || ''; mode.value = 'console' } }) }
 const mode = ref('list') // list | detail | console
 const bigKeysOpen = ref(false); const bigKeysRef = ref(null); let bigDeleteKey = null
 function openBigKey(r) {
