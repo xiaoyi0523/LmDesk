@@ -238,7 +238,10 @@ pub(crate) fn cli_probe(path: &PathBuf, args: &[&str]) -> CliProbe {
     };
     // 并发读 stdout/stderr（各保留前 64KB，其余排空防 pipe 塞满阻塞子进程）
     let mut readers = Vec::new();
-    for pipe in [child.stdout.take(), child.stderr.take()] {
+    for pipe in [
+        child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+        child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+    ] {
         if let Some(mut pipe) = pipe {
             readers.push(std::thread::spawn(move || {
                 let mut kept = Vec::new();
