@@ -20,18 +20,30 @@
         <span class="muted line">{{ $t('第 {0} 行', [p.line ?? lineOf(p.start)]) }}</span>
         <button v-if="p.fix" class="lm-btn ghost sm" @click.stop="$emit('apply-fix', p)">
           <v-icon size="12">mdi-auto-fix</v-icon>{{ $t('快速修复') }}</button>
+        <button class="lm-btn ghost sm" :title="$t('修复草稿')" @click.stop="aiFix(p)">
+          <v-icon size="12">mdi-creation-outline</v-icon>{{ $t('修复草稿') }}</button>
       </div>
     </div>
   </div>
 </template>
 <script setup>
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const props = defineProps({
   problems: { type: Array, default: () => [] },
   sql: { type: String, default: '' },
 })
-defineEmits(['jump', 'apply-fix', 'close'])
+const emit = defineEmits(['jump', 'apply-fix', 'close'])
+// 原位 AI：草稿应用复用 apply-fix 通道只填回编辑器，不自动运行
+function aiFix(p) {
+  runAiAction('problem.fix', { title: $t('修复草稿'), objectName: p.code || '',
+    sql: props.sql, problem: p,
+    evidence: [{ label: $t('问题'), value: p.message || '' }],
+    applyLabel: $t('应用草稿'),
+    onApply: after => emit('apply-fix',
+      { fix: { start: 0, end: props.sql.length, text: after } }) })
+}
 
 // severity 兼容 error/warning/info 与 1/2/3 数字口径
 const severityOf = (p) => {

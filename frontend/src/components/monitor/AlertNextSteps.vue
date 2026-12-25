@@ -3,6 +3,8 @@
     <button v-for="a in actions" :key="a.key" class="lm-btn"
             :disabled="!a.intent" :title="$t(a.title || '')" @click="go(a)">
       <v-icon size="14">{{ a.icon }}</v-icon>{{ $t(a.label || '') }}</button>
+    <button class="lm-btn" :title="$t('告警诊断')" @click="aiAlert">
+      <v-icon size="14">mdi-creation-outline</v-icon>{{ $t('告警诊断') }}</button>
     <span v-if="basis" class="ans-basis">{{ $t(basis) }}</span>
     <template v-if="manage">
       <button v-if="incident.state === 'firing'" class="lm-btn ghost"
@@ -26,6 +28,7 @@ import { loadSceneUsage, recordSceneUsage, orderByUsage, usageBasisText }
   from '../../scene-actions2.js'
 import { BUILTIN_LOCAL_TERMINAL_ID } from '../../builtin-assets.js'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const props = defineProps({
   incident: { type: Object, required: true },
@@ -53,6 +56,13 @@ const rawActions = computed(() => [
 ])
 const actions = computed(() => orderByUsage(rawActions.value, usage.value, a => a.usageKey))
 const basis = computed(() => usageBasisText(actions.value, usage.value, a => a.usageKey))
+// 原位 AI：告警诊断只读，静默/确认/巡检走现有按钮
+function aiAlert() {
+  runAiAction('monitor.alert', { title: $t('告警诊断'),
+    objectName: props.incident.metric || '', incident: props.incident,
+    evidence: [{ label: $t('来源'), value: props.incident.source_name
+      || props.incident.source_id || '—' }] })
+}
 function go(a) {
   if (!a.intent) return
   recordSceneUsage(a.usageKey)

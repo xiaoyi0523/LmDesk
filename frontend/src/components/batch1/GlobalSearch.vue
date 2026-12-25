@@ -37,6 +37,8 @@
                 <div class="gs-item-sub mono">{{ item.host||item.subtitle }}</div>
               </div>
               <div class="gs-item-right">
+                <button class="gs-next-btn" :title="$t('现在什么状态')"
+                  @click.stop="aiStatus(item)">{{ $t('现在什么状态') }}</button>
                 <span v-if="metaText(item)" class="gs-meta" :title="metaText(item)">{{ metaText(item) }}</span>
                 <span v-if="nextSteps(item).length" class="gs-next">
                   <button v-for="a in nextSteps(item)" :key="a.key"
@@ -78,6 +80,7 @@ import { transferTasks } from '../../api/transfers.js'
 import { searchNextSteps } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:Boolean })
 const emit = defineEmits(['close','select'])
 const open = ref(props.preview)
@@ -410,6 +413,11 @@ function onKey(e){
   else if (e.key==='Escape') close()
 }
 let pendingSelect=null
+// 原位 AI：搜索结果问状态，答案带索引证据、未探测如实标注
+function aiStatus(item){
+  runAiAction('search.status', { title: $t('现在什么状态'), objectName: item.name || '',
+    item, evidence: [{ label: $t('类型'), value: item.type || item.kind || '—' }] })
+}
 function nextSteps(item){
   if(item.kind==='asset' || item.kind==='database') return []
   return searchNextSteps({ ...item, path:item.filePath || item.path })

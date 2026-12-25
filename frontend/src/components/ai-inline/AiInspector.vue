@@ -47,7 +47,7 @@
 import { inspector, closeInspector } from './ai-inline.js'
 function apply() {
   const text = inspector.draft?.after ?? inspector.prefill?.text
-  inspector.onApply?.(text)
+  inspector.onApply?.(text, inspector.draft)
   closeInspector()
 }
 </script>

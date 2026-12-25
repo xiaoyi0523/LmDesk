@@ -57,6 +57,8 @@
               </div>
               <div class="deck-foot">
                 <button class="feed-ignore" :title="$t('忽略这类动态一段时间')" @click.stop="dismiss(it)">{{ $t('忽略') }}</button>
+                <button class="lm-btn feed-quick" :title="$t('诊断')" @click.stop="aiCard(it)">
+                  <v-icon size="13">mdi-creation-outline</v-icon>{{ $t('诊断') }}</button>
                 <span style="flex:1"></span>
                 <AlertNextSteps v-if="it.incident" :incident="it.incident" manage @click.stop />
                 <FailureNextSteps v-else-if="failureRun(it)" :run="failureRun(it)"
@@ -139,6 +141,8 @@
                 <span v-if="it.metric_value" class="feed-metric">{{ it.metric_label }} <b>{{ it.metric_value }}</b></span>
                 <span style="flex:1"></span>
                 <button class="feed-ignore" @click.stop="dismiss(it)">{{ $t('忽略') }}</button>
+                <button class="lm-btn feed-quick" :title="$t('诊断')" @click.stop="aiCard(it)">
+                  <v-icon size="13">mdi-creation-outline</v-icon>{{ $t('诊断') }}</button>
                 <AlertNextSteps v-if="it.incident" :incident="it.incident" manage @click.stop />
                 <FailureNextSteps v-else-if="failureRun(it)" :run="failureRun(it)"
                   :recent-runs="failureRecent(it)" @retry="dispatchSceneIntent" @click.stop />
@@ -191,6 +195,7 @@ import { dispatchSceneIntent } from '../../app-intent.js'
 import { scheduleRuns } from '../../api/schedule.js'
 import { t as $t } from '../../locales/index.js'
 import ConnFailureNextSteps from '../shared/ConnFailureNextSteps.vue'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 import { loadSceneUsage, recordSceneUsage, orderByUsage, usageBasisText,
   predictionNextStep, settingIntent } from '../../scene-actions2.js'
 
@@ -234,6 +239,11 @@ function ago(ms) {
 }
 
 // 卡堆几何：前卡居中，后卡下移+缩小+微旋露出边缘，已翻过的向左淡出
+// 原位 AI：首页卡诊断只读，处理动作走卡上既有按钮
+function aiCard(it) {
+  runAiAction('home.card', { title: $t('诊断'), objectName: it.title || '', item: it,
+    evidence: [{ label: $t('类型'), value: it.kind || it.level || '—' }] })
+}
 function cardStyle(it, i) {
   const rel = i - active.value
   const base = { '--lv': levelColor(it.level), zIndex: 100 - Math.abs(rel) }

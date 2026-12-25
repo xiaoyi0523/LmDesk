@@ -37,6 +37,8 @@
       <label class="chk"><input type="checkbox" v-model="firstSync">{{ $t('首次同步（保留双方）') }}</label>
       <button class="lm-btn primary" :disabled="busy || !syncSource || !syncTarget" @click="makePlan">{{ $t('生成对比计划') }}</button>
       <button class="lm-btn" :disabled="busy || !plan" @click="executePlan">{{ $t('执行同步') }}</button>
+      <button class="lm-btn ghost" :disabled="!plan" @click="aiSync">
+        <v-icon size="13">mdi-creation-outline</v-icon>{{ $t('同步差异') }}</button>
     </div>
     <div v-if="plan" class="muted">
       {{ $t('新增 {0} · 覆盖 {1} · 删除 {2} · 冲突 {3} · 一致 {4}',
@@ -117,6 +119,7 @@ import {
   fileRoadmap, loadTransferSettings, saveTransferSettings, summarizeSyncPlan,
 } from '../../api/roadmap-c.js'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 const props = defineProps({ asset: { type: Object, default: null } })
 const real = computed(() => isReal(props.asset))
 const busy = ref(false), err = ref(''), notice = ref('')
@@ -152,6 +155,13 @@ const syncSource = ref(''), syncTarget = ref(''), syncMode = ref('one_way'), fir
 const plan = ref(null), syncResult = ref('')
 const summary = computed(() => summarizeSyncPlan(plan.value))
 const planItems = computed(() => (plan.value?.items || []).filter(i => i.action !== 'skip').slice(0, 200))
+// 原位 AI：同步差异解读只读，冲突合并建议不自动改选择
+function aiSync() {
+  runAiAction('sync.diff', { title: $t('同步差异'),
+    objectName: `${syncSource.value} → ${syncTarget.value}`,
+    summary: summary.value, items: planItems.value,
+    evidence: [{ label: $t('模式'), value: syncMode.value }] })
+}
 const actionLabel = a => ({
   add: $t('新增'), overwrite: $t('覆盖'), delete: $t('删除'), conflict: $t('冲突'), skip: $t('一致'),
 }[a] || a)

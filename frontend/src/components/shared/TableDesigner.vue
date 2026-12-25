@@ -173,12 +173,14 @@
         {{ errors.length ? errors[0] : preview.statements.length ? $t('将执行 ') + preview.statements.length + $t(' 条语句') : isNew ? $t('填写完整后可执行') : $t('暂无变更') }}
         <template v-if="!real"> {{ $t('· 浏览器模拟，执行不写数据库') }}</template></span>
       <button class="lm-btn" :disabled="applying" @click="$refs.dlg.close()">{{ $t('取消') }}</button>
+      <button class="lm-btn" @click="aiImpact"><v-icon size="14">mdi-creation-outline</v-icon>{{ $t('变更影响') }}</button>
       <button class="lm-btn" @click="tab = $t('SQL 预览')">{{ $t('查看 SQL') }}</button>
       <button class="lm-btn primary" :disabled="applying || loading || !!loadErr" @click="apply">
         {{ applying ? $t('执行中…') : isNew ? $t('创建表') : $t('确认执行') }}</button>
     </template>
     <Teleport to="body">
       <div v-if="ctx" class="td-ctx" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @contextmenu.prevent>
+        <button @click="ctxAct('ai')"><v-icon size="15">mdi-creation-outline</v-icon>{{ $t('字段建议') }}</button>
         <button @click="ctxAct('copy')"><v-icon size="15">mdi-content-copy</v-icon>{{ $t('复制字段') }}</button>
         <button @click="ctxAct('up')"><v-icon size="15">mdi-arrow-up</v-icon>{{ $t('上移') }}</button>
         <button @click="ctxAct('down')"><v-icon size="15">mdi-arrow-down</v-icon>{{ $t('下移') }}</button>
@@ -197,6 +199,7 @@ import { typeKind, mockSchema } from '../../api/tools.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 import { localPreview } from './table-designer-preview.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 const dlg = ref(null) // LmDialog ref：内部关闭先退场再 emit close
 
 const props = defineProps({ asset: { type: Object, default: null }, schema: { type: String, default: '' },
@@ -379,10 +382,26 @@ function openCtx(secKey, r, i, e) {
 }
 function ctxAct(act) {
   const { secKey, i } = ctx.value; ctx.value = null
-  if (act === 'copy') copyColumn(secKey, i)
+  if (act === 'ai') aiField(secKey, i)
+  else if (act === 'copy') copyColumn(secKey, i)
   else if (act === 'up') moveColumn(secKey, i, -1)
   else if (act === 'down') moveColumn(secKey, i, 1)
   else if (act === 'del') design[secKey].splice(i, 1)
+}
+// 原位 AI：字段建议草稿应用只改设计器字段，落库仍走确认执行审批
+function aiField(secKey, i) {
+  const c = design[secKey][i]; if (!c) return
+  runAiAction('designer.field', { title: $t('字段建议'), asset: props.asset,
+    objectName: `${design.name}.${c.name}`, column: { ...c }, indexes: design.indexes,
+    evidence: [{ label: $t('表'), value: design.name }, { label: $t('字段'), value: c.name }],
+    applyLabel: $t('应用到字段'),
+    onApply: (_t, draft) => { if (draft?.patch) Object.assign(c, draft.patch) } })
+}
+function aiImpact() {
+  runAiAction('designer.impact', { title: $t('变更影响'), asset: props.asset,
+    objectName: design.name, original: original.value, current: payload(),
+    statements: preview.value.statements, warnings: preview.value.warnings,
+    evidence: [{ label: $t('语句'), value: preview.value.statements.length }] })
 }
 function addIndex() {
   design.indexes.push({ _id: ++uid, original_name: '', name: 'idx_' + (design.name || 'table') + '_' + (design.indexes.length + 1),

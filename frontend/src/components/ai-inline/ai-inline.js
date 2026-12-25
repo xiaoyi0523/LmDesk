@@ -2,6 +2,7 @@
 // 各模块只注册/调用动作，证据、脱敏、预算、运行记录走 ai_fusion 中枢。
 import { reactive } from 'vue'
 import * as rules from './ai-rules.js'
+import * as p1 from './ai-p1-rules.js'
 import { buildContext, fusionDiagnose, errText } from '../../api/ai-fusion.js'
 import { inTauriEnv } from '../../api/invoke.js'
 import { t as $t } from '../../locales/index.js'
@@ -58,8 +59,26 @@ export const AI_ACTIONS = [
   { id: 'docker.compose', kind: 'docker', label: '配置审查', icon: 'mdi-auto-fix', risk: 'read', run: c => rules.composeReview(c.text) },
   { id: 'disk.risk', kind: 'disk', label: '清理风险', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.diskRisk(c.path, c.sizeText) },
   { id: 'task.fix', kind: 'task', label: '修复草稿', icon: 'mdi-auto-fix', risk: 'draft', run: c => rules.taskFailure(c.text) },
-  { id: 'redis.key', kind: 'redis', label: '解读', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.redisKey(c.meta) },
+  { id: 'redis.key', kind: 'redis', label: '解读', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.redisKeyExplain(c.meta) },
   { id: 'conn.diagnose', kind: 'conn', label: '诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.connFailure(c.text) },
+  { id: 'designer.field', kind: 'designer', label: '字段建议', icon: 'mdi-auto-fix', risk: 'draft', run: c => p1.fieldAdvice(c.column, c) },
+  { id: 'designer.impact', kind: 'designer', label: '变更影响', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.designImpact(c.original, c.current, c.statements, c.warnings) },
+  { id: 'er.table', kind: 'er', label: '关系解读', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.erTable(c.table, c.tables, c.relations) },
+  { id: 'er.join', kind: 'er', label: '生成 JOIN 草稿', icon: 'mdi-auto-fix', risk: 'draft', run: c => p1.erJoin(c.a, c.b, c.relations) },
+  { id: 'problem.fix', kind: 'problem', label: '修复草稿', icon: 'mdi-auto-fix', risk: 'draft', run: c => p1.problemFix(c.sql, c.problem) },
+  { id: 'deps.node', kind: 'deps', label: '依赖解读', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.depNode(c.name, c.depLayers, c.impactLayers, c.brokenRefs) },
+  { id: 'git.summary', kind: 'git', label: '变更摘要', icon: 'mdi-creation-outline', risk: 'draft', run: c => p1.gitSummary(c.files, c.diffText) },
+  { id: 'redis.bigkey', kind: 'redis', label: '大 key 动作', icon: 'mdi-auto-fix', risk: 'draft', run: c => p1.bigKeyRow(c.row) },
+  { id: 'doc.query', kind: 'doc', label: '查询解释', icon: 'mdi-creation-outline', risk: 'draft', run: c => p1.docQuery(c.queryKind, c.text) },
+  { id: 'file.explain', kind: 'file', label: '解读', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.fileExplain(c.file, c.dir) },
+  { id: 'transfer.failure', kind: 'transfer', label: '失败原因', icon: 'mdi-creation-outline', risk: 'draft', run: c => p1.transferFailure(c.task) },
+  { id: 'sync.diff', kind: 'sync', label: '同步差异', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.syncDiff(c.summary, c.items) },
+  { id: 'monitor.range', kind: 'monitor', label: '时间段诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.monitorRange(c.points, c.events) },
+  { id: 'monitor.process', kind: 'monitor', label: '进程诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.processExplain(c.process) },
+  { id: 'monitor.port', kind: 'monitor', label: '端口诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.portExplain(c.port) },
+  { id: 'monitor.alert', kind: 'monitor', label: '告警诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.alertExplain(c.incident) },
+  { id: 'home.card', kind: 'home', label: '诊断', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.homeCard(c.item) },
+  { id: 'search.status', kind: 'search', label: '现在什么状态', icon: 'mdi-creation-outline', risk: 'read', run: c => p1.searchStatus(c.item) },
   { id: 'generic.analyze', kind: 'generic', label: '分析', icon: 'mdi-creation-outline', risk: 'read', run: c => rules.classifyError(c.text) },
 ]
 export const actionsFor = kind => AI_ACTIONS.filter(a => a.kind === kind)

@@ -74,6 +74,10 @@
           <button v-for="a in nodeActions" :key="a.key" class="lm-btn ghost"
             @click="runNodeAction(a)">
             <v-icon size="14">{{ a.icon }}</v-icon>{{ $t(a.label) }}</button>
+          <button class="lm-btn ghost" @click="aiEr('er.table')">
+            <v-icon size="14">mdi-creation-outline</v-icon>{{ $t('关系解读') }}</button>
+          <button class="lm-btn ghost" :disabled="!manualToTable" @click="aiEr('er.join')">
+            <v-icon size="14">mdi-auto-fix</v-icon>{{ $t('生成 JOIN 草稿') }}</button>
         </div>
         <div class="er-panel-body">
           <div class="er-sec">{{ $t('字段') }}</div>
@@ -127,6 +131,7 @@ import { dbSchema, dbExportDdl } from '../../api/tauri.js'
 import DesignerSavedNext from './DesignerSavedNext.vue'
 import DataDictionaryDialog from './DataDictionaryDialog.vue'
 import { erTableActions } from '../../scene-actions2.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
 import { isReal, rawOf } from '../../api/real.js'
 import { mockSchema, getSetting, setSetting, typeKind } from '../../api/tools.js'
@@ -535,6 +540,17 @@ async function onDesignerDone(info) {
   if (savedTable.value) focusOn(savedTable.value)
 }
 // 阶段 2 ER 节点五出口：打开数据/新建查询/设计表/问 AI/导出 DDL
+// 原位 AI：关系解读只读；JOIN 草稿只复制不执行
+function aiEr(id) {
+  const t = selTable.value; if (!t) return
+  const other = tables.value.find(x => x.name === manualToTable.value)
+  runAiAction(id, { title: id === 'er.join' ? $t('生成 JOIN 草稿') : $t('关系解读'),
+    asset: props.asset, objectName: other ? `${t.name} × ${other.name}` : t.name,
+    table: t, tables: tables.value, a: t, b: other || {}, relations: allRelations.value,
+    evidence: [{ label: $t('表'), value: t.name }],
+    applyLabel: $t('复制草稿'),
+    onApply: text => navigator.clipboard?.writeText(text || '') })
+}
 const nodeActions = computed(() => selTable.value
   ? erTableActions({ asset: props.asset, db: curSchema.value,
       table: selTable.value.name, columns: selTable.value.columns })

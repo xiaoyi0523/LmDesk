@@ -1,5 +1,7 @@
 <template>
   <span class="conn-next">
+    <button class="lm-btn small" :title="$t('连接诊断')" @click="aiConn">
+      <v-icon size="13">mdi-creation-outline</v-icon>{{ $t('连接诊断') }}</button>
     <button v-for="a in actions" :key="a.key" class="lm-btn small"
       :disabled="a.disabled" :title="a.disabled ? $t(a.reason) : $t(a.label)"
       @click="go(a)">
@@ -14,12 +16,20 @@
 import { computed } from 'vue'
 import { connFailureActions } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
+import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ asset: { type: Object, default: null },
   error: { type: String, default: '' } })
 const actions = computed(() => connFailureActions(
   { asset: props.asset, error: props.error }))
 function go(a) { if (!a.disabled && a.intent) dispatchSceneIntent(a.intent) }
+// 原位 AI：连接失败分类诊断只读，修复走既有排查链
+function aiConn() {
+  runAiAction('conn.diagnose', { title: $t('连接诊断'), asset: props.asset,
+    objectName: props.asset?.name || '', text: props.error,
+    evidence: [{ label: $t('报错'), value: String(props.error || '').slice(0, 160) }] })
+}
 </script>
 
 <style scoped>

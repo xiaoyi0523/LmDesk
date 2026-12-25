@@ -45,7 +45,7 @@
         <button class="lm-icon-btn" :title="$t('格式化')" @click="formatSql"><v-icon size="15">mdi-code-parentheses</v-icon></button>
         <button class="lm-icon-btn" :title="$t('压缩')" @click="compressSql"><v-icon size="15">mdi-code-json</v-icon></button>
         <button class="tbtn teal" @click="run()"><v-icon size="15">mdi-play-circle-outline</v-icon>{{ $t('运行全部') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
-        <button class="tbtn plain" @click="showAiSql=true"><v-icon size="15">mdi-creation-outline</v-icon>AI</button>
+        <button class="tbtn plain" @click="showAiSql=true"><v-icon size="15">mdi-creation-outline</v-icon>AI</button><button class="tbtn plain" @click="aiDoc"><v-icon size="15">mdi-creation-outline</v-icon>{{ $t('查询解释') }}</button>
         <button v-if="queryError" class="tbtn plain" @click="askAiErr"><v-icon size="15">mdi-help-circle-outline</v-icon>{{ $t('问 AI') }}</button>
         <button class="tbtn plain" @click="saveQuery"><v-icon size="15">mdi-content-save-outline</v-icon>{{ $t('保存') }} <span class="hotkey">({{ hotkeyLabel('saveQuery') }})</span></button>
       </template>
@@ -55,7 +55,7 @@
         <select v-if="cfg.schemaLevel" v-model="schema" class="lm-input qsel" @change="pickSchema(schema)"><option v-for="s in schemas" :key="s">{{ s }}</option></select>
         <button class="tbtn teal" @click="run()"><v-icon size="15">mdi-play-circle-outline</v-icon>{{ $t('运行全部') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
         <button class="tbtn blue" @click="explain"><v-icon size="15">mdi-sitemap-outline</v-icon>{{ $t('执行计划') }}</button>
-        <button class="tbtn plain" @click="showAiSql=true"><v-icon size="15">mdi-creation-outline</v-icon>AI</button>
+        <button class="tbtn plain" @click="showAiSql=true"><v-icon size="15">mdi-creation-outline</v-icon>AI</button><button v-if="cfg.queryKind==='es'" class="tbtn plain" @click="aiDoc"><v-icon size="15">mdi-creation-outline</v-icon>{{ $t('查询解释') }}</button>
         <button v-if="queryError" class="tbtn plain" @click="askAiErr"><v-icon size="15">mdi-help-circle-outline</v-icon>{{ $t('问 AI') }}</button>
         <button class="tbtn plain" @click="formatSql">{{ $t('格式化') }}</button>
         <button class="tbtn plain" @click="compressSql">{{ $t('压缩') }}</button>
@@ -266,7 +266,7 @@ import CanvasGrid from '../shared/CanvasGrid.vue'
 import TableUiPanel from '../shared/TableUiPanel.vue'
 import { effectiveTableUi } from '../shared/table-ui.js'
 import { askAiAboutError } from '../../api/ai.js'
-import { queryKindFill } from '../../scene-actions2.js'
+import { queryKindFill } from '../../scene-actions2.js'; import { runAiAction } from '../ai-inline/ai-inline.js'
 import { parseDirs, createDir, toggleDirCollapsed,
   groupRows, PAGE_SIZES } from '../../utils/db-features.js'
 import { t as $t } from '../../locales/index.js'
@@ -429,6 +429,8 @@ const sql = ref(cfg.queryKind==='mongo' ? 'db.users.find({ age: { $gte: 18 } }).
 
   : 'SELECT id, name, email, age, created_at\nFROM users\nWHERE age >= 18\nORDER BY created_at DESC\nLIMIT 100;')
 // 快捷键提示随注册表绑定动态显示；executeSelected 只执行选区/光标所在语句，绝不误跑全量
+// 原位 AI：Mongo/ES 查询解释，改写草稿只填回编辑器
+function aiDoc() { runAiAction('doc.query', { title: $t('查询解释'), asset: props.asset, objectName: db.value || '', queryKind: cfg.queryKind, text: sql.value, evidence: [{ label: $t('库'), value: db.value || '—' }], applyLabel: $t('应用草稿'), onApply: t => { if (t) sql.value = t } }) }
 const sqlEditor = ref(null)
 const hkVer = ref(0)
 const hotkeyLabel = id => { void hkVer.value; return formatCombo(getBinding(id)) }

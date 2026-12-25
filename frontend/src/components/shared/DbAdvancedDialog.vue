@@ -74,6 +74,8 @@
               {{ o.name }}（{{ o.kind }}）</option>
           </select>
           <span class="muted hint">{{ $t('共 {0} 个对象', [effectiveObjects.length]) }}</span>
+          <button class="lm-btn ghost sm" :disabled="!depName" @click="aiDeps">
+            <v-icon size="13">mdi-creation-outline</v-icon>{{ $t('依赖解读') }}</button>
         </div>
         <div class="deps-grid">
           <div class="deps-col">
@@ -184,6 +186,8 @@
         <pre v-if="diffText" class="mono pre-box">{{ diffText }}</pre>
         <div class="row">
           <input v-model="commitMsg" class="lm-input grow" :placeholder="$t('提交说明')">
+          <button class="lm-btn ghost" :disabled="!checkedGitFiles.length" @click="aiGit">
+            <v-icon size="13">mdi-creation-outline</v-icon>{{ $t('变更摘要') }}</button>
           <button class="lm-btn primary" :disabled="busy || !commitMsg.trim() || !checkedGitFiles.length"
             @click="gitCommit">
             <v-icon size="13">mdi-check</v-icon>{{ $t('提交 {0} 个文件', [checkedGitFiles.length]) }}</button>
@@ -209,6 +213,7 @@ import { findUsages, applyRenameToText } from '../../utils/sql-refactor.js'
 import { buildDepGraph, impactOf, dependenciesOf, findBrokenRefs } from '../../utils/sql-deps.js'
 import { errText } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const props = defineProps({
   asset: { type: Object, default: null },
@@ -487,6 +492,20 @@ async function showDiff(f) {
       `--- a/${f.path}\n+++ b/${f.path}\n@@ ${$t('示例差异')} @@\n- amount decimal(10,2)\n+ amount decimal(12,2)`)
     diffText.value = typeof res === 'string' ? res : res?.diff || JSON.stringify(res, null, 2)
   })
+}
+// 原位 AI：依赖解读只读；变更摘要草稿只填提交说明，提交仍走原按钮
+function aiDeps() {
+  runAiAction('deps.node', { title: $t('依赖解读'), asset: props.asset,
+    objectName: depName.value, name: depName.value, depLayers: depLayers.value,
+    impactLayers: impactLayers.value, brokenRefs: brokenRefs.value,
+    evidence: [{ label: $t('对象'), value: depName.value }] })
+}
+function aiGit() {
+  runAiAction('git.summary', { title: $t('变更摘要'), asset: props.asset,
+    objectName: currentBranch.value, files: checkedGitFiles.value,
+    diffText: diffText.value,
+    evidence: [{ label: $t('文件'), value: checkedGitFiles.value.length }],
+    applyLabel: $t('填入提交说明'), onApply: text => { commitMsg.value = text || '' } })
 }
 async function gitCommit() {
   await run(async () => {

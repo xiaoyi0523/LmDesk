@@ -74,6 +74,8 @@
                 @click="bigKeyAction(r, a)">
                 <v-icon size="15">{{ a.icon }}</v-icon>
               </button>
+              <button class="lm-icon-btn sm" :title="$t('大 key 动作')" @click.stop="aiBig(r)">
+                <v-icon size="15">mdi-creation-outline</v-icon></button>
               <button class="lm-icon-btn sm danger" :title="$t('删除')" @click.stop="$emit('delete-key', r.key)">
                 <v-icon size="15">mdi-delete-outline</v-icon>
               </button>
@@ -97,6 +99,7 @@ import { friendlyError } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 import { redisBigKeyActions } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
+import { runAiAction } from '../ai-inline/ai-inline.js'
 
 const props = defineProps({
   modelValue: Boolean,
@@ -108,6 +111,12 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:modelValue', 'open-key', 'delete-key'])
 // 阶段 2 大 key 页：打开键/建清理归档草稿/问 AI
+// 原位 AI：大 key 归档/清理草稿只复制不执行
+function aiBig(r) {
+  runAiAction('redis.bigkey', { title: $t('大 key 动作'), asset: props.asset,
+    objectName: r.key, row: r, evidence: [{ label: $t('内存'), value: fmtBytes(r.memory) }],
+    applyLabel: $t('复制草稿'), onApply: t => navigator.clipboard?.writeText(t || '') })
+}
 function bigKeyAction(r, a) {
   if (a.key === 'open-key') { emit('open-key', r); return }
   if (a.intent) dispatchSceneIntent(a.intent)
