@@ -66,18 +66,18 @@ if (!release.includes('平台签名环境（有证书才注入')) {
   fail('release.yml 缺少条件注入签名环境步骤（空证书会触发 codesign 失败）')
 }
 // tauri-action 步骤的 env 块里不许出现平台证书变量
-const tauriIdx = release.indexOf('tauri-apps/tauri-action')
+const tauriIdx = release.indexOf('- name: 打包（Tauri 2）')
 if (tauriIdx >= 0) {
   const block = release.slice(tauriIdx, release.indexOf('\n      - name:', tauriIdx + 1) > 0
     ? release.indexOf('\n      - name:', tauriIdx + 1) : undefined)
   for (const v of ['APPLE_CERTIFICATE', 'APPLE_SIGNING_IDENTITY', 'APPLE_ID',
     'APPLE_TEAM_ID', 'WINDOWS_CERTIFICATE']) {
     if (new RegExp(`^\\s+${v}:`, 'm').test(block)) {
-      fail(`release.yml tauri-action 步骤 env 直接含 ${v}，空 Secret 会触发签名失败；改走条件注入`)
+      fail(`release.yml 打包步骤 env 直接含 ${v}，空 Secret 会触发签名失败；改走条件注入`)
     }
   }
 } else {
-  fail('release.yml 未找到 tauri-action 步骤')
+  fail('release.yml 未找到打包（Tauri 2）步骤')
 }
 
 // ---- 3. 版本守卫跨平台路径 ----

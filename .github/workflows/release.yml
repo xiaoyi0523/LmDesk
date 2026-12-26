@@ -418,10 +418,15 @@ jobs:
           ls -la src-tauri/binaries "target/$TARGET/release/bundle/worker"
           echo "built=true" >> "$OUTFILE"
 
+      # 直跑 tauri CLI 并落日志：tauri-action 失败只报 exit code，
+      # 公开 annotations 里看不到根因（0.1.9 两 Mac 包同挂无从排查）；
+      # 失败时把日志尾部错误行打成 ::error:: 注释，dmg/hdiutil 类
+      # 瞬时失败（Resource busy/AppleEvent 超时）自动重试一次。
       - name: 打包（Tauri 2）
-        uses: tauri-apps/tauri-action@v0
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_ARGS: ${{ matrix.tauri_args }}
+          BUNDLES: ${{ matrix.bundles }}
           # updater 签名：私钥只经 Secrets 注入，绝不写进仓库/日志
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -438,10 +443,32 @@ jobs:
           # 路径对不上，linuxdeploy 报 Could not find dependency: libduckdb.so。
           # 用 LD_LIBRARY_PATH 指到下载的 DuckDB 目录，linuxdeploy 即可找到并打包进 AppDir。
           LD_LIBRARY_PATH: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
-        with:
-          projectPath: .
-          tauriScript: npx --yes @tauri-apps/cli@${{ env.TAURI_CLI_VERSION }}
-          args: ${{ matrix.tauri_args }} --bundles ${{ matrix.bundles }} --verbose
+        run: |
+          set -uo pipefail
+          LOG="$RUNNER_TEMP/tauri-build.log"
+          attempt=1
+          while :; do
+            echo "tauri build attempt $attempt"
+            eval "npx --yes @tauri-apps/cli@${TAURI_CLI_VERSION} build $TAURI_ARGS --bundles $BUNDLES --verbose" 2>&1 | tee "$LOG"
+            code=${PIPESTATUS[0]}
+            if [ "$code" -eq 0 ]; then break; fi
+            if [ "$attempt" -lt 2 ] && grep -qiE 'hdiutil|Resource busy|AppleEvent|bundle_dmg' "$LOG"; then
+              echo "::warning::dmg 打包瞬时失败，30 秒后重试一次"
+              sleep 30
+              attempt=2
+              continue
+            fi
+            echo "::error::tauri build failed exit=$code attempt=$attempt"
+            grep -iE 'error|failed|hdiutil|codesign|panic' "$LOG" | tail -n 25 | while IFS= read -r line; do
+              esc=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g')
+              echo "::error::$esc"
+            done
+            tail -n 15 "$LOG" | while IFS= read -r line; do
+              esc=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g')
+              echo "::error::tail: $esc"
+            done
+            exit "$code"
+          done
 
       # ad-hoc 临时签名必须真落到产物上：签名缺失/损坏正是 macOS 报
       # 「已损坏」的根源，打包后当场验，验不过不许发（Developer ID 路径同样验）
