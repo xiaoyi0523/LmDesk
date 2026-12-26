@@ -26,6 +26,7 @@ test('P1-1 上传快照：目标固定为创建时目录，之后切目录不影
     localPath: '/tmp/report.pdf', remoteDir: filePath,
   })
   filePath = '/etc' // 用户随后切换目录
+  assert.equal(filePath, '/etc')
   assert.equal(snap.remotePath, '/home/u/docs/report.pdf')
   assert.equal(snap.targetPath, '/home/u/docs/report.pdf')
   assert.equal(snap.sourcePath, '/tmp/report.pdf')
@@ -48,6 +49,7 @@ test('P1-1 批量下载：一次性生成全部路径，逐个执行期间切目
   })
   // 模拟第一个任务执行期间用户切目录、切连接，后续任务仍用快照
   filePath = '/root'; assetId = 'a2'
+  assert.equal(filePath, '/root'); assert.equal(assetId, 'a2')
   assert.deepEqual(plans.map(p => p.snapshot.remotePath),
     ['/var/log/app.log', '/var/log/archive', '/var/log/sub.txt'])
   assert.deepEqual(plans.map(p => p.snapshot.localPath),
