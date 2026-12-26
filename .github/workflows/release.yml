@@ -444,6 +444,9 @@ jobs:
           # 用 LD_LIBRARY_PATH 指到下载的 DuckDB 目录，linuxdeploy 即可找到并打包进 AppDir。
           LD_LIBRARY_PATH: ${{ github.workspace }}/${{ matrix.duckdb_dir }}
         run: |
+          # runner 的 bash 带 -e：不关掉的话打包失败管线直接退出，
+          # 下面的错误行注释根本发不出来（第二轮实测）
+          set +e
           set -uo pipefail
           LOG="$RUNNER_TEMP/tauri-build.log"
           attempt=1
