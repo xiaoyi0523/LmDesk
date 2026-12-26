@@ -9,7 +9,7 @@
         <span class="sp"></span>
         <span v-if="approval?.timeoutSecs" class="meta">{{ approval.timeoutSecs }}s</span>
       </div>
-      <div class="approval-summary">{{ approval?.summary || displaySummary }}</div>
+      <div class="approval-summary" :title="approval?.summary || displaySummary">{{ approval?.summary || displaySummary }}</div>
       <pre v-if="approvalDetail" class="approval-detail mono">{{ approvalDetail }}</pre>
       <div v-if="approval?.reason" class="approval-reason">{{ $t(approval.reason) }}</div>
       <div v-if="approvalError" class="approval-error">{{ approvalError }}</div>
@@ -41,7 +41,7 @@
     <div v-else-if="kind === 'command'" class="term-box" @click="hasDetail && (open = !open)">
       <div class="term-cmd mono">
         <span class="term-prompt">$</span>
-        <span class="term-text">{{ commandText }}</span>
+        <span class="term-text" :title="commandText">{{ commandText }}</span>
         <v-icon v-if="card.status === 'running'" size="14" class="mdi-spin term-spin">mdi-loading</v-icon>
         <span v-else-if="card.exitCode != null" class="term-exit" :class="{ bad: card.exitCode !== 0 }">exit {{ card.exitCode }}</span>
       </div>
@@ -63,7 +63,7 @@
       <span class="file-ico"><v-icon size="17">{{ fileIcon }}</v-icon></span>
       <span class="file-main">
         <span class="file-title" :title="fileTitle">{{ fileTitle }}</span>
-        <span class="file-sub">{{ fileSub }}</span>
+        <span class="file-sub" :title="fileSub">{{ fileSub }}</span>
       </span>
       <span v-if="kind === 'logs' && logErrors" class="err-badge">{{ $t('{0} 错误', [logErrors]) }}</span>
       <span v-if="card.additions != null" class="add">+{{ card.additions }}</span>
@@ -203,7 +203,7 @@ const approvalDetail = computed(() => {
 .approval-head{display:flex;align-items:center;gap:7px}
 .approval-ico{color:var(--warning)}
 .approval-title{font-size:13px;font-weight:700;color:var(--text)}
-.approval-summary{font-size:12.5px;color:var(--text-2);margin-top:6px;word-break:break-word}
+.approval-summary{font-size:12.5px;color:var(--text-2);margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .approval-detail{background:var(--surface);border-radius:8px;padding:8px 11px;margin:8px 0 0;
   font-size:12px;line-height:1.6;color:var(--text);overflow:auto;max-height:200px;white-space:pre-wrap;word-break:break-word}
 .approval-reason{font-size:12px;color:var(--danger);margin-top:8px;line-height:1.55}

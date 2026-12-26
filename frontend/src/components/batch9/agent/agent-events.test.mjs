@@ -7,6 +7,7 @@ import {
   groupBlocks, opSummary, formatDurationParts, normalizeChart, diffStats,
   parseDiffLines, resolveApproval, fileChangeRevertable,
   toolDisplayKind, parseTableName, parseRowCount, countLogErrors, deriveSources,
+  summarizeCommandLabel, truncateLabel,
 } from './agent-events.js'
 
 test('SQL 工具链：思考→Table DDL→运行中蓝字摘要→结果详情→正文→完成', () => {
@@ -409,4 +410,32 @@ test('过程展示：上下文注入→技能→表卡/日志/进度→来源去
 
   assert.deepEqual(deriveSources(s).map(x => x.label),
     ['生产库', 'orders 表', 'lmdesk-web 日志'])
+})
+
+test('来源胶囊：长命令压成摘要、EVAL 不带脚本、全文进 detail', () => {
+  const scan = Array(6).fill('SCAN 0 COUNT 200 MATCH bull*').join('\n')
+  assert.equal(summarizeCommandLabel(scan), 'SCAN ×6')
+  assert.equal(summarizeCommandLabel('DBSIZE INFO memory INFO keyspace'), 'DBSIZE · INFO ×2')
+  assert.equal(summarizeCommandLabel('GET user_status:1'), 'GET user_status:1')
+  const lua = 'EVAL "local c={} repeat local r=redis.call(\'SCAN\',cur) until cur==\'0\' return c" 0'
+  const evalLabel = summarizeCommandLabel(lua)
+  assert.match(evalLabel, /^EVAL · Lua 脚本 \d+ 字$/)
+  assert.ok(!evalLabel.includes('redis.call'))
+  assert.ok(truncateLabel('x'.repeat(100)).length <= 42)
+
+  const s = createAgentState(1000)
+  applyAgentEvent(s, { kind: 'context', status: 'done',
+    items: [{ kind: 'database', label: '本机 Redis', source: '本机 Redis' }] }, { now: 1000 })
+  applyAgentEvent(s, { kind: 'tool_result', id: 'r1', tool: 'redis_command',
+    args: { command: scan }, output: 'ok' }, { now: 1100 })
+  applyAgentEvent(s, { kind: 'tool_result', id: 'r2', tool: 'redis_command',
+    args: { command: lua }, output: 'ok' }, { now: 1200 })
+  const sources = deriveSources(s)
+  assert.deepEqual(sources.map(x => x.label),
+    ['本机 Redis', 'SCAN ×6', evalLabel])
+  assert.equal(sources[1].detail, scan)
+  assert.equal(sources[2].detail, lua)
+  for (const src of sources) assert.ok(src.label.length <= 42)
+  // 工具卡 summary 同样是短摘要，不再整段命令
+  assert.equal(s.blocks.find(b => b.id === 'r1').summary, 'SCAN ×6')
 })

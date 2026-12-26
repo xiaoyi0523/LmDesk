@@ -24,14 +24,14 @@
           <v-icon v-else size="13">mdi-check</v-icon>
         </span>
         <span>{{ b.status === 'running' ? $t('上下文注入中') : $t('上下文已注入') }}</span>
-        <span class="step-detail">{{ contextDetail(b) }}</span>
+        <span class="step-detail" :title="contextDetail(b)">{{ contextDetail(b) }}</span>
       </div>
       <!-- 调用技能 -->
       <div v-else-if="b.type === 'skill' && expanded && b.skills?.length" class="step-row">
         <span class="step-ico done"><v-icon size="13">mdi-check</v-icon></span>
         <span>{{ $t('已调用技能') }}</span>
-        <span v-for="s in b.skills" :key="s.id" class="skill-chip">
-          <v-icon size="12">mdi-lightning-bolt-outline</v-icon>{{ s.name }}<template v-if="s.level"> · {{ s.level }}</template>
+        <span v-for="s in b.skills" :key="s.id" class="skill-chip" :title="s.name">
+          <v-icon size="12">mdi-lightning-bolt-outline</v-icon><span class="chip-text">{{ s.name }}<template v-if="s.level"> · {{ s.level }}</template></span>
         </span>
       </div>
       <!-- 思考中 -->
@@ -67,8 +67,8 @@
 
     <!-- 引用来源 -->
     <div v-if="sources.length && state.status !== 'running'" class="sources">
-      <span v-for="s in sources" :key="s.kind + s.label" class="source-chip">
-        {{ $t('来源') }} · {{ s.label }}</span>
+      <span v-for="s in sources" :key="s.kind + s.label" class="source-chip"
+        :title="s.detail || s.label">{{ $t('来源') }} · {{ s.label }}</span>
     </div>
   </div>
 </template>
@@ -166,9 +166,10 @@ onUnmounted(() => clearInterval(timer))
   align-items:center;justify-content:center;color:#fff;background:var(--success)}
 .step-ico.running{background:transparent;color:var(--primary);border:2px solid var(--primary);border-top-color:transparent}
 .step-ico.error{background:var(--danger)}
-.step-detail{font-size:11.5px;color:var(--muted)}
+.step-detail{font-size:11.5px;color:var(--muted);min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .skill-chip{display:inline-flex;align-items:center;gap:4px;background:var(--surface-2);
-  border:1px solid var(--border-soft);border-radius:100px;padding:2px 10px;font-size:11.5px;font-weight:600;color:var(--text)}
+  border:1px solid var(--border-soft);border-radius:100px;padding:2px 10px;font-size:11.5px;font-weight:600;color:var(--text);max-width:260px}
+.chip-text{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .thinking-block{margin:2px 0 6px}
 .thinking-head{display:flex;align-items:center;gap:6px;width:100%;padding:4px 2px;
   font-size:12.5px;color:var(--muted);text-align:left;border-radius:6px}
@@ -180,5 +181,6 @@ onUnmounted(() => clearInterval(timer))
   white-space:pre-wrap;word-break:break-word}
 .sources{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
 .source-chip{background:var(--surface-2);border:1px solid var(--border-soft);border-radius:100px;
-  padding:3px 11px;font-size:11px;color:var(--muted)}
+  padding:3px 11px;font-size:11px;color:var(--muted);max-width:min(340px,100%);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 </style>

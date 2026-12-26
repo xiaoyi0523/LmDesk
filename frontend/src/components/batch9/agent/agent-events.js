@@ -142,13 +142,64 @@ export function countLogLines(output) {
   const t = String(output || '').trim()
   return t ? t.split('\n').length : 0
 }
-/** 引用来源：上下文注入项 + 已完成工具实际碰到的表/日志/文件，去重。 */
+// 来源/标签短文本：整段命令、Lua 脚本、长 SQL 绝不原样进胶囊——
+// 命令类压成「命令名 ×次数」摘要，EVAL 只留脚本字数，其余超长截断；
+// 全文保留在 detail 里供悬停查看（历史长来源渲染时同样收敛）。
+const REDIS_COMMANDS = new Set(('GET SET MGET MSET HGET HSET HGETALL HMGET HDEL HEXISTS HLEN '
+  + 'LPUSH RPUSH LPOP RPOP LLEN LRANGE LTRIM SADD SREM SMEMBERS SCARD SISMEMBER '
+  + 'ZADD ZREM ZRANGE ZREVRANGE ZCARD ZSCORE ZRANGEBYSCORE XADD XLEN XRANGE XREAD '
+  + 'SCAN TYPE TTL PTTL EXPIRE PERSIST EXISTS DEL KEYS DBSIZE INFO EVAL EVALSHA '
+  + 'PING SELECT AUTH FLUSHDB FLUSHALL CONFIG SLOWLOG MONITOR '
+  + 'SUBSCRIBE PUBLISH INCR DECR INCRBY APPEND STRLEN GETRANGE SETEX SETNX').split(' '))
+export function truncateLabel(text, max = 42) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim()
+  return t.length > max ? t.slice(0, max - 1) + '…' : t
+}
+/** 命令文本 → 短摘要：单条短命令原样；多条按命令名计数；EVAL 不带脚本正文。 */
+export function summarizeCommandLabel(command) {
+  const raw = String(command || '').trim()
+  if (!raw) return ''
+  // 脚本内含引号：贪婪匹配到「引号 + numkeys」为止，后面才是后续命令
+  const evalMatch = raw.match(/^EVAL(?:SHA)?\s+["']([\s\S]*)["']\s+\d+(?:\s+([\s\S]*))?$/i)
+    || raw.match(/^EVAL(?:SHA)?\s+["']([\s\S]*)["']\s*$/i)
+  if (evalMatch) {
+    const rest = String(evalMatch[2] || '').trim()
+    const tail = rest ? ' · ' + summarizeCommandLabel(rest) : ''
+    return `EVAL · Lua 脚本 ${evalMatch[1].length} 字${tail}`
+  }
+  // 按行/分号拆多条；单行里连写多条时靠已知命令名识别
+  const segments = raw.split(/[\n;]+/).map(x => x.trim()).filter(Boolean)
+  const names = []
+  for (const seg of segments) {
+    const tokens = seg.split(/\s+/)
+    const hitIdx = tokens.map((tok, i) => (REDIS_COMMANDS.has(tok.toUpperCase()) ? i : -1))
+      .filter(i => i >= 0)
+    // 单行连写多条：命令名出现 ≥3 次，或第 2 个命令名不在参数位（>1）
+    if (hitIdx.length >= 3 || (hitIdx.length === 2 && hitIdx[1] > 1))
+      names.push(...hitIdx.map(i => tokens[i].toUpperCase()))
+    else if (hitIdx.length) names.push(tokens[hitIdx[0]].toUpperCase())
+  }
+  const single = segments.length === 1 && names.length <= 1
+  if (single) return truncateLabel(raw)
+  if (!names.length) return truncateLabel(raw)
+  const counts = new Map()
+  for (const n of names) counts.set(n, (counts.get(n) || 0) + 1)
+  const parts = [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n))
+  const shown = parts.slice(0, 4).join(' · ')
+  return parts.length > 4 ? `${shown} · 等 ${names.length} 条` : shown
+}
+const isCommandTool = (tool) => /redis_command|mongo_query/.test(String(tool || '').toLowerCase())
+
+/** 引用来源：上下文注入项 + 已完成工具实际碰到的表/日志/文件，去重。
+ *  label 恒为短标签，detail 保留全文供悬停。 */
 export function deriveSources(state) {
   const out = [], seen = new Set()
-  const push = (kind, label) => {
-    const text = String(label || '').trim()
+  const push = (kind, label, detail) => {
+    const full = String(detail || label || '').trim()
+    const text = truncateLabel(label)
     if (!text || seen.has(kind + ':' + text)) return
-    seen.add(kind + ':' + text); out.push({ kind, label: text })
+    seen.add(kind + ':' + text)
+    out.push({ kind, label: text, detail: full !== text ? full : '' })
   }
   for (const b of (Array.isArray(state?.blocks) ? state.blocks : [])) {
     if (!b || typeof b !== 'object') continue
@@ -156,7 +207,14 @@ export function deriveSources(state) {
       for (const it of (Array.isArray(b.items) ? b.items : [])) if (it?.source) push(it.kind || 'context', it.source)
     if (!TOOL_CARD_TYPES.has(b.type) || b.status !== 'done') continue
     const kind = toolDisplayKind(b)
-    if (kind === 'database') push('database', parseTableName(b) ? parseTableName(b) + ' 表' : (b.args?.database || b.args?.schema || b.summary))
+    if (kind === 'database') {
+      const table = parseTableName(b)
+      if (table) push('database', table + ' 表')
+      else if (isCommandTool(b.tool)) {
+        const cmd = String(pick(b.args, ['command', 'query', 'filter']) || b.summary || '')
+        push('database', summarizeCommandLabel(cmd), cmd)
+      } else push('database', b.args?.database || b.args?.schema || b.summary)
+    }
     else if (kind === 'logs') push('logs', (b.args?.container || b.args?.container_id || b.args?.name || '') + ' 日志')
     else if (kind === 'file') push('file', String(b.args?.path || b.args?.file_path || b.summary || '').split('/').pop())
   }
@@ -165,7 +223,7 @@ export function deriveSources(state) {
 
 function deriveSummary(tool, cardType, args, raw) {
   const explicit = pick(raw, ['summary', 'title', 'label', 'description', 'desc'])
-  if (explicit) return String(explicit)
+  if (explicit) return isCommandTool(tool) ? summarizeCommandLabel(explicit) : String(explicit)
   const sql = pick(args, ['sql', 'query', 'statement'])
   const n = String(tool || '').toLowerCase()
   if (/ddl|create_table|describe/.test(n)) {
@@ -193,7 +251,8 @@ function deriveSummary(tool, cardType, args, raw) {
     if (schema && table) return `${tool} ${schema}.${table}`
     return schema ? `${tool} ${schema}` : tool
   }
-  if (n === 'redis_command' || n === 'mongo_query') return String(pick(args, ['command', 'query', 'filter']) || tool)
+  if (n === 'redis_command' || n === 'mongo_query')
+    return summarizeCommandLabel(pick(args, ['command', 'query', 'filter']) || tool)
   if (n === 'webfetch') return String(pick(args, ['url']) || tool)
   if (n === 'websearch') return String(pick(args, ['query', 'keyword']) || tool)
   const hint = pick(args, ['path', 'table', 'database', 'schema', 'name', 'file', 'target', 'host', 'url', 'tunnel_id', 'pattern'])
