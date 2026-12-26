@@ -7,13 +7,14 @@
 // 下次写入自动升级为信封 { v, data }；纯字符串键走 readString/writeString
 // 原样存取，不改变既有键的存储形态。
 //
-// 未迁移的裸 localStorage（盘点结论，2026-12-26）：全仓裸调用
-// getItem/setItem/removeItem 由约 140 处降至 57 处（17 文件），
-// 剩余为一次性跨组件信令键（lmdesk-setting-page/row、lmdesk-pending-*、
-// lmdesk-tunnel/transfer-focus）、锁屏哈希（敏感键，Setting/LockScreen
-// 直读比对，迁入须走 allowSensitive 登记）与各视图内部偏好散键
-// （ai/tools/roadmap-c/safety/MonitorPanel/SyncDialog 等），
-// 随第 2/3 批 UI 优化逐个迁移。本批已迁：主题/强调色/语言/设置镜像、
+// 未迁移的裸 localStorage（盘点结论，2026-12-26 第 2 批后）：全仓裸调用
+// getItem/setItem/removeItem 由约 140 处降至 43 处（14 文件），
+// 数据库相关已清零（第 2 批迁 last-db、lmdesk-pending-fill/db-nav、
+// lmdesk-setting:*、同步检查点、查询参数历史）；剩余为跨组件信令键
+// （lmdesk-setting-page/row、lmdesk-tunnel/transfer-focus）、锁屏哈希
+// （敏感键，Setting/LockScreen 直读比对，迁入须走 allowSensitive 登记）
+// 与各视图内部偏好散键（ai/roadmap-c/safety/MonitorPanel 等），
+// 随第 3 批 UI 优化逐个迁移。第 1 批已迁：主题/强调色/语言/设置镜像、
 // 标签、快捷命令、已保存查询、查询草稿、表目录/视图偏好、置顶、
 // 收藏路径、关闭行为、快捷键绑定、表格连接覆盖、记住解锁、
 // 全局搜索最近记录、空分组、内置终端收藏。

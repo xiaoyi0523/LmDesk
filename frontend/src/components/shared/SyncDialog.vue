@@ -145,7 +145,7 @@ import { loadAssets, mockSchema, mockSyncSchema, mockSyncData } from '../../api/
 // sync_kind_check 放行 13 种数据源任意源→目标）
 const SYNC_KINDS = ['mysql','mariadb','postgres','postgresql','sqlite','sqlite3','duckdb','sql_server','sqlserver',
   'clickhouse','doris','starrocks','tdengine','cassandra','mongo','mongodb','elasticsearch','redis']
-import { errText } from '../../utils/errors.js'
+import { errText } from '../../utils/errors.js'; import { storage } from '../../utils/storage.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ sourceAsset: { type: Object, default: null }, assets: { type: Array, default: null },
@@ -177,9 +177,9 @@ const loadingSchemas = ref(false)
 const checkpoint = ref(null)
 const checkpointKey = () => 'lmdesk-sync-checkpoint-' + (sourceId.value || '') + '-' + (targetId.value || '') + '-' + (schema.value || '') + '-' + mode.value
 function loadCheckpoint() {
-  try { checkpoint.value = JSON.parse(localStorage.getItem(checkpointKey()) || 'null') } catch { checkpoint.value = null }
+  checkpoint.value = storage.read(checkpointKey(), null)
 }
-function clearCheckpoint() { localStorage.removeItem(checkpointKey()); checkpoint.value = null }
+function clearCheckpoint() { storage.remove(checkpointKey()); checkpoint.value = null }
 async function resumeCheckpoint() {
   if (!checkpoint.value) return
   const done = new Set(checkpoint.value.doneIds || [])
@@ -326,7 +326,7 @@ onUnmounted(() => offProgress?.())
 async function execute() {
   const items = mode.value === 'schema' ? checkedSchema.value : checkedData.value
   if (!items.length) return
-  localStorage.setItem(checkpointKey(), JSON.stringify({ total: items.length, doneIds: [], at: Date.now() }))
+  storage.write(checkpointKey(), { total: items.length, doneIds: [], at: Date.now() })
   loadCheckpoint()
   // SAFE02/03：删除/整表覆盖默认不勾选（对比时已处理），执行前统一变更预览
   executing.value = true; err.value = ''; report.value = null
@@ -350,7 +350,7 @@ async function execute() {
     const failedIds = new Set((report.value.failed || []).map(f => f.id))
     const doneList = items.filter(i => !failedIds.has(i.id)).map(i => i.id)
     if (failedIds.size) {
-      localStorage.setItem(checkpointKey(), JSON.stringify({ total: items.length, doneIds: doneList, at: Date.now() }))
+      storage.write(checkpointKey(), { total: items.length, doneIds: doneList, at: Date.now() })
       loadCheckpoint()
     } else clearCheckpoint()
     const doneIds = new Set(items.map(i => i.id))

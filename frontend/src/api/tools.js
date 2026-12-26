@@ -3,6 +3,7 @@
 import { inTauriEnv, assetList, settingGet, settingSet } from './tauri.js'
 import { allAssets } from '../mock/data.js'
 import { t as $t } from '../locales/index.js'
+import { storage } from '../utils/storage.js'
 
 export const kindType = { mysql:'MySQL', postgres:'PostgreSQL', sqlite:'SQLite', redis:'Redis', duckdb:'DuckDB',
   sql_server:'SQLServer', mongo:'MongoDB', ssh:'SSH', docker:'Docker', ftp:'SFTP', telnet:'Telnet', serial:'串口',
@@ -27,11 +28,11 @@ export async function loadAssets() {
 // 设置读写：真环境走 setting_get/setting_set，浏览器 localStorage 降级
 export async function getSetting(key) {
   if (inTauriEnv()) return settingGet(key)
-  try { return localStorage.getItem('lmdesk-setting:' + key) } catch { return null }
+  return storage.readString('lmdesk-setting:' + key, null)
 }
 export async function setSetting(key, value) {
   if (inTauriEnv()) return settingSet(key, value)
-  try { localStorage.setItem('lmdesk-setting:' + key, value) } catch {}
+  storage.writeString('lmdesk-setting:' + key, value)
 }
 export const fmtBytes = (n) => {
   if (!n) return '0 B'
@@ -210,15 +211,14 @@ export const mockHistory = [
 if (inTauriEnv()) { mockTunnels.list = []; mockTunnels.status = {}; mockHistory.length = 0 }
 // 全局查询历史「填回编辑器」跨视图传递：目标视图可能尚未挂载，先存待办，挂载时取走
 export function setPendingFill(fill) {
-  try { localStorage.setItem('lmdesk-pending-fill', JSON.stringify({ ...fill, at: Date.now() })) } catch {}
+  storage.write('lmdesk-pending-fill', { ...fill, at: Date.now() })
 }
 export function takePendingFill(asset) {
   try {
-    const raw = localStorage.getItem('lmdesk-pending-fill'); if (!raw) return null
-    const fill = JSON.parse(raw)
+    const fill = storage.read('lmdesk-pending-fill', null); if (!fill) return null
     const match = (fill.assetId == null && !fill.assetName) || String(fill.assetId) === String(asset?.raw?.id ?? asset?.id) || fill.assetName === asset?.name
     if (!match || Date.now() - fill.at > 30000) return null
-    localStorage.removeItem('lmdesk-pending-fill')
+    storage.remove('lmdesk-pending-fill')
     return fill
   } catch { return null }
 }
@@ -227,22 +227,20 @@ export function takePendingFill(asset) {
 // 先存待办，视图挂载并连上元数据后取走打开对应表；已挂载时走 lmdesk:db-nav 事件，
 // 视图处理事件时清掉待办，避免下次挂载重复打开。
 export function setPendingDbNav(nav) {
-  try { localStorage.setItem('lmdesk-pending-db-nav', JSON.stringify({ ...nav, at: Date.now() })) } catch {}
+  storage.write('lmdesk-pending-db-nav', { ...nav, at: Date.now() })
 }
 export function takePendingDbNav(asset) {
   try {
-    const raw = localStorage.getItem('lmdesk-pending-db-nav'); if (!raw) return null
-    const nav = JSON.parse(raw)
+    const nav = storage.read('lmdesk-pending-db-nav', null); if (!nav) return null
     const match = String(nav.assetId) === String(asset?.raw?.id ?? asset?.id)
     if (!match || Date.now() - nav.at > 30000) return null
-    localStorage.removeItem('lmdesk-pending-db-nav')
+    storage.remove('lmdesk-pending-db-nav')
     return nav
   } catch { return null }
 }
 export function clearPendingDbNav(assetId) {
   try {
-    const raw = localStorage.getItem('lmdesk-pending-db-nav'); if (!raw) return
-    const nav = JSON.parse(raw)
-    if (String(nav.assetId) === String(assetId)) localStorage.removeItem('lmdesk-pending-db-nav')
+    const nav = storage.read('lmdesk-pending-db-nav', null); if (!nav) return
+    if (String(nav.assetId) === String(assetId)) storage.remove('lmdesk-pending-db-nav')
   } catch {}
 }

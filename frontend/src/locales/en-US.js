@@ -14,6 +14,7 @@ import part11 from './en-US/part-11.js'
 import part14 from './en-US/part-14.js'
 import part15 from './en-US/part-15.js'
 import part12 from './en-US/part-12.js'
+import part16 from './en-US/part-16.js'
 
 export default { ...part01, ...part02, ...part03, ...part04, ...part05, ...part06, ...part07, ...part08, ...part13, ...part09, ...part10,
-  ...part11, ...part14, ...part15, ...part12 }
+  ...part11, ...part14, ...part15, ...part12, ...part16 }

@@ -68,14 +68,13 @@
       <span class="sp"></span><span class="muted">{{ runMsg }}</span>
     </div>
     <div class="split">
-      <div class="editor-wrap" :style="{flex:resultRows.length||queryError?1.1:1}"><div class="gutter"><div v-for="i in lines" :key="i">{{ i }}</div></div>
+      <QueryParamPanel v-if="!cfg.queryKind" :wb="wb" />
+      <div class="editor-wrap" :style="{flex:wb.results.value.length||queryError?1.1:1}"><div class="gutter"><div v-for="i in lines" :key="i">{{ i }}</div></div>
         <textarea ref="sqlEditor" v-model="sql" class="code" spellcheck="false" @input="complete.refresh" @keydown="onEditorKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div><AiSqlInline :get-sql="()=>sql" :get-error="()=>queryError" :get-editor="()=>sqlEditor" :apply-sql="v=>sql=v" :get-plan-text="()=>/explain/i.test(sql)?resultRows.map(r=>r.join(' ')).join('\n'):''" :asset="props.asset" :object-name="props.asset?.name" />
-      <template v-if="resultRows.length||queryError">
-        <div class="pane-h"><v-icon size="15">mdi-table</v-icon>{{ $t('结果') }} <span class="muted" style="font-weight:400">{{ $t('{0} 行', [resultRows.length]) }}<span v-if="resultMeta" :title="resultMeta.sql"> · {{ resultMeta.db }} · {{ resultMeta.at }}</span></span>
-          <span style="flex:1"></span><TableUiPanel :conn-id="props.asset?.id || props.asset?.name" :columns="resultCols" :hidden="resultHiddenCols" @toggle-column="toggleResultCol" @show-all-columns="resultHiddenCols=[]" /><AiResultInline :cols="resultCols" :rows="resultRows" :asset="props.asset" :object-name="props.asset?.name" /><button class="lm-btn ghost" @click="openTransfer('export','query')">{{ $t('导出结果') }}</button></div>
-        <div v-if="queryError" class="msg warn" style="margin:8px 12px">{{ queryError }}<button class="lm-btn ghost" @click="aiFixSql({sql,error:queryError,asset:props.asset,objectName:props.asset?.name,apply:v=>sql=v})"><v-icon size="14">mdi-auto-fix</v-icon>{{ $t('修复') }}</button></div>
-        <div v-else class="grid-wrap" style="flex:1"><CanvasGrid :columns="resultGridCols" :rows="resultRows" :table-ui="tableUi" :hidden-keys="resultHiddenCols" /></div>
-      </template>
+      <QueryResultPanel v-if="wb.results.value.length||queryError" :wb="wb" :error="queryError" :hidden-cols="resultHiddenCols" :table-ui="tableUi">
+        <template #actions><TableUiPanel :conn-id="props.asset?.id || props.asset?.name" :columns="resultCols" :hidden="resultHiddenCols" @toggle-column="toggleResultCol" @show-all-columns="resultHiddenCols=[]" /><AiResultInline :cols="resultCols" :rows="resultRows" :asset="props.asset" :object-name="props.asset?.name" /><button class="lm-btn ghost" @click="openTransfer('export','query')">{{ $t('导出结果') }}</button></template>
+        <template #error-action><button class="lm-btn ghost" @click="aiFixSql({sql,error:queryError,asset:props.asset,objectName:props.asset?.name,apply:v=>sql=v})"><v-icon size="14">mdi-auto-fix</v-icon>{{ $t('修复') }}</button></template>
+      </QueryResultPanel>
     </div>
     <SqlProblemsPanel v-if="adv.showProblems.value && !cfg.queryKind" :problems="adv.problems.value" :sql="sql" @jump="adv.jumpToProblem" @apply-fix="adv.applyProblemFix" @close="adv.showProblems.value=false" />
     <div class="pagerbar sql-info">
@@ -257,7 +256,7 @@ import DdlPopover from '../shared/DdlPopover.vue'
 import { takePendingFill, takePendingDbNav, clearPendingDbNav } from '../../api/tools.js'
 import AiSqlDialog from '../shared/AiSqlDialog.vue'; import AiSqlInline from '../ai-inline/AiSqlInline.vue'; import AiResultInline from '../ai-inline/AiResultInline.vue'; import { aiFixSql } from '../ai-inline/ai-inline.js'
 import AiCommentDialog from '../shared/AiCommentDialog.vue'
-import SqlProblemsPanel from '../shared/SqlProblemsPanel.vue'
+import SqlProblemsPanel from '../shared/SqlProblemsPanel.vue'; import QueryResultPanel from '../shared/QueryResultPanel.vue'; import QueryParamPanel from '../shared/QueryParamPanel.vue'; import { useQueryWorkbench } from '../../composables/use-query-workbench.js'
 import { useDbAdvanced } from '../../api/db-advanced.js'
 import { aiCommentSupported } from '../shared/ai-comment.js'
 import CanvasGrid from '../shared/CanvasGrid.vue'
@@ -456,6 +455,7 @@ function runSelected() {
 const lines = computed(()=>sql.value.split('\n').length)
 // P03：resultRows 大数组 shallowRef 不做深层代理，整表替换触发更新
 const resultCols = ref([]), resultRows = shallowRef([]), runMsg = ref(''), queryError = ref(''), limitSel = ref('无限制')
+const wb = useQueryWorkbench({ assetId: props.asset?.id || type, dialect: cfg.designerKind, sql, draft: queryDraft, restoredDraft, onActive: (c, r) => { resultCols.value = c; resultRows.value = r } }) // 多结果集/固定/参数/草稿条；dirty 供标签圆点
 const showAiSql = ref(false), showAiComment = ref(false)
 function openQuery(stmt){ if(stmt) sql.value=stmt; mode.value='query'; runMsg.value='' }
 const { formatUndo, formatSql, compressSql, undoFormat, onEditorKeydown } = useSqlFormatUndo({ sql, toast, t: $t, complete })
@@ -464,20 +464,21 @@ async function saveQuery(){
   const name = prompt($t('保存查询名称'),$t('新建查询')); if(!name) return
   try { await saveSavedQuery(name, sql.value) }
   catch(e){ toast($t('保存查询失败：') + errText(e)); return }
-  runMsg.value=$t('查询已保存'); toast($t('查询已保存'))
+  wb.markSaved(); runMsg.value=$t('查询已保存'); toast($t('查询已保存'))
 }
 function explain(){ try { run(explainStatement(cfg.designerKind, sql.value)) }
   catch(e){ toast($t('执行计划失败：') + e.message) } }
 // 查询序号防旧结果覆盖、结果绑定来源（P1-4，见 query-run.js）
 const { queryRunning, resultMeta, beginQuery } = useQueryRun({ assetName: () => props.asset?.name || '',
   dbLabel: () => [db.value, cfg.schemaLevel ? schema.value : ''].filter(Boolean).join('.') || db.value })
-function run(sqlText = sql.value){ if(real) return runReal(sqlText)
+function run(sqlText = sql.value){
+  if(!cfg.queryKind){ try { sqlText = wb.boundSql(sqlText); wb.recordParamHistory() } catch(e){ runMsg.value=e.message; toast(e.message); return } }
+  if(real) return runReal(sqlText)
   const { meta } = beginQuery(sqlText); queryError.value=''
   // 模拟模式复用真实前端解析/校验，仅底层通信替换为模拟数据
   let mockLimit = null
-  try{ if(cfg.queryKind==='mongo') mockLimit=parseMongosh(sqlText).limit ?? null; else if(cfg.queryKind!=='es') formatSqlText(sqlText) }catch(e){ queryError.value=e.message; resultCols.value=[]; resultRows.value=[]; resultMeta.value=meta; queryRunning.value=false; runMsg.value=$t('执行失败'); return }
-  resultCols.value=['id','name','email','age','created_at']
-  resultRows.value=markRaw([[1,$t('张三'),'zhangsan@example.com',28,'2026-12-01 10:00:00'],[2,$t('李四'),'lisi@example.com',32,'2026-12-02 11:30:00'],[3,$t('王五'),'wangwu@example.com',25,'2026-12-03 09:15:00']].slice(0,mockLimit ?? undefined))
+  try{ if(cfg.queryKind==='mongo') mockLimit=parseMongosh(sqlText).limit ?? null; else if(cfg.queryKind!=='es') formatSqlText(sqlText) }catch(e){ queryError.value=e.message; resultMeta.value=meta; queryRunning.value=false; runMsg.value=$t('执行失败'); return }
+  wb.pushSets([{ columns:['id','name','email','age','created_at'], rows:[[1,$t('张三'),'zhangsan@example.com',28,'2026-12-01 10:00:00'],[2,$t('李四'),'lisi@example.com',32,'2026-12-02 11:30:00'],[3,$t('王五'),'wangwu@example.com',25,'2026-12-03 09:15:00']].slice(0,mockLimit ?? undefined) }], meta, 12)
   resultMeta.value = meta; queryRunning.value = false
   runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · 12 ms') }
 async function runReal(sqlText = sql.value){
@@ -492,13 +493,11 @@ async function runReal(sqlText = sql.value){
     } else res = await dbExecute(rawOf(props.asset), sqlText)
     if(stale()) return // 旧响应丢弃，不覆盖新结果
     const sets=Array.isArray(res)?res:[res]
-    const first=sets.find(x=>x?.columns?.length)||sets[0]||{}
-    resultCols.value=first.columns||[]
-    resultRows.value=markRaw((first.rows||[]).map(r=>Array.isArray(r)?r:resultCols.value.map(c=>r?.[c])))
-    resultMeta.value = meta
-    runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · ')+Math.round(performance.now()-t0)+' ms'
+    const ms=Math.round(performance.now()-t0)
+    wb.pushSets(sets, meta, ms); resultMeta.value = meta
+    runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · ')+ms+' ms'+(sets.length>1?$t(' · 共 {0} 个结果集',[sets.length]):'')
   }catch(e){ if(stale()) return
-    resultCols.value=[]; resultRows.value=[]; resultMeta.value=meta
+    resultMeta.value=meta // 固定结果保留，错误单独呈现
     queryError.value=errText(e); runMsg.value=$t('执行失败')
   } finally { if(!stale()) queryRunning.value=false }
 }
@@ -795,6 +794,6 @@ onUnmounted(()=>{ removeEventListener('lmdesk:db-nav',onDbNav); removeEventListe
   removeEventListener('lmdesk:fill-sql',onFillEvent); })
 const adv = useDbAdvanced({ sql, editor: sqlEditor, metaTables, rows, routineRows, real: () => real, database: () => db.value, asset: () => props.asset, dialect: () => type, enabled: () => !cfg.queryKind, run: (s) => run(s), saveDraft: () => saveQuery(), toast })
 // ---- Canvas 网格适配（列定义/选中下标/编辑回写，工具栏与提交逻辑不变） ----
-const { listCols, listSelIdx, columnGridRows, columnGridCols, onColumnCellEdit, resultGridCols, dataGridCols, dataEditedCells, dataDeletedRows, dataActiveIdx, draftInputRow, dataGridRows, onDataHeaderAction, onDataCellEdit, onDataRowClick, setGridCols, setGridRows } = useDbGrid({ cfg, columns, groupedRows, checked, dataCols, dataColTypes, dataColComments, displayRows, page, pageSize, pendingEdits, editing, saveEdit, resultCols, colWidth, isPk, dataSort, pendingDelete, selData, draft, openFilter, sortDataBy, selectCell })
+const { listCols, listSelIdx, columnGridRows, columnGridCols, onColumnCellEdit, dataGridCols, dataEditedCells, dataDeletedRows, dataActiveIdx, draftInputRow, dataGridRows, onDataHeaderAction, onDataCellEdit, onDataRowClick, setGridCols, setGridRows } = useDbGrid({ cfg, columns, groupedRows, checked, dataCols, dataColTypes, dataColComments, displayRows, page, pageSize, pendingEdits, editing, saveEdit, resultCols, colWidth, isPk, dataSort, pendingDelete, selData, draft, openFilter, sortDataBy, selectCell })
 </script>
 <style scoped src="./db-generic-view.css"></style>

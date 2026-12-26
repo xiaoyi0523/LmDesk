@@ -359,9 +359,6 @@
 .mdi-swap-horizontal::before {
   content: "\F04E1";
 }
-.mdi-swap-vertical::before {
-  content: "\F04E2";
-}
 .mdi-sync::before {
   content: "\F04E6";
 }
@@ -406,9 +403,6 @@
 }
 .mdi-theme-light-dark::before {
   content: "\F050E";
-}
-.mdi-thermometer::before {
-  content: "\F050F";
 }
 .mdi-timeline-clock-outline::before {
   content: "\F11FC";
@@ -460,6 +454,9 @@
 }
 .mdi-upload-outline::before {
   content: "\F0E07";
+}
+.mdi-variable::before {
+  content: "\F0AE7";
 }
 .mdi-view-agenda-outline::before {
   content: "\F11D8";
