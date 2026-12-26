@@ -1,7 +1,7 @@
 <template>
   <Teleport to="body">
     <Transition name="lm-pop" @after-leave="onAfterLeave"><div v-if="open" class="gs-overlay" @mousedown.self="close">
-      <div class="gs-dialog" role="dialog" aria-modal="true" :aria-label="$t('全局搜索')">
+      <div class="gs-dialog" role="dialog" aria-modal="true" @keydown.esc="close" :aria-label="$t('全局搜索')">
         <div class="gs-input-row">
           <v-icon size="20" class="gs-search-icon">mdi-magnify</v-icon>
           <input ref="inputEl" v-model="keyword" class="gs-input"
@@ -18,6 +18,31 @@
             <span class="gs-filter-label">{{ $t(f.label || '') }}</span>
             <span class="gs-count">{{ filterCount(f.key) }}</span>
           </button>
+        </div>
+        <div class="gs-scopes">
+          <button v-for="sc in SEARCH_SCOPES" :key="sc.key" class="gs-scope"
+            :class="{on:parsed.scopes.some(x=>x.key===sc.key)}"
+            :title="$t('只搜{0}', [$t(sc.label)])"
+            @mousedown.prevent @click="toggleScope(sc.key)">{{ sc.key }}:</button>
+          <span class="gs-scope-hint">{{ $t('可组合，如 db:orders ssh:prod') }}</span>
+        </div>
+        <div class="gs-facets">
+          <select v-model="facetConn" class="lm-input gs-facet" :title="$t('连接')">
+            <option value="">{{ $t('全部连接') }}</option>
+            <option v-for="o in facetOptions.conn" :key="o" :value="o">{{ o }}</option>
+          </select>
+          <select v-model="facetEnv" class="lm-input gs-facet" :title="$t('环境')">
+            <option value="">{{ $t('全部环境') }}</option>
+            <option v-for="o in facetOptions.env" :key="o" :value="o">{{ o }}</option>
+          </select>
+          <select v-model="facetProject" class="lm-input gs-facet" :title="$t('项目/分组')">
+            <option value="">{{ $t('全部项目') }}</option>
+            <option v-for="o in facetOptions.project" :key="o" :value="o">{{ o }}</option>
+          </select>
+          <select v-model="facetType" class="lm-input gs-facet" :title="$t('对象类型')">
+            <option value="">{{ $t('全部类型') }}</option>
+            <option v-for="o in facetOptions.type" :key="o" :value="o">{{ o }}</option>
+          </select>
         </div>
         <div v-if="keyword.trim() && searchStatus" class="gs-status">{{ searchStatus }}</div>
         <div class="gs-list" ref="listEl" @scroll.passive="onListScroll">
@@ -40,6 +65,11 @@
                 <button class="gs-next-btn" :title="$t('现在什么状态')"
                   @click.stop="aiStatus(item)">{{ $t('现在什么状态') }}</button>
                 <span v-if="metaText(item)" class="gs-meta" :title="metaText(item)">{{ metaText(item) }}</span>
+                <span class="gs-next">
+                  <button v-for="a in itemActions(item)" :key="a.key"
+                    class="gs-next-btn gs-act" :title="$t(a.label)"
+                    @click.stop="doAction(item, a)"><v-icon size="13">{{ a.icon }}</v-icon></button>
+                </span>
                 <span v-if="nextSteps(item).length" class="gs-next">
                   <button v-for="a in nextSteps(item)" :key="a.key"
                     class="gs-next-btn" :title="$t(a.label || '')"
@@ -83,6 +113,8 @@ import { storage } from '../../utils/storage.js'
 import { t as $t } from '../../locales/index.js'
 import { runAiAction } from '../ai-inline/ai-inline.js'
 import { transferFileEntries } from './global-search-files.js'
+import { SEARCH_SCOPES, parseSearchQuery, matchSearchQuery,
+  searchItemActions } from './global-search-query.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:Boolean })
 const emit = defineEmits(['close','select'])
 const open = ref(props.preview)
@@ -105,6 +137,7 @@ const allRealItems = ref(null)
 function toItem(a){
   const type = kindType[a.kind]||a.kind, group = a.group||'未分组'
   return { id:'a'+a.id, kind:'asset', name:a.name, type,
+    env:a.env || group, project:group,
     subtitle:`${type} · ${a.host||''}${a.port?':'+a.port:''}`, host:a.host||'',
     path:group==='未分组'?'/':'/'+group,
     time:a.last_connected_at ? new Date(a.last_connected_at*1000).toLocaleDateString() : '',
@@ -125,6 +158,7 @@ async function loadReal(search){
 }
 const mockAssetItems = assetGroups.flatMap(g=>g.assets.map(a=>({
   id:'a'+a.id, kind:'asset', name:a.name, type:a.type,
+  env:a.env || g.name, project:g.name,
   subtitle:`${a.type} · ${a.host}${a.port?':'+a.port:''}${a.remark?' · '+a.remark:''}`, host:a.host,
   path:'/'+g.name, time:'',
   asset:{...a,group:g.name},
@@ -298,35 +332,70 @@ watch(keyword,kw=>{
   cancelTableSearch()
   if(!inTauriEnv() || !realItems.value) return
   clearTimeout(searchTimer)
-  searchTimer=setTimeout(()=>loadReal(kw.trim()||null),250)
+  searchTimer=setTimeout(()=>loadReal(parseSearchQuery(kw).plain||null),250)
   clearTimeout(tableTimer)
-  const q = kw.trim()
+  const q = parseSearchQuery(kw).plain
   if(!q){ tableSeq++; extraSeq++; cancelTableSearch(); extraItems.value=[]; realTableItems.value=[]; searchingTables.value=false; tableSearchNote.value=''; return }
   tableTimer=setTimeout(()=>{ loadTables(q); loadExtra(q) },300)
 })
 watch(filter, ()=>{ renderLimit.value = 60 })
 
-function matchKw(it, kw){
-  return !kw || it.name.toLowerCase().includes(kw)
-    || (it.subtitle||'').toLowerCase().includes(kw)
-    || (it.path||'').toLowerCase().includes(kw)
+const parsed = computed(() => parseSearchQuery(keyword.value))
+const facetConn = ref(''), facetEnv = ref('')
+const facetProject = ref(''), facetType = ref('')
+function toggleScope(key){
+  const has = parsed.value.scopes.some(x => x.key === key)
+  const rest = keyword.value.replace(new RegExp('\\b' + key + ':\\S*', 'i'), '').trim()
+  keyword.value = has ? rest : (key + ': ' + rest).trim()
+  nextTick(()=>inputEl.value?.focus())
 }
-const matchedAssets = computed(()=>{
-  const kw = keyword.value.trim().toLowerCase()
-  return assetItems.value.filter(it=>matchKw(it,kw))
+const allItemsForFacets = computed(() => [...assetItems.value,
+  ...tableItems.value, ...extraItems.value])
+const facetOptions = computed(() => {
+  const uniq = (fn) => [...new Set(allItemsForFacets.value.map(fn)
+    .filter(Boolean))].sort()
+  return { conn: uniq(i => i.asset?.name || (i.kind==='asset' ? i.name : '')),
+    env: uniq(i => i.env || i.asset?.env || i.asset?.group),
+    project: uniq(i => i.project || i.asset?.group),
+    type: uniq(i => i.type || i.objKind) }
 })
-const matchedTables = computed(()=>{
-  const kw = keyword.value.trim().toLowerCase()
-  return tableItems.value.filter(it=>matchKw(it,kw))
-})
-const matchedExtra = computed(()=>{
-  const kw = keyword.value.trim().toLowerCase()
-  return extraItems.value.filter(it=>matchKw(it,kw))
-})
-const matchedRecent = computed(()=>{
-  const kw = keyword.value.trim().toLowerCase()
-  return recentItems.value.filter(it=>matchKw(it,kw))
-})
+function matchFacets(it){
+  if(facetConn.value && (it.asset?.name || it.name) !== facetConn.value) return false
+  if(facetEnv.value && (it.env || it.asset?.env || it.asset?.group) !== facetEnv.value) return false
+  if(facetProject.value && (it.project || it.asset?.group) !== facetProject.value) return false
+  if(facetType.value && (it.type || it.objKind) !== facetType.value) return false
+  return true
+}
+const itemActions = (item) => searchItemActions(item)
+async function doAction(item, a){
+  const copy = async (text, msg) => {
+    try { await navigator.clipboard.writeText(text)
+      dispatchEvent(new CustomEvent('lmdesk:toast', { detail: msg }))
+    } catch { dispatchEvent(new CustomEvent('lmdesk:toast', { detail: text })) }
+  }
+  if(a.key==='open'){ pick(item); return }
+  if(a.key==='copy-name') return copy(item.name, $t('已复制名称'))
+  if(a.key==='copy-path') return copy(item.subtitle || item.filePath || '',
+    $t('已复制路径'))
+  if(a.key==='copy-host') return copy(item.host, $t('已复制地址'))
+  if(a.key==='locate' && item.asset){
+    recordRecent(item); pendingSelect = { ...item, kind:'asset',
+      name:item.asset.name, table:null, db:null }
+    cleanupSearch(); open.value=false; return }
+  if(a.key==='history' && item.taskId){
+    dispatchSceneIntent({ kind:'open-run', mode:'execute',
+      source:{ module:'global-search', label:$t('查看历史') },
+      target:{ taskId:item.taskId }, payload:{} })
+    cleanupSearch(); open.value=false }
+}
+const matchedAssets = computed(()=> assetItems.value
+  .filter(it=>matchSearchQuery(it, parsed.value) && matchFacets(it)))
+const matchedTables = computed(()=> tableItems.value
+  .filter(it=>matchSearchQuery(it, parsed.value) && matchFacets(it)))
+const matchedExtra = computed(()=> extraItems.value
+  .filter(it=>matchSearchQuery(it, parsed.value) && matchFacets(it)))
+const matchedRecent = computed(()=> recentItems.value
+  .filter(it=>matchSearchQuery(it, parsed.value) && matchFacets(it)))
 function filterCount(key){
   if(key==='asset') return matchedAssets.value.length
   if(key==='table') return matchedTables.value.length
@@ -372,7 +441,7 @@ watch(results, list=>{
   if(!list.some(i=>i.id===selectedId.value)) selectedId.value = list[0]?.id ?? null
 })
 function highlightParts(name){
-  const kw = keyword.value.trim()
+  const kw = parsed.value.plain.split(' ')[0] || ''
   if(!kw) return [{ text: name, mark: false }]
   const i = name.toLowerCase().indexOf(kw.toLowerCase())
   if(i<0) return [{ text: name, mark: false }]
@@ -472,6 +541,16 @@ html[data-theme="dark"] .gs-overlay{background:rgba(0,0,0,.5)}
   padding:0 5px;border-radius:999px;background:var(--surface-2);color:var(--muted);
   font-size:11px;font-weight:500;font-variant-numeric:tabular-nums}
 .gs-filter.on .gs-count{background:var(--primary);color:#fff}
+.gs-scopes{display:flex;align-items:center;gap:4px;padding:6px 16px 0;flex-wrap:wrap}
+.gs-scope{height:22px;padding:0 8px;border:1px solid var(--border-soft);
+  border-radius:999px;background:transparent;font-size:11px;color:var(--muted);
+  font-family:ui-monospace,monospace;cursor:pointer}
+.gs-scope:hover{color:var(--text);background:var(--hover)}
+.gs-scope.on{background:var(--primary-soft);color:var(--primary);border-color:transparent;font-weight:600}
+.gs-scope-hint{font-size:11px;color:var(--muted);margin-left:4px}
+.gs-facets{display:flex;gap:6px;padding:8px 16px 0;flex-wrap:wrap}
+.gs-facet{height:26px;font-size:12px;width:auto;max-width:150px}
+.gs-act{padding:0 6px}
 .gs-status{padding:6px 16px;font-size:12px;color:var(--muted);border-top:1px solid var(--border-soft)}
 .gs-list{max-height:min(52vh,520px);overflow:auto;border-top:1px solid var(--border-soft);padding:6px}
 .gs-group{position:sticky;top:-6px;z-index:1;display:flex;align-items:center;justify-content:space-between;

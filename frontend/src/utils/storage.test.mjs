@@ -99,3 +99,16 @@ test('纯字符串键原样存取（主题等旧形态不变）', () => {
   assert.equal(b.map.get('lm-theme'), 'light')
   assert.equal(s.readString('missing', 'dft'), 'dft')
 })
+
+test('keys 枚举与锁屏哈希敏感键登记（allowSensitive 才可写）', () => {
+  const b = fakeBackend({ 'lmdesk-cache-a': '1', other: '2' })
+  const s = createStorage({ backend: b })
+  assert.deepEqual(s.keys().sort(), ['lmdesk-cache-a', 'other'])
+  // 未登记 allowSensitive：敏感键拒绝明文落盘
+  assert.equal(s.writeString('lmdesk-lock-hash', 'abc'), false)
+  assert.equal(b.map.has('lmdesk-lock-hash'), false)
+  // 显式登记后可写哈希（只存哈希不存明文由调用方保证）
+  assert.equal(s.writeString('lmdesk-lock-hash', 'deadbeef',
+    { allowSensitive: true }), true)
+  assert.equal(s.readString('lmdesk-lock-hash'), 'deadbeef')
+})

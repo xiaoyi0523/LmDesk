@@ -93,13 +93,11 @@ export function installIntentRouter({
           transferPanelOpen.open = true
           break }
         case 'open-settings': {
-          try {
-            localStorage.setItem('lmdesk-setting-page',
-              t.settingPage || 'general')
-            if (t.settingRow) localStorage.setItem('lmdesk-setting-row',
-              t.settingRow)
-            else localStorage.removeItem('lmdesk-setting-row')
-          } catch {}
+          storage.writeString('lmdesk-setting-page',
+            t.settingPage || 'general')
+          if (t.settingRow) storage.writeString('lmdesk-setting-row',
+            t.settingRow)
+          else storage.remove('lmdesk-setting-row')
           feedOpen.value = false; scheduleOpen.value = false
           setAppHash(hashSetting(t.settingPage, t.settingRow))
           break }

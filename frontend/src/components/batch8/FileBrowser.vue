@@ -28,7 +28,10 @@
          @dragover.prevent="onOsDragOver"
          @dragleave="onOsDragLeave"
          @drop.prevent="onOsDrop">
-      <CanvasGrid v-if="!grid" :columns="gridCols" :rows="visible" selectable row-drag
+      <DataState v-if="!visible.length" :state="fileState"
+        :title="fileState==='no-result' ? $t('没有匹配的文件') : $t('此目录为空')"
+        :detail="notice" @retry="refresh" />
+      <CanvasGrid v-else-if="!grid" :columns="gridCols" :rows="visible" selectable row-drag
         :row-height="34" :header-height="32" :cell-pad="8" stripe-mode="none" :sortable="true"
         :copy-shortcut="false" :sort-key="sortKey" :sort-dir="sortAsc ? 1 : -1" :selected-indexes="selIdx"
         :empty-text="$t('此目录为空')"
@@ -147,6 +150,8 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import LmDialog from '../shared/LmDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
+import DataState from '../shared/DataState.vue'
+import { classifyDataState } from '../../utils/data-state.js'
 import LmField from '../shared/LmField.vue'
 import { remoteFiles } from '../../mock/data.js'
 import { isArchive, formatFromSaveName } from '../../api/fileops.js'
@@ -220,6 +225,9 @@ const visible = computed(()=>{
     return sortAsc.value?r:-r })
   return [...dirFirst,...rest]
 })
+const fileState = computed(() => classifyDataState({
+  loading: refreshing.value, count: visible.value.length,
+  query: keyword.value }))
 const octal = computed(()=>[0,1,2].map(i=>(perms.value[i*3]?4:0)+(perms.value[i*3+1]?2:0)+(perms.value[i*3+2]?1:0)).join(''))
 const dlgTitle = computed(()=>({mkdir:$t('请输入文件夹名称'),newfile:$t('请输入文件名称'),rename:$t('请输入新名称'),compress:$t('请输入保存名称'),decompress:$t('请输入保存路径'),delete:$t('删除确认'),chmod:$t('权限')})[dlg.value]||'')
 const dlgRows = computed(()=> dlgRow.value ? (selected.value.has(dlgRow.value.name)?rows.value.filter(f=>selected.value.has(f.name)&&f.name!=='..'):[dlgRow.value]) : [])

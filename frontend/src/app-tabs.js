@@ -12,6 +12,7 @@ import { clearAiFusionPayload } from './api/ai-fusion-tab.js'
 import { stampTabInstance, releaseTabInstance, tabInstanceKey } from './tab-instances.js'
 import { validateQuickCmd, loadQuickCmds, saveQuickCmds } from './quick-commands.js'
 import { useTabLifecycle, SPECIAL_TAB_KINDS } from './composables/use-tab-lifecycle.js'
+import { clearTabStatus } from './utils/tab-status.js'
 
 // 独立标签页（非连接）：不写 hash、不持久化，关闭回落来源标签
 const SPECIAL_KINDS = SPECIAL_TAB_KINDS
@@ -131,6 +132,7 @@ function closeTab(t){
   const wasActive = activeTab.value===t
   const next = tabLifecycle.closeTabState(t) // 移除+回落+持久化走统一层
   releaseTabInstance(t) // 释放实例代次，重开领新代次不复用已关闭实例
+  clearTabStatus(closedId)
   // 关闭标签后收起并清除左侧树，避免展开箭头残留
   if(!tabs.value.some(x=>x.assetId===closedId)) clearAssetTree?.(closedId)
   if(wasActive){

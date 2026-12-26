@@ -100,6 +100,9 @@
         <div v-if="active.startsWith('hotkey')" class="hotkey-foot">
           <button class="lm-btn" :title="$t('点击右侧快捷键标签后按下新组合键即可修改，Esc 取消，Backspace/Delete 清除绑定。不同分组的相同快捷键按当前视图生效；改完即时生效。')"
             @click="resetHotkeys"><v-icon size="14">mdi-refresh</v-icon>{{ $t('恢复默认快捷键') }}</button>
+          <span v-if="registryProblems.length" class="hotkey-conflict" role="alert">
+            <v-icon size="14">mdi-alert-outline</v-icon>{{ registryProblems[0].message }}</span>
+          <span v-else class="muted">{{ $t('快捷键注册表无冲突') }}</span>
         </div>
       </div>
     </div>
@@ -138,7 +141,8 @@ import TerminalFilePreview from '../shared/TerminalFilePreview.vue'
 import { healthState, HEALTH_INTERVAL_KEY, parseInterval, setHealthIntervalMinutes } from '../../api/health.js'
 import { setAppSetting, loadAppSettings } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
-import { storage, readSettingsBlob, writeSettingsBlob } from '../../utils/storage.js'
+import { storage, readSettingsBlob, writeSettingsBlob,
+  writeLockHash, clearLockHash, hasLockHash } from '../../utils/storage.js'
 import { traySetEnabled } from '../../api/monitor.js'
 import { setNotifyProhibited } from '../../api/system-notify.js'
 import { createSettingPages } from './setting-pages.js'
@@ -146,12 +150,12 @@ import { createSettingSections } from './setting-sections.js'
 import { loadCloseBehavior, saveCloseBehavior } from '../../api/close-behavior.js'
 import { rememberUnlockStatus } from '../../api/tauri.js'
 import { GROUPS, getBindings, loadBindings, resetBindings,
-  findCrossGroupConflicts, onBindingsChange, setHotkeyRecording } from '../../utils/hotkeys.js'
+  findCrossGroupConflicts, findConflicts, auditRegistry, onBindingsChange, setHotkeyRecording } from '../../utils/hotkeys.js'
 defineProps({ asset:{type:Object,default:null}, preview:Boolean })
 
 const settingDefs = createSettingPages()
 const { nav, themes, palettes } = settingDefs
-const active = ref((()=>{ try{ const p=localStorage.getItem('lmdesk-setting-page'); localStorage.removeItem('lmdesk-setting-page'); return p||'general' }catch{ return 'general' } })())
+const active = ref((()=>{ const p=storage.readString('lmdesk-setting-page'); storage.remove('lmdesk-setting-page'); return p||'general' })())
 // 阶段 2 设置深链：#/setting/<page>/<row> 直达对应项并高亮滚动
 const highlightRow = ref('')
 function applySettingDeepLink(){
@@ -160,10 +164,10 @@ function applySettingDeepLink(){
     const parts = location.hash.replace(/^#\/?/, '').split('/')
       .map(x=>{ try{ return decodeURIComponent(x) }catch{ return x } })
     if(parts[0]==='setting'){ page = parts[1]||''; row = parts.slice(2).join('/') }
-    if(!page){ page = localStorage.getItem('lmdesk-setting-page')||'' }
-    if(!row){ row = localStorage.getItem('lmdesk-setting-row')||'' }
-    localStorage.removeItem('lmdesk-setting-page')
-    localStorage.removeItem('lmdesk-setting-row')
+    if(!page){ page = storage.readString('lmdesk-setting-page')||'' }
+    if(!row){ row = storage.readString('lmdesk-setting-row')||'' }
+    storage.remove('lmdesk-setting-page')
+    storage.remove('lmdesk-setting-row')
   }catch{}
   if(page) active.value = page
   highlightRow.value = row || ''
@@ -341,7 +345,7 @@ function persistRow(row){
         if(!confirm($t('清除锁屏密码？清除后启动时锁屏/自动锁屏将不再验证（配置保留，重新设置密码后恢复）'))) return
         try{
           if(realEnv) await invoke('lock_password_clear')
-          else localStorage.removeItem('lmdesk-lock-hash')
+          else clearLockHash()
           lockHasPassword = false
           note.value=$t('锁屏密码已清除，锁屏已禁用')
         }catch(e){ note.value=$t('清除锁屏密码失败：')+e }
@@ -352,7 +356,7 @@ function persistRow(row){
       try{
         if(realEnv) await invoke('lock_password_set',{password:row.value})
         else { const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(row.value));
-          localStorage.setItem('lmdesk-lock-hash',[...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('')) }
+          writeLockHash([...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('')) }
         lockHasPassword = true
         note.value=$t('锁屏密码已设置')
       }catch(e){ note.value=$t('锁屏密码设置失败：')+e }
@@ -437,6 +441,7 @@ async function resetAll(){
     : $t('已恢复默认设置')
 }
 
+const registryProblems = auditRegistry()
 function hotkeyRows(){
   const rows=[]
   for(const g of GROUPS) for(const sec of (pages[g.page]||[])) for(const col of sec.cols) rows.push(...col)
@@ -446,9 +451,11 @@ function hotkeyRows(){
 function refreshHotkeyRows(){
   const b = getBindings()
   const cross = findCrossGroupConflicts(b)
+  const hard = findConflicts(b)
   for(const row of hotkeyRows()){
     row.value = b[row.actionId]||''
     const c = cross[row.actionId]
+    row._conflict = hard[row.actionId] || ''
     row._warn = c ? $t('与「{0}」相同，按当前视图生效', [c.label]) : ''
   }
 }
@@ -513,7 +520,7 @@ async function loadSettings(){
       if(p && mailState.hasPassword) p.tip = $t('已设置（输入新密码修改，留空不改）')
     }).catch(()=>{})
   }else{
-    lockHasPassword = !!localStorage.getItem('lmdesk-lock-hash')
+    lockHasPassword = hasLockHash()
     // 清理旧版锁屏密码明文镜像残留
     const blob=readSettingsBlob()
     if('setting:general/锁屏设置/锁屏密码' in blob){ delete blob['setting:general/锁屏设置/锁屏密码']

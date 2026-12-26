@@ -68,6 +68,9 @@
 .mdi-import::before {
   content: "\F02FA";
 }
+.mdi-inbox-outline::before {
+  content: "\F1274";
+}
 .mdi-information::before {
   content: "\F02FC";
 }

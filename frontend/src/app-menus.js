@@ -10,6 +10,7 @@ import { transferTasks } from './api/transfers.js'
 import { isBuiltinAsset } from './builtin-assets.js'
 import { crossModuleMenuItems } from './scene-actions2.js'
 import { t as $t } from './locales/index.js'
+import { storage } from './utils/storage.js'
 
 export function useAppMenus({ menu, submenu, showToast, confirmBox, activeTab, tabs, flatRows, treeEl, collapsed, keyword, loadRealAssets, mockGroups, typeKind, navMode, category, onlyFavorite, activeTag, envFilter, healthFilter }){
 const bindingsVersion = ref(0)
@@ -216,17 +217,17 @@ const feedbackOpen = ref(false); const feedbackEmail = ref(''); const feedbackTe
 function submitFeedback(){
   if(!feedbackEmail.value.trim()||!feedbackText.value.trim()){ showToast($t('联系邮箱和问题内容都要填')); return }
   try{
-    const k='lmdesk-feedback'; const list=JSON.parse(localStorage.getItem(k)||'[]')
+    const list=storage.read('lmdesk-feedback',[],{validate:Array.isArray})
     list.unshift({email:feedbackEmail.value.trim(),text:feedbackText.value.trim(),at:Date.now()})
-    localStorage.setItem(k,JSON.stringify(list.slice(0,50)))
+    storage.write('lmdesk-feedback',list.slice(0,50),{validate:Array.isArray})
   }catch{}
   feedbackOpen.value=false; feedbackText.value=''
   showToast($t('已记录反馈（开发版未联网发送，正式版将提交到服务端）'))
 }
 function cleanInvalidData(){
   try{
-    for(const k of Object.keys(localStorage))
-      if(k.startsWith('lmdesk-cache')||k.startsWith('lmdesk-tmp'))localStorage.removeItem(k)
+    for(const k of storage.keys())
+      if(k.startsWith('lmdesk-cache')||k.startsWith('lmdesk-tmp'))storage.remove(k)
     sessionStorage.clear()
   }catch{}
   confirmBox.value={title:$t('清除成功'),msg:$t('请选择是否重载页面'),plain:true,ok:()=>location.reload()}

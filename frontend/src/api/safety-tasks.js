@@ -1,13 +1,13 @@
 // SAFE04 审计 + TASK01-04 任务/定时 的命令桥（浏览器预览降级本地存储）。
 import { invoke, inTauriEnv } from './invoke.js'
 import { t as $t } from '../locales/index.js'
+import { storage } from '../utils/storage.js'
 
 const LS_KEY = 'lmdesk-safety-tasks-local'
 function localLoad() {
-  try {
-    const raw = localStorage.getItem(LS_KEY)
-    if (raw) return JSON.parse(raw)
-  } catch { return { audit: [], tasks: [], schedules: [] } }
+  const saved = storage.read(LS_KEY, null,
+    { validate: (v) => !!v && typeof v === 'object' })
+  if (saved) return saved
   // 浏览器模拟种子：审计/任务页首开有示例数据，桌面端读真实记录
   const nowS = Math.floor(Date.now() / 1000)
   const seed = {
@@ -47,7 +47,7 @@ function localLoad() {
   localSave(seed)
   return seed
 }
-function localSave(v) { try { localStorage.setItem(LS_KEY, JSON.stringify(v)) } catch {} }
+function localSave(v) { storage.write(LS_KEY, v) }
 const uid = () => `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 
 export async function auditAppend(entry) {

@@ -4,6 +4,7 @@
 // 前端响应（迟到丢弃），不谎称已停掉服务端执行。
 import { ref } from 'vue'
 import { useAsyncRequest, isTimeoutError } from './use-async-request.js'
+import { publishTabStatus, publishExecContext } from '../utils/tab-status.js'
 
 export { isTimeoutError }
 
@@ -18,9 +19,13 @@ export function useQueryExecution(opts = {}) {
   const resultMeta = ref(null)
   const lastError = ref(null)
 
+  const assetId = () => opts.assetId?.()
   function beginQuery(sqlText) {
     const token = req.begin()
     queryRunning.value = true
+    publishTabStatus(assetId(), { running: true, startedAt: Date.now() })
+    publishExecContext(assetId(), { database: opts.dbLabel?.() || '',
+      connected: true })
     lastError.value = null
     return {
       seq: token.seq,
@@ -37,11 +42,15 @@ export function useQueryExecution(opts = {}) {
   }
   /** 当前 token 收尾时关 running；迟到 token 不动新查询的状态。 */
   function finish(token) {
-    if (token && !token.stale()) queryRunning.value = false
+    if (token && !token.stale()) {
+      queryRunning.value = false
+      publishTabStatus(assetId(), { running: false })
+    }
   }
   function cancelQuery() {
     req.invalidate()
     queryRunning.value = false
+    publishTabStatus(assetId(), { running: false })
   }
   async function execute(sqlText, fn, runOpts = {}) {
     queryRunning.value = true

@@ -1,5 +1,6 @@
 <template>
-  <LmDialog :title="title" :width="mode==='versions' ? 720 : 620" @close="emit('close')">
+  <LmDialog :title="title" :width="mode==='versions' ? 720 : 620" @close="emit('close')"
+    @confirm="mode==='diff' && emit('confirm-save')">
     <!-- 版本历史：diff 回滚 -->
     <template v-if="mode==='versions'">
       <div v-if="loading" class="sc-empty">{{ $t('正在加载…') }}</div>
@@ -78,11 +79,18 @@
     <template v-else-if="mode==='diff'">
       <p class="sc-hint" style="margin-bottom:12px">{{ $t('保存前确认以下变更') }}</p>
       <div v-if="!diffRows.length" class="sc-empty">{{ $t('没有变更') }}</div>
-      <div v-for="(row,i) in diffRows" :key="row.label" class="sd-diff-row sc-rise" :style="{'--i':i}">
-        <span class="sd-diff-l">{{ $t(row.label || '') }}</span>
-        <span class="sc-diff-from">{{ row.from || '—' }}</span>
-        <v-icon size="13">mdi-arrow-right</v-icon>
-        <span class="sc-diff-to">{{ row.to || '—' }}</span>
+      <div v-for="(row,i) in diffRows" :key="row.label + i" class="sd-diff-block sc-rise" :style="{'--i':i}">
+        <div class="sd-diff-row">
+          <span class="sc-tag" :class="{ok:row.kind==='add',danger:row.kind==='del',warn:row.kind==='change'}">
+            {{ $t({add:'新增',del:'删除',change:'变更'}[row.kind] || '变更') }}</span>
+          <span class="sd-diff-l">{{ $t(row.label || '') }}</span>
+          <span class="sc-diff-from">{{ row.from || '—' }}</span>
+          <v-icon size="13">mdi-arrow-right</v-icon>
+          <span class="sc-diff-to">{{ row.to || '—' }}</span>
+        </div>
+        <pre v-if="row.lines?.length" class="sd-lines mono"><span v-for="(l,j) in row.lines" :key="j"
+          :class="'sd-line-' + l.kind">{{ l.kind==='add' ? '+ ' : l.kind==='del' ? '- ' : '  ' }}{{ l.text }}
+</span></pre>
       </div>
     </template>
 
@@ -166,6 +174,10 @@ onMounted(load)
 .sd-var-row{display:flex;align-items:center;gap:8px;margin-bottom:8px}
 .sd-var-row .lm-input{flex:1}
 .sd-check{display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:12.5px}
+.sd-lines{margin:2px 0 6px 118px;padding:6px 8px;border-radius:6px;
+  background:var(--surface-2);font-size:11px;white-space:pre-wrap;word-break:break-all}
+.sd-line-add{color:var(--success)}
+.sd-line-del{color:var(--danger);text-decoration:line-through}
 .sd-kv{display:flex;gap:10px;font-size:12.5px;margin-bottom:12px}
 .sd-kv span{color:var(--muted)}
 .sd-step{display:flex;align-items:center;gap:8px;padding:7px 6px;border-radius:6px;font-size:12.5px}

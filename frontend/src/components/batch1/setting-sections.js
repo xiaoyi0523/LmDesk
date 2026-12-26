@@ -5,6 +5,7 @@
 import { ref, h, defineComponent } from 'vue'
 import { invoke, clearCache, openDataDir, clearRememberUnlock } from '../../api/tauri.js'
 import { setSetting } from '../../api/tools.js'
+import { storage } from '../../utils/storage.js'
 import { healthState, parseInterval, setHealthIntervalMinutes, checkAllHealth } from '../../api/health.js'
 import { notifySystem, systemNotifyPermission } from '../../api/system-notify.js'
 import { CLOSE_BEHAVIOR_OPTIONS, saveCloseBehavior } from '../../api/close-behavior.js'
@@ -68,7 +69,7 @@ export function createSettingSections({ accent, allRows, applied, applyCliSettin
                     return
                   }
                   row.value = false
-                  try{ localStorage.setItem('lmdesk-remember-unlock','0') }catch{}
+                  storage.writeString('lmdesk-remember-unlock','0')
                   if(realEnv) clearRememberUnlock().catch(()=>{})
                   note.value = $t('已清除系统钥匙串里记住的主密码，下次启动需输入解锁密码')
                 }}),

@@ -5,6 +5,7 @@ import { ref, computed, watch, markRaw } from 'vue'
 import { useQueryResults } from './use-query-results.js'
 import { extractQueryParams, bindQueryParams } from '../utils/query-params.js'
 import { storage as defaultStorage } from '../utils/storage.js'
+import { publishTabStatus, publishExecContext } from '../utils/tab-status.js'
 
 const isHistory = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
 export const sqlSummary = (sql, max = 42) => {
@@ -96,6 +97,14 @@ export function useQueryWorkbench(opts = {}) {
   }
   function keepDraft() { showDraftBar.value = false }
   function markSaved() { savedSnapshot.value = opts.sql?.value || '' }
+  // 标签未保存圆点 + 上下文条当前查询（第 4 批消费 wb.dirty）
+  watch(dirty, (v) => publishTabStatus(opts.assetId, { dirty: v }),
+    { immediate: true })
+  watch(() => opts.sql?.value, (v) => publishExecContext(opts.assetId,
+    { query: sqlSummary(v || '', 80) }), { immediate: true })
+  if (opts.database) watch(opts.database, (v) =>
+    publishExecContext(opts.assetId, { database: v || '' }),
+    { immediate: true })
 
   return {
     ...qr, pushSets,

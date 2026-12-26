@@ -38,7 +38,10 @@
       <div v-else class="ec-next">
         <div class="ec-next-h"><v-icon size="14">mdi-timeline-clock-outline</v-icon>{{ $t('下次 5 次执行') }}</div>
         <div v-for="(t,i) in nextRuns" :key="t" class="ec-next-row sc-rise" :style="{'--i':i}">
-          <span class="mono">{{ fmtDateTimeSec(t) }}</span>
+          <span class="mono">{{ dualOf(t)?.taskText }}
+            <span class="muted">{{ dualOf(t)?.taskTz }}</span></span>
+          <span v-if="dualOf(t) && !dualOf(t).sameZone" class="mono muted">
+            {{ $t('本机 {0}', [dualOf(t).localText]) }}</span>
           <span class="sc-count">{{ fmtCountdown(t) }}</span>
         </div>
       </div>
@@ -103,9 +106,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import './schedule.css'
 import LmField from '../shared/LmField.vue'
 import { scheduleNextRuns, nextCronRuns, parseCron, splitCronParts, joinCronParts,
-  fmtDateTimeSec, fmtCountdown, tzOffsetMinutes, tzOffsetLabel,
+  fmtCountdown, tzOffsetMinutes, tzOffsetLabel,
   secToMs, msToSec } from '../../api/schedule.js'
 import { KIND_OPTIONS } from './schedule-meta.js'
+import { dualTimezone } from './schedule-insights.js'
 import { t as $t } from '../../locales/index.js'
 import { useAsyncRequest } from '../../composables/use-async-request.js'
 
@@ -126,6 +130,8 @@ const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i)
 const parts = ref(['0', '0', '3', '*', '*', '*']) // [秒,分,时,日,月,周]
 const hasSec = ref(false)
 const nextRuns = ref([])
+const dualOf = (ms) => dualTimezone(Math.floor(ms / 1000),
+  spec.value.schedule.timezone || draft.tz_name)
 const cronError = computed(() => draft.kind === 'cron' && !parseCron(spec.value.schedule.cron))
 
 function splitParts() {

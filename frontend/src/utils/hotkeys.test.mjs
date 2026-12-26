@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {
   ACTIONS, GROUPS, defaultBindings, parseCombo, normalizeCombo,
   formatCombo, formatComboKeys, eventToCombo, matchEvent,
-  findConflicts, findCrossGroupConflicts,
+  findConflicts, findCrossGroupConflicts, auditRegistry,
 } from './hotkeys.js'
 
 test('注册表：五组齐全，id 不重复，清屏只有一个动作', () => {
@@ -189,4 +189,16 @@ test('pickSqlToExecute：选区只执行选区，无选区执行光标语句，�
     { sql: null, reason: 'no-statement' })
   assert.deepEqual(pickSqlToExecute('', 0, 0), { sql: null, reason: 'no-statement' })
   assert.equal(statementAtCursor(sql, 0).text, "SELECT 'a;b';")
+})
+
+test('auditRegistry 注册表自检：现行无冲突，重复/保留键/同组冲突可检出', () => {
+  assert.deepEqual(auditRegistry(), [])
+  const bad = auditRegistry([
+    { id: 'a', label: '甲', group: 'basic', default: 'Escape' },
+    { id: 'a', label: '乙', group: 'basic', default: 'Mod+K' },
+    { id: 'b', label: '丙', group: 'basic', default: 'Mod+K' },
+  ])
+  assert.ok(bad.some(p => p.kind === 'duplicate-id'))
+  assert.ok(bad.some(p => p.kind === 'reserved'))
+  assert.ok(bad.some(p => p.kind === 'conflict'))
 })

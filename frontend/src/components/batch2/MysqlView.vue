@@ -399,7 +399,7 @@ function runSelected() {
 const lines = computed(()=>sql.value.split('\n').length)
 const resultCols = ref(['id','order_no','user_id','amount','status','created_at','updated_at'])
 const resultRows = shallowRef([]); const runMsg = ref(''); const limitSel = ref('无限制')
-const wb = useQueryWorkbench({ assetId: props.asset?.id || 'mysql', dialect: 'mysql', sql, draft: queryDraft, restoredDraft, onActive: (c, r) => { resultCols.value = c; resultRows.value = r } }) // 多结果集/固定/参数/草稿条；dirty 供标签圆点
+const wb = useQueryWorkbench({ assetId: props.asset?.id || 'mysql', dialect: 'mysql', sql, database: () => db.value, draft: queryDraft, restoredDraft, onActive: (c, r) => { resultCols.value = c; resultRows.value = r } }) // 多结果集/固定/参数/草稿条；dirty 供标签圆点
 function toast(msg){ dispatchEvent(new CustomEvent('lmdesk:toast',{detail:msg})) }
 function saveQuery(){
   if(!sql.value.trim()){ runMsg.value=$t('请先输入 SQL 再保存'); toast($t('请先输入 SQL 再保存')); return }
@@ -412,7 +412,7 @@ function fillSql(text,msg){ sql.value=text; tab.value=$t('查询'); runMsg.value
 async function copyText(t,msg){ try{ await navigator.clipboard.writeText(t); toast(msg||$t('已复制')) }catch{ toast($t('复制失败')) } }
 // 查询序号防旧结果覆盖、结果绑定来源（P1-4，见 query-run.js）
 const { queryRunning, resultMeta, beginQuery } = useQueryRun({
-  assetName: () => props.asset?.name || '', dbLabel: () => db.value })
+  assetId: () => props.asset?.id, assetName: () => props.asset?.name || '', dbLabel: () => db.value })
 function run(sqlText = sql.value){
   try { sqlText = wb.boundSql(sqlText); wb.recordParamHistory() } catch(e){ runMsg.value=e.message; toast(e.message); return }
   if(real) return runReal(sqlText)

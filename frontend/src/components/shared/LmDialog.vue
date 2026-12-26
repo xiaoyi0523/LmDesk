@@ -2,7 +2,7 @@
   <Teleport to="body">
     <Transition name="lm-pop" @after-leave="onAfterLeave">
       <div v-if="shown" class="lm-overlay" @mousedown.self="close">
-        <div class="lm-dialog" :style="{width: width+'px'}">
+        <div ref="dialogEl" class="lm-dialog" role="dialog" aria-modal="true" tabindex="-1" :style="{width: width+'px'}">
           <div v-if="title" class="lm-dialog-head"><span class="title">{{ title }}</span>
             <button v-if="!hideClose" class="lm-icon-btn" :title="$t('关闭')" @click="close"><v-icon size="17">mdi-close</v-icon></button></div>
           <button v-if="!title && !hideClose" class="lm-icon-btn lm-dialog-close" :title="$t('关闭')" @click="close"><v-icon size="17">mdi-close</v-icon></button>
@@ -14,10 +14,11 @@
   </Teleport>
 </template>
 <script setup>
-import { onUnmounted, ref, watch } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { mountDialogFocus } from '../../utils/dialog-focus.js'
 import { t as $t } from '../../locales/index.js'
 const props = defineProps({ title:{type:String,default:''}, width:{type:Number,default:560}, modelValue:{type:Boolean,default:undefined}, preview:{type:Boolean,default:false}, hideClose:{type:Boolean,default:false} })
-const emit = defineEmits(['update:modelValue','close'])
+const emit = defineEmits(['update:modelValue','close','confirm'])
 const shown = ref(props.preview || props.modelValue !== false)
 let closing = false
 let leaveTimer = null
@@ -41,7 +42,19 @@ function close(){
   leaveTimer = setTimeout(finishClose, 400)
 }
 function onAfterLeave(){ finishClose() }
-onUnmounted(()=>{ clearTimeout(leaveTimer); if(closing) finishClose() })
+// 焦点管理统一：打开聚焦、Tab 圈定、Esc 关闭、Enter 确认、关闭恢复焦点
+const dialogEl = ref(null)
+let unmountFocus = null
+function wireFocus(){
+  unmountFocus?.(); unmountFocus = null
+  if(!shown.value) return
+  nextTick(()=>{ if(dialogEl.value && shown.value)
+    unmountFocus = mountDialogFocus(dialogEl.value,
+      { onClose: close, onConfirm: () => emit('confirm') }) })
+}
+watch(shown, wireFocus)
+onMounted(wireFocus)
+onUnmounted(()=>{ clearTimeout(leaveTimer); unmountFocus?.(); if(closing) finishClose() })
 defineExpose({ close, open: shown })
 </script>
 <style scoped>

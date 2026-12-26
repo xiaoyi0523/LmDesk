@@ -99,6 +99,7 @@ import { isReal, rawOf } from '../../api/real.js'
 import { invoke, sshTerminalWrite, sshTerminalResize, sshTerminalClose, onTerminalData, createOpenGuard, createPendingBuffer, newClientSessionId,
   inTauriEnv, tunnelList, tunnelCreate, tunnelStart, tunnelStatus, withMfaPrompt, clearMfaCache } from '../../api/tauri.js'
 import { errText } from '../../utils/errors.js'
+import { publishTabStatus, publishExecContext } from '../../utils/tab-status.js'
 import { disconnectInfo } from './ssh-file-features.js'
 import { sshAgentIdentitiesDetailed, sshAgentTestSign, hostKeyList, hostKeyRevoke, hostKeyExport, hostKeyImport } from '../../api/remote-ext.js'
 import { openWebSearch, customSearchEngine } from '../../api/search-engines.js'
@@ -123,6 +124,11 @@ const real = computed(()=>isReal(props.asset))
 const CHARSETS = ['UTF-8','GBK','GB2312','GB18030','ISO-8859-1','ASCII']
 const normCharset = (v)=>{ const n=String(v||'').trim().toUpperCase(); return n==='LATIN1'?'ISO-8859-1':(CHARSETS.includes(n)?n:'UTF-8') }
 const connected = ref(!isReal(props.asset)), connecting = ref(false)
+// 标签断线图标 + 上下文条连接态（第 4 批）
+watch(connected, (v) => { publishTabStatus(props.asset?.id,
+  { sshDisconnected: !v }); publishExecContext(props.asset?.id,
+  { connected: v, env: props.asset?.env || props.asset?.group || '' }) },
+  { immediate: true })
 const disconnectState = ref(null)
 const disconnectText = computed(() => {
   const d = disconnectState.value

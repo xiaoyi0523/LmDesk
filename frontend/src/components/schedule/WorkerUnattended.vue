@@ -2,8 +2,11 @@
   <div class="wu">
     <div class="sc-section" style="margin-top:16px">
       <v-icon size="15">mdi-robot-outline</v-icon>{{ $t('无人值守 Worker') }}
-      <span class="sc-tag" :class="{ ok: status.online, warn: !status.online }">
-        {{ status.online ? $t('Worker 在线') : $t('Worker 未在线') }}</span>
+      <span class="sc-tag" :class="{ ok: trust.level==='online',
+          warn: trust.level!=='online' }" :title="heartbeatText">
+        {{ $t(trust.label) }}</span>
+      <span v-if="trust.heartbeatAt" class="muted wu-sync">
+        {{ $t('最后心跳 {0}', [fmtMs(trust.heartbeatAt)]) }}</span>
       <span class="sp"></span>
       <span v-if="lastSyncAt" class="muted wu-sync">
         {{ $t('上次同步 {0}', [fmtMs(lastSyncAt)]) }}</span>
@@ -57,7 +60,7 @@
     <!-- 状态卡 -->
     <div class="wu-stats">
       <div class="sc-card wu-stat">
-        <b>{{ status.online ? $t('在线') : $t('离线') }}</b>
+        <b>{{ $t(trust.label) }}</b>
         <span>{{ $t('Worker 心跳') }}</span>
         <small>{{ heartbeatText }}</small>
       </div>
@@ -102,7 +105,7 @@
             {{ $t('授权到期 {0}', [fmtMs(task.grant.expires_at_ms)]) }}</span>
           <span class="sp"></span>
           <button class="lm-btn ghost" :disabled="busy || task.source !== 'schedule'"
-            @click="publish(task)">{{ $t('发布版本') }}</button>
+            @click="openCheck(task, true)">{{ $t('发布版本') }}</button>
           <button class="lm-btn ghost" :disabled="busy || task.source !== 'schedule'"
             @click="openCheck(task)">{{ $t('差异预览') }}</button>
           <button class="lm-btn primary" :disabled="busy || !canAuthorize(task)"
@@ -136,8 +139,11 @@
             class="lm-input" style="width:80px">
         </div>
       </div>
-      <div v-if="!(status.tasks || []).length" class="sc-empty">
-        {{ $t('暂无可发布的任务：先在定时任务里创建任务，再回来发布与授权') }}</div>
+      <DataState v-if="!(status.tasks || []).length"
+        :state="refreshStale ? 'conn-failed' : 'empty'"
+        :title="refreshStale ? $t('任务列表读取失败') : $t('暂无可发布的任务')"
+        :detail="refreshStale ? refreshError : $t('先在定时任务里创建任务，再回来发布与授权')"
+        @retry="refresh" />
     </div>
 
     <!-- 执行结果 recap -->
@@ -167,8 +173,11 @@
           </div>
         </details>
       </div>
-      <div v-if="!(results.results || []).length" class="sc-empty">
-        {{ $t('暂无无人值守执行结果：Worker 跑完已授权任务后，结果会汇总到这里') }}</div>
+      <DataState v-if="!(results.results || []).length"
+        :state="refreshStale ? 'conn-failed' : 'empty'"
+        :title="refreshStale ? $t('执行结果读取失败') : $t('暂无无人值守执行结果')"
+        :detail="refreshStale ? refreshError : $t('Worker 跑完已授权任务后，结果会汇总到这里')"
+        @retry="refresh" />
     </div>
 
     <!-- outbox 通知明细 -->
@@ -257,7 +266,7 @@
     </div>
 
     <!-- 差异预览弹窗 -->
-    <div v-if="check" class="wu-mask" @click.self="check = null">
+    <div v-if="check" class="wu-mask" @click.self="check = null" @keydown.esc="check = null">
       <div class="wu-dialog sc-card">
         <div class="sc-section"><v-icon size="15">mdi-file-compare</v-icon>
           {{ $t('配置差异预览') }} · {{ checkTaskName }}
@@ -311,6 +320,12 @@
         </div>
         <div v-if="!(check.declarations || []).length" class="sc-empty">
           {{ $t('该任务没有流水线步骤，按单动作任务处理') }}</div>
+        <div v-if="checkPublishTask" class="ac-row" style="margin-top:12px">
+          <span class="sp"></span>
+          <button class="lm-btn" @click="check = null; checkPublishTask = null">{{ $t('取消') }}</button>
+          <button class="lm-btn primary" :disabled="busy"
+            @click="confirmPublish">{{ $t('确认发布') }}</button>
+        </div>
       </div>
     </div>
   </div>
@@ -324,6 +339,8 @@ import { invoke, inTauriEnv } from '../../api/invoke.js'
 import { mockWorkerCall } from '../../mock/worker.js'
 import { friendlyError } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
+import DataState from '../shared/DataState.vue'
+import { workerTrust } from './schedule-insights.js'
 
 const props = defineProps({ assets: { type: Array, default: () => [] } })
 const emit = defineEmits(['toast'])
@@ -340,6 +357,9 @@ const status = ref({ tasks: [] })
 const results = ref({ recap: {}, results: [] })
 const check = ref(null)
 const checkTaskName = ref('')
+const checkPublishTask = ref(null)
+const trust = computed(() => workerTrust(status.value,
+  { stale: refreshStale.value, lastSyncAt: lastSyncAt.value }))
 const remotePlan = ref(null)
 const dangerChecked = reactive({})
 const grantDays = reactive({})
@@ -539,10 +559,17 @@ async function revoke(task) {
     await refresh()
   }
 }
-async function openCheck(task) {
+async function openCheck(task, forPublish = false) {
   checkTaskName.value = task.name
+  checkPublishTask.value = forPublish ? task : null
   const r = await call('worker_check', { taskId: task.task_id })
   if (r) check.value = r
+  else checkPublishTask.value = null
+}
+async function confirmPublish() {
+  const task = checkPublishTask.value
+  check.value = null; checkPublishTask.value = null
+  if (task) await publish(task)
 }
 async function makeRemotePlan() {
   const r = await call('worker_remote_plan', {

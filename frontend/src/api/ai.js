@@ -7,15 +7,14 @@ import { getSetting, setSetting, setPendingFill} from './tools.js'
 import { t as $t } from '../locales/index.js'
 import { maskForCurrentExit } from '../components/safety/safety-runtime.js'
 import { buildAiContext, storeAiAsk } from '../ai-context.js'
+import { storage } from '../utils/storage.js'
 
 export const aiReal = () => inTauriEnv()
 const uid = (p) => p + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
 
 /* ---------------- 浏览器降级存储（不含任何密钥） ---------------- */
-function lsGet(key, fallback) {
-try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v?? fallback} catch { return fallback}
-}
-function lsSet(key, value) { try { localStorage.setItem(key, JSON.stringify(value))} catch {}}
+function lsGet(key, fallback) { return storage.read(key, fallback) ?? fallback }
+function lsSet(key, value) { storage.write(key, value) }
 
 const BUILTIN_PRESETS = [
 { id: 'builtin-chat', name: '通用助手', scene: 'general', system_prompt: '你是 LmDesk 内置的运维与数据库助手，回答简洁准确。', extra: '', builtin: true},
@@ -818,7 +817,7 @@ setPendingFill(fill)
 dispatchEvent(new CustomEvent('lmdesk:fill-sql', { detail: fill}))
 }
 export function goAiSettings() {
-try { localStorage.setItem('lmdesk-setting-page', 'ai-model')} catch {}
+storage.writeString('lmdesk-setting-page', 'ai-model')
 // 记下来处，设置页给「返回上一页」入口，不让用户跳过去回不来（全功能测试问题 5）
 try { sessionStorage.setItem('lmdesk-setting-return', location.hash && !location.hash.startsWith('#/setting') ? location.hash : '#/agent') } catch {}
 location.hash = '#/setting'

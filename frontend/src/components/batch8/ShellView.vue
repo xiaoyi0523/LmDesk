@@ -227,6 +227,7 @@ import { sshExec, sshSftpList, localListDir,
   sftpRename, sftpRemove, sftpMkdir, remoteFileOp, inTauriEnv } from '../../api/tauri.js'
 import { withRowPaths } from '../../api/transfer-snapshot.js'
 import { useFileNavigation } from '../../composables/use-file-navigation.js'
+import { publishExecContext } from '../../utils/tab-status.js'
 import { createShellTransfers } from './shell-transfers.js'
 import { getAppSetting, settingBool, setAppSetting, onSettingsChange } from '../../api/app-settings.js'
 import { formatFromSaveName, uniqueName, baseName, joinRemote,
@@ -256,6 +257,8 @@ const homePath = computed(()=> user.value==='root' ? '/root' : '/home/'+user.val
 // 路径/历史（前进后退）/目录加载序号走统一层 useFileNavigation
 const fileNav = useFileNavigation()
 const filePath = fileNav.currentPath, pathInput = fileNav.pathInput
+watch(filePath, (v) => publishExecContext(props.asset?.id, { path: v }),
+  { immediate: true })
 const pathStack = fileNav.backStack, forwardStack = fileNav.forwardStack
 const pathHistory = fileNav.recentPaths
 const files = ref([]), selFiles = ref(new Set()), lastSelIdx = ref(-1)

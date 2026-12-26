@@ -203,3 +203,13 @@ html[data-theme="dark"] .lm-mask{background:rgba(0,0,0,.18)}
 @media (max-width:1000px){
   .transfer-pill{display:none}
 }
+
+/* 标签状态标识（第 4 批） */
+.tab-badge{display:inline-flex;align-items:center;flex:none}
+.tab-badge-dot{width:7px;height:7px;border-radius:50%;background:var(--warning);flex:none}
+.tab-badge-dot.danger{background:var(--danger)}
+.tab-badge.danger{color:var(--danger)}
+.tab-badge.primary{color:var(--primary)}
+.tab-badge.warning{color:var(--warning)}
+.tab-badge.muted{color:var(--muted)}
+.tab-badge-text{font-size:10px;font-variant-numeric:tabular-nums}

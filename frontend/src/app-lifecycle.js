@@ -17,6 +17,7 @@ import { dispatchSceneIntent } from './app-intent.js'
 import { notifySystem } from './api/system-notify.js'
 import { transferPanelOpen } from './api/transfers.js'
 import { runAiAction } from './components/ai-inline/ai-inline.js'
+import { storage } from './utils/storage.js'
 
 export function useAppLifecycle({ openAiPanel, loadRealAssets, restoreTabs, groups, panelMode, showAssets, confirmBox, allFlatAssets, closeMenus, openDialog, showToast, tabs, activeTab, closeAskTrayOk, closeAskChoice, closeAskRemember, closeAskOpen, installHotkeys, uninstallHotkeys, onDbState, openAsset, loadAppearanceSettings, openMonitor, railActive, restorePin, syncEmptyGroups, feedOpen, openSchedule, closeSchedule }){
 const route = ref('home')
@@ -394,9 +395,9 @@ async function notifyNewCrashLogs(){
     const rows = await invoke('crash_log_list')
     const list = Array.isArray(rows) ? rows : rows?.logs || []
     const latest = list.map(r=>r.modified || r.modified_at || r.mtime || 0).reduce((a,b)=>Math.max(a,b),0)
-    const seen = Number(localStorage.getItem('lmdesk-crash-seen') || 0)
+    const seen = Number(storage.readString('lmdesk-crash-seen') || 0)
     if(latest > seen && seen > 0) showToast($t('检测到新的崩溃日志，可在设置「关于与更新」中查看与导出'))
-    if(latest) localStorage.setItem('lmdesk-crash-seen', String(latest))
+    if(latest) storage.writeString('lmdesk-crash-seen', String(latest))
   }catch{}
 }
 return { route, routeCompName, aiPanelComp, routeComponent }

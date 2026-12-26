@@ -206,10 +206,10 @@ export function matchEvent(combo, e, platform = detectPlatform()) {
 /* ---------- 冲突检测 ---------- */
 
 // 同 group 内同键冲突：返回 {actionId: 冲突动作 label}
-export function findConflicts(bindings) {
+export function findConflicts(bindings, actions = ACTIONS) {
   const out = {}
   const seen = new Map() // `${group}|${combo}` -> action
-  for (const a of ACTIONS) {
+  for (const a of actions) {
     const combo = normalizeCombo(bindings?.[a.id])
     if (!combo) continue
     const k = `${a.group}|${combo}`
@@ -240,6 +240,32 @@ export function findCrossGroupConflicts(bindings) {
     }
   }
   return out
+}
+
+// 注册表自检（第 4 批）：重复 id、同组默认冲突、保留键（无修饰
+// Esc/Enter/Tab/Space 会与弹窗/输入冲突）、无效默认组合。
+export const RESERVED_COMBOS = ['Escape', 'Enter', 'Tab', 'Space']
+export function auditRegistry(actions = ACTIONS) {
+  const problems = []
+  const seen = new Set()
+  for (const a of actions) {
+    if (seen.has(a.id)) problems.push({ kind: 'duplicate-id', id: a.id,
+      message: $t('快捷键动作 id 重复：{0}', [a.id]) })
+    seen.add(a.id)
+    const combo = normalizeCombo(a.default)
+    if (a.default && !combo) problems.push({ kind: 'invalid', id: a.id,
+      message: $t('快捷键「{0}」默认组合无效：{1}', [a.label, a.default]) })
+    if (RESERVED_COMBOS.includes(combo))
+      problems.push({ kind: 'reserved', id: a.id,
+        message: $t('快捷键「{0}」占用保留键 {1}，会与弹窗确认/关闭冲突',
+          [a.label, combo]) })
+  }
+  const defaults = Object.fromEntries(actions.map(a => [a.id, a.default]))
+  for (const [id, other] of Object.entries(findConflicts(defaults, actions)))
+    problems.push({ kind: 'conflict', id,
+      message: $t('快捷键默认同组冲突：{0} 与「{1}」同键',
+        [actions.find(a => a.id === id)?.label || id, other]) })
+  return problems
 }
 
 /* ---------- 绑定状态与持久化 ---------- */

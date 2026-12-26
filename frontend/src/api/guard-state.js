@@ -4,6 +4,7 @@
 // 校验后清除；浏览器预览（非 Tauri）降级内存，不落明文。
 import { t as $t } from '../locales/index.js'
 import { invoke, inTauriEnv } from './invoke.js'
+import { storage } from '../utils/storage.js'
 
 const cache = new Map() // key -> {value, version}
 const memory = new Map() // 预览环境
@@ -24,7 +25,7 @@ async function migrateLegacy(key) {
   const legacyKey = LEGACY_KEYS[key]
   if (!legacyKey) return null
   let raw
-  try { raw = localStorage.getItem(legacyKey) } catch { return null }
+  raw = storage.readString(legacyKey)
   if (raw == null) return null
   let value
   try { value = JSON.parse(raw) } catch {
@@ -33,7 +34,7 @@ async function migrateLegacy(key) {
   }
   if (key === 'check_state' && Array.isArray(value)) value = { history: value }
   const saved = await invoke('guard_state_set', { key, value, expectedVersion: null })
-  try { localStorage.removeItem(legacyKey) } catch { /* 清除失败下次再试 */ }
+  storage.remove(legacyKey)
   return saved
 }
 

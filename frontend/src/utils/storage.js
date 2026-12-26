@@ -7,19 +7,18 @@
 // 下次写入自动升级为信封 { v, data }；纯字符串键走 readString/writeString
 // 原样存取，不改变既有键的存储形态。
 //
-// 未迁移的裸 localStorage（盘点结论，2026-12-26 第 3 批后）：全仓裸调用
-// getItem/setItem/removeItem 由第 2 批后 43 处降至 37 处（12 文件）。
-// SSH/Docker/终端相关已清零：第 3 批迁传输设置 lmdesk-transfer-settings
-// （含默认冲突策略）、lmdesk-transfer-focus、lmdesk-tunnel-focus；
-// 收藏路径此前已迁，Docker 状态时间线新键直接走统一层（按连接隔离）。
-// 剩余为跨组件信令键（lmdesk-setting-page/row）、锁屏哈希（敏感键，
-// Setting/LockScreen 直读比对，迁入须走 allowSensitive 登记）
-// 与 ai/安全/监控/更新等视图内部偏好散键，随后续批次逐个迁移。
+// 裸 localStorage 盘点（2026-12-27 第 4 批后）：全仓裸调用清零，
+// 只剩本文件 defaultBackend 一处。跨组件信令键（lmdesk-setting-page/
+// row）、锁屏哈希（敏感键 allowSensitive 登记，见文件尾助手）、
+// ai/安全/监控/更新/反馈/崩溃已读等散键本批全部迁入统一层；
+// 旧版明文键（guard-state/safety-runtime 迁移 shim）也经
+// readString/remove 读写，不再裸碰。最终剩余：无。
 // 第 1 批已迁：主题/强调色/语言/设置镜像、标签、快捷命令、已保存
 // 查询、查询草稿、表目录/视图偏好、置顶、收藏路径、关闭行为、
 // 快捷键绑定、表格连接覆盖、记住解锁、全局搜索最近记录、空分组、
 // 内置终端收藏。第 2 批已迁数据库相关（last-db、pending-fill/db-nav、
-// lmdesk-setting:*、同步检查点、查询参数历史）。
+// lmdesk-setting:*、同步检查点、查询参数历史）。第 3 批迁 SSH/Docker/
+// 终端相关（传输设置/焦点、隧道焦点、Docker 状态时间线）。
 
 const ENVELOPE = '__lmdesk_v'
 
@@ -222,8 +221,19 @@ export function createStorage(opts = {}) {
     })
   }
 
+  /** 枚举全部键（清理缓存类散键用，不裸碰 localStorage） */
+  function keys() {
+    const out = []
+    try {
+      if (typeof backend?.key === 'function'
+        && typeof backend.length === 'number')
+        for (let i = 0; i < backend.length; i++) out.push(backend.key(i))
+      else if (backend?.map instanceof Map) out.push(...backend.map.keys())
+    } catch { /* 枚举失败返回已收集部分 */ }
+    return out.filter(Boolean)
+  }
   const api = {
-    register, read, write, readString, writeString, remove, has,
+    register, read, write, readString, writeString, remove, has, keys,
     forConnection, usageBytes, pruneCorruptBackups, backupCorrupt,
     fullKey, isSensitive: (key) => defOf(key).sensitive,
   }
@@ -253,3 +263,13 @@ export const readSettingsBlob = () =>
   storage.read('lmdesk-settings', {}, { validate: isPlainObject })
 export const writeSettingsBlob = (blob) =>
   storage.write('lmdesk-settings', blob, { validate: isPlainObject })
+
+/** 锁屏哈希（敏感键登记迁移）：只存 SHA-256 哈希、永不存明文，
+ * 写入走 allowSensitive 显式登记，读/删统一入口。 */
+export const LOCK_HASH_KEY = 'lmdesk-lock-hash'
+storage.register(LOCK_HASH_KEY, { sensitive: true })
+export const readLockHash = () => storage.readString(LOCK_HASH_KEY)
+export const writeLockHash = (hex) =>
+  storage.writeString(LOCK_HASH_KEY, hex, { allowSensitive: true })
+export const clearLockHash = () => storage.remove(LOCK_HASH_KEY)
+export const hasLockHash = () => storage.has(LOCK_HASH_KEY)

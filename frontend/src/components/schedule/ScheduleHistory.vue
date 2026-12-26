@@ -27,10 +27,11 @@
       </div>
     </div>
     <div class="sh-list">
-      <div v-if="loading" class="sc-empty">{{ $t('正在加载…') }}</div>
-      <div v-else-if="!filtered.length" class="sc-empty">{{ $t('暂无符合条件的运行记录') }}</div>
+      <DataState v-if="state !== 'ready'" :state="state" :detail="loadError"
+        :title="state==='empty' ? $t('暂无运行记录') : state==='no-result' ? $t('暂无符合条件的运行记录') : ''"
+        @retry="load" />
       <div v-for="(run,i) in filtered" :key="run.id" class="sh-run sc-card sc-rise" :style="{'--i':Math.min(i,12)}">
-        <div class="sh-run-head" @click="expanded = expanded===run.id ? '' : run.id">
+        <div class="sh-run-head" @click="expanded = expanded===run.id ? '' : run.id; ensureVersions(run)">
           <v-icon size="17" :color="statusOf(run.status).color"
                   :class="{'mdi-spin':run.status==='running'}">{{ statusOf(run.status).icon }}</v-icon>
           <span class="sh-run-name">{{ run.task_name }}</span>
@@ -39,9 +40,26 @@
           <span class="sh-run-dur mono">{{ fmtDuration(run.duration_ms) }}</span>
           <span :style="{color:statusOf(run.status).color}" class="sh-run-status">
             {{ $t(statusOf(run.status).label) }}</span>
+          <span v-if="run.status==='running'" class="sh-prog" :title="progTitle(run)">
+            <span class="sc-bar sh-prog-bar"><i :style="{width:progOf(run).pct+'%',background:'var(--primary)'}"></i></span>
+            {{ progOf(run).done }}/{{ progOf(run).total }}</span>
           <v-icon size="16" class="sh-chev" :class="{open:expanded===run.id}">mdi-chevron-down</v-icon>
         </div>
         <div v-if="expanded===run.id" class="sh-run-body">
+          <div v-if="run.status==='running'" class="sh-running">
+            <v-icon size="15" class="mdi-spin" color="var(--primary)">mdi-loading</v-icon>
+            <span>{{ $t('当前步骤：{0}', [progOf(run).current?.name || '—']) }}</span>
+            <span class="muted">{{ $t('已耗时 {0} · 剩余 {1} 步',
+              [fmtDuration(progOf(run).elapsedMs), progOf(run).remaining]) }}</span>
+            <span v-if="progOf(run).derived" class="sc-tag warn">
+              {{ $t('后端未上报步骤进度，按任务动作列表推导') }}</span>
+          </div>
+          <div class="sh-ver">
+            <span class="sc-tag">{{ versionText(run) }}</span>
+            <button v-if="versionOf(run).snapshot" class="lm-btn ghost"
+              @click="showSnapshot(run)">{{ $t('查看当时配置') }}</button>
+          </div>
+          <pre v-if="snapshotRunId===run.id" class="sc-output">{{ snapshotText }}</pre>
           <div v-if="run.summary" class="sh-summary">{{ run.summary }}</div>
           <div v-if="run.error" class="lm-msg warn">{{ run.error }}</div>
           <div v-for="st in run.steps || []" :key="st.id" class="sh-step">
@@ -81,6 +99,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import './schedule.css'
 import Sparkline from '../home/Sparkline.vue'
 import FailureNextSteps from './FailureNextSteps.vue'
+import DataState from '../shared/DataState.vue'
+import { runProgress, runConfigVersion } from './schedule-insights.js'
+import { classifyDataState } from '../../utils/data-state.js'
+import { scheduleVersions } from '../../api/schedule.js'
 import { scheduleRuns, scheduleRetryFailed, scheduleReplay, scheduleApprove,
   fmtTime, fmtDuration, runNowToast } from '../../api/schedule.js'
 import { statusOf, actionOf, TRIGGER_LABEL } from './schedule-meta.js'
@@ -97,6 +119,34 @@ const STATUS_FILTERS = [
   { v: 'cancelled', label: '已取消' },
 ]
 const runs = ref([]), loading = ref(true), expanded = ref('')
+const loadError = ref(''), loaded = ref(false)
+const versionsByTask = ref({}), snapshotRunId = ref(''), snapshotText = ref('')
+const state = computed(() => classifyDataState({ loading: loading.value,
+  loaded: loaded.value, count: filtered.value.length,
+  query: status.value || taskId.value, error: loadError.value }))
+const taskOf = (run) => props.tasks.find(t => t.id === run.task_id)
+const progOf = (run) => runProgress(run, taskOf(run))
+const progTitle = (run) => { const p = progOf(run)
+  return $t('当前步骤：{0} · 已耗时 {1} · 剩余 {2} 步',
+    [p.current?.name || '—', fmtDuration(p.elapsedMs), p.remaining]) }
+const versionOf = (run) => runConfigVersion(run,
+  versionsByTask.value[run.task_id] || [])
+const versionText = (run) => { const v = versionOf(run)
+  if (v.version == null) return $t('配置版本未记录')
+  return v.derived ? $t('配置 v{0}（按运行时间匹配版本历史）', [v.version])
+    : $t('配置 v{0}', [v.version]) }
+async function ensureVersions(run) {
+  if (versionsByTask.value[run.task_id]) return
+  try { versionsByTask.value = { ...versionsByTask.value,
+    [run.task_id]: await scheduleVersions(run.task_id) || [] } }
+  catch { versionsByTask.value = { ...versionsByTask.value, [run.task_id]: [] } }
+}
+async function showSnapshot(run) {
+  await ensureVersions(run)
+  const v = versionOf(run)
+  snapshotRunId.value = snapshotRunId.value === run.id ? '' : run.id
+  snapshotText.value = v.snapshot
+    ? JSON.stringify(v.snapshot, null, 2) : '' }
 const taskId = ref(props.initialTaskId || ''), status = ref('')
 watch(() => props.initialTaskId, v => { if (v) { taskId.value = v; load() } })
 watch(() => props.initialRunId, v => { if (v) { expanded.value = v; load() } })
@@ -112,9 +162,10 @@ const failedCount = computed(() => filtered.value.filter(r => r.status === 'fail
 const approvalCount = computed(() => runs.value.filter(r => r.status === 'awaiting_approval').length)
 
 async function load() {
-  loading.value = true
-  try { runs.value = await scheduleRuns(taskId.value || null, 100) || [] }
-  catch (e) { emit('toast', friendlyError(e)) }
+  loading.value = true; loadError.value = ''
+  try { runs.value = await scheduleRuns(taskId.value || null, 100) || []
+    loaded.value = true }
+  catch (e) { loadError.value = friendlyError(e); emit('toast', loadError.value) }
   finally { loading.value = false }
 }
 async function act(fn, okMsg) {
@@ -163,4 +214,8 @@ defineExpose({ refresh: load })
 .sh-step-name{font-weight:600}
 .sh-step-err{color:var(--danger);font-size:12px}
 .sh-actions{display:flex;gap:8px}
+.sh-prog{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
+.sh-prog-bar{width:72px}
+.sh-running{display:flex;align-items:center;gap:8px;font-size:12.5px;flex-wrap:wrap}
+.sh-ver{display:flex;align-items:center;gap:8px}
 </style>

@@ -193,6 +193,12 @@
         <div v-if="!spec.dependencies.length" class="sc-empty" style="padding:14px">{{ $t('暂无依赖，独立调度') }}</div>
         <button class="lm-btn" @click="spec.dependencies.push({task_id:'',on:'success'})">
           <v-icon size="15">mdi-plus</v-icon>{{ $t('添加依赖') }}</button>
+        <div v-if="depCheck.edges.length" class="se-dep-graph">
+          <span v-for="(e,i) in depCheck.edges" :key="i" class="sc-tag">
+            {{ e.fromName }} → {{ e.toName }}</span>
+        </div>
+        <div v-for="(e,i) in depCheck.errors" :key="'de'+i" class="lm-msg warn" role="alert">
+          {{ e.message }}</div>
       </div>
     </div>
     <div class="se-foot">
@@ -215,6 +221,7 @@ import EditorTargets from './EditorTargets.vue'
 import EditorSteps from './EditorSteps.vue'
 import { parseCron } from '../../api/schedule.js'
 import { TRIGGER_TYPES, triggerOf } from './schedule-meta.js'
+import { checkDependencies } from './schedule-insights.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ draft: { type: Object, required: true },
@@ -239,6 +246,9 @@ const CHANNELS = [
 ]
 const groups = computed(() => [...new Set(props.tasks.map(t => t.payload?.spec?.group).filter(Boolean))])
 const otherTasks = computed(() => props.tasks.filter(t => t.id && t.id !== draft.id))
+// 依赖检查含当前草稿：循环/缺失/自依赖保存前即报错（validate 拦截）
+const depCheck = computed(() => checkDependencies(
+  [...props.tasks.filter(t => t.id !== draft.id), draft]))
 // overlap 与顶层 concurrency 枚举是同一防重入策略的两种写法，保持同步；
  // policies.concurrency 是目标并发数字，与之无关，不要混写（S01）
 function syncOverlap() {
@@ -267,6 +277,7 @@ function validate() {
   }
   if (!spec.value.targets.length) { error.value = $t('至少选择一个执行目标'); section.value = 'targets'; return false }
   if (!spec.value.steps.length) { error.value = $t('至少添加一个动作步骤'); section.value = 'steps'; return false }
+  if (!depCheck.value.ok) { error.value = depCheck.value.errors[0].message; section.value = 'vars'; return false }
   return true
 }
 </script>
@@ -293,4 +304,5 @@ function validate() {
 .se-foot{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px;
   border-top:1px solid var(--border-soft)}
 .sp{flex:1}
+.se-dep-graph{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 </style>

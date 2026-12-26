@@ -93,6 +93,7 @@ import { friendlyError } from '../../utils/errors.js'
 import { buildInfoSummary } from '../../api/build-info.js'
 import { t as $t } from '../../locales/index.js'
 import { runAiAction } from '../ai-inline/ai-inline.js'
+import { storage } from '../../utils/storage.js'
 
 const realEnv = inTauriEnv()
 const currentVersion = ref('')
@@ -162,8 +163,8 @@ async function onDownload() {
       if (r?.ok) {
         installed.value = true
         updateStatus.value = $t('新版本已安装，重启后生效')
-        try { localStorage.setItem('lmdesk-pending-update-notes',
-          JSON.stringify({ version: update.value?.version || r.version || '', notes: update.value?.notes || '' })) } catch {}
+        storage.write('lmdesk-pending-update-notes',
+          { version: update.value?.version || r.version || '', notes: update.value?.notes || '' })
       } else {
         updateError.value = true
         updateStatus.value = $t('下载或安装失败：') + (r?.error || '')
@@ -223,7 +224,7 @@ async function loadLogs() {
     } else {
       // 浏览器预览：展示本地缓冲的模拟条目，不崩
       let preview = []
-      try { preview = JSON.parse(localStorage.getItem('lmdesk-crash-preview') || '[]') } catch { preview = [] }
+      preview = storage.read('lmdesk-crash-preview', [], { validate: Array.isArray })
       logs.value = preview.map((p, i) => ({
         name: `crash-preview-${i + 1}.log`,
         size: (p.message || '').length + (p.stack || '').length,
@@ -297,7 +298,7 @@ async function clearLogs() {
       const n = await invoke('crash_log_clear')
       setLogStatus($t('已清空 {0} 份崩溃日志', [n ?? logs.value.length]))
     } else {
-      localStorage.removeItem('lmdesk-crash-preview')
+      storage.remove('lmdesk-crash-preview')
       setLogStatus($t('已清空（浏览器模拟）'))
     }
     viewing.value = ''
@@ -310,8 +311,8 @@ async function clearLogs() {
 
 function usedTypes() {
   try {
-    const rows = JSON.parse(localStorage.getItem('lmdesk-gs-recent') || '[]')
-    return [...new Set((Array.isArray(rows) ? rows : []).map(r => r.type).filter(Boolean))]
+    const rows = storage.read('lmdesk-gs-recent', [], { validate: Array.isArray })
+    return [...new Set(rows.map(r => r.type).filter(Boolean))]
   } catch { return [] }
 }
 function aiUpdateSummary(notes) {
@@ -352,10 +353,10 @@ onMounted(async () => {
   }
   // 更新后首启：变更摘要 + 数据自检（审计四-14）
   try {
-    const last = localStorage.getItem('lmdesk-last-version') || ''
+    const last = storage.readString('lmdesk-last-version') || ''
     if (currentVersion.value && last && last !== currentVersion.value) {
       let notes = ''
-      try { notes = JSON.parse(localStorage.getItem('lmdesk-pending-update-notes') || '{}').notes || '' } catch {}
+      notes = storage.read('lmdesk-pending-update-notes', {})?.notes || ''
       let selfCheck = ''
       if (realEnv) {
         try { const st = await invoke('data_dir_status'); selfCheck = st?.current ? $t('数据目录正常') : $t('数据目录异常') } catch { selfCheck = $t('数据自检未完成') }
@@ -363,9 +364,9 @@ onMounted(async () => {
       postUpdateNotes.value = notes
       postUpdateNote.value = $t('已更新到 v{0}（{1}）', [currentVersion.value, selfCheck])
         + (notes ? '\n' + notes.slice(0, 600) : '')
-      localStorage.removeItem('lmdesk-pending-update-notes')
+      storage.remove('lmdesk-pending-update-notes')
     }
-    if (currentVersion.value) localStorage.setItem('lmdesk-last-version', currentVersion.value)
+    if (currentVersion.value) storage.writeString('lmdesk-last-version', currentVersion.value)
   } catch {}
   loadLogs()
 })

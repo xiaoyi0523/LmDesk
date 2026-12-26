@@ -455,7 +455,7 @@ function runSelected() {
 const lines = computed(()=>sql.value.split('\n').length)
 // P03：resultRows 大数组 shallowRef 不做深层代理，整表替换触发更新
 const resultCols = ref([]), resultRows = shallowRef([]), runMsg = ref(''), queryError = ref(''), limitSel = ref('无限制')
-const wb = useQueryWorkbench({ assetId: props.asset?.id || type, dialect: cfg.designerKind, sql, draft: queryDraft, restoredDraft, onActive: (c, r) => { resultCols.value = c; resultRows.value = r } }) // 多结果集/固定/参数/草稿条；dirty 供标签圆点
+const wb = useQueryWorkbench({ assetId: props.asset?.id || type, dialect: cfg.designerKind, sql, database: () => db.value, draft: queryDraft, restoredDraft, onActive: (c, r) => { resultCols.value = c; resultRows.value = r } }) // 多结果集/固定/参数/草稿条；dirty 供标签圆点
 const showAiSql = ref(false), showAiComment = ref(false)
 function openQuery(stmt){ if(stmt) sql.value=stmt; mode.value='query'; runMsg.value='' }
 const { formatUndo, formatSql, compressSql, undoFormat, onEditorKeydown } = useSqlFormatUndo({ sql, toast, t: $t, complete })
@@ -469,7 +469,7 @@ async function saveQuery(){
 function explain(){ try { run(explainStatement(cfg.designerKind, sql.value)) }
   catch(e){ toast($t('执行计划失败：') + e.message) } }
 // 查询序号防旧结果覆盖、结果绑定来源（P1-4，见 query-run.js）
-const { queryRunning, resultMeta, beginQuery } = useQueryRun({ assetName: () => props.asset?.name || '',
+const { queryRunning, resultMeta, beginQuery } = useQueryRun({ assetId: () => props.asset?.id, assetName: () => props.asset?.name || '',
   dbLabel: () => [db.value, cfg.schemaLevel ? schema.value : ''].filter(Boolean).join('.') || db.value })
 function run(sqlText = sql.value){
   if(!cfg.queryKind){ try { sqlText = wb.boundSql(sqlText); wb.recordParamHistory() } catch(e){ runMsg.value=e.message; toast(e.message); return } }

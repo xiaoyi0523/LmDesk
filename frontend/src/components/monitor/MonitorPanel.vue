@@ -82,6 +82,7 @@ import { fmtPct, fmtRate, fmtTemp, metricColor, traySetEnabled } from '../../api
 import { inTauriEnv, invoke } from '../../api/tauri.js'
 import { appSettings, setAppSetting } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
+import { storage } from '../../utils/storage.js'
 
 const props = defineProps({ assets: { type: Array, default: () => [] } })
 const emit = defineEmits(['open'])
@@ -100,7 +101,7 @@ watch(() => props.assets, (a) => syncSources(a), { immediate: true, deep: false 
 let unwatch = null
 const tray = ref(null)
 const trayEnabled = computed(() => !!appSettings['general/基本/托盘显示指标'])
-const trayInterval = ref(Number(localStorage.getItem('lmdesk-tray-interval')) || 2000)
+const trayInterval = ref(Number(storage.readString('lmdesk-tray-interval')) || 2000)
 async function loadTray(){
   if (mock) return
   try { tray.value = await invoke('monitor_tray_metrics') } catch { tray.value = null }
@@ -113,7 +114,7 @@ async function toggleTray(enabled){
   }
 }
 async function applyTrayInterval(){
-  localStorage.setItem('lmdesk-tray-interval', String(trayInterval.value))
+  storage.writeString('lmdesk-tray-interval', String(trayInterval.value))
   if (!mock && trayEnabled.value) {
     try { await traySetEnabled(true, trayInterval.value) } catch {}
   }

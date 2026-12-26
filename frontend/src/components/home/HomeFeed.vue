@@ -15,10 +15,8 @@
         </div>
       </header>
 
-      <div v-if="error" class="feed-error">
-        <v-icon size="15">mdi-alert-circle-outline</v-icon>{{ error }}
-        <button class="lm-btn" @click="refresh(true)">{{ $t('重试') }}</button>
-      </div>
+      <DataState v-if="error" :state="feedState" :detail="error"
+        :has-content="items.length > 0" @retry="refresh(true)" />
 
       <!-- 右侧边栏形态（聊天时）：大数字卡片，布局自己说话 -->
       <template v-if="compact">
@@ -56,10 +54,9 @@
                 <v-icon size="14">mdi-close</v-icon></button>
             </div>
           </article>
-          <div v-if="!loading && !sideItems.length && !error" class="side-empty">
-            <v-icon size="26" class="side-empty-ico">mdi-check-circle-outline</v-icon>
-            <div>{{ $t('一切正常') }}</div>
-          </div>
+          <DataState v-if="!loading && !sideItems.length && !error"
+            :state="sideFilter==='all' ? 'empty' : 'no-result'"
+            :title="sideFilter==='all' ? $t('一切正常') : $t('该分类暂无动态')" />
         </div>
       </template>
 
@@ -212,6 +209,8 @@
 // 等级用整卡配色与标签表达，不用左侧装饰条。数据来自后端统计学习引擎。
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import FeedCardBody from './FeedCardBody.vue'
+import DataState from '../shared/DataState.vue'
+import { classifyDataState } from '../../utils/data-state.js'
 import { feedGenerate, feedFeedback } from '../../api/feed.js'
 import AlertNextSteps from '../monitor/AlertNextSteps.vue'
 import FailureNextSteps from '../schedule/FailureNextSteps.vue'
@@ -239,6 +238,8 @@ const expanded = ref(false)
 const leavingId = ref(null)
 const quickBusy = ref(null)
 const sideFilter = ref('all')
+const feedState = computed(() => classifyDataState({
+  loading: loading.value, count: items.value.length, error: error.value }))
 const sideItems = computed(() => sideFilter.value === 'all'
   ? items.value : items.value.filter(i => i.level === sideFilter.value))
 const sideFilters = computed(() => [

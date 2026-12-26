@@ -23,6 +23,7 @@ import TraceLinks from '../shared/TraceLinks.vue'
 import { traceFromRun, mergeTrace } from '../../api/trace-chain.js'
 import { t as $t } from '../../locales/index.js'
 import { runAiAction } from '../ai-inline/ai-inline.js'
+import { retryPlan } from './schedule-insights.js'
 
 const props = defineProps({
   run: { type: Object, required: true },
@@ -64,12 +65,21 @@ function go(action) {
   if (action.key === 'retry') {
     // confirm-execute：统一确认展示影响面，确认后才派发重试意图
     const targets = intent.payload.failedTargets || []
+    const plan = retryPlan(props.run)
+    const doneText = plan.done.length
+      ? $t('已完成（不重跑）：{0}。', [plan.done.map(s => s.name).join('、')]) : ''
+    const repeatText = plan.repeat.length
+      ? $t('将重新执行：{0}。', [plan.repeat.map(s =>
+          s.name + (s.mayDuplicate ? $t('（可能重复生效）') : '')).join('、')]) : ''
+    const unknownText = plan.hasUnknown
+      ? $t('含结果未知的步骤，重试前请先核对是否已生效。') : ''
     dispatchEvent(new CustomEvent('lmdesk:confirm', { detail: {
       title: $t('重试失败目标'),
-      msg: targets.length
-        ? $t('只重试失败目标：{0}。已成功的目标不重跑，写操作可能重复生效，结果未知的请先核对。',
-            [targets.join('、')])
-        : $t('只重试这次运行的失败目标（后端按运行记录识别），已成功的目标不重跑。写操作可能重复生效，结果未知的请先核对。'),
+      msg: (targets.length
+        ? $t('只重试失败目标：{0}。', [targets.join('、')])
+        : $t('只重试这次运行的失败目标（后端按运行记录识别）。'))
+        + doneText + repeatText + unknownText
+        + (plan.derived ? $t('后端未上报步骤明细，无法列出已完成步骤。') : ''),
       // 只 emit：历史页直调重试命令，首页/运行中心派发 retry-run
       // 意图由 ScheduleView 消费，避免同一重试执行两次
       ok: () => { busy.value = true; emit('retry', intent); busy.value = false },

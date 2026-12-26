@@ -7,6 +7,7 @@ import {
 } from './safety.js'
 import { guardGet, guardSet, guardCached } from '../../api/guard-state.js'
 import { invoke, inTauriEnv } from '../../api/invoke.js'
+import { storage } from '../../utils/storage.js'
 
 // ---------- SAFE05 脱敏策略（审计面板开关 <-> 四出口消费） ----------
 let privacyCache = null
@@ -79,7 +80,7 @@ export function requestChangePreview(req) {
 let snapshotCache = []
 async function migrateLegacySnapshots() {
   let raw
-  try { raw = localStorage.getItem('lmdesk-change-snapshots') } catch { return }
+  raw = storage.readString('lmdesk-change-snapshots')
   if (!raw) return
   let list
   try { list = JSON.parse(raw) } catch { return }
@@ -89,7 +90,7 @@ async function migrateLegacySnapshots() {
       assetId: String(snap.assetId || ''), payload: snap,
     }).catch(() => null)
   }
-  try { localStorage.removeItem('lmdesk-change-snapshots') } catch { /* 下次再清 */ }
+  storage.remove('lmdesk-change-snapshots')
 }
 export async function listSnapshots() {
   if (!inTauriEnv()) return snapshotCache

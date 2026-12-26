@@ -41,6 +41,10 @@
             <button class="lm-btn danger" @click="batchDelete">{{ $t('批量删除') }}</button>
           </template>
         </div>
+        <div v-if="depCheck.errors.length" class="sv-dep-err" role="alert">
+          <v-icon size="15">mdi-graph-outline</v-icon>
+          <span>{{ depCheck.errors.map(e => e.message).join('；') }}</span>
+        </div>
         <div v-if="loading" class="sc-empty">{{ $t('正在加载…') }}</div>
         <div v-else-if="!filtered.length" class="sc-empty">
           {{ tasks.length ? $t('没有匹配的任务') : $t('暂无自动化，点击右上角新建或从模板创建') }}</div>
@@ -77,8 +81,10 @@
               <span>{{ $t('动作') }}：{{ stepSummary(task) }}</span>
             </div>
             <div class="sv-card-line">
-              <span v-if="task.enabled && task.next_run_at">
-                {{ $t('下次') }} {{ fmtTimeSec(task.next_run_at) }}
+              <span v-if="task.enabled && task.next_run_at" :title="dualTitle(task)">
+                {{ $t('下次') }} {{ dualOf(task)?.taskText }}
+                <span v-if="dualOf(task) && !dualOf(task).sameZone" class="muted">
+                  {{ $t('本机 {0}', [dualOf(task).localText]) }}</span>
                 <span class="sc-count">{{ fmtCountdownSec(task.next_run_at, now) }}</span></span>
               <span v-else class="muted">{{ task.enabled ? $t('无下次排期') : $t('已停用') }}</span>
               <span v-if="task.last_run_at" class="sv-last">
@@ -142,12 +148,13 @@ import ScheduleDialogs from './ScheduleDialogs.vue'
 import AutomationCenter from './AutomationCenter.vue'
 import { scheduleList, scheduleUpsert, scheduleDelete, scheduleRunNow, scheduleDryRun,
   scheduleExport, scheduleTemplateSave, scheduleMock, scheduleSummary, newSchedule,
-  normalizeSchedule, draftToSchedule, fmtTimeSec, fmtCountdownSec, runNowToast,
+  normalizeSchedule, draftToSchedule, fmtCountdownSec, runNowToast,
   validateScheduleDag, isExternalDraft, confirmExternalDraft } from '../../api/schedule.js'
 import { takePendingDraft, sanitizeExternalDraft, takePendingIntent,
   markIntentConsumed } from '../../app-intent.js'
 import { scheduleRetryFailed } from '../../api/schedule.js'
-import { statusOf, groupColor, actionOf, diffSchedules } from './schedule-meta.js'
+import { statusOf, groupColor, actionOf } from './schedule-meta.js'
+import { detailedDiff, dualTimezone, checkDependencies } from './schedule-insights.js'
 import { friendlyError } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 
@@ -190,6 +197,12 @@ const filtered = computed(() => {
   }).sort((a, b) => (b.payload.spec.important - a.payload.spec.important) ||
     ((a.next_run_at || Infinity) - (b.next_run_at || Infinity)))
 })
+const depCheck = computed(() => checkDependencies(tasks.value))
+const dualOf = (task) => dualTimezone(task.next_run_at,
+  task.tz_name || task.payload.spec.schedule.timezone, now.value)
+const dualTitle = (task) => { const d = dualOf(task); return d
+  ? $t('任务时区 {0} {1} · 本机时区 {2} {3}',
+    [d.taskTz, d.taskText, d.localTz, d.localText]) : '' }
 const targetSummary = (task) =>
   task.payload.spec.targets.map(t => t.label || t.host || t.type).join('、') || '—'
 const stepSummary = (task) =>
@@ -262,7 +275,7 @@ function previewSave() {
   if (isExternalDraft(draft.value) && draft.value.enabled
       && !confirm($t('这是外部草稿（场景/AI/DAG），携带的预授权已被剥除。确认已审查目标与危险动作，并按当前设置启用？')))
     return
-  diffRows.value = diffSchedules(original.value || {}, draft.value)
+  diffRows.value = detailedDiff(original.value || {}, draft.value)
   if (original.value && !diffRows.value.length) { emit('toast', $t('没有变更')); return }
   dialog.value = 'diff'
 }
@@ -458,4 +471,7 @@ defineExpose({ refresh: refreshAll })
 .sv-last{margin-left:auto}
 .sv-card-actions{display:flex;align-items:center;gap:2px;border-top:1px solid var(--border-soft);padding-top:8px}
 .lm-btn.ghost{padding:4px 8px}
+.sv-dep-err{display:flex;align-items:center;gap:8px;padding:8px 12px;
+  margin-bottom:12px;border-radius:8px;font-size:12.5px;color:var(--danger);
+  background:color-mix(in srgb,var(--danger) 9%,transparent)}
 </style>

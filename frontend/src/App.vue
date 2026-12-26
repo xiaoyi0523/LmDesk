@@ -96,19 +96,17 @@
           </div>
         </div>
         <div v-else-if="panelMode==='assets'" ref="treeEl" class="asset-tree" @scroll.passive="onTreeScroll" @contextmenu.prevent="openAssetMenu($event,null)">
-          <div v-if="assetsLoading && !filteredGroups.length" class="asset-state" role="status">
-            <span class="spinner"></span>{{ $t('正在加载连接…') }} </div>
-          <div v-else-if="assetsError && !filteredGroups.length" class="asset-state" role="alert">
-            <v-icon size="22">mdi-alert-circle-outline</v-icon>
-            <span>{{ $t('读取失败') }}：{{ assetsError }}</span>
-            <button class="lm-btn" @click="retryLoadAssets">{{ $t('重试') }}</button>
-          </div>
-          <div v-else-if="!filteredGroups.length" class="asset-empty">
-            <template v-if="keyword.trim() || onlyFavorite || activeTag || envFilter || healthFilter!=='all' || category==='favorite'"> {{ $t('未找到匹配当前筛选的连接') }}<br>
-              <button class="lm-btn" style="margin-top:10px" @click="keyword='';onlyFavorite=false;activeTag='';envFilter='';healthFilter='all';category='all'">{{ $t('清除筛选') }}</button>
+          <DataState v-if="!filteredGroups.length" :state="assetState"
+            :title="assetState==='loading' ? $t('正在加载连接…')
+              : assetState==='no-result' ? $t('未找到匹配当前筛选的连接')
+              : assetState==='empty' ? $t('暂无连接') : ''"
+            :detail="assetsError || (assetState==='empty'
+              ? $t('在此鼠标右键可创建连接') : '')"
+            @retry="retryLoadAssets">
+            <template v-if="assetState==='no-result'" #actions>
+              <button class="lm-btn" @click="keyword='';onlyFavorite=false;activeTag='';envFilter='';healthFilter='all';category='all'">{{ $t('清除筛选') }}</button>
             </template>
-            <template v-else>{{ $t('暂无数据，在此鼠标右键可创建连接') }}</template>
-          </div>
+          </DataState>
           <!-- 虚拟滚动：只渲染可视区行，千条连接也不卡；行高固定见样式 -->
           <div v-else :style="{height:treeTotalH+'px',position:'relative'}">
             <div :style="{transform:`translateY(${treeOffsetY}px)`}">
@@ -180,13 +178,19 @@
           <div class="tabs-bar" :class="{multiline:settingBool('general/标签/多行标签'),shrink:settingBool('general/标签/自动缩略标签')}">
             <button v-if="settingBool('general/基本/智能动态首页')" class="tab list-tab" :class="{on:!activeTab&&feedOpen}" @click="openFeed"><v-icon size="14">mdi-home-outline</v-icon>{{ $t('首页') }}</button>
             <button class="tab list-tab" :class="{on:(!activeTab&&!feedOpen&&!scheduleOpen)||activeTab?.hidden}" @click="scheduleOpen=false;listTabClick()"><v-icon size="14">mdi-format-list-bulleted</v-icon>{{ $t('列表') }}<span class="tab-chev" :title="$t('最近视图')" @click.stop="openRecentViews($event)"><v-icon size="14">mdi-chevron-down</v-icon></span></button>
-            <button class="tab list-tab" :class="{on:!activeTab&&scheduleOpen}" @click="openSchedule()"><v-icon size="14">mdi-clock-outline</v-icon>{{ $t('自动化') }}</button>
+            <button class="tab list-tab" :class="{on:!activeTab&&scheduleOpen}" @click="openSchedule()"><v-icon size="14">mdi-clock-outline</v-icon>{{ $t('自动化') }}<span v-if="scheduleFailed" class="tab-badge-dot danger" :title="$t('后台任务失败')"></span></button>
             <button v-for="t in tabs" v-show="!t.hidden" :key="t.assetId" class="tab" :class="{on:activeTab?.assetId===t.assetId,flash:t.flash}" :title="t.label||$t(t.asset.name)" @click="activateTab(t)" @mousedown.middle.prevent="middleCloseTab(t)">
               <v-icon size="15" :color="typeColor[t.asset.type]||'#888'">{{ t.kind==='db-advanced' ? 'mdi-cog-outline' : t.kind==='ai-fusion' ? 'mdi-creation-outline' : (typeIcon[t.asset.type]||'mdi-database') }}</v-icon>
               <span class="tab-title">{{ t.label||$t(t.asset.name) }}</span>
+              <span v-for="b in badgesOf(t)" :key="b.key" class="tab-badge" :class="b.tone" :title="$t(b.title)">
+                <span v-if="b.dot" class="tab-badge-dot" :class="b.tone"></span>
+                <v-icon v-else-if="b.icon" size="12" :class="{'mdi-spin':b.spin}">{{ b.icon }}</v-icon>
+                <span v-else class="tab-badge-text">{{ b.text }}</span>
+              </span>
               <span class="tab-close" :title="$t('关闭')" @click.stop="closeTab(t)"><v-icon size="13">mdi-close</v-icon></span>
             </button>
           </div>
+          <ExecContextBar v-if="activeTab" :asset="activeTab.asset" :asset-id="activeTab.assetId" />
           <div v-if="activeTab && claimOf(activeTab.assetId)" class="claim-banner" role="status">
             <v-icon size="15">mdi-lock-outline</v-icon>
             <span>{{ $t('此连接已被 CLI 认领（进程 {0}），界面为只读镜像', [claimOf(activeTab.assetId).pid || '-']) }}</span>
@@ -381,8 +385,8 @@
         </div>
       </div>
     </div></Transition>
-    <Transition name="lm-pop"><div v-if="confirmBox" class="lm-mask">
-      <div class="lm-dialog">
+    <Transition name="lm-pop"><div v-if="confirmBox" class="lm-mask" @mousedown.self="confirmBox=null">
+      <div ref="confirmEl" class="lm-dialog" role="alertdialog" aria-modal="true" tabindex="-1">
         <h3>{{ confirmBox.title }}</h3>
         <p class="muted">{{ confirmBox.msg }}</p>
         <div class="lm-actions">
@@ -438,6 +442,12 @@ import SceneReturn from './components/shared/SceneReturn.vue'
 import SafetyConfirmHost from './components/safety/SafetyConfirmHost.vue'
 import AiInspector from './components/ai-inline/AiInspector.vue'
 import LockScreen from './components/shared/LockScreen.vue'
+import ExecContextBar from './components/shared/ExecContextBar.vue'
+import DataState from './components/shared/DataState.vue'
+import { classifyDataState } from './utils/data-state.js'
+import { statusOfTab, tabBadges, transferSummary } from './utils/tab-status.js'
+import { transferTasks } from './api/transfers.js'
+import { mountDialogFocus } from './utils/dialog-focus.js'
 import { transferPanelOpen } from './api/transfers.js'
 // 隧道/查询历史/同步弹窗懒加载，不进首屏包
 import { defineAsyncComponent } from 'vue'
@@ -534,10 +544,36 @@ const { kindType, assetsLoading, assetsError, vaultState, retryLoadAssets, loadR
   useAppAssets({ groups, tabs, activeTab, realGroups, mockGroups, keyword, showToast,
     loadAppearanceSettings, restoreTabs: (...a) => restoreTabs(...a) })
 const scheduleOpen = ref(location.hash.startsWith('#/schedule'))
+// 标签状态标识（第 4 批）：未保存/执行中/断线/失败/传输/只读
+const tabNow = ref(Date.now())
+setInterval(()=>{ tabNow.value = Date.now() }, 1000)
+const badgesOf = (t) => {
+  // 查询等派生标签 assetId 与连接 id 不同，两处状态合并
+  const st = { ...statusOfTab(t.asset?.id), ...statusOfTab(t.assetId) }
+  return tabBadges(
+    { ...st, readonly: st.readonly
+        || t.asset?.raw?.extra?.config?.readonly === true
+        || t.asset?.extra?.readonly === true },
+    transferSummary(transferTasks, t.asset?.id ?? t.assetId), tabNow.value)
+}
+const scheduleFailed = ref(false)
+addEventListener('lmdesk:task-failed', ()=>{ scheduleFailed.value = true })
+// 确认框焦点管理：打开聚焦、Tab 圈定、Esc 取消、Enter 确认、关闭恢复
+const confirmEl = ref(null)
+let unmountConfirmFocus = null
+watch(confirmBox, (v)=>{
+  unmountConfirmFocus?.(); unmountConfirmFocus = null
+  if(!v) return
+  nextTick(()=>{ if(confirmEl.value) unmountConfirmFocus =
+    mountDialogFocus(confirmEl.value, {
+      onClose: ()=>{ confirmBox.value = null },
+      onConfirm: ()=>{ const ok = confirmBox.value?.ok
+        confirmBox.value = null; ok?.() } }) })
+})
 const scheduleTaskId = ref(null)
 const scheduleDraft = ref(null)
 function openSchedule(taskId, draft){
-  activeTab.value=null; feedOpen.value=false; scheduleOpen.value=true
+  activeTab.value=null; feedOpen.value=false; scheduleOpen.value=true; scheduleFailed.value=false
   scheduleTaskId.value = null
   scheduleDraft.value = null
   requestAnimationFrame(()=>{
@@ -563,6 +599,12 @@ const { anyCollapsed, onlyFavorite, activeTag, envFilter, cycleSort, density,
   saveTags, onHistoryFill, renameTagGlobal, deleteTagGlobal } =
   useAppFilters({ groups, category, dbKindTypes, consoleTypes, keyword, collapsed, showEmptyGroups,
     emptyGroups, typeKind, showToast, loadRealAssets, openAsset: (...a) => openAsset(...a) })
+const assetState = computed(() => classifyDataState({
+  loading: assetsLoading.value, count: filteredGroups.value.length,
+  query: (keyword.value || onlyFavorite.value || activeTag.value
+    || envFilter.value || healthFilter.value !== 'all'
+    || category.value === 'favorite') ? 'filter' : '',
+  error: assetsError.value }))
 const { treeEl, treeTotalH, visibleRows, treeOffsetY, onTreeScroll, rowTitle, prefetchView,
   toggleAllGroups, flatRows, pinTreeObj } =
   useAppTree({ density, filteredGroups, navMode, collapsed, dbTrees, healthTip, healthLabel,

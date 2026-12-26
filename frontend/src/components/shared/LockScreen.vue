@@ -16,7 +16,7 @@ import { ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { inTauriEnv, invoke } from '../../api/tauri.js'
 import { appSettings, settingBool, loadAppSettings, setAppSetting } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
-import { readSettingsBlob } from '../../utils/storage.js'
+import { readSettingsBlob, readLockHash, hasLockHash } from '../../utils/storage.js'
 
 // 首帧即锁（审计四-11）：镜像里启动锁开启时初始即锁定，不闪现主界面；
 // 后端配置回来后若未设密码/未开启再解除。
@@ -42,7 +42,7 @@ let idleTimer = null, idleDeadline = 0, hasPassword = false
 async function refreshHasPassword() {
   if (inTauriEnv()) {
     try { hasPassword = !!(await invoke('lock_password_status'))?.has_password } catch { hasPassword = false }
-  } else hasPassword = !!localStorage.getItem('lmdesk-lock-hash')
+  } else hasPassword = hasLockHash()
   return hasPassword
 }
 async function loadBackendConfig() {
@@ -83,7 +83,7 @@ async function unlock() {
     } else {
       const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pwd.value))
       const hex = [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('')
-      ok = hex === localStorage.getItem('lmdesk-lock-hash')
+      ok = hex === readLockHash()
     }
     if (ok) { locked.value = false; pwd.value = ''; syncLockState(); scheduleIdle() }
     else err.value = $t('锁屏密码不正确')
