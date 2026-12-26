@@ -676,4 +676,6 @@ export default {
   "源任务 {0} 已不存在（可能已被清理），无法定位": "Source task {0} no longer exists (may have been cleaned up); cannot locate it",
   "{0}亿": "{0}×100M",
   "{0}万": "{0}×10K",
+  "保存查询迁移完成，{0} 条同名不同内容已保留为冲突副本": "Saved-query migration done; {0} same-name entries with different content kept as conflict copies",
+  " · 仅显示前 {0} 行（限制查询数量）": " · showing first {0} rows only (query row limit)",
 }

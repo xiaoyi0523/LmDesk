@@ -50,7 +50,7 @@
       <button v-if="queryError" class="tbtn plain" @click="askAiErr"><v-icon size="15">mdi-help-circle-outline</v-icon>{{ $t('问 AI') }}</button>
       <button class="tbtn plain" @click="formatSql">{{ $t('格式化') }}</button>
       <button class="tbtn plain" @click="compressSql">{{ $t('压缩') }}</button>
-      <button class="tbtn plain" @click="openTransfer('export','query')">{{ $t('导出') }}<v-icon size="13">mdi-chevron-down</v-icon></button>
+      <button v-if="formatUndo" class="tbtn plain" :title="$t('撤销 (Ctrl+Z)')" @click="undoFormat">{{ $t('撤销') }}</button>      <button class="tbtn plain" @click="openTransfer('export','query')">{{ $t('导出') }}<v-icon size="13">mdi-chevron-down</v-icon></button>
       <button class="tbtn plain" @click="saveQuery"><v-icon size="15">mdi-content-save-outline</v-icon>{{ $t('保存') }} <span class="hotkey">({{ hotkeyLabel('saveQuery') }})</span></button>
       <button class="tbtn plain" @click="adv.openTab('builder')"><v-icon size="15">mdi-table-plus</v-icon>{{ $t('查询构建器') }}</button>
       <button class="tbtn plain" @click="adv.openTab('rename')"><v-icon size="15">mdi-cog-outline</v-icon>{{ $t('高级') }}</button>
@@ -58,9 +58,9 @@
       <span class="sp"></span><span v-if="runMsg" class="muted">{{ runMsg }}</span></div>
     <div class="split">
       <div class="editor-wrap" :style="{flex:resultRows.length||queryError?1.1:1}"><div class="gutter"><div v-for="i in lines" :key="i">{{ i }}</div></div>
-        <textarea ref="sqlEditor" v-model="sql" class="code" spellcheck="false" @input="complete.refresh" @keydown="complete.onKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div><AiSqlInline :get-sql="()=>sql" :get-error="()=>queryError" :get-editor="()=>sqlEditor" :apply-sql="v=>sql=v" :get-plan-text="()=>/explain/i.test(sql)?resultRows.map(r=>r.join(' ')).join('\n'):''" :asset="props.asset" :object-name="props.asset?.name" />
+        <textarea ref="sqlEditor" v-model="sql" class="code" spellcheck="false" @input="complete.refresh" @keydown="onEditorKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div><AiSqlInline :get-sql="()=>sql" :get-error="()=>queryError" :get-editor="()=>sqlEditor" :apply-sql="v=>sql=v" :get-plan-text="()=>/explain/i.test(sql)?resultRows.map(r=>r.join(' ')).join('\n'):''" :asset="props.asset" :object-name="props.asset?.name" />
       <template v-if="resultRows.length||queryError">
-        <div class="pane-h"><v-icon size="15">mdi-table</v-icon>{{ $t('结果') }} <span class="muted" style="font-weight:400">{{ resultRows.length }} {{ $t('行') }}{{ real?'':$t(' · 耗时 12 ms') }}</span>
+        <div class="pane-h"><v-icon size="15">mdi-table</v-icon>{{ $t('结果') }} <span class="muted" style="font-weight:400">{{ resultRows.length }} {{ $t('行') }}{{ real?'':$t(' · 耗时 12 ms') }}<span v-if="resultMeta" :title="resultMeta.sql"> · {{ resultMeta.db }} · {{ resultMeta.at }}</span></span>
           <span style="flex:1"></span><TableUiPanel :conn-id="props.asset?.id || props.asset?.name" :columns="resultCols" :hidden="resultHiddenCols" @toggle-column="toggleResultCol" @show-all-columns="resultHiddenCols=[]" /><AiResultInline :cols="resultCols" :rows="resultRows" :asset="props.asset" :object-name="props.asset?.name" /><button class="lm-btn ghost" @click="openTransfer('export','query')">{{ $t('导出结果') }}</button></div>
         <div v-if="queryError" class="msg warn" style="margin:8px 12px">{{ queryError }}<button class="lm-btn ghost" @click="aiFixSql({sql,error:queryError,asset:props.asset,objectName:props.asset?.name,apply:v=>sql=v})"><v-icon size="14">mdi-auto-fix</v-icon>{{ $t('修复') }}</button></div>
         <div v-else class="grid-wrap" style="flex:1"><CanvasGrid :columns="resultGridCols" :rows="resultRows" :table-ui="tableUi" :hidden-keys="resultHiddenCols" /></div>
@@ -288,6 +288,7 @@ import { rowIdsFor } from './table-draft.js'
 import { useMysqlMenus } from './mysql-menus.js'
 import { useMysqlDdl } from './mysql-ddl.js'
 import { useMysqlGrid } from './mysql-grid.js'
+import { applyMysqlRowLimit } from './sql-format.js'; import { useSqlFormatUndo, useQueryRun } from './query-run.js'; import { explainStatement } from './db-dialect.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
 const tabs = isReal(props.asset) ? [$t('表'),$t('查询'),$t('数据'),$t('实时信息'),$t('账号'),$t('索引'),$t('ER 图'),$t('查询历史')] : [$t('表'),$t('查询'),$t('数据'),$t('实时信息'),$t('账号'),$t('ER 图'),$t('查询历史')]
 const tab = ref(tabs[0]); const kw = ref(''); const sel = ref(null); const checked = ref(new Set())
@@ -399,7 +400,6 @@ function runSelected() {
 const lines = computed(()=>sql.value.split('\n').length)
 const resultCols = ref(['id','order_no','user_id','amount','status','created_at','updated_at'])
 const resultRows = shallowRef([]); const runMsg = ref(''); const limitSel = ref('无限制')
-
 function toast(msg){ dispatchEvent(new CustomEvent('lmdesk:toast',{detail:msg})) }
 function saveQuery(){
   if(!sql.value.trim()){ runMsg.value=$t('请先输入 SQL 再保存'); toast($t('请先输入 SQL 再保存')); return }
@@ -410,19 +410,22 @@ function saveQuery(){
 }
 function fillSql(text,msg){ sql.value=text; tab.value=$t('查询'); runMsg.value=msg||$t('已填入编辑器，确认后点运行执行'); toast(runMsg.value) }
 async function copyText(t,msg){ try{ await navigator.clipboard.writeText(t); toast(msg||$t('已复制')) }catch{ toast($t('复制失败')) } }
+// 查询序号防旧结果覆盖、结果绑定来源（P1-4，见 query-run.js）
+const { queryRunning, resultMeta, beginQuery } = useQueryRun({
+  assetName: () => props.asset?.name || '', dbLabel: () => db.value })
 function run(sqlText = sql.value){
   if(real) return runReal(sqlText)
   if(!sqlText.trim()){ runMsg.value=$t('请先输入 SQL'); toast($t('请先输入 SQL')); return }
+  const { meta } = beginQuery(sqlText)
   const lim = limitSel.value==='无限制' ? sampleRows.length : Math.min(sampleRows.length, Number(limitSel.value))
   resultRows.value = markRaw(sampleRows.slice(0,lim).map(r=>resultCols.value.map(c=>r[c])))
-  runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · 12 ms')
-}
-function explain(){
-  if(!sql.value.trim()){ toast($t('请先输入 SQL')); return }
-  fillSql('EXPLAIN '+sql.value.replace(/^EXPLAIN\s+/i,''),$t('已生成执行计划 SQL，点运行全部执行')); run()
-}
-function compressSql(){ sql.value = sql.value.replace(/\s+/g,' ').trim() }
-function formatSql(){ sql.value = sql.value.replace(/\s+/g,' ').replace(/ (FROM|WHERE|ORDER BY|LIMIT|GROUP BY) /g,'\n$1 ') }
+  resultMeta.value = meta; queryRunning.value = false
+  runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · 12 ms') }
+// 执行计划与通用视图统一：不改写编辑器、直接执行 EXPLAIN，提示与行为一致
+function explain(){ if(!sql.value.trim()){ toast($t('请先输入 SQL')); return }
+  try { run(explainStatement('mysql', sql.value)) }
+  catch(e){ toast($t('执行计划失败：') + e.message) } }
+const { formatUndo, formatSql, compressSql, undoFormat, onEditorKeydown } = useSqlFormatUndo({ sql, toast, t: $t, complete })
 const refreshedAt = ref($t('刷新于 12:40:08'))
 function refresh(){ if(real) return connectReal(true); refreshedAt.value=$t('刷新于 ')+new Date().toLocaleTimeString('zh-CN',{hour12:false}) }
 
@@ -431,9 +434,6 @@ const cats=ref(mysqlMock.cats)
 const treeCatsByDb = ref({})
 const treeLoadingDbs = new Set()
 const { metrics, procs, accounts } = mysqlMock
-
-
-
 // ---- 真数据对接：Tauri + 真连接走真命令，浏览器/模拟连接保留上方模拟数据 ----
 const real = isReal(props.asset)
 const connErr = ref(''), connecting = ref(false), loading = ref(false), connOk = ref(false)
@@ -652,24 +652,32 @@ async function loadPage(p, opts = {}) {
 }
 function refreshData() { if (real) loadPage(page.value, { preserveDrafts: true, force: true }); else refresh() }
 async function runReal(sqlText = sql.value) {
+  const { meta, stale } = beginQuery(sqlText)
   queryError.value = ''; runMsg.value = $t('执行中…')
+  // 限制行数传入真实查询（单条 SELECT 拼 LIMIT），且显示再截断兜底
+  const limit = limitSel.value === '无限制' ? null : Number(limitSel.value)
+  const { sql: execSql } = applyMysqlRowLimit(sqlText, limit)
   const t0 = performance.now()
   try {
-    const res = await dbExecute(rawOf(props.asset), sqlText)
+    const res = await dbExecute(rawOf(props.asset), execSql)
     const sets = Array.isArray(res) ? res : [res]
-    const first = sets.find(s => s?.columns?.length) || sets[0] || {}
-    resultCols.value = first.columns || []
-    resultRows.value = markRaw((first.rows || []).map(row => Array.isArray(row) ? row : resultCols.value.map(c => row?.[c])))
-    const aff = sets.reduce((a, s) => a + (s?.affected || 0), 0)
+    const first = sets.find(x => x?.columns?.length) || sets[0] || {}
+    const allRows = (first.rows || []).map(row => Array.isArray(row) ? row : (first.columns || []).map(c => row?.[c]))
+    const shownRows = limit ? allRows.slice(0, limit) : allRows
+    const aff = sets.reduce((a, x) => a + (x?.affected || 0), 0)
     const ms = Math.round(performance.now() - t0)
-    runMsg.value = $t('执行成功 · 返回 ') + resultRows.value.length + $t(' 行') + (aff ? $t(' · 影响 ') + aff + $t(' 行') : '')
-      + (sets.length > 1 ? $t(' · 共 ') + sets.length + $t(' 个结果集，仅显示第一个') : '') + ' · ' + ms + ' ms'
     logHook(sqlText, true, ms, '', $t('SQL 查询'))
+    if (stale()) return // 旧响应丢弃，不覆盖新结果（历史已记录实际执行）
+    resultCols.value = first.columns || []; resultRows.value = markRaw(shownRows); resultMeta.value = meta
+    runMsg.value = $t('执行成功 · 返回 ') + resultRows.value.length + $t(' 行') + (aff ? $t(' · 影响 ') + aff + $t(' 行') : '')
+      + (allRows.length > shownRows.length ? $t(' · 仅显示前 {0} 行（限制查询数量）', [shownRows.length]) : '')
+      + (sets.length > 1 ? $t(' · 共 ') + sets.length + $t(' 个结果集，仅显示第一个') : '') + ' · ' + ms + ' ms'
   } catch (e) {
-    resultCols.value = []; resultRows.value = []
-    queryError.value = errText(e); runMsg.value = $t('执行失败：') + errText(e)
     logHook(sqlText, false, Math.round(performance.now() - t0), errText(e), $t('SQL 查询'))
-  }
+    if (stale()) return
+    resultCols.value = []; resultRows.value = []; resultMeta.value = meta
+    queryError.value = errText(e); runMsg.value = $t('执行失败：') + errText(e)
+  } finally { if (!stale()) queryRunning.value = false }
 }
 const dataGridRef = ref(null)
 const { execWrite, addRow: addRowCore, delRow, saveEdit, rollbackPending, commitPending } = useMysqlDataWrite({ props, real, dataCols, dataRows, selData, editing, draft, dataMsg, pendingEdits, pendingDelete, hasPending, page, qualName, loadPage, logHook })

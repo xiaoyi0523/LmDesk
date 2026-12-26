@@ -4,6 +4,8 @@
 // 缺坐标直接抛错，绝不拼裸表名。
 
 import { t as $t } from '../../locales/index.js'
+// 格式化/压缩统一走 sql-format.js 词法模块（审计 P1-2），此处转发保持旧导入兼容
+export { tokenizeSql, formatSqlText, compressSqlText } from './sql-format.js'
 export function canonicalKind(kind) {
   const k = String(kind || '').toLowerCase().replace(/[\s_-]/g, '')
   const map = {
@@ -185,103 +187,4 @@ export function explainStatement(kind, sql) {
     default:
       return 'EXPLAIN ' + stmt
   }
-}
-
-// ---- 词法级 SQL 格式化（字符串/引用标识符/注释为原子，逐字节保留）----
-const KEYWORDS = new Set(('SELECT FROM WHERE GROUP ORDER BY HAVING LIMIT OFFSET JOIN LEFT RIGHT INNER OUTER FULL CROSS ON AS AND OR NOT IN IS NULL LIKE BETWEEN EXISTS CASE WHEN THEN ELSE END UNION ALL DISTINCT INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE ALTER DROP INDEX VIEW PRIMARY KEY FOREIGN REFERENCES CONSTRAINT DEFAULT CHECK UNIQUE ASC DESC RETURNING WITH RECURSIVE OVER PARTITION ROW_NUMBER COUNT SUM AVG MAX MIN').split(' '))
-const NEWLINE_BEFORE = new Set(['FROM', 'WHERE', 'GROUP', 'ORDER', 'HAVING', 'LIMIT', 'OFFSET', 'JOIN', 'LEFT', 'RIGHT', 'INNER', 'FULL', 'CROSS', 'UNION', 'VALUES', 'SET', 'RETURNING'])
-
-export function tokenizeSql(sql) {
-  const tokens = []
-  let i = 0
-  const s = String(sql || '')
-  while (i < s.length) {
-    const ch = s[i]
-    if (/\s/.test(ch)) { i++; continue }
-    if (ch === '-' && s[i + 1] === '-') {
-      let j = s.indexOf('\n', i); if (j < 0) j = s.length
-      tokens.push({ type: 'comment', text: s.slice(i, j) }); i = j; continue
-    }
-    if (ch === '/' && s[i + 1] === '*') {
-      const j = s.indexOf('*/', i + 2)
-      if (j < 0) throw new Error('块注释未闭合')
-      tokens.push({ type: 'comment', text: s.slice(i, j + 2) }); i = j + 2; continue
-    }
-    if (ch === "'" || ch === '"' || ch === '`' || ch === '[') {
-      const close = ch === '[' ? ']' : ch
-      let j = i + 1
-      while (j < s.length) {
-        if (s[j] === close) {
-          if (s[j + 1] === close) { j += 2; continue }
-          j++; break
-        }
-        if (ch === "'" && s[j] === '\\') j++
-        j++
-      }
-      if (j > s.length || s[j - 1] !== close) throw new Error('字符串/引用标识符未闭合')
-      tokens.push({ type: ch === "'" ? 'string' : 'ident', text: s.slice(i, j) }); i = j; continue
-    }
-    if (ch === '$') {
-      const m = s.slice(i).match(/^\$[A-Za-z_][\w]*\$|^\$\$/)
-      if (m) {
-        const tag = m[0]
-        const j = s.indexOf(tag, i + tag.length)
-        if (j >= 0) { tokens.push({ type: 'string', text: s.slice(i, j + tag.length) }); i = j + tag.length; continue }
-      }
-    }
-    if (/[A-Za-z_]/.test(ch)) {
-      let j = i
-      while (j < s.length && /[\w$]/.test(s[j])) j++
-      tokens.push({ type: 'word', text: s.slice(i, j) }); i = j; continue
-    }
-    if (/[0-9]/.test(ch)) {
-      let j = i
-      while (j < s.length && /[0-9a-fA-FxX._eE+-]/.test(s[j])) {
-        if ((s[j] === '+' || s[j] === '-') && !/[eE]/.test(s[j - 1])) break
-        j++
-      }
-      tokens.push({ type: 'number', text: s.slice(i, j) }); i = j; continue
-    }
-    const two = s.slice(i, i + 2)
-    if (['<=', '>=', '<>', '!=', '||', '::', '->', '=>'].includes(two)) {
-      tokens.push({ type: 'op', text: two }); i += 2; continue
-    }
-    tokens.push({ type: 'punct', text: ch }); i++
-  }
-  return tokens
-}
-
-export function formatSqlText(sql) {
-  const tokens = tokenizeSql(sql)
-  if (!tokens.length) return ''
-  let out = ''
-  let depth = 0
-  let lineStart = true
-  const newline = (indent = depth) => { out = out.replace(/[ ]+$/, '') + '\n' + '  '.repeat(Math.max(0, indent)); lineStart = true }
-  tokens.forEach((tok, idx) => {
-    const upper = tok.type === 'word' ? tok.text.toUpperCase() : ''
-    const text = KEYWORDS.has(upper) ? upper : tok.text
-    if (tok.type === 'word' && NEWLINE_BEFORE.has(upper) && !lineStart && depth === 0) newline(0)
-    if (tok.text === '(') {
-      out += (lineStart || out.endsWith('(') || out.endsWith('.') ? '' : ' ') + '('
-      depth++; lineStart = false; return
-    }
-    if (tok.text === ')') {
-      depth = Math.max(0, depth - 1)
-      out = out.replace(/[ ]+$/, '') + ')'; lineStart = false; return
-    }
-    if (tok.text === ',') { out = out.replace(/[ ]+$/, '') + ','; newline(depth); return }
-    if (tok.text === ';') { out = out.replace(/[ ]+$/, '') + ';\n'; lineStart = true; return }
-    if (tok.text === '.') { out = out.replace(/[ ]+$/, '') + '.'; lineStart = false; return }
-    const prev = tokens[idx - 1]
-    const needSpace = !lineStart && prev && prev.text !== '(' && prev.text !== '.'
-    out += (needSpace ? ' ' : '') + text
-    lineStart = false
-    if (tok.type === 'comment' && tok.text.startsWith('--')) newline(depth)
-  })
-  const formatted = out.trim()
-  // token 等价校验：不等价返回原文，绝不改坏字面量
-  const norm = (list) => list.map((t) => t.type === 'word' && KEYWORDS.has(t.text.toUpperCase()) ? t.text.toUpperCase() : t.text).join('\u0001')
-  if (norm(tokenizeSql(formatted)) !== norm(tokens)) return String(sql)
-  return formatted
 }

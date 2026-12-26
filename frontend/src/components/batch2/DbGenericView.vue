@@ -44,7 +44,7 @@
         <select v-model="db" class="lm-input qsel" @change="pickDb(db)"><option v-for="d in dbs" :key="d">{{ d }}</option></select>
         <button class="lm-icon-btn" :title="$t('格式化')" @click="formatSql"><v-icon size="15">mdi-code-parentheses</v-icon></button>
         <button class="lm-icon-btn" :title="$t('压缩')" @click="compressSql"><v-icon size="15">mdi-code-json</v-icon></button>
-        <button class="tbtn teal" @click="run()"><v-icon size="15">mdi-play-circle-outline</v-icon>{{ $t('运行全部') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
+        <button v-if="formatUndo" class="lm-icon-btn" :title="$t('撤销 (Ctrl+Z)')" @click="undoFormat"><v-icon size="15">mdi-undo</v-icon></button>        <button class="tbtn teal" @click="run()"><v-icon size="15">mdi-play-circle-outline</v-icon>{{ $t('运行全部') }} <span class="hotkey">({{ hotkeyLabel('executeQuery') }})</span></button>
         <button class="tbtn plain" @click="showAiSql=true"><v-icon size="15">mdi-creation-outline</v-icon>AI</button><button class="tbtn plain" @click="aiDoc"><v-icon size="15">mdi-creation-outline</v-icon>{{ $t('查询解释') }}</button>
         <button v-if="queryError" class="tbtn plain" @click="askAiErr"><v-icon size="15">mdi-help-circle-outline</v-icon>{{ $t('问 AI') }}</button>
         <button class="tbtn plain" @click="saveQuery"><v-icon size="15">mdi-content-save-outline</v-icon>{{ $t('保存') }} <span class="hotkey">({{ hotkeyLabel('saveQuery') }})</span></button>
@@ -59,7 +59,7 @@
         <button v-if="queryError" class="tbtn plain" @click="askAiErr"><v-icon size="15">mdi-help-circle-outline</v-icon>{{ $t('问 AI') }}</button>
         <button class="tbtn plain" @click="formatSql">{{ $t('格式化') }}</button>
         <button class="tbtn plain" @click="compressSql">{{ $t('压缩') }}</button>
-        <button class="tbtn plain" @click="openTransfer('export','query')">{{ $t('导出') }}<v-icon size="13">mdi-chevron-down</v-icon></button>
+        <button v-if="formatUndo" class="tbtn plain" :title="$t('撤销 (Ctrl+Z)')" @click="undoFormat">{{ $t('撤销') }}</button>        <button class="tbtn plain" @click="openTransfer('export','query')">{{ $t('导出') }}<v-icon size="13">mdi-chevron-down</v-icon></button>
         <button class="tbtn plain" @click="saveQuery"><v-icon size="15">mdi-content-save-outline</v-icon>{{ $t('保存') }} <span class="hotkey">({{ hotkeyLabel('saveQuery') }})</span></button>
       </template>
       <button v-if="!cfg.queryKind" class="tbtn plain" @click="adv.openTab('builder')"><v-icon size="15">mdi-table-plus</v-icon>{{ $t('查询构建器') }}</button>
@@ -69,9 +69,9 @@
     </div>
     <div class="split">
       <div class="editor-wrap" :style="{flex:resultRows.length||queryError?1.1:1}"><div class="gutter"><div v-for="i in lines" :key="i">{{ i }}</div></div>
-        <textarea ref="sqlEditor" v-model="sql" class="code" spellcheck="false" @input="complete.refresh" @keydown="complete.onKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div><AiSqlInline :get-sql="()=>sql" :get-error="()=>queryError" :get-editor="()=>sqlEditor" :apply-sql="v=>sql=v" :get-plan-text="()=>/explain/i.test(sql)?resultRows.map(r=>r.join(' ')).join('\n'):''" :asset="props.asset" :object-name="props.asset?.name" />
+        <textarea ref="sqlEditor" v-model="sql" class="code" spellcheck="false" @input="complete.refresh" @keydown="onEditorKeydown" @blur="complete.close"></textarea><div v-if="complete.open.value" class="sql-complete" :style="complete.style.value"><div v-for="(it,i) in complete.items.value" :key="it.kind+it.label" class="sc-item" :class="{on:i===complete.index.value}" @mousedown.prevent="complete.accept(i)"><span>{{ it.label }}</span><span class="sc-kind">{{ it.detail }}</span></div></div></div><AiSqlInline :get-sql="()=>sql" :get-error="()=>queryError" :get-editor="()=>sqlEditor" :apply-sql="v=>sql=v" :get-plan-text="()=>/explain/i.test(sql)?resultRows.map(r=>r.join(' ')).join('\n'):''" :asset="props.asset" :object-name="props.asset?.name" />
       <template v-if="resultRows.length||queryError">
-        <div class="pane-h"><v-icon size="15">mdi-table</v-icon>{{ $t('结果') }} <span class="muted" style="font-weight:400">{{ $t('{0} 行', [resultRows.length]) }}</span>
+        <div class="pane-h"><v-icon size="15">mdi-table</v-icon>{{ $t('结果') }} <span class="muted" style="font-weight:400">{{ $t('{0} 行', [resultRows.length]) }}<span v-if="resultMeta" :title="resultMeta.sql"> · {{ resultMeta.db }} · {{ resultMeta.at }}</span></span>
           <span style="flex:1"></span><TableUiPanel :conn-id="props.asset?.id || props.asset?.name" :columns="resultCols" :hidden="resultHiddenCols" @toggle-column="toggleResultCol" @show-all-columns="resultHiddenCols=[]" /><AiResultInline :cols="resultCols" :rows="resultRows" :asset="props.asset" :object-name="props.asset?.name" /><button class="lm-btn ghost" @click="openTransfer('export','query')">{{ $t('导出结果') }}</button></div>
         <div v-if="queryError" class="msg warn" style="margin:8px 12px">{{ queryError }}<button class="lm-btn ghost" @click="aiFixSql({sql,error:queryError,asset:props.asset,objectName:props.asset?.name,apply:v=>sql=v})"><v-icon size="14">mdi-auto-fix</v-icon>{{ $t('修复') }}</button></div>
         <div v-else class="grid-wrap" style="flex:1"><CanvasGrid :columns="resultGridCols" :rows="resultRows" :table-ui="tableUi" :hidden-keys="resultHiddenCols" /></div>
@@ -172,7 +172,6 @@
       </span>
     </div>
   </template>
-
   <template v-else-if="mode==='info'">
     <div class="toolbar"><b>{{ infoTitle }}</b><button class="lm-btn ghost" :disabled="infoSets[infoKey]?.loading" @click="loadInfo(infoKey)"><v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button><span class="muted" v-if="infoSets[infoKey]?.loading">{{ $t('加载中…') }}</span><button v-if="infoKey==='users'&&['SQLite','DuckDB'].includes(type)" class="lm-btn ghost" @click="manageAccountProfiles">{{ $t('账号档案') }}</button><button v-if="type==='Elasticsearch'" class="lm-btn ghost" @click="esIndexAction">{{ $t('索引操作') }}</button><button v-if="type==='Elasticsearch'" class="lm-btn ghost" @click="copyRestTemplate">{{ $t('REST 模板') }}</button></div>
     <div v-if="!real" class="muted" style="margin:12px">{{ $t('模拟连接无{0}数据，真连接时从后端加载。', [infoTitle]) }}</div>
@@ -186,7 +185,6 @@
       <div v-if="!infoSets[infoKey]?.loading && !(infoSets[infoKey]?.sets||[]).length" class="muted" style="margin:12px">{{ $t('暂无数据，点击刷新加载') }}</div>
     </div>
   </template>
-
   <template v-else-if="mode==='validator'">
     <div class="toolbar"><b>{{ $t('校验器') }}</b><span class="muted mono">{{ db }}.{{ sel?.name }}</span>
       <select v-model="validator.level" class="lm-input" style="width:130px"><option>strict</option><option>moderate</option><option>off</option></select>
@@ -196,7 +194,6 @@
     <div v-if="validatorLoadErr" class="msg warn" style="margin:8px 12px 0">{{ $t('校验器加载失败：{0}', [validatorLoadErr]) }}<button class="lm-btn ghost" @click="loadValidator">{{ $t('重试') }}</button></div>
     <textarea v-model="validator.json" class="code validator-code" spellcheck="false"></textarea>
   </template>
-
   <template v-else-if="mode==='er'"><ErDiagram :asset="props.asset" :schema="schema||db" :schemas="cfg.schemaLevel?schemas:dbs" :focus-table="erFocus" @open-data="openDataByName" /></template>
   <template v-else-if="mode==='history'">
     <div style="flex:1;min-height:0;padding:0 12px"><QueryHistory :asset="props.asset" rerun-mode="fill" @fill-sql="onFillSql" /></div>
@@ -281,7 +278,7 @@ import { useDbInfo } from './db-generic-info.js'
 import { useDbMenus } from './db-generic-menus.js'
 import { useDbGrid } from './db-generic-grid.js'
 import { useDbTree } from './db-generic-tree.js'
-import { formatSqlText, explainStatement } from './db-dialect.js'
+import { explainStatement } from './db-dialect.js'; import { useSqlFormatUndo, useQueryRun } from './query-run.js'
 import { useSavedQueries, parseMongosh } from './db-generic-query.js'
 import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
@@ -463,8 +460,7 @@ const lines = computed(()=>sql.value.split('\n').length)
 const resultCols = ref([]), resultRows = shallowRef([]), runMsg = ref(''), queryError = ref(''), limitSel = ref('无限制')
 const showAiSql = ref(false), showAiComment = ref(false)
 function openQuery(stmt){ if(stmt) sql.value=stmt; mode.value='query'; runMsg.value='' }
-function formatSql(){ try { sql.value = formatSqlText(sql.value) } catch(e){ toast($t('格式化失败：') + e.message) } }
-function compressSql(){ try { sql.value = formatSqlText(sql.value).replace(/\n\s*/g,' ') } catch(e){ toast($t('压缩失败：') + e.message) } }
+const { formatUndo, formatSql, compressSql, undoFormat, onEditorKeydown } = useSqlFormatUndo({ sql, toast, t: $t, complete })
 async function saveQuery(){
   if(!sql.value.trim()){ runMsg.value=$t('请先输入 SQL 再保存'); toast($t('请先输入 SQL 再保存')); return }
   const name = prompt($t('保存查询名称'),$t('新建查询')); if(!name) return
@@ -472,34 +468,38 @@ async function saveQuery(){
   catch(e){ toast($t('保存查询失败：') + errText(e)); return }
   runMsg.value=$t('查询已保存'); toast($t('查询已保存'))
 }
-function explain(){
-  try { run(explainStatement(cfg.designerKind, sql.value)) }
-  catch(e){ toast($t('执行计划失败：') + e.message) }
-}
+function explain(){ try { run(explainStatement(cfg.designerKind, sql.value)) }
+  catch(e){ toast($t('执行计划失败：') + e.message) } }
+// 查询序号防旧结果覆盖、结果绑定来源（P1-4，见 query-run.js）
+const { queryRunning, resultMeta, beginQuery } = useQueryRun({ assetName: () => props.asset?.name || '',
+  dbLabel: () => [db.value, cfg.schemaLevel ? schema.value : ''].filter(Boolean).join('.') || db.value })
 function run(sqlText = sql.value){ if(real) return runReal(sqlText)
-  queryError.value=''
+  const { meta } = beginQuery(sqlText); queryError.value=''
   resultCols.value=['id','name','email','age','created_at']
   resultRows.value=markRaw([[1,$t('张三'),'zhangsan@example.com',28,'2026-12-01 10:00:00'],[2,$t('李四'),'lisi@example.com',32,'2026-12-02 11:30:00'],[3,$t('王五'),'wangwu@example.com',25,'2026-12-03 09:15:00']])
+  resultMeta.value = meta; queryRunning.value = false
   runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · 12 ms') }
 async function runReal(sqlText = sql.value){
-  queryError.value=''; runMsg.value=$t('执行中…')
-  const t0=performance.now()
+  const { meta, stale } = beginQuery(sqlText)
+  queryError.value=''; runMsg.value=$t('执行中…'); const t0=performance.now()
   try{
     let res
     if(cfg.queryKind==='mongo'){
-      const q=parseMongosh(sqlText)
-      res = q.method==='aggregate' ? await mongoAggregate(rawOf(props.asset),db.value,q.coll,q.arg)
-        : await mongoQuery(rawOf(props.asset),db.value,q.coll,q.arg,q.sort,q.limit)
-      const sets=[res]; const first=sets[0]||{}
-      resultCols.value=first.columns||[]; resultRows.value=markRaw((first.rows||[]).map(r=>Array.isArray(r)?r:resultCols.value.map(c=>r?.[c])))
-    } else {
-      res = await dbExecute(rawOf(props.asset), sqlText)
-      const sets=Array.isArray(res)?res:[res]
-      const first=sets.find(s=>s?.columns?.length)||sets[0]||{}
-      resultCols.value=first.columns||[]; resultRows.value=markRaw((first.rows||[]).map(r=>Array.isArray(r)?r:resultCols.value.map(c=>r?.[c])))
-    }
+      const q=parseMongosh(sqlText) // skip/投影/limit(0)/aggregate 链式已改写为等价管道
+      res = q.pipeline ? await mongoAggregate(rawOf(props.asset),meta.db,q.coll,q.pipeline)
+        : await mongoQuery(rawOf(props.asset),meta.db,q.coll,q.arg,q.sort,q.limit)
+    } else res = await dbExecute(rawOf(props.asset), sqlText)
+    if(stale()) return // 旧响应丢弃，不覆盖新结果
+    const sets=Array.isArray(res)?res:[res]
+    const first=sets.find(x=>x?.columns?.length)||sets[0]||{}
+    resultCols.value=first.columns||[]
+    resultRows.value=markRaw((first.rows||[]).map(r=>Array.isArray(r)?r:resultCols.value.map(c=>r?.[c])))
+    resultMeta.value = meta
     runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · ')+Math.round(performance.now()-t0)+' ms'
-  }catch(e){ resultCols.value=[]; resultRows.value=[]; queryError.value=errText(e); runMsg.value=$t('执行失败') }
+  }catch(e){ if(stale()) return
+    resultCols.value=[]; resultRows.value=[]; resultMeta.value=meta
+    queryError.value=errText(e); runMsg.value=$t('执行失败')
+  } finally { if(!stale()) queryRunning.value=false }
 }
 function askAiErr(){ askAiAboutError({ asset: props.asset, assetId: props.asset?.raw?.id ?? props.asset?.id ?? '', assetName:props.asset?.name||'', dialect:type, sql:sql.value, error:queryError.value, queryKind:cfg.queryKind||'sql' }) }
 function onFillSql(sqlText,runIt){
