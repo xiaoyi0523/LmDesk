@@ -2,6 +2,7 @@
 // 显示层格式化纯函数。红线：格式化只影响屏幕显示，编辑/复制/导出用原值。
 import { reactive } from 'vue'
 import { appSettings, setAppSetting, SETTING_DEFAULTS } from '../../api/app-settings.js'
+import { storage } from '../../utils/storage.js'
 
 // 面板字段 -> 全局设置键（字体大小/NULL 斜体复用已有键，不造新键）
 export const TABLE_UI_KEYS = {
@@ -67,17 +68,14 @@ export const connUiVersion = reactive({ v: 0 })
 const connKey = (connId) => 'lmdesk-table-ui-conn-' + connId
 export function loadConnOverrides(connId) {
   if (!connId) return null
-  try {
-    const v = JSON.parse(localStorage.getItem(connKey(connId)) || 'null')
-    return v && typeof v === 'object' && Object.keys(v).length ? v : null
-  } catch { return null }
+  const v = storage.read(connKey(connId), null,
+    { validate: (x) => !!x && typeof x === 'object' })
+  return v && Object.keys(v).length ? v : null
 }
 export function saveConnOverrides(connId, overrides) {
   if (!connId) return
-  try {
-    if (overrides && Object.keys(overrides).length) localStorage.setItem(connKey(connId), JSON.stringify(overrides))
-    else localStorage.removeItem(connKey(connId))
-  } catch { /* 存储不可用时静默 */ }
+  if (overrides && Object.keys(overrides).length) storage.write(connKey(connId), overrides)
+  else storage.remove(connKey(connId))
   connUiVersion.v++
 }
 /** 当前连接生效的表格 UI（全局 + 连接覆盖）。读 connUiVersion 保证响应式。 */

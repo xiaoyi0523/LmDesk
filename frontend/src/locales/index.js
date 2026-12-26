@@ -11,6 +11,7 @@
 // - en-US 用动态 import() 独立成 chunk，仅初始语言为英文（main.js 挂载前
 //   await loadLocale）或用户切到英文（setLocale 内 await）时才下载解析。
 import { createI18n } from 'vue-i18n'
+import { readSettingsBlob } from '../utils/storage.js'
 
 export const LOCALES = [
   { value: 'zh-CN', code: 'zh-CN', label: '简体中文' },
@@ -21,10 +22,8 @@ export const codeOf = (value) => (value === 'en-US' || value === 'English' ? 'en
 export const valueOf = (code) => (code === 'en-US' ? 'en-US' : 'zh-CN')
 
 function initialCode() {
-  try {
-    const blob = JSON.parse(localStorage.getItem('lmdesk-settings') || '{}')
-    return codeOf(blob['setting:general/基本/语言'])
-  } catch { return 'zh-CN' }
+  const blob = readSettingsBlob()
+  return codeOf(blob['setting:general/基本/语言'])
 }
 
 // zh-CN 恒等包里仅有的真实改写（键是占位名/简写，值是完整文案）

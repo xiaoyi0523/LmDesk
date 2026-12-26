@@ -1,12 +1,12 @@
 // 左侧树 / 对象列表共用的表对象置顶（按 连接+库+分类+名称 持久化）
 import { ref } from 'vue'
+import { storage } from './utils/storage.js'
 
 const STORAGE = 'lmdesk-obj-pins'
 export const objPinsVersion = ref(0)
 
 function readPins() {
-  try { return new Set(JSON.parse(localStorage.getItem(STORAGE) || '[]')) }
-  catch { return new Set() }
+  return new Set(storage.read(STORAGE, [], { validate: Array.isArray }))
 }
 let pins = readPins()
 
@@ -20,7 +20,7 @@ export function toggleObjPin(assetId, db, cat, name) {
   const k = objPinKey(assetId, db, cat, name)
   if (pins.has(k)) pins.delete(k)
   else pins.add(k)
-  try { localStorage.setItem(STORAGE, JSON.stringify([...pins])) } catch {}
+  storage.write(STORAGE, [...pins], { validate: Array.isArray })
   objPinsVersion.value++
   return pins.has(k)
 }

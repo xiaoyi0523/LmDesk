@@ -13,6 +13,8 @@ import { crossModuleMenuItems } from './scene-actions2.js'
 import { monitorSourceIdForAsset, connBackupDraftIntent,
   connectionInfoText } from './scene-actions.js'
 import { hashList, hashConn, setAppHash } from './app-route.js'
+import { saveQuickCmds } from './quick-commands.js'
+import { storage } from './utils/storage.js'
 
 export function useAppActions({ groups, emptyGroups, showEmptyGroups, showToast, openAsset, keyword, loadRealAssets, mockGroups, kindType, menu, closeMenus, searching, showAssets, panelMode, openCreateMenu, openAiPanel, applyThemeSetting, activeTab, tabs, tunnelOpen, queryHistoryOpen, syncAsset, scanOpen, allFlatAssets, confirmBox, deleteAsset, clipboard, copyAsset, pasteClipboard, checkOneAsset, checkAllAssets, toggleFavorite, openTagEditor, openQuickCmdForm, copyQuickCmd, quickCmds, openAssetForm, typeKind, healthFilter, envFilters, envFilter, allTags, activeTag, onlyFavorite, toggleDensity, cycleSort, unlockOpen, dialogComp, searchComp, historyComp, rail, railClick, closeTab, bindingsVersion, dbNav, newWindow, winControl, checkUpdate, feedbackOpen, cleanInvalidData, togglePin }){
 const dirDialogOpen=ref(false); const dirName=ref(''); const dirNameInput=ref(null)
@@ -22,9 +24,9 @@ function createDirectory(){
   if(groups.value.some(g=>g.name===name)){ showToast($t('目录已存在')); return }
   emptyGroups.value=[...emptyGroups.value,name]
   // 空分组入连接库（审计四-32）；未解锁时暂存 localStorage，启动同步时迁移
-  localStorage.setItem('lmdesk-empty-groups',JSON.stringify(emptyGroups.value))
+  storage.write('lmdesk-empty-groups',emptyGroups.value,{validate:Array.isArray})
   if(inTauriEnv()) invoke('empty_groups_set',{groups:emptyGroups.value})
-    .then(()=>localStorage.removeItem('lmdesk-empty-groups')).catch(()=>{})
+    .then(()=>storage.remove('lmdesk-empty-groups')).catch(()=>{})
   if(showEmptyGroups) showEmptyGroups.value=true // 新建空目录立刻可见
   dirDialogOpen.value=false; showToast($t('目录「{0}」已创建，右键目录可新建连接', [name]))
 }
@@ -218,7 +220,7 @@ function menuClick(m){
     case 'copyQuickCmd': if(quickCmd) copyQuickCmd(quickCmd); break
     case 'editQuickCmd': if(quickCmd) openQuickCmdForm(quickCmd); break
     case 'deleteQuickCmd':
-      if(quickCmd){ quickCmds.value=quickCmds.value.filter(q=>q.id!==quickCmd.id); localStorage.setItem('lmdesk-quick-commands',JSON.stringify(quickCmds.value)); showToast($t('已删除快捷命令')) } break
+      if(quickCmd){ quickCmds.value=quickCmds.value.filter(q=>q.id!==quickCmd.id); saveQuickCmds(null,quickCmds.value); showToast($t('已删除快捷命令')) } break
     case 'refresh':
       if(inTauriEnv()) loadRealAssets(keyword.value||null).then(()=>showToast($t('已刷新连接列表')))
       else showToast($t('已刷新（浏览器模拟数据）'))

@@ -554,4 +554,8 @@ export default {
  "响应 tables 不是数组": "Response tables is not an array",
  "响应 tables 数量超限": "Too many tables in the response",
  "表条目不合规（须为对象且 name 为字符串）": "Table entry is non-compliant (must be an object with a string name)",
+ "前进": "Forward",
+ "本地存储空间不足，部分偏好未能保存": "Local storage is full; some preferences could not be saved",
+ "敏感信息不保存到本地存储": "Sensitive information is not saved to local storage",
+ "请求超时（{0} ms）": "Request timed out ({0} ms)",
 }

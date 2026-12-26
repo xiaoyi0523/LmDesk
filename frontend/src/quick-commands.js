@@ -1,6 +1,8 @@
-// 快捷命令的校验与本地存储读写（纯函数，storage 可注入便于单测）。
+// 快捷命令的校验与本地存储读写（走统一存储层 utils/storage.js）。
 // 存储损坏（JSON 解析失败/形态不对）时不抛异常：原始数据备份到
 // 独立 key 保留，主 key 重置为空列表，界面照常初始化。
+import { createStorage, storage } from './utils/storage.js'
+
 export const QUICK_CMDS_KEY = 'lmdesk-quick-commands'
 export const QUICK_CMDS_BACKUP_KEY = 'lmdesk-quick-commands.corrupt-backup'
 
@@ -15,34 +17,24 @@ export function validateQuickCmd(form) {
 }
 
 function sanitize(list) {
-  if (!Array.isArray(list)) return null
+  if (!Array.isArray(list)) return []
   return list
     .filter(q => q && typeof q === 'object'
       && typeof q.name === 'string' && typeof q.command === 'string')
     .map(q => ({ id: String(q.id || ''), name: q.name, command: q.command }))
 }
 
+const storeOf = (backend) =>
+  backend ? createStorage({ backend }) : storage
+
 /** 读取快捷命令列表。损坏数据先备份再重置，绝不抛异常。 */
-export function loadQuickCmds(storage) {
-  let raw
-  try { raw = storage?.getItem(QUICK_CMDS_KEY) } catch { return [] }
-  if (raw == null || raw === '') return []
-  let clean
-  try { clean = sanitize(JSON.parse(raw)) } catch { clean = null }
-  if (clean) return clean
-  // 损坏：备份原始串（已有备份不覆盖，另存带时间戳的 key），主 key 重置
-  try {
-    const existing = storage.getItem(QUICK_CMDS_BACKUP_KEY)
-    const backupKey = existing == null
-      ? QUICK_CMDS_BACKUP_KEY
-      : `${QUICK_CMDS_BACKUP_KEY}-${Date.now()}`
-    storage.setItem(backupKey, raw)
-    storage.setItem(QUICK_CMDS_KEY, '[]')
-  } catch { /* 存储不可用时静默，仍返回空列表初始化 */ }
-  return []
+export function loadQuickCmds(backend) {
+  return sanitize(storeOf(backend).read(QUICK_CMDS_KEY, [],
+    { validate: Array.isArray }))
 }
 
-export function saveQuickCmds(storage, list) {
-  try { storage?.setItem(QUICK_CMDS_KEY, JSON.stringify(list || [])) }
-  catch { /* 存储满/不可用不阻断界面 */ }
+export function saveQuickCmds(backend, list) {
+  // 写入失败由存储层回调 toast 提示，不阻断界面
+  return storeOf(backend).write(QUICK_CMDS_KEY, sanitize(list),
+    { validate: Array.isArray })
 }

@@ -8,6 +8,7 @@ import { loadAppSettings } from './api/app-settings.js'
 import { t as $t } from './locales/index.js'
 import { isBuiltinAsset } from './builtin-assets.js'
 import { classifyVaultState } from './vault-state.js'
+import { storage } from './utils/storage.js'
 
 export function useAppAssets({ groups, tabs, activeTab, realGroups, mockGroups, keyword, showToast, loadAppearanceSettings, restoreTabs }){
 const kindType = {mysql:'MySQL',postgres:'PostgreSQL',sqlite:'SQLite',redis:'Redis',duckdb:'DuckDB',sql_server:'SQLServer',mongo:'MongoDB',ssh:'SSH',docker:'Docker',ftp:'SFTP',telnet:'Telnet',serial:$t('串口'),local_terminal:$t('本地终端'),clickhouse:'ClickHouse',elasticsearch:'Elasticsearch',cassandra:'Cassandra',doris:'Doris',starrocks:'StarRocks',tdengine:'TDengine'}
@@ -82,7 +83,7 @@ const unlockOpen = ref(false); const masterPassword = ref(''); const unlockErr =
 const vaultExists = ref(false)
 // 记住解锁：勾选后主密码存系统钥匙串，下次启动自动解锁；勾选状态记本地，
 // 上次取消过就保持取消，默认勾选。
-const rememberUnlock = ref((()=>{ try{ return localStorage.getItem('lmdesk-remember-unlock')!=='0' }catch{ return true } })())
+const rememberUnlock = ref(storage.readString('lmdesk-remember-unlock')!=='0')
 // 返回 {ok, exists, err}：查询失败 ok=false 且不改 vaultExists，
 // 调用方据此进错误态，而不是把失败误判成「库不存在」。
 async function refreshVaultStatus(){
@@ -104,7 +105,7 @@ async function doUnlock(){
   unlockErr.value=''; unlockBusy.value=true
   try{
     const warning = await unlockStore(masterPassword.value, rememberUnlock.value)
-    try{ localStorage.setItem('lmdesk-remember-unlock', rememberUnlock.value?'1':'0') }catch{}
+    storage.writeString('lmdesk-remember-unlock', rememberUnlock.value?'1':'0')
     await afterUnlock()
     if(warning) showToast?.(warning)
   }

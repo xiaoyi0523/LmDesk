@@ -46,7 +46,7 @@ test('JSON 损坏：不抛异常，原始数据备份到独立 key，主 key 重
   const s = fakeStorage({ [QUICK_CMDS_KEY]: '{broken json' })
   assert.deepEqual(loadQuickCmds(s), [])
   assert.equal(s.map.get(QUICK_CMDS_BACKUP_KEY), '{broken json')
-  assert.equal(s.map.get(QUICK_CMDS_KEY), '[]')
+  assert.deepEqual(loadQuickCmds(s), []) // 主 key 已重置为统一层信封空列表
   // 重置后再次初始化不再重复备份
   assert.deepEqual(loadQuickCmds(s), [])
   assert.equal(s.map.size, 2)

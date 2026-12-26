@@ -315,6 +315,7 @@ import { dockerStats, dockerExecOpen, dockerExecWrite,
 import DockerComposeEditor from './DockerComposeEditor.vue'
 import { dockerLogsStream, dockerTaskCancel, onDockerLogLine } from '../../api/remote-ext.js'
 import { t as $t } from '../../locales/index.js'
+import { useAsyncRequest } from '../../composables/use-async-request.js'
 import { createLineTracker, confirmTerminalCommand } from '../safety/safety-runtime.js'
 import { useDockerData } from './docker-data.js'
 import { useDockerActions } from './docker-actions.js'
@@ -386,7 +387,8 @@ function onDockerHotkey(e) {
 const logSel = ref(''); const logFilter = ref(''); const logWrap = ref(false); const logAuto = ref(false); const logTime = ref(false); const logLineNo = ref(true)
 const logFollow = ref(false); const logStdout = ref(true); const logStderr = ref(true)
 const logTail = ref(200); const logSince = ref('')
-let logTaskId = null, logUnlisten = null, lastLogTs = '', logSeq = 0
+let logTaskId = null, logUnlisten = null, lastLogTs = ''
+const logReq = useAsyncRequest() // 日志订阅序号/取消走统一层
 const logs = ref(real.value ? [] : [
   '2026/12/20 13:10:01 [notice] 1#1: start worker processes',
   '192.168.1.55 - - [20/Dec/2026:13:10:12] "GET /api/orders HTTP/1.1" 200 1284',
@@ -403,19 +405,19 @@ const filteredLogs = computed(() => logs.value.filter(l => !logFilter.value || l
 // 不再出现双订阅、监听器被覆盖泄漏。
 async function loadLogs(c) {
   if (!real.value || !c) return
-  const seq = ++logSeq
+  const token = logReq.begin()
   await stopLogFollow()
-  if (seq !== logSeq) return
+  if (token.stale()) return
   errMsg.value = ''
   logs.value = []
-  const taskId = 'docker-log-' + Date.now() + '-' + seq
+  const taskId = 'docker-log-' + Date.now() + '-' + token.seq
   logTaskId = taskId
   const unlisten = await onDockerLogLine((p) => {
-    if (p.task_id !== taskId || seq !== logSeq) return
+    if (p.task_id !== taskId || token.stale()) return
     logs.value.push((p.kind === 'stderr' ? '[stderr] ' : '') + p.line)
     if (logs.value.length > 5000) logs.value.splice(0, logs.value.length - 5000)
   })
-  if (seq !== logSeq) { unlisten?.(); return }
+  if (token.stale()) { unlisten?.(); return }
   logUnlisten = unlisten
   try {
     const since = logSince.value.trim()
@@ -424,11 +426,11 @@ async function loadLogs(c) {
       follow: logFollow.value, stdout: logStdout.value, stderr: logStderr.value,
       since, until: 0, tail: String(logTail.value || 200), keyword: '',
     })
-    if (seq !== logSeq) return
+    if (token.stale()) return
     lastLogTs = ts
     if (!logs.value.length) logs.value = [$t('（无日志）')]
   } catch (e) {
-    if (seq !== logSeq) return
+    if (token.stale()) return
     // 断线续接：follow 中断后以最后时间戳 since 重连一次
     if (logFollow.value && lastLogTs) {
       logSince.value = lastLogTs
@@ -437,7 +439,7 @@ async function loadLogs(c) {
     }
     fail(e)
   } finally {
-    if (seq === logSeq && !logFollow.value) {
+    if (!token.stale() && !logFollow.value) {
       logUnlisten?.(); logUnlisten = null; logTaskId = null
     }
   }
@@ -449,7 +451,7 @@ async function stopLogFollow() {
   if (id) { try { await dockerTaskCancel(id) } catch {} }
 }
 // 离开日志页签/切连接/卸载：失效在途加载并清理订阅与后端任务
-function cleanupLogs() { logSeq++; stopLogFollow() }
+function cleanupLogs() { logReq.invalidate(); stopLogFollow() }
 function toggleLogFollow() {
   if (selected.value) loadLogs(selected.value)
 }
@@ -473,14 +475,14 @@ function downloadLogs() {
 // ---- docker stats（真数据）：CPU% 按官方公式，内存扣 page cache ----
 const statsInfo = ref(null); const statsLoading = ref(false); const statsErr = ref('')
 const cpuHist = ref([]); const memHist = ref([])
-let statsSeq = 0
+const statsReq = useAsyncRequest()
 async function loadStats(c = selected.value) {
   if (!real.value || !c) return
-  const seq = ++statsSeq
+  const token = statsReq.begin()
   statsLoading.value = true
   try {
     const s = await dockerStats(rawOf(props.asset), c.id)
-    if (seq !== statsSeq) return // 已切容器，丢弃旧结果
+    if (token.stale()) return // 已切容器，丢弃旧结果
     const info = parseStats(typeof s === 'string' ? JSON.parse(s) : s)
     if (selected.value?.id !== c.id) { cpuHist.value = []; memHist.value = [] }
     statsInfo.value = info; statsErr.value = ''
@@ -490,8 +492,8 @@ async function loadStats(c = selected.value) {
     if (row) { row.cpu = info.cpuPct + '%'; row.mem = fmtBytes(info.memUsed) }
     if (selected.value?.id === c.id) { selected.value.cpu = info.cpuPct + '%'; selected.value.mem = fmtBytes(info.memUsed) }
   } catch (e) {
-    if (seq === statsSeq) statsErr.value = $t('stats 拉取失败：') + friendlyError(e)
-  } finally { if (seq === statsSeq) statsLoading.value = false }
+    if (!token.stale()) statsErr.value = $t('stats 拉取失败：') + friendlyError(e)
+  } finally { if (!token.stale()) statsLoading.value = false }
 }
 watch(() => selected.value?.id, (id, old) => {
   if (id !== old) { statsInfo.value = null; cpuHist.value = []; memHist.value = []; statsErr.value = '' }

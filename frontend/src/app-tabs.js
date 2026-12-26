@@ -1,5 +1,5 @@
 // App 快捷命令与标签页（自 App.vue 拆分，逻辑逐字搬移）
-import { ref, reactive, computed, watch, nextTick } from 'vue'
+import { ref, reactive, computed, nextTick } from 'vue'
 import { viewByType } from './mock/data.js'
 import { asyncComponent } from './registry.js'
 import { inTauriEnv, recentRecord } from './api/tauri.js'
@@ -11,9 +11,10 @@ import { clearDbAdvancedPayload } from './api/db-advanced-tab.js'
 import { clearAiFusionPayload } from './api/ai-fusion-tab.js'
 import { stampTabInstance, releaseTabInstance, tabInstanceKey } from './tab-instances.js'
 import { validateQuickCmd, loadQuickCmds, saveQuickCmds } from './quick-commands.js'
+import { useTabLifecycle, SPECIAL_TAB_KINDS } from './composables/use-tab-lifecycle.js'
 
 // 独立标签页（非连接）：不写 hash、不持久化，关闭回落来源标签
-const SPECIAL_KINDS = new Set(['db-advanced', 'ai-fusion'])
+const SPECIAL_KINDS = SPECIAL_TAB_KINDS
 
 function isMonitorAsset(asset) {
   return asset?.type === '资源监控' || asset?.type === 'Resource Monitor' || String(asset?.id || '').startsWith('monitor:')
@@ -30,7 +31,7 @@ function hashForAsset(asset, tabOrDetail) {
 
 export function useAppTabs({ keyword, menu, submenu, panelMode, showAssets, railActive, showToast, tabs, activeTab, groups, clearAssetTree }){
 // 存储损坏时备份原始数据并以空列表初始化，不抛异常（quick-commands.js）
-const quickCmds = ref(loadQuickCmds(localStorage))
+const quickCmds = ref(loadQuickCmds())
 const filteredQuickCmds = computed(()=> quickCmds.value.filter(q=>!keyword.value||q.name.includes(keyword.value)||q.command.includes(keyword.value)))
 const quickCmdFormOpen = ref(false)
 const quickCmdForm = reactive({id:'',name:'',command:''})
@@ -42,7 +43,7 @@ function saveQuickCmd(){
   if(!v.ok){ showToast($t(v.reason==='empty-command' ? '命令不能为空' : '名称不能为空')); return }
   if(quickCmdForm.id){ const q=quickCmds.value.find(x=>x.id===quickCmdForm.id); if(q) Object.assign(q,{name:v.name,command:v.command}) }
   else quickCmds.value.push({id:'qc-'+Date.now(),name:v.name,command:v.command})
-  saveQuickCmds(localStorage, quickCmds.value)
+  saveQuickCmds(null, quickCmds.value)
   quickCmdFormOpen.value=false; panelMode.value='quick'; showAssets.value=true; railActive.value='quick'
   showToast($t('快捷命令已保存'))
 }
@@ -125,38 +126,27 @@ function closeTab(t){
   if(settingBool('general/标签/关闭前确认') && terminalTypes.includes(t.asset.type)
      && !confirm($t('确定关闭「{0}」标签吗？终端会话将断开。', [t.asset.name]))) return
   const closedId=t.assetId
-  const returnId=SPECIAL_KINDS.has(t.kind) ? t.returnAssetId : null
   if(t.kind==='db-advanced') clearDbAdvancedPayload(closedId)
   if(t.kind==='ai-fusion') clearAiFusionPayload(closedId)
-  tabs.value=tabs.value.filter(x=>x!==t)
+  const wasActive = activeTab.value===t
+  const next = tabLifecycle.closeTabState(t) // 移除+回落+持久化走统一层
   releaseTabInstance(t) // 释放实例代次，重开领新代次不复用已关闭实例
   // 关闭标签后收起并清除左侧树，避免展开箭头残留
   if(!tabs.value.some(x=>x.assetId===closedId)) clearAssetTree?.(closedId)
-  if(activeTab.value===t){
-    const next=tabs.value.find(x=>x.assetId===returnId)
-      || tabs.value[tabs.value.length-1]||null
-    activeTab.value=next
+  if(wasActive){
     if(next && !SPECIAL_KINDS.has(next.kind)) setAppHash(hashForAsset(next.asset, next.connDetail))
     else if(!next) setAppHash(hashList())
   }
-  persistTabs()
 }
-function persistTabs(){
-  try{ localStorage.setItem('lmdesk-open-tabs',JSON.stringify({ids:tabs.value.filter(t=>!SPECIAL_KINDS.has(t.kind)).map(t=>t.assetId),active:SPECIAL_KINDS.has(activeTab.value?.kind)?activeTab.value.returnAssetId:activeTab.value?.assetId||null})) }catch{}
-}
-let tabsRestored=false
+// 标签缓存/关闭/恢复走统一层 useTabLifecycle（存储层持久化）
+const tabLifecycle = useTabLifecycle({ tabs, activeTab })
+const persistTabs = tabLifecycle.persistTabs
 function restoreTabs(){
   // 地址栏 #/conn/… 始终优先；「恢复上次标签」只负责把多标签重新打开
-  try{
-    const saved=JSON.parse(localStorage.getItem('lmdesk-open-tabs')||'null')
-    if(saved?.ids?.length && settingBool('general/标签/恢复上次标签') && !tabsRestored){
-      const flat=groups.value.flatMap(g=>g.assets)
-      for(const id of saved.ids){ const a=flat.find(x=>String(x.id)===String(id)); if(a && !tabs.value.some(t=>t.assetId===a.id)) tabs.value.push(stampTabInstance({assetId:a.id,asset:a})) }
-      if(tabs.value.length) tabsRestored=true
-    }
-  }catch{}
+  if(!settingBool('general/标签/恢复上次标签')) return
+  tabLifecycle.restoreTabs(groups.value.flatMap(g=>g.assets),
+    (a)=>stampTabInstance({assetId:a.id,asset:a}))
 }
-watch([tabs,activeTab],persistTabs,{deep:false})
 // 每标签各渲染自己的视图组件（App.vue 每标签独立 KeepAlive 容器）
 function viewForTab(t){
   if(!t) return null

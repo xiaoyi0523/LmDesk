@@ -79,6 +79,7 @@ import { scheduleList } from '../../api/schedule.js'
 import { transferTasks } from '../../api/transfers.js'
 import { searchNextSteps } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
+import { storage } from '../../utils/storage.js'
 import { t as $t } from '../../locales/index.js'
 import { runAiAction } from '../ai-inline/ai-inline.js'
 import { transferFileEntries } from './global-search-files.js'
@@ -257,15 +258,12 @@ const sanitizeRecent = (e) => e && e.assetId != null ? {
 } : null
 const recentEntries = ref(loadRecent())
 function loadRecent(){
-  try{
-    const v = JSON.parse(localStorage.getItem(RECENT_KEY)||'[]')
-    if(!Array.isArray(v)) return []
-    const clean = v.map(sanitizeRecent).filter(Boolean)
-    // 存量旧记录含整 asset/raw：清洗后回写，不留明文
-    if(JSON.stringify(clean) !== JSON.stringify(v))
-      try{ localStorage.setItem(RECENT_KEY, JSON.stringify(clean)) }catch{}
-    return clean
-  }catch{ return [] }
+  const v = storage.read(RECENT_KEY, [], { validate: Array.isArray })
+  const clean = v.map(sanitizeRecent).filter(Boolean)
+  // 存量旧记录含整 asset/raw：清洗后回写，不留明文
+  if(JSON.stringify(clean) !== JSON.stringify(v))
+    storage.write(RECENT_KEY, clean, { validate: Array.isArray })
+  return clean
 }
 function recordRecent(item){
   if(!item?.asset) return
@@ -275,11 +273,11 @@ function recordRecent(item){
     table:item.table||null, objKind:item.objKind||null, at:Date.now() })
   recentEntries.value = [entry, ...recentEntries.value.filter(e=>
     !(String(e.assetId)===String(entry.assetId) && e.table===entry.table && e.db===entry.db))].slice(0,30)
-  try{ localStorage.setItem(RECENT_KEY, JSON.stringify(recentEntries.value)) }catch{}
+  storage.write(RECENT_KEY, recentEntries.value, { validate: Array.isArray })
 }
 function clearRecent(){
   recentEntries.value = []
-  try{ localStorage.removeItem(RECENT_KEY) }catch{}
+  storage.remove(RECENT_KEY)
 }
 const recentItems = computed(()=> recentEntries.value.map((e,i)=>{
   // 按 id 回查当前连接（真环境全量清单 / 浏览器模拟清单）；

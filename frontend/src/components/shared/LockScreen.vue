@@ -16,12 +16,13 @@ import { ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { inTauriEnv, invoke } from '../../api/tauri.js'
 import { appSettings, settingBool, loadAppSettings, setAppSetting } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
+import { readSettingsBlob } from '../../utils/storage.js'
 
 // 首帧即锁（审计四-11）：镜像里启动锁开启时初始即锁定，不闪现主界面；
 // 后端配置回来后若未设密码/未开启再解除。
 function initialLocked(){
   try{
-    const blob = JSON.parse(localStorage.getItem('lmdesk-settings')||'{}')
+    const blob = readSettingsBlob()
     return !!blob['setting:general/锁屏设置/启动时锁屏']
   }catch{ return false }
 }

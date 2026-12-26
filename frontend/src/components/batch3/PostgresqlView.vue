@@ -189,6 +189,8 @@
 </template>
 <script setup>
 import { errText } from '../../utils/errors.js'
+import { storage } from '../../utils/storage.js'
+import { formatSqlText } from '../batch2/sql-format.js'
 import { getBinding, formatCombo, onBindingsChange, pickSqlToExecute } from '../../utils/hotkeys.js'
 import { settingBool, onSettingsChange } from '../../api/app-settings.js'
 import { useSqlComplete, tableOptions, collectColumns } from '../../utils/sql-complete.js'
@@ -258,8 +260,8 @@ function runSelected() {
 }
 function saveQuery(){
   if(!sql.value.trim()){ ran.value=$t('请先输入 SQL 再保存'); toast($t('请先输入 SQL 再保存')); return }
-  try{ const k='lmdesk-saved-queries'; const list=JSON.parse(localStorage.getItem(k)||'[]')
-    list.unshift({sql:sql.value,at:Date.now()}); localStorage.setItem(k,JSON.stringify(list.slice(0,50)))
+  try{ const list=storage.read('lmdesk-saved-queries',[],{validate:Array.isArray})
+    list.unshift({sql:sql.value,at:Date.now()}); storage.write('lmdesk-saved-queries',list.slice(0,50),{validate:Array.isArray})
     ran.value=$t('查询已保存到本地'); toast($t('查询已保存到本地'))
   }catch{ toast($t('保存查询失败')) }
 }
@@ -571,10 +573,9 @@ async function buildDdl() {
   } catch (e) { return '-- 生成建表 SQL 失败：' + errText(e) }
 }
 function formatSql() {
-  sql.value = sql.value
-    .replace(/\b(select|from|where|left join|right join|inner join|join|group by|order by|limit|having|union all|insert into|values|update|set|delete from)\b/gi, m => '\n' + m.toUpperCase())
-    .replace(/^\n+/, '').replace(/\n{2,}/g, '\n')
-  msg.value = $t('已格式化 SQL')
+  // 与 MySQL/通用查询页同一真实格式化/校验模块，异常保留原文
+  try { sql.value = formatSqlText(sql.value); msg.value = $t('已格式化 SQL') }
+  catch (e) { msg.value = $t('格式化失败：') + e.message }
 }
 async function explainSql() {
   if (!real) { ran.value = $t('执行计划（模拟）：Seq Scan → Sort → Limit'); return }

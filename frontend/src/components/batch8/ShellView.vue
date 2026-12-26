@@ -25,6 +25,7 @@
         <button class="panel-collapse" :title="$t('收起文件面板')" @click="showFiles=false"><v-icon size="14">mdi-chevron-right</v-icon></button>
         <div class="file-tools" @contextmenu.stop>
           <button class="lm-icon-btn" :title="$t('后退')" :disabled="!pathStack.length" @click="goBack"><v-icon size="15">mdi-chevron-left</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('前进')" :disabled="!forwardStack.length" @click="goForward"><v-icon size="15">mdi-chevron-right</v-icon></button>
           <button class="lm-icon-btn" :title="$t('刷新')" @click="loadFiles(filePath,false)"><v-icon size="15">mdi-refresh</v-icon></button>
           <input v-model="pathInput" class="lm-input path-input" @keyup.enter="loadFiles(pathInput)">
           <button class="lm-icon-btn" :title="$t('搜索文件')" @click="fileSearching=!fileSearching"><v-icon size="15">mdi-magnify</v-icon></button>
@@ -192,7 +193,8 @@ import CanvasGrid from '../shared/CanvasGrid.vue'
 import { isReal, rawOf } from '../../api/real.js'
 import { invoke, sshExec, sshSftpList,
   sftpRename, sftpRemove, sftpMkdir, remoteFileOp, inTauriEnv } from '../../api/tauri.js'
-import { withRowPaths, createDirRequestTracker } from '../../api/transfer-snapshot.js'
+import { withRowPaths } from '../../api/transfer-snapshot.js'
+import { useFileNavigation } from '../../composables/use-file-navigation.js'
 import { createShellTransfers } from './shell-transfers.js'
 import { getAppSetting, settingBool, setAppSetting, onSettingsChange } from '../../api/app-settings.js'
 import { formatFromSaveName, uniqueName, baseName, joinRemote,
@@ -219,7 +221,11 @@ const filteredHistory = computed(()=>history.value.filter(h=>!histKw.value||h.cm
 
 // ---- 文件面板 ----
 const homePath = computed(()=> user.value==='root' ? '/root' : '/home/'+user.value)
-const filePath = ref(''), pathInput = ref(''), pathStack = ref([]), pathHistory = ref([])
+// 路径/历史（前进后退）/目录加载序号走统一层 useFileNavigation
+const fileNav = useFileNavigation()
+const filePath = fileNav.currentPath, pathInput = fileNav.pathInput
+const pathStack = fileNav.backStack, forwardStack = fileNav.forwardStack
+const pathHistory = fileNav.recentPaths
 const files = ref([]), selFiles = ref(new Set()), lastSelIdx = ref(-1)
 const fileLoading = ref(false), fileErr = ref('')
 const fileSearching = ref(false), fileKw = ref(''), showHidden = ref(settingBool('appearance-terminal/文件列表显示/显示隐藏文件')), pathSync = ref(false)
@@ -249,19 +255,12 @@ const totalSize = computed(()=>{
   return n>=1048576 ? (n/1048576).toFixed(1)+'MB' : (n/1024).toFixed(1).replace(/\.0$/,'')+'KB'
 })
 const joinPath = joinRemote
-// P1-5 目录请求序号：快速切目录/切连接时旧响应晚返回不得覆盖新目录，
-// 响应按连接 + 路径双重核对；文件行保存所属完整路径（path/dirPath）。
-const dirTracker = createDirRequestTracker()
-async function loadFiles(path, push=true){
-  path = path || homePath.value
-  if(push && filePath.value && filePath.value!==path) pathStack.value.push(filePath.value)
-  filePath.value = path; pathInput.value = path
-  if(!pathHistory.value.includes(path)) pathHistory.value.unshift(path)
+// P1-5 目录请求序号走统一层：快速切目录/切连接时旧响应晚返回不得
+// 覆盖新目录，响应按连接 + 路径双重核对；文件行保存所属完整路径。
+async function listDir(path, token){
+  const isCurrent = () => !token.stale() && filePath.value === path
   selFiles.value = new Set(); lastSelIdx.value = -1
   fileErr.value=''
-  const token = dirTracker.begin(assetKey.value, path)
-  const isCurrent = () => dirTracker.isCurrent(token,
-    { assetKey: assetKey.value, path: filePath.value })
   if(!real.value){
     if(!mockFs.has(path)) mockFs.set(path, path===homePath.value ? MOCK_FILES.map(f=>({...f})) : [])
     files.value = withRowPaths(
@@ -283,8 +282,12 @@ async function loadFiles(path, push=true){
     files.value=withRowPaths([{name:'..',dir:true}], path)
   }finally{ if(isCurrent()) fileLoading.value=false }
 }
+function loadFiles(path, push=true){
+  return fileNav.navigate(path || homePath.value, listDir, { push })
+}
 function mockSync(){ if(!real.value) mockFs.set(filePath.value, files.value.filter(f=>f.name!=='..').map(f=>({...f}))) }
-function goBack(){ const p=pathStack.value.pop(); if(p) loadFiles(p,false) }
+function goBack(){ return fileNav.goBack(listDir) }
+function goForward(){ return fileNav.goForward(listDir) }
 function selectFile(f,i,e){
   if(f.name==='..'){ selFiles.value=new Set(); return }
   if(e.shiftKey && lastSelIdx.value>=0){

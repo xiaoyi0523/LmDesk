@@ -107,6 +107,7 @@ import { scheduleNextRuns, nextCronRuns, parseCron, splitCronParts, joinCronPart
   secToMs, msToSec } from '../../api/schedule.js'
 import { KIND_OPTIONS } from './schedule-meta.js'
 import { t as $t } from '../../locales/index.js'
+import { useAsyncRequest } from '../../composables/use-async-request.js'
 
 const props = defineProps({ draft: { type: Object, required: true } })
 const draft = props.draft
@@ -138,21 +139,16 @@ function joinParts() {
 }
 function setCron(expr) { spec.value.schedule.cron = expr; splitParts() }
 
-let nextTimer = null
-let previewSeq = 0 // 异步预览版本号：旧表达式的慢响应不得覆盖新预览
+// 异步预览走统一层防抖+序号：旧表达式的慢响应不得覆盖新预览
+const previewReq = useAsyncRequest({ debounceMs: 300 })
 watch(() => spec.value.schedule.cron, (expr) => {
-  const seq = ++previewSeq
-  clearTimeout(nextTimer)
   nextRuns.value = nextCronRuns(expr, 5)
-  nextTimer = setTimeout(async () => {
-    if (seq !== previewSeq) return
-    try {
-      const r = await scheduleNextRuns(expr, 5)
-      if (seq === previewSeq && Array.isArray(r) && r.length) nextRuns.value = r
-    } catch { /* 本地预览已给出 */ }
-  }, 300)
+  previewReq.debounced(async () => {
+    const r = await scheduleNextRuns(expr, 5)
+    if (Array.isArray(r) && r.length) nextRuns.value = r
+  }).catch(() => { /* 本地预览已给出 */ })
 }, { immediate: true })
-onBeforeUnmount(() => { previewSeq++; clearTimeout(nextTimer) })
+onBeforeUnmount(() => previewReq.invalidate())
 
 const intervalUnit = ref(draft.interval_minutes >= 60 && draft.interval_minutes % 60 === 0 ? 'hour' : 'minute')
 const intervalValue = ref(intervalUnit.value === 'hour' ? draft.interval_minutes / 60 : draft.interval_minutes)

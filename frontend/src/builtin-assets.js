@@ -5,12 +5,13 @@
 // 不可删除/编辑/剪切（菜单禁用 + 动作层拦截），删不掉自然无需恢复。
 // 浏览器预览已有模拟本地终端，不再注入，避免重复。
 import { t as $t } from './locales/index.js'
+import { storage } from './utils/storage.js'
 
 export const BUILTIN_LOCAL_TERMINAL_ID = 'builtin:local-terminal'
 const FAVORITE_KEY = 'lmdesk-builtin-local-terminal-favorite'
 
 function storedFavorite() {
-  try { return localStorage.getItem(FAVORITE_KEY) === '1' } catch { return false }
+  return storage.readString(FAVORITE_KEY) === '1'
 }
 
 // 单例：收藏等会话内状态不因 groups 重算丢失
@@ -43,7 +44,7 @@ export function builtinLocalTerminalAsset() {
 
 export function persistBuiltinFavorite(asset) {
   if (!isBuiltinAsset(asset)) return
-  try { localStorage.setItem(FAVORITE_KEY, asset.favorite ? '1' : '0') } catch { /* 忽略 */ }
+  storage.writeString(FAVORITE_KEY, asset.favorite ? '1' : '0')
 }
 
 /**

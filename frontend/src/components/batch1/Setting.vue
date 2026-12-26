@@ -138,6 +138,7 @@ import TerminalFilePreview from '../shared/TerminalFilePreview.vue'
 import { healthState, HEALTH_INTERVAL_KEY, parseInterval, setHealthIntervalMinutes } from '../../api/health.js'
 import { setAppSetting, loadAppSettings } from '../../api/app-settings.js'
 import { t as $t } from '../../locales/index.js'
+import { storage, readSettingsBlob, writeSettingsBlob } from '../../utils/storage.js'
 import { traySetEnabled } from '../../api/monitor.js'
 import { setNotifyProhibited } from '../../api/system-notify.js'
 import { createSettingPages } from './setting-pages.js'
@@ -190,19 +191,19 @@ const realEnv = inTauriEnv()
 function applyThemeValue(v){
   const dark = v==='dark' || (v==='system' && matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.dataset.theme = dark?'dark':'light'
-  localStorage.setItem('lm-theme',dark?'dark':'light')
+  storage.writeString('lm-theme',dark?'dark':'light')
 }
 function applyAccentValue(c){
   document.documentElement.style.setProperty('--primary',c)
   document.documentElement.style.setProperty('--primary-soft',c+'1F')
   // 同步启动缓存：App 启动（连接库解锁前）先按缓存恢复，解锁后再读 accent 键校准
-  try{ localStorage.setItem('lm-accent',c) }catch{}
+  storage.writeString('lm-accent',c)
 }
 function persistKV(key,value){
   if(realEnv) return settingSet(key,typeof value==='string'?value:JSON.stringify(value)).catch(e=>{ note.value=$t('设置保存失败（连接库未解锁？）：')+e })
   try{
-    const blob = JSON.parse(localStorage.getItem('lmdesk-settings')||'{}')
-    blob[key]=value; localStorage.setItem('lmdesk-settings',JSON.stringify(blob))
+    const blob = readSettingsBlob()
+    blob[key]=value; writeSettingsBlob(blob)
   }catch{}
   return Promise.resolve()
 }
@@ -514,9 +515,9 @@ async function loadSettings(){
   }else{
     lockHasPassword = !!localStorage.getItem('lmdesk-lock-hash')
     // 清理旧版锁屏密码明文镜像残留
-    try{ const blob=JSON.parse(localStorage.getItem('lmdesk-settings')||'{}')
-      if('setting:general/锁屏设置/锁屏密码' in blob){ delete blob['setting:general/锁屏设置/锁屏密码']
-        localStorage.setItem('lmdesk-settings',JSON.stringify(blob)) } }catch{}
+    const blob=readSettingsBlob()
+    if('setting:general/锁屏设置/锁屏密码' in blob){ delete blob['setting:general/锁屏设置/锁屏密码']
+      writeSettingsBlob(blob) }
   }
   if(realEnv){
     try{
@@ -536,7 +537,7 @@ async function loadSettings(){
     }catch(e){ note.value=$t('设置加载失败（连接库未解锁时保留默认值）：')+e }
   }else{
     try{
-      const blob = JSON.parse(localStorage.getItem('lmdesk-settings')||'{}')
+      const blob = readSettingsBlob()
       if(blob.theme){ theme.value=blob.theme; applyThemeValue(blob.theme) }
       if(blob.accent){ accent.value=blob.accent; applyAccentValue(blob.accent) }
       for(const r of rows) if(('setting:'+r._key) in blob) r.value = blob['setting:'+r._key]

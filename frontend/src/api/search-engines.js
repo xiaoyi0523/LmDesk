@@ -4,6 +4,7 @@
 // 设为默认开启且搜索地址合法时用自定义模板（{keyword} 替换 + URL 编码，
 // 无占位符时拼在末尾，与设置页测试搜索一致）；未开启/读不到时用内置引擎。
 import { inTauriEnv, settingGet } from './tauri.js'
+import { readSettingsBlob } from '../utils/storage.js'
 import { t as $t } from '../locales/index.js'
 
 export const BUILTIN_ENGINES = [
@@ -25,7 +26,7 @@ function parseSettingValue(raw) {
 async function readSetting(name) {
   try {
     if (inTauriEnv()) return parseSettingValue(await settingGet(KEY(name)))
-    const blob = JSON.parse(localStorage.getItem('lmdesk-settings') || '{}')
+    const blob = readSettingsBlob()
     return parseSettingValue(blob[KEY(name)])
   } catch { return null }
 }

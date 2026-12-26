@@ -2,6 +2,7 @@
 // 格式化/压缩一次撤销（P1-2）与查询序号防旧结果覆盖（P1-4）。
 import { ref, watch } from 'vue'
 import { formatSqlText, compressSqlText } from './sql-format.js'
+import { useQueryExecution } from '../../composables/use-query-execution.js'
 
 /** 格式化/压缩走统一词法模块：异常保留原文；保存前文本支持一次撤销
  *  （工具栏按钮或编辑器 Ctrl+Z，编辑器内容被改动后撤销失效）。 */
@@ -34,23 +35,8 @@ export function useSqlFormatUndo({ sql, toast, t, complete }) {
 }
 
 /** 查询序号：新请求使旧响应失效（旧结果/错误丢弃）；结果绑定
- *  原始语句/连接/库/时间到 resultMeta，供结果头展示与核对。 */
-export function useQueryRun({ assetName, dbLabel }) {
-  let seq = 0
-  const queryRunning = ref(false)
-  const resultMeta = ref(null)
-  function beginQuery(sqlText) {
-    const mySeq = ++seq
-    queryRunning.value = true
-    return {
-      seq: mySeq,
-      stale: () => mySeq !== seq,
-      meta: {
-        seq: mySeq, sql: sqlText, asset: assetName(),
-        db: dbLabel(),
-        at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-      },
-    }
-  }
-  return { queryRunning, resultMeta, beginQuery }
+ *  原始语句/连接/库/时间到 resultMeta。实现走统一层 useQueryExecution
+ *  （含取消/超时能力），本文件保留旧导出名兼容两查询页。 */
+export function useQueryRun(opts) {
+  return useQueryExecution(opts)
 }

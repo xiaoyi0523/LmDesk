@@ -278,8 +278,8 @@ import { useDbInfo } from './db-generic-info.js'
 import { useDbMenus } from './db-generic-menus.js'
 import { useDbGrid } from './db-generic-grid.js'
 import { useDbTree } from './db-generic-tree.js'
-import { explainStatement } from './db-dialect.js'; import { useSqlFormatUndo, useQueryRun } from './query-run.js'
-import { useSavedQueries, parseMongosh } from './db-generic-query.js'
+import { explainStatement } from './db-dialect.js'; import { useSqlFormatUndo, useQueryRun } from './query-run.js'; import { formatSqlText } from './sql-format.js'
+import { useSavedQueries, parseMongosh } from './db-generic-query.js'; import { useAsyncRequest } from '../../composables/use-async-request.js'; import { storage } from '../../utils/storage.js'; import { useQueryDraft } from '../../composables/use-query-draft.js'
 import { takePendingIntent, markIntentConsumed } from '../../app-intent.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
 const type = props.asset?.type || 'PostgreSQL'
@@ -321,9 +321,9 @@ const filtered = computed(()=>filteredAll.value.slice(0,listLimit.value)); funct
 function sortBy(k){ if(sortKey.value===k) sortDir.value*=-1; else { sortKey.value=k; sortDir.value=1 } }
 // ---- 表目录（本地分组，localStorage 按连接+库+模式+分类持久化） ----
 const dirKey = computed(() => 'lmdesk-table-dirs-' + (props.asset?.id || type) + '-' + db.value + '-' + schema.value + '-' + (cat.value || cfg.objLabel))
-const dirState = ref(parseDirs(localStorage.getItem(dirKey.value)))
-watch(dirKey, k => { dirState.value = parseDirs(localStorage.getItem(k)) })
-function saveDirs(next) { dirState.value = next; localStorage.setItem(dirKey.value, JSON.stringify(next)) }
+const dirState = ref(parseDirs(storage.read(dirKey.value,null)))
+watch(dirKey, k => { dirState.value = parseDirs(storage.read(k,null)) })
+function saveDirs(next) { dirState.value = next; storage.write(dirKey.value, next) }
 const groupedRows = computed(() => [$t('查询'),$t('序列'),$t('存储过程/函数'),$t('函数')].includes(cat.value)
   ? filtered.value : groupRows(filtered.value, dirState.value, kw.value))
 function createDirPrompt() {
@@ -351,13 +351,13 @@ function onWidthsChange(widths) {
 function resetColWidths() { colWidthsMem.value = {}; saveViewPrefs(); dataGridRef.value?.resetWidths() }
 const viewPrefKey = () => 'lmdesk-data-view-' + (props.asset?.id || type) + '-' + db.value + '-' + (sel.value?.name || '')
 function loadViewPrefs() {
-  try { const v = JSON.parse(localStorage.getItem(viewPrefKey()) || '{}')
+  try { const v = storage.read(viewPrefKey(), {}, { validate: x => !!x && typeof x === 'object' })
     highlighted.value = new Set(v.highlight || []); lockedCols.value = v.locked || 0
     hiddenCols.value = v.hidden || []; colWidthsMem.value = v.widths || {}
   } catch { highlighted.value = new Set(); lockedCols.value = 0; hiddenCols.value = []; colWidthsMem.value = {} }
 }
 function saveViewPrefs() {
-  localStorage.setItem(viewPrefKey(), JSON.stringify({ highlight: [...highlighted.value], locked: lockedCols.value, hidden: hiddenCols.value, widths: colWidthsMem.value }))
+  storage.write(viewPrefKey(), { highlight: [...highlighted.value], locked: lockedCols.value, hidden: hiddenCols.value, widths: colWidthsMem.value })
 }
 const highlightDisplayIdx = computed(() => displayRows.value
   .map((r, di) => highlighted.value.has(r._idx) ? di : -1).filter(i => i >= 0))
@@ -424,12 +424,11 @@ function createObjPrompt() {
 // 预填与方言一致：Mongo 用 mongosh 语法，其余 SQL 示例（全功能测试问题 4）
 const sql = ref(cfg.queryKind==='mongo' ? 'db.users.find({ age: { $gte: 18 } }).sort({ created_at: -1 }).limit(100)'
   : cfg.queryKind==='es' ? 'SELECT * FROM "products-2026.12" LIMIT 100'
-
   : 'SELECT id, name, email, age, created_at\nFROM users\nWHERE age >= 18\nORDER BY created_at DESC\nLIMIT 100;')
 // 快捷键提示随注册表绑定动态显示；executeSelected 只执行选区/光标所在语句，绝不误跑全量
 // 原位 AI：Mongo/ES 查询解释，改写草稿只填回编辑器
 function aiDoc() { runAiAction('doc.query', { title: $t('查询解释'), asset: props.asset, objectName: db.value || '', queryKind: cfg.queryKind, text: sql.value, evidence: [{ label: $t('库'), value: db.value || '—' }], applyLabel: $t('应用草稿'), onApply: t => { if (t) sql.value = t } }) }
-const sqlEditor = ref(null)
+const sqlEditor = ref(null); const queryDraft = useQueryDraft({ assetId: props.asset?.id || type, db: () => db.value, autoload: false }); const restoredDraft = queryDraft.load(); if (restoredDraft) sql.value = restoredDraft; watch(sql, v => { queryDraft.text.value = v }) // 草稿按连接/库自动保存恢复
 useSqlHighlight(sqlEditor, () => sql.value)
 const hkVer = ref(0)
 const hotkeyLabel = id => { void hkVer.value; return formatCombo(getBinding(id)) }
@@ -443,7 +442,6 @@ const complete = useSqlComplete({ getSql: () => sql.value, setSql: v => sql.valu
   enabled: () => settingBool('database/查询/自动补全') })
 const offCompleteSetting = onSettingsChange(k => { if (k === 'database/查询/自动补全' && !settingBool('database/查询/自动补全')) complete.close() })
 onUnmounted(() => offCompleteSetting())
-
 function runSelected() {
   const el = sqlEditor.value
   if (!el) { mode.value = 'query'; runMsg.value = $t('请先在编辑器中选中语句，或将光标置于要执行的语句内'); toast(runMsg.value); return }
@@ -475,8 +473,11 @@ const { queryRunning, resultMeta, beginQuery } = useQueryRun({ assetName: () => 
   dbLabel: () => [db.value, cfg.schemaLevel ? schema.value : ''].filter(Boolean).join('.') || db.value })
 function run(sqlText = sql.value){ if(real) return runReal(sqlText)
   const { meta } = beginQuery(sqlText); queryError.value=''
+  // 模拟模式复用真实前端解析/校验，仅底层通信替换为模拟数据
+  let mockLimit = null
+  try{ if(cfg.queryKind==='mongo') mockLimit=parseMongosh(sqlText).limit ?? null; else if(cfg.queryKind!=='es') formatSqlText(sqlText) }catch(e){ queryError.value=e.message; resultCols.value=[]; resultRows.value=[]; resultMeta.value=meta; queryRunning.value=false; runMsg.value=$t('执行失败'); return }
   resultCols.value=['id','name','email','age','created_at']
-  resultRows.value=markRaw([[1,$t('张三'),'zhangsan@example.com',28,'2026-12-01 10:00:00'],[2,$t('李四'),'lisi@example.com',32,'2026-12-02 11:30:00'],[3,$t('王五'),'wangwu@example.com',25,'2026-12-03 09:15:00']])
+  resultRows.value=markRaw([[1,$t('张三'),'zhangsan@example.com',28,'2026-12-01 10:00:00'],[2,$t('李四'),'lisi@example.com',32,'2026-12-02 11:30:00'],[3,$t('王五'),'wangwu@example.com',25,'2026-12-03 09:15:00']].slice(0,mockLimit ?? undefined))
   resultMeta.value = meta; queryRunning.value = false
   runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · 12 ms') }
 async function runReal(sqlText = sql.value){
@@ -638,16 +639,16 @@ function openData(r){
     applyMockColMeta(dataCols.value)
   }
 }
-let loadSeq=0
+const pageReq=useAsyncRequest() // 分页加载序号/取消走统一层
 async function loadPage(p,opts={}){
   if(!real||!sel.value) return
-  const seq=++loadSeq; page.value=Math.max(1,p); loading.value=true; dataMsg.value=''
+  const token=pageReq.begin(); page.value=Math.max(1,p); loading.value=true; dataMsg.value=''
   const t0=performance.now()
   try{
     const sch = cfg.queryKind ? (db.value||null)
       : (sel.value.schema&&sel.value.schema!=='—'?sel.value.schema:(cfg.schemaLevel?schema.value:null))
     const r=await dbTablePage(rawOf(props.asset),sch,sel.value.name,page.value,pageSize.value,!!opts.force)
-    if(seq!==loadSeq) return
+    if(token.stale()) return
     dataCols.value=r?.columns||[]
     dataRows.value=markRaw((r?.rows||[]).map(row=>Array.isArray(row)?row:dataCols.value.map(c=>row?.[c])))
     total.value=r?.total??dataRows.value.length; totalKnown.value=r?.total_known!==false; hasNext.value=!!r?.has_next; totalCached.value=!!r?.total_cached; dataMs.value=Math.round(performance.now()-t0)
@@ -655,9 +656,9 @@ async function loadPage(p,opts={}){
     // R09：preserveDrafts 时保留新增草稿与待提交项（稳定行 ID 重绑）
     if(!opts.preserveDrafts) draft.value=null
     await loadColMetaFor(dataCols.value)
-  }catch(e){ if(seq!==loadSeq) return
+  }catch(e){ if(token.stale()) return
     dataMsg.value=$t('加载数据失败：')+errText(e); dataCols.value=[]; dataRows.value=[]; total.value=0
-  }finally{ if(seq===loadSeq) loading.value=false }
+  }finally{ if(!token.stale()) loading.value=false }
 }
 function refreshData(){ if(real) loadPage(page.value,{preserveDrafts:true,force:true}); else refresh() }
 const dataGridRef = ref(null)
@@ -795,6 +796,5 @@ onUnmounted(()=>{ removeEventListener('lmdesk:db-nav',onDbNav); removeEventListe
 const adv = useDbAdvanced({ sql, editor: sqlEditor, metaTables, rows, routineRows, real: () => real, database: () => db.value, asset: () => props.asset, dialect: () => type, enabled: () => !cfg.queryKind, run: (s) => run(s), saveDraft: () => saveQuery(), toast })
 // ---- Canvas 网格适配（列定义/选中下标/编辑回写，工具栏与提交逻辑不变） ----
 const { listCols, listSelIdx, columnGridRows, columnGridCols, onColumnCellEdit, resultGridCols, dataGridCols, dataEditedCells, dataDeletedRows, dataActiveIdx, draftInputRow, dataGridRows, onDataHeaderAction, onDataCellEdit, onDataRowClick, setGridCols, setGridRows } = useDbGrid({ cfg, columns, groupedRows, checked, dataCols, dataColTypes, dataColComments, displayRows, page, pageSize, pendingEdits, editing, saveEdit, resultCols, colWidth, isPk, dataSort, pendingDelete, selData, draft, openFilter, sortDataBy, selectCell })
-
 </script>
 <style scoped src="./db-generic-view.css"></style>

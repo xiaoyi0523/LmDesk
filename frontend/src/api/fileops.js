@@ -3,6 +3,7 @@
 // 目录选择说明，绝不 prompt 手输路径、不写死 ~/Downloads。
 import { inTauriEnv, settingGet, settingSet } from './tauri.js'
 import { t as $t } from '../locales/index.js'
+import { storage } from '../utils/storage.js'
 import { maskForCurrentExit } from '../components/safety/safety-runtime.js'
 
 export const ARCHIVE_RE = /\.(tar\.gz|tgz|tar\.bz2|tbz2?|tar\.xz|txz|tar|zip|gz|bz2|xz)$/i
@@ -100,10 +101,9 @@ export async function pickDownloadDir(title = $t('选择下载保存目录')) {
 // ---- 收藏路径持久化：localStorage 即时 + 设置存储（setting_get/set）双写 ----
 const FAV_KEY = 'lmdesk:fav-paths'
 export function loadFavPaths(assetKey) {
-  try {
-    const all = JSON.parse(localStorage.getItem(FAV_KEY) || '{}')
-    return Array.isArray(all[assetKey]) ? all[assetKey] : []
-  } catch { return [] }
+  const all = storage.read(FAV_KEY, {},
+    { validate: (v) => !!v && typeof v === 'object' && !Array.isArray(v) })
+  return Array.isArray(all[assetKey]) ? all[assetKey] : []
 }
 export async function loadFavPathsRemote(assetKey) {
   const local = loadFavPaths(assetKey)
@@ -118,10 +118,10 @@ export async function loadFavPathsRemote(assetKey) {
   return local
 }
 export function saveFavPaths(assetKey, paths) {
-  let all
-  try { all = JSON.parse(localStorage.getItem(FAV_KEY) || '{}') } catch { all = {} }
+  const all = storage.read(FAV_KEY, {},
+    { validate: (v) => !!v && typeof v === 'object' && !Array.isArray(v) })
   all[assetKey] = paths
-  try { localStorage.setItem(FAV_KEY, JSON.stringify(all)) } catch { /* 忽略 */ }
+  storage.write(FAV_KEY, all)
   if (inTauriEnv()) settingSet(FAV_KEY, JSON.stringify(all)).catch(() => {})
 }
 

@@ -37,7 +37,7 @@ test('setAppSetting：更新状态、写镜像、通知监听者与事件', () =
   // 旧中文标签写入时归一为稳定 id（审计四-2/18）
   setAppSetting('general/基本/提示消息位置', '左下', { persist: false })
   assert.equal(appSettings['general/基本/提示消息位置'], 'bottom-left')
-  const blob = JSON.parse(store.get('lmdesk-settings'))
+  const blob = JSON.parse(store.get('lmdesk-settings')).data // 统一存储层信封
   assert.equal(blob['setting:general/基本/提示消息位置'], 'bottom-left')
   assert.deepEqual(seen, ['general/基本/提示消息位置'])
   assert.equal(events.at(-1).type, 'lmdesk:settings-changed')
@@ -52,7 +52,7 @@ test('锁屏密码绝不进 localStorage 镜像', () => {
     'setting:general/锁屏设置/锁屏密码': '旧镜像里的密码',
   }))
   setAppSetting('general/锁屏设置/锁屏密码', '新密码', { persist: false })
-  const blob = JSON.parse(store.get('lmdesk-settings'))
+  const blob = JSON.parse(store.get('lmdesk-settings')).data // 统一存储层信封
   assert.ok(!('setting:general/锁屏设置/锁屏密码' in blob))
   assert.ok(!JSON.stringify(blob).includes('新密码'))
   delete appSettings['general/锁屏设置/锁屏密码']
@@ -63,7 +63,7 @@ test('SMTP 密码绝不进 localStorage 镜像，邮件统一配置默认齐全'
   assert.equal(SETTING_DEFAULTS['general/邮件通知/加密方式'], 'ssl')
   assert.ok(!('general/邮件通知/SMTP 密码' in SETTING_DEFAULTS))
   setAppSetting('general/邮件通知/SMTP 密码', 'smtp-secret', { persist: false })
-  const blob = JSON.parse(store.get('lmdesk-settings'))
+  const blob = JSON.parse(store.get('lmdesk-settings')).data // 统一存储层信封
   assert.ok(!('setting:general/邮件通知/SMTP 密码' in blob))
   assert.ok(!JSON.stringify(blob).includes('smtp-secret'))
   delete appSettings['general/邮件通知/SMTP 密码']

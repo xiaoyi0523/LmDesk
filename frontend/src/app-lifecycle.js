@@ -352,7 +352,7 @@ async function onCliSend(payload){
       cliRequestId: payload?.request_id || null } })
 }
 function onOpenDialogEvent(e){ if(e.detail==='LLMWindow'){ openAiPanel(); return } if(e.detail) openDialog(e.detail) }
-function onToastEvent(e){ if(e.detail) showToast(String(e.detail)) }
+function onToastEvent(e){ if(e.detail) showToast($t(String(e.detail))) } // 存储层等无 i18n 依赖模块发中文键，此处翻译
 function onTabActivity(e){
   if(!settingBool('general/标签/标签闪烁提醒')) return
   const t=tabs.value.find(x=>String(x.assetId)===String(e.detail?.assetId))

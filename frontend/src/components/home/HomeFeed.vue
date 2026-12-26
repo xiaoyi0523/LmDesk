@@ -220,6 +220,7 @@ import { runFromFeedItem } from '../../scene-actions.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
 import { scheduleRuns } from '../../api/schedule.js'
 import { t as $t } from '../../locales/index.js'
+import { useAsyncRequest } from '../../composables/use-async-request.js'
 import ConnFailureNextSteps from '../shared/ConnFailureNextSteps.vue'
 import { runAiAction } from '../ai-inline/ai-inline.js'
 import { loadSceneUsage, recordSceneUsage, orderByUsage, usageBasisText,
@@ -329,28 +330,28 @@ function dragStart(e) {
 
 // 刷新序号：定时/事件/手动/一键处理后刷新可并发，旧请求晚回时
 // 不覆盖新数据，旧失败不盖掉新状态，loading 只由最新一次收尾。
-let refreshSeq = 0
+const refreshReq = useAsyncRequest()
 async function refresh(manual = false) {
   if (loading.value && manual) return
-  const seq = ++refreshSeq
+  const token = refreshReq.begin()
   loading.value = true
   error.value = ''
   try {
     const r = await feedGenerate()
-    if (seq !== refreshSeq) return
+    if (token.stale()) return
     // 告警中心事件合并进首页动态（去重：告警卡 id 独立命名空间）
     loadAlertCenter()
     const alerts = alertFeedItems()
     const rest = (r?.items || []).filter(i => !alerts.some(a => a.id === i.id))
     items.value = [...alerts, ...rest]
-    loadFailureRuns(seq)
+    loadFailureRuns(token)
     summary.value = r?.summary || null
     simulated.value = !!r?.simulated
     go(active.value)
   } catch (e) {
-    if (seq === refreshSeq) error.value = String(e?.message || e)
+    if (!token.stale()) error.value = String(e?.message || e)
   } finally {
-    if (seq === refreshSeq) loading.value = false
+    if (!token.stale()) loading.value = false
   }
 }
 
@@ -422,14 +423,14 @@ const isFailureItem = (it) => it.quick?.kind === 'retry-task'
   || String(it.id || '').startsWith('task-failed:')
 const failureRun = (it) => isFailureItem(it) ? failureRuns.value[it.id]?.run : null
 const failureRecent = (it) => failureRuns.value[it.id]?.recent || []
-async function loadFailureRuns(seq = refreshSeq) {
+async function loadFailureRuns(token) {
   for (const it of items.value.filter(isFailureItem)) {
-    if (seq !== refreshSeq) return // 已有更新一轮刷新，旧补齐作废
+    if (token?.stale()) return // 已有更新一轮刷新，旧补齐作废
     if (failureRuns.value[it.id]) continue
     const base = runFromFeedItem(it)
     try {
       const runs = await scheduleRuns(base.task_id, 4) || []
-      if (seq !== refreshSeq) return
+      if (token?.stale()) return
       const run = runs.find(x => ['failed', 'timeout', 'partial'].includes(x.status))
         || runs[0]
       if (run) failureRuns.value = { ...failureRuns.value, [it.id]: {
@@ -447,7 +448,7 @@ onMounted(() => {
   addEventListener('lmdesk:schedule-feed', onScheduleFeed)
 })
 onUnmounted(() => {
-  refreshSeq++ // 在途刷新回包不再写已卸载组件
+  refreshReq.invalidate() // 在途刷新回包不再写已卸载组件
   clearInterval(timer)
   removeEventListener('lmdesk:schedule-feed', onScheduleFeed)
 })

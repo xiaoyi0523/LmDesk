@@ -4,6 +4,7 @@
 // 连接库未解锁也能读）；浏览器模拟存 localStorage 并由调用方标注「浏览器模拟」。
 import { inTauriEnv, getCloseBehavior, setCloseBehavior } from './tauri.js'
 import { t as $t } from '../locales/index.js'
+import { storage } from '../utils/storage.js'
 
 export const CLOSE_BEHAVIOR_OPTIONS = [
   { value: 'quit', get label() { return $t('彻底退出') } },
@@ -20,12 +21,12 @@ export function normalizeCloseBehavior(v) {
 
 export async function loadCloseBehavior() {
   if (inTauriEnv()) return normalizeCloseBehavior(await getCloseBehavior())
-  try { return normalizeCloseBehavior(localStorage.getItem(LS_KEY)) } catch { return CLOSE_BEHAVIOR_DEFAULT }
+  return normalizeCloseBehavior(storage.readString(LS_KEY))
 }
 
 export async function saveCloseBehavior(value) {
   const v = normalizeCloseBehavior(value)
   if (inTauriEnv()) return normalizeCloseBehavior(await setCloseBehavior(v))
-  try { localStorage.setItem(LS_KEY, v) } catch {}
+  storage.writeString(LS_KEY, v)
   return v
 }

@@ -1,4 +1,5 @@
 import { t as $t } from '../locales/index.js'
+import { readSettingsBlob } from '../utils/storage.js'
 import { invoke, inTauriEnv } from './invoke.js'
 import { guardedWrite } from './write-guard.js'
 import { basePreview, sqlPreview, syncPreview, classifyCommand }
@@ -59,7 +60,7 @@ async function guardSettings() {
   try {
     let raw = null
     if (inTauri) raw = await invoke('setting_get', { key: CONFIRM_DANGEROUS_KEY })
-    else raw = JSON.parse(localStorage.getItem('lmdesk-settings') || '{}')[CONFIRM_DANGEROUS_KEY]
+    else raw = readSettingsBlob()[CONFIRM_DANGEROUS_KEY]
     if (raw !== null && raw !== undefined) confirmDangerous = raw === true || raw === 'true'
   } catch { /* 未解锁等读不到时按默认开启确认 */ }
   guardSettingsCache = { confirmDangerous }

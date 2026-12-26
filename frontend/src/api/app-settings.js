@@ -4,6 +4,7 @@
 import { reactive } from 'vue'
 import { inTauriEnv, settingGet, settingSet } from './tauri.js'
 import { normalizeSettingValue } from './setting-values.js'
+import { readSettingsBlob, writeSettingsBlob } from '../utils/storage.js'
 
 export const SETTING_DEFAULTS = {
   'appearance/界面/整体缩放': '100%',
@@ -144,7 +145,7 @@ export const settingNum = (key, fallback) => {
 }
 function mirror() {
   try {
-    const blob = JSON.parse(localStorage.getItem('lmdesk-settings') || '{}')
+    const blob = readSettingsBlob()
     // 锁屏密码/SMTP 密码绝不进镜像（防御：旧版曾把密码行同步进设置中心）
     delete blob['setting:general/锁屏设置/锁屏密码']
     delete blob['setting:general/邮件通知/SMTP 密码']
@@ -152,7 +153,7 @@ function mirror() {
       if (k.includes('锁屏密码') || k.includes('SMTP 密码')) continue
       blob['setting:' + k] = v
     }
-    localStorage.setItem('lmdesk-settings', JSON.stringify(blob))
+    writeSettingsBlob(blob)
   } catch {}
 }
 export function setAppSetting(key, value, { persist = true } = {}) {
@@ -173,7 +174,7 @@ let loaded = false
 export async function loadAppSettings() {
   // 先镜像（解锁前也能生效），再真库校准
   try {
-    const blob = JSON.parse(localStorage.getItem('lmdesk-settings') || '{}')
+    const blob = readSettingsBlob()
     for (const k of Object.keys(SETTING_DEFAULTS))
       if (('setting:' + k) in blob) {
         const normalized = normalizeSettingValue(k, blob['setting:' + k])
@@ -185,7 +186,7 @@ export async function loadAppSettings() {
       appSettings[sizeKey] = '13px'
       blob['setting:' + sizeKey] = '13px'
       blob['setting:appearance-terminal/终端显示/_sizeMigrated13'] = true
-      localStorage.setItem('lmdesk-settings', JSON.stringify(blob))
+      writeSettingsBlob(blob)
     }
   } catch {}
   emit(null)

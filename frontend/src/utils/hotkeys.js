@@ -4,6 +4,7 @@
 // 按当前视图上下文生效（各视图只响应自己关心的动作），UI 上给提示。
 import { inTauriEnv, settingGet, settingSet } from '../api/tauri.js'
 import { t as $t } from '../locales/index.js'
+import { storage } from './storage.js'
 
 export const GROUPS = [
   { group: 'basic', get title() { return $t('基础快捷键') }, page: 'hotkey-basic' },
@@ -260,11 +261,8 @@ function mergeBindings(raw) {
   return out
 }
 function readLocal() {
-  try {
-    if (typeof localStorage === 'undefined') return null
-    const s = localStorage.getItem(LS_KEY)
-    return s ? JSON.parse(s) : null
-  } catch { return null }
+  return storage.read(LS_KEY, null,
+    { validate: (v) => !!v && typeof v === 'object' })
 }
 
 let bindings = mergeBindings(readLocal())
@@ -294,7 +292,7 @@ export async function loadBindings() {
         const next = mergeBindings(typeof v === 'string' ? JSON.parse(v) : v)
         if (JSON.stringify(next) !== JSON.stringify(bindings)) {
           bindings = next
-          try { localStorage.setItem(LS_KEY, JSON.stringify(bindings)) } catch {}
+          storage.write(LS_KEY, bindings)
           notifyChange()
         }
       }
@@ -305,7 +303,7 @@ export async function loadBindings() {
 
 export function saveBindings(next) {
   bindings = mergeBindings(next)
-  try { if (typeof localStorage !== 'undefined') localStorage.setItem(LS_KEY, JSON.stringify(bindings)) } catch {}
+  storage.write(LS_KEY, bindings)
   if (inTauriEnv()) settingSet(SETTING_KEY, JSON.stringify(bindings)).catch(() => {})
   notifyChange()
   return getBindings()

@@ -288,7 +288,7 @@ import { rowIdsFor } from './table-draft.js'
 import { useMysqlMenus } from './mysql-menus.js'
 import { useMysqlDdl } from './mysql-ddl.js'
 import { useMysqlGrid } from './mysql-grid.js'
-import { applyMysqlRowLimit } from './sql-format.js'; import { useSqlFormatUndo, useQueryRun } from './query-run.js'; import { explainStatement } from './db-dialect.js'
+import { applyMysqlRowLimit } from './sql-format.js'; import { useSqlFormatUndo, useQueryRun } from './query-run.js'; import { explainStatement } from './db-dialect.js'; import { useAsyncRequest } from '../../composables/use-async-request.js'; import { storage } from '../../utils/storage.js'; import { useQueryDraft } from '../../composables/use-query-draft.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:{type:Boolean,default:false} })
 const tabs = isReal(props.asset) ? [$t('表'),$t('查询'),$t('数据'),$t('实时信息'),$t('账号'),$t('索引'),$t('ER 图'),$t('查询历史')] : [$t('表'),$t('查询'),$t('数据'),$t('实时信息'),$t('账号'),$t('ER 图'),$t('查询历史')]
 const tab = ref(tabs[0]); const kw = ref(''); const sel = ref(null); const checked = ref(new Set())
@@ -325,9 +325,9 @@ function clearDataSel(){ selData.value=null; selCell.value=null }
 const dbs = ref(isReal(props.asset) ? [] : ['order_db','user_db','report_db','information_schema','mysql','performance_schema','sys']); const db = ref(dbs.value[0]||'')
 // ---- 表目录（本地分组，localStorage 按连接+库+分类持久化） ----
 const dirKey = computed(() => 'lmdesk-table-dirs-' + (props.asset?.id || 'mysql') + '-' + db.value + '-' + (tab.value || $t('表')))
-const dirState = ref(parseDirs(localStorage.getItem(dirKey.value)))
-watch(dirKey, k => { dirState.value = parseDirs(localStorage.getItem(k)) })
-function saveDirs(next) { dirState.value = next; localStorage.setItem(dirKey.value, JSON.stringify(next)) }
+const dirState = ref(parseDirs(storage.read(dirKey.value,null)))
+watch(dirKey, k => { dirState.value = parseDirs(storage.read(k,null)) })
+function saveDirs(next) { dirState.value = next; storage.write(dirKey.value, next) }
 const groupedRows = computed(() => [$t('序列'),$t('存储过程/函数')].includes(tab.value)
   ? filtered.value : groupRows(filtered.value, dirState.value, kw.value))
 function createDirPrompt() {
@@ -355,13 +355,13 @@ function onWidthsChange(widths) {
 function resetColWidths() { colWidthsMem.value = {}; saveViewPrefs(); dataGridRef.value?.resetWidths() }
 const viewPrefKey = () => 'lmdesk-data-view-' + (props.asset?.id || 'mysql') + '-' + db.value + '-' + (sel.value?.name || '')
 function loadViewPrefs() {
-  try { const v = JSON.parse(localStorage.getItem(viewPrefKey()) || '{}')
+  try { const v = storage.read(viewPrefKey(), {}, { validate: x => !!x && typeof x === 'object' })
     highlighted.value = new Set(v.highlight || []); lockedCols.value = v.locked || 0
     hiddenCols.value = v.hidden || []; colWidthsMem.value = v.widths || {}
   } catch { highlighted.value = new Set(); lockedCols.value = 0; hiddenCols.value = []; colWidthsMem.value = {} }
 }
 function saveViewPrefs() {
-  localStorage.setItem(viewPrefKey(), JSON.stringify({ highlight: [...highlighted.value], locked: lockedCols.value, hidden: hiddenCols.value, widths: colWidthsMem.value }))
+  storage.write(viewPrefKey(), { highlight: [...highlighted.value], locked: lockedCols.value, hidden: hiddenCols.value, widths: colWidthsMem.value })
 }
 const highlightDisplayIdx = computed(() => displayRows.value
   .map((r, di) => highlighted.value.has(r._idx) ? di : -1).filter(i => i >= 0))
@@ -371,7 +371,7 @@ addEventListener('click', () => { pagerGear.value = false })
 const sql = ref('SELECT id, order_no, user_id, amount, status, created_at\nFROM orders\nORDER BY created_at DESC\nLIMIT 100;')
 
 // 快捷键提示随注册表绑定动态显示；executeSelected 只执行选区/光标所在语句，绝不误跑全量
-const sqlEditor = ref(null)
+const sqlEditor = ref(null); const queryDraft = useQueryDraft({ assetId: props.asset?.id || 'mysql', db: () => db.value, autoload: false }); const restoredDraft = queryDraft.load(); if (restoredDraft) sql.value = restoredDraft; watch(sql, v => { queryDraft.text.value = v }) // 草稿按连接/库自动保存恢复
 useSqlHighlight(sqlEditor, () => sql.value)
 const hkVer = ref(0)
 const hotkeyLabel = id => { void hkVer.value; return formatCombo(getBinding(id)) }
@@ -403,8 +403,8 @@ const resultRows = shallowRef([]); const runMsg = ref(''); const limitSel = ref(
 function toast(msg){ dispatchEvent(new CustomEvent('lmdesk:toast',{detail:msg})) }
 function saveQuery(){
   if(!sql.value.trim()){ runMsg.value=$t('请先输入 SQL 再保存'); toast($t('请先输入 SQL 再保存')); return }
-  try{ const k='lmdesk-saved-queries'; const list=JSON.parse(localStorage.getItem(k)||'[]')
-    list.unshift({sql:sql.value,at:Date.now()}); localStorage.setItem(k,JSON.stringify(list.slice(0,50)))
+  try{ const list=storage.read('lmdesk-saved-queries',[],{validate:Array.isArray})
+    list.unshift({sql:sql.value,at:Date.now()}); storage.write('lmdesk-saved-queries',list.slice(0,50),{validate:Array.isArray})
     runMsg.value=$t('查询已保存到本地'); toast($t('查询已保存到本地'))
   }catch{ toast($t('保存查询失败')) }
 }
@@ -417,7 +417,8 @@ function run(sqlText = sql.value){
   if(real) return runReal(sqlText)
   if(!sqlText.trim()){ runMsg.value=$t('请先输入 SQL'); toast($t('请先输入 SQL')); return }
   const { meta } = beginQuery(sqlText)
-  const lim = limitSel.value==='无限制' ? sampleRows.length : Math.min(sampleRows.length, Number(limitSel.value))
+  // 模拟模式复用真实行数限制逻辑：原语句已有 LIMIT 时以原语句为准
+  const selLimit = limitSel.value==='无限制' ? null : Number(limitSel.value); const { applied } = applyMysqlRowLimit(sqlText, selLimit); const ownLimit = applied ? NaN : Number((sqlText.match(/\blimit\s+(\d+)/i)||[])[1] || NaN); const lim = Math.min(sampleRows.length, applied ? selLimit : (Number.isFinite(ownLimit) ? ownLimit : (selLimit ?? sampleRows.length)))
   resultRows.value = markRaw(sampleRows.slice(0,lim).map(r=>resultCols.value.map(c=>r[c])))
   resultMeta.value = meta; queryRunning.value = false
   runMsg.value=$t('执行成功 · 返回 ')+resultRows.value.length+$t(' 行 · 12 ms') }
@@ -428,7 +429,6 @@ function explain(){ if(!sql.value.trim()){ toast($t('请先输入 SQL')); return
 const { formatUndo, formatSql, compressSql, undoFormat, onEditorKeydown } = useSqlFormatUndo({ sql, toast, t: $t, complete })
 const refreshedAt = ref($t('刷新于 12:40:08'))
 function refresh(){ if(real) return connectReal(true); refreshedAt.value=$t('刷新于 ')+new Date().toLocaleTimeString('zh-CN',{hour12:false}) }
-
 const cats=ref(mysqlMock.cats)
 // 左侧树按库分类缓存：db -> cats（objects/count 只属于该库，防串库）
 const treeCatsByDb = ref({})
@@ -485,7 +485,7 @@ function gotoPage(p){ p=Math.min(Math.max(1,p),totalPages.value); if(real) loadP
 function cloneRow(){ if(selData.value===null||!dataRows.value[selData.value]){ dataMsg.value=$t('请先选中要克隆的行'); return }
   draft.value=dataRows.value[selData.value].map(v=>cloneCellText(v)); dataMsg.value=$t('已克隆为新行，改好后点提交') }
 const totalPages = computed(() => Math.max(1, Math.ceil((real?total.value:dataRows.value.length) / pageSize.value)))
-let loadSeq = 0
+const pageReq = useAsyncRequest() // 分页加载序号/取消走统一层
 // ---- 实时信息 / 账号 / 索引：真模式调后端命令渲染结果集，错误如实展示 ----
 const infoSets = ref({})
 async function loadInfo(key) {
@@ -630,12 +630,12 @@ function openData(r) {
 }
 async function loadPage(p, opts = {}) {
   if (!real || !sel.value) return
-  const seq = ++loadSeq
+  const token = pageReq.begin()
   page.value = Math.max(1, p); loading.value = true; dataMsg.value = ''
   try {
     const schema = sel.value.schema && sel.value.schema !== '—' ? sel.value.schema : null
     const r = await dbTablePage(rawOf(props.asset), schema, sel.value.name, page.value, pageSize.value, !!opts.force)
-    if (seq !== loadSeq) return
+    if (token.stale()) return
     dataCols.value = r?.columns || []
     dataRows.value = markRaw((r?.rows || []).map(row => Array.isArray(row) ? row : dataCols.value.map(c => row?.[c])))
     total.value = r?.total ?? dataRows.value.length; totalCached.value = !!r?.total_cached
@@ -646,9 +646,9 @@ async function loadPage(p, opts = {}) {
     await loadColMetaFor(dataCols.value)
     if (!dataRows.value.length && total.value > 0 && page.value > totalPages.value) return loadPage(totalPages.value, opts)
   } catch (e) {
-    if (seq !== loadSeq) return
+    if (token.stale()) return
     dataMsg.value = $t('加载表数据失败：') + errText(e); dataCols.value = []; dataRows.value = []; total.value = 0
-  } finally { if (seq === loadSeq) loading.value = false }
+  } finally { if (!token.stale()) loading.value = false }
 }
 function refreshData() { if (real) loadPage(page.value, { preserveDrafts: true, force: true }); else refresh() }
 async function runReal(sqlText = sql.value) {

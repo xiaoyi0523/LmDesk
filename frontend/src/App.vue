@@ -430,7 +430,7 @@
 </template>
 <script setup>
 import { ref, reactive, computed, shallowRef, watch, nextTick } from 'vue'
-import { assetGroups, typeIcon, typeColor } from './mock/data.js'
+import { assetGroups, typeIcon, typeColor } from './mock/data.js'; import { storage } from './utils/storage.js'
 import { inTauriEnv, onEvent, invoke } from './api/tauri.js'
 import LmDialog from './components/shared/LmDialog.vue'
 import TransferPanel from './components/shared/TransferPanel.vue'
@@ -498,7 +498,7 @@ const showEmptyGroups = ref(false); const navMode = ref(false)
 const collapsed = reactive({})
 const realGroups = ref(null)
 const mockGroups = ref(JSON.parse(JSON.stringify(assetGroups)).map(g=>({...g,assets:g.assets.map(a=>({favorite:false,tags:[],...a,group:g.name}))})))
-const emptyGroups = ref(JSON.parse(localStorage.getItem('lmdesk-empty-groups')||'[]'))
+const emptyGroups = ref(storage.read('lmdesk-empty-groups',[],{validate:Array.isArray}))
 /* 空分组入连接库（审计四-32）：启动后从后端读并合并 localStorage 存量迁移 */
 async function syncEmptyGroups(){
   if(!inTauriEnv()) return
@@ -508,7 +508,7 @@ async function syncEmptyGroups(){
     const merged = [...new Set([...(Array.isArray(remote)?remote:[]), ...emptyGroups.value])]
     emptyGroups.value = merged
     await invoke('empty_groups_set', { groups: merged })
-    localStorage.removeItem('lmdesk-empty-groups')
+    storage.remove('lmdesk-empty-groups')
   }catch{ /* 连接库未解锁时保留本地存量，解锁后下次启动再迁移 */ }
 }
 const groups = computed(()=>{

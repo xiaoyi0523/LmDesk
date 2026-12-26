@@ -2,16 +2,17 @@
 import { ref } from 'vue'
 import { inTauriEnv, settingGet, settingSet, appHideToTray, appDestroyWindow, appQuit } from './api/tauri.js'
 import { saveCloseBehavior } from './api/close-behavior.js'
+import { storage, readSettingsBlob, writeSettingsBlob } from './utils/storage.js'
 
 export function useAppTheme(){
-const dark = ref(localStorage.getItem('lm-theme')==='dark')
+const dark = ref(storage.readString('lm-theme')==='dark')
 // 主题模式三态独立保存（审计四-6）：light/dark/system，顶栏切换不丢 system
-const themeMode = ref(localStorage.getItem('lm-theme-mode') || (dark.value ? 'dark' : 'light'))
+const themeMode = ref(storage.readString('lm-theme-mode') || (dark.value ? 'dark' : 'light'))
 const systemQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null
 function onSystemThemeChange(e){
   if(themeMode.value !== 'system') return
   dark.value = e.matches
-  localStorage.setItem('lm-theme', dark.value ? 'dark' : 'light')
+  storage.writeString('lm-theme', dark.value ? 'dark' : 'light')
   applyTheme()
 }
 systemQuery?.addEventListener?.('change', onSystemThemeChange)
@@ -25,15 +26,15 @@ function applyTheme(){
 function applyThemeSetting(v){
   if(v!=='dark' && v!=='light' && v!=='system') return
   themeMode.value = v
-  localStorage.setItem('lm-theme-mode', v)
+  storage.writeString('lm-theme-mode', v)
   dark.value = v==='dark' || (v==='system' && !!systemQuery?.matches)
-  localStorage.setItem('lm-theme',dark.value?'dark':'light'); applyTheme()
+  storage.writeString('lm-theme',dark.value?'dark':'light'); applyTheme()
 }
 function commitThemeToggle(){
   // 顶栏快捷切换明确切到浅/深（模式同步保存，设置页可见，可再选跟随系统恢复）
   applyThemeSetting(dark.value ? 'light' : 'dark')
   if(inTauriEnv()) settingSet('theme',themeMode.value).catch(()=>{})
-  else { try{ const blob=JSON.parse(localStorage.getItem('lmdesk-settings')||'{}'); blob.theme=themeMode.value; localStorage.setItem('lmdesk-settings',JSON.stringify(blob)) }catch{} }
+  else { const blob=readSettingsBlob(); blob.theme=themeMode.value; writeSettingsBlob(blob) }
 }
 function themeRippleOrigin(e){
   const x = e?.clientX
@@ -122,16 +123,16 @@ function applyAccent(c){
   const color = String(c).trim()
   document.documentElement.style.setProperty('--primary',color)
   document.documentElement.style.setProperty('--primary-soft',color+'1F')
-  try{ localStorage.setItem('lm-accent',color) }catch{}
+  storage.writeString('lm-accent',color)
 }
-applyAccent(localStorage.getItem('lm-accent'))
+applyAccent(storage.readString('lm-accent'))
 async function loadAppearanceSettings(){
   if(inTauriEnv()){
     try{ applyThemeSetting(await settingGet('theme')) }catch{}
     try{ applyAccent(await settingGet('accent')) }catch{}
   }else{
     try{
-      const blob = JSON.parse(localStorage.getItem('lmdesk-settings')||'{}')
+      const blob = readSettingsBlob()
       if(blob.theme) applyThemeSetting(blob.theme)
       if(blob.accent) applyAccent(blob.accent)
     }catch{}
