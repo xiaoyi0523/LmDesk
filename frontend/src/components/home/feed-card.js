@@ -34,11 +34,11 @@ export function sparkBars(it, max = 24) {
   }))
 }
 
-// 指标格只用真字段：连接名/状态等级/置信度，查不到不编
-export function cellsOf(it, levelLabel) {
+// 指标格只用真字段：连接名/置信度，查不到不编。状态等级由等级胶囊+整卡
+// 配色表达，不进指标格重复；格内只显值，标签走悬停提示
+export function cellsOf(it) {
   const cells = []
   if (it?.asset_name) cells.push({ label: '连接', value: it.asset_name })
-  if (levelLabel) cells.push({ label: '状态', value: levelLabel })
   if (it?.confidence) {
     cells.push({ label: '置信度', value: `${Math.round(it.confidence * 100)}%` })
   }

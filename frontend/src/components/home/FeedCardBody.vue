@@ -10,7 +10,6 @@
           <div v-if="item.metric_value" class="fcb-num side">{{ item.metric_value }}</div>
           <span v-else class="fcb-icon side"><v-icon size="20">{{ item.icon || 'mdi-pulse' }}</v-icon></span>
           <div class="fcb-side-title">{{ item.title }}</div>
-          <div v-if="item.body" class="fcb-side-sub">{{ item.body }}</div>
         </div>
         <Sparkline v-if="tpl !== 'metric' && tpl !== 'list' && item.spark?.length > 1"
                    :data="item.spark" :color="levelColor" :w="72" :h="28" />
@@ -19,55 +18,48 @@
       <div v-if="bars.length && (tpl === 'metric' || tpl === 'list')" class="fcb-bars side">
         <i v-for="(b, i) in bars" :key="i" :class="{ top: b.top }" :style="{ height: b.h + '%' }"></i>
       </div>
-      <div v-if="tpl === 'predict' && item.confidence" class="fcb-conf">
+      <div v-if="item.confidence" class="fcb-conf" :title="detailTip || undefined">
         <div class="fcb-bar conf"><i :style="{ width: Math.round(item.confidence * 100) + '%' }"></i></div>
         <span>{{ Math.round(item.confidence * 100) }}%</span>
       </div>
       <div v-if="cells.length" class="fcb-chips">
-        <span v-for="c in cells" :key="c.label" class="fcb-chip">{{ $t(c.label) }} <b>{{ c.value }}</b></span>
+        <span v-for="c in cells" :key="c.label" class="fcb-chip" :title="$t(c.label)"><b>{{ c.value }}</b></span>
       </div>
     </template>
 
     <!-- 堆叠大卡 / 展开流：左大数字，右指标格，下趋势柱 -->
     <template v-else>
       <div class="fcb-row">
-        <div class="fcb-hero">
+        <div class="fcb-hero" :title="item.metric_label || undefined">
           <template v-if="tpl === 'status'">
             <span class="fcb-icon"><v-icon :size="variant === 'deck' ? 30 : 22">{{ item.icon || 'mdi-pulse' }}</v-icon></span>
             <div v-if="item.metric_value" class="fcb-num status">{{ item.metric_value }}</div>
           </template>
           <template v-else>
             <div v-if="item.metric_value" class="fcb-num">{{ item.metric_value }}</div>
-            <div v-if="item.metric_label" class="fcb-num-label">{{ item.metric_label }}</div>
           </template>
         </div>
         <div v-if="cells.length" class="fcb-cells">
-          <div v-for="c in cells" :key="c.label" class="fcb-cell">
-            <span>{{ $t(c.label) }}</span><b>{{ c.value }}</b>
+          <div v-for="c in cells" :key="c.label" class="fcb-cell" :title="$t(c.label)">
+            <b>{{ c.value }}</b>
           </div>
         </div>
         <Sparkline v-if="variant === 'flow' && !bars.length && item.spark?.length > 1"
                    :data="item.spark" :color="levelColor" :w="120" :h="36" />
       </div>
 
-      <div v-if="pct !== null && !bars.length" class="fcb-bar big">
+      <div v-if="pct !== null && !bars.length" class="fcb-bar big" :title="item.evidence || undefined">
         <i :style="{ width: pct + '%' }"></i>
       </div>
-      <div v-if="bars.length" class="fcb-bars" :class="variant">
+      <div v-if="bars.length" class="fcb-bars" :class="variant" :title="item.evidence || undefined">
         <i v-for="(b, i) in bars" :key="i" :class="{ top: b.top }" :style="{ height: b.h + '%' }"></i>
       </div>
 
-      <div v-if="item.prediction" class="fcb-predict">
-        <v-icon size="14">mdi-crystal-ball</v-icon>
-        <span class="fcb-predict-text">{{ item.prediction }}</span>
-        <span v-if="item.confidence" class="fcb-conf-num">{{ Math.round(item.confidence * 100) }}%</span>
-      </div>
-      <div v-if="item.confidence && tpl === 'predict'" class="fcb-bar conf">
-        <i :style="{ width: Math.round(item.confidence * 100) + '%' }"></i>
-      </div>
-      <div v-if="item.evidence" class="fcb-evidence">{{ item.evidence }}</div>
-      <div v-if="item.accuracy" class="fcb-evidence acc">
-        <v-icon size="12">mdi-target</v-icon>{{ item.accuracy }}
+      <!-- 置信度只用进度条+数字表达，预测/依据/准确率收进悬停提示 -->
+      <div v-if="item.confidence" class="fcb-conf-row" :title="detailTip || undefined">
+        <v-icon size="15">mdi-crystal-ball</v-icon>
+        <div class="fcb-bar conf"><i :style="{ width: Math.round(item.confidence * 100) + '%' }"></i></div>
+        <span class="fcb-conf-num">{{ Math.round(item.confidence * 100) }}%</span>
       </div>
     </template>
   </div>
@@ -87,39 +79,40 @@ const props = defineProps({
 const tpl = computed(() => templateOf(props.item))
 const pct = computed(() => pctOf(props.item))
 const bars = computed(() => sparkBars(props.item, props.variant === 'side' ? 18 : 28))
-// 预测类置信度已在预测行胶囊+进度条展示，指标格不重复
-const cells = computed(() => cellsOf(props.item, props.levelLabel)
-  .filter(c => tpl.value !== 'predict' || c.label !== '置信度'))
+// 置信度已在进度条+数字展示，指标格不重复
+const cells = computed(() => cellsOf(props.item)
+  .filter(c => c.label !== '置信度'))
+// 说明文字不常驻：正文/预测/依据/准确率拼进悬停提示
+const detailTip = computed(() => [props.item.body, props.item.prediction,
+  props.item.evidence, props.item.accuracy].filter(Boolean).join(' · '))
 </script>
 <style scoped>
 .fcb{display:flex;flex-direction:column;min-width:0}
-.fcb.deck{flex:1;min-height:0;justify-content:flex-end;gap:10px;padding-top:14px}
+.fcb.deck{flex:1;min-height:0;justify-content:center;gap:12px;padding-top:14px}
 .fcb.deck>*{flex:none}
 .fcb.flow{gap:9px;margin-top:10px}
 .fcb.side{gap:0}
 
 .fcb-row{display:flex;align-items:flex-end;gap:22px}
 .fcb-hero{flex:none;display:flex;flex-direction:column;gap:3px;min-width:0}
-.fcb-num{font-size:46px;font-weight:700;line-height:1.05;color:var(--text);
+.fcb-num{font-size:54px;font-weight:700;line-height:1.05;color:var(--text);
   font-variant-numeric:tabular-nums;white-space:nowrap}
 .fcb.flow .fcb-num{font-size:28px}
 .fcb-num.status{font-size:30px;color:var(--lv)}
 .fcb.flow .fcb-num.status{font-size:22px}
-.fcb-num-label{font-size:11px;color:var(--muted)}
 .fcb-icon{width:58px;height:58px;border-radius:16px;display:flex;align-items:center;justify-content:center;
   background:color-mix(in srgb,var(--lv) 15%,var(--surface));color:var(--lv)}
 .fcb.flow .fcb-icon{width:44px;height:44px;border-radius:13px}
 .fcb-icon.side{width:36px;height:36px;border-radius:11px}
 .tpl-task .fcb-num{color:var(--lv)}
 
-.fcb.deck .fcb-cells{max-width:370px;margin-left:auto;width:100%}
+.fcb.deck .fcb-cells{margin-left:auto;align-items:flex-end}
 .fcb-cells{flex:1;min-width:0;display:flex;flex-direction:column;gap:7px;padding-bottom:2px}
 .fcb.flow .fcb-cells{flex-direction:row;flex-wrap:wrap}
-.fcb-cell{display:flex;justify-content:space-between;align-items:center;gap:14px;
-  background:color-mix(in srgb,var(--lv) 6%,var(--surface-2));border-radius:9px;padding:8px 13px}
-.fcb.flow .fcb-cell{justify-content:flex-start;gap:8px;padding:6px 11px;border-radius:100px}
-.fcb-cell span{font-size:11px;color:var(--muted);white-space:nowrap}
-.fcb-cell b{font-size:13px;font-weight:700;color:var(--text);white-space:nowrap;
+.fcb-cell{display:flex;justify-content:flex-end;align-items:center;
+  background:color-mix(in srgb,var(--lv) 6%,var(--surface-2));border-radius:9px;padding:10px 14px}
+.fcb.flow .fcb-cell{justify-content:flex-start;padding:6px 11px;border-radius:100px}
+.fcb-cell b{font-size:15px;font-weight:700;color:var(--text);white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis}
 
 .fcb-bar{height:6px;border-radius:100px;background:var(--surface-2);overflow:hidden}
@@ -130,7 +123,7 @@ const cells = computed(() => cellsOf(props.item, props.levelLabel)
 .fcb-bar.conf i{background:color-mix(in srgb,var(--lv) 72%,var(--surface))}
 
 .fcb-bars{display:flex;align-items:flex-end;gap:4px}
-.fcb-bars.deck{height:40px;flex:none}
+.fcb-bars.deck{height:56px;flex:none}
 .fcb-bars.flow{height:36px}
 .fcb-bars.side{height:34px;margin-top:12px}
 .fcb-bars i{flex:1;min-width:3px;border-radius:3px 3px 1px 1px;
@@ -138,13 +131,9 @@ const cells = computed(() => cellsOf(props.item, props.levelLabel)
   transition:height .5s cubic-bezier(.22,1,.36,1)}
 .fcb-bars i.top{background:var(--lv)}
 
-.fcb-predict{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:var(--lv)}
-.fcb.flow .fcb-predict{font-size:12px}
-.fcb-predict-text{flex:1;min-width:0}
-.fcb-conf-num{flex:none;font-size:11px;font-weight:700;padding:2px 9px;border-radius:100px;
-  background:var(--lv);color:#fff;font-variant-numeric:tabular-nums}
-.fcb-evidence{font-size:11.5px;line-height:1.6;color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.fcb-evidence.acc{display:flex;align-items:center;gap:4px}
+.fcb-conf-row{display:flex;align-items:center;gap:10px;color:var(--lv)}
+.fcb-conf-row .fcb-bar{flex:1}
+.fcb-conf-num{flex:none;font-size:13px;font-weight:700;color:var(--lv);font-variant-numeric:tabular-nums}
 
 /* ---- 右侧栏 ---- */
 .fcb-side-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
@@ -153,14 +142,11 @@ const cells = computed(() => cellsOf(props.item, props.levelLabel)
 .tpl-task .fcb-num.side,.tpl-status .fcb-num.side{color:var(--lv)}
 .fcb-side-title{margin-top:9px;font-size:13.5px;font-weight:700;line-height:1.45;color:var(--text);
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.fcb-side-sub{margin-top:5px;font-size:11px;line-height:1.5;color:var(--muted);
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fcb.side .fcb-bar{margin-top:12px}
 .fcb-conf{display:flex;align-items:center;gap:9px;margin-top:12px}
 .fcb-conf .fcb-bar{flex:1;margin-top:0}
 .fcb-conf span{font-size:11px;font-weight:700;color:var(--lv);font-variant-numeric:tabular-nums}
 .fcb-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
-.fcb-chip{font-size:11px;color:var(--muted);background:var(--surface-2);
-  border-radius:100px;padding:4px 10px;white-space:nowrap}
-.fcb-chip b{color:var(--text);font-weight:700}
+.fcb-chip{background:var(--surface-2);border-radius:100px;padding:4px 10px;white-space:nowrap}
+.fcb-chip b{font-size:11.5px;color:var(--text);font-weight:700}
 </style>

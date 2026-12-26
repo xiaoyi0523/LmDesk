@@ -3,13 +3,10 @@
     <div class="feed-col" :class="{ centered: !expanded && !compact, compact }">
       <header v-if="!compact" class="feed-head">
         <div class="feed-greet">{{ greeting }}</div>
-        <div class="feed-headline">
+        <div class="feed-headline" :title="summary?.accuracy_text || undefined">
           <span v-if="loading" class="feed-spin"></span>
           {{ summary?.headline || $t('正在分析各连接状态…') }}
           <span v-if="simulated" class="feed-chip warn">{{ $t('浏览器模拟') }}</span>
-        </div>
-        <div v-if="summary?.accuracy_text" class="feed-accuracy">
-          <v-icon size="13">mdi-target</v-icon>{{ summary.accuracy_text }}
         </div>
         <div v-if="summary?.quiet_active" class="feed-quiet">
           <v-icon size="14">mdi-moon-waning-crescent</v-icon>
@@ -44,7 +41,7 @@
           </template>
           <article v-for="(it, i) in sideItems" :key="it.id" class="side-card feed-card-item"
                    :class="'lv-' + it.level" :style="{ '--lv': levelColor(it.level), animationDelay: (i * 40) + 'ms' }"
-                   tabindex="0" :title="it.prediction || it.evidence || ''"
+                   tabindex="0" :title="[it.body, it.prediction, it.evidence, it.accuracy].filter(Boolean).join(' · ')"
                    @click="emit('ask', it)" @keydown.enter="emit('ask', it)">
             <FeedCardBody :item="it" variant="side"
                           :level-label="levelLabel(it.level)" :level-color="levelColor(it.level)" />
@@ -81,7 +78,7 @@
                 <span class="feed-time">{{ ago(it.created_at_ms) }}</span>
               </div>
               <div class="deck-title">{{ it.title }}</div>
-              <div class="deck-body">{{ it.body }}</div>
+              <div v-if="!it.prediction" class="deck-body">{{ it.body }}</div>
               <FeedCardBody :item="it" variant="deck"
                             :level-label="levelLabel(it.level)" :level-color="levelColor(it.level)" />
               <div class="deck-foot">
@@ -102,15 +99,16 @@
                   <template v-for="b in orderedBtns(it)" :key="b.key">
                     <button v-if="b.key === 'quick'" class="lm-btn feed-quick"
                             :class="{ danger: it.quick.danger, primary: b.primary }"
-                            :disabled="quickBusy === it.id" @click.stop="quick(it)">
+                            :disabled="quickBusy === it.id" :title="feedBasis(it) ? $t(feedBasis(it)) : undefined"
+                            @click.stop="quick(it)">
                       <v-icon size="13">mdi-lightning-bolt-outline</v-icon>{{ quickBusy === it.id ? $t('处理中…') : it.quick.label }}
                     </button>
                     <button v-else class="lm-btn feed-act" :class="{ primary: b.primary }"
+                            :title="feedBasis(it) ? $t(feedBasis(it)) : undefined"
                             @click.stop="open(it)">
                       {{ it.action?.label || $t('查看') }}<v-icon size="13">mdi-chevron-right</v-icon>
                     </button>
                   </template>
-                  <span v-if="feedBasis(it)" class="feed-basis">{{ $t(feedBasis(it)) }}</span>
                 </template>
               </div>
             </div>
@@ -158,7 +156,7 @@
                 <span class="feed-level">{{ levelLabel(it.level) }}</span>
                 <span class="feed-time">{{ ago(it.created_at_ms) }}</span>
               </div>
-              <div class="feed-body">{{ it.body }}</div>
+              <div v-if="!it.prediction" class="feed-body">{{ it.body }}</div>
               <FeedCardBody :item="it" variant="flow"
                             :level-label="levelLabel(it.level)" :level-color="levelColor(it.level)" />
               <div class="feed-foot">
@@ -179,15 +177,16 @@
                   <template v-for="b in orderedBtns(it)" :key="b.key">
                     <button v-if="b.key === 'quick'" class="lm-btn feed-quick"
                             :class="{ danger: it.quick.danger, primary: b.primary }"
-                            :disabled="quickBusy === it.id" @click.stop="quick(it)">
+                            :disabled="quickBusy === it.id" :title="feedBasis(it) ? $t(feedBasis(it)) : undefined"
+                            @click.stop="quick(it)">
                       <v-icon size="13">mdi-lightning-bolt-outline</v-icon>{{ quickBusy === it.id ? $t('处理中…') : it.quick.label }}
                     </button>
                     <button v-else class="lm-btn feed-act" :class="{ primary: b.primary }"
+                            :title="feedBasis(it) ? $t(feedBasis(it)) : undefined"
                             @click.stop="open(it)">
                       {{ it.action?.label || $t('查看') }}<v-icon size="13">mdi-chevron-right</v-icon>
                     </button>
                   </template>
-                  <span v-if="feedBasis(it)" class="feed-basis">{{ $t(feedBasis(it)) }}</span>
                 </template>
               </div>
             </div>
@@ -198,7 +197,6 @@
       <div v-if="!compact && !loading && !items.length && !error" class="feed-empty">
         <span class="feed-empty-ico"><v-icon size="30">mdi-check-circle-outline</v-icon></span>
         <div class="feed-empty-title">{{ $t('一切正常') }}</div>
-        <div class="feed-empty-sub">{{ $t('连接、磁盘、任务都没有需要留意的，动态会随使用慢慢学你的习惯') }}</div>
         <div v-if="summary" class="feed-empty-cells">
           <div class="feed-empty-cell"><span>{{ $t('在线') }}</span>
             <b>{{ summary.online }}/{{ summary.total_assets }}</b></div>
@@ -528,7 +526,6 @@ onUnmounted(() => {
   border-radius:22px;background:var(--surface);border:1px solid var(--border-soft);
   box-shadow:0 18px 44px -18px rgba(0,0,0,.14);animation:feed-in .45s var(--ease) both}
 .feed-empty .v-icon{color:#2E9E5B}
-.feed-empty-sub{font-size:12px;font-weight:400;color:var(--muted);text-align:center;line-height:1.7}
 @keyframes feed-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 .feed-empty-ico{width:64px;height:64px;border-radius:20px;display:flex;align-items:center;justify-content:center;
   background:color-mix(in srgb,#2E9E5B 13%,var(--surface))}
@@ -538,7 +535,6 @@ onUnmounted(() => {
   display:flex;flex-direction:column;gap:4px;align-items:center}
 .feed-empty-cell span{font-size:11px;color:var(--muted);font-weight:400}
 .feed-empty-cell b{font-size:22px;font-weight:700;color:var(--text);font-variant-numeric:tabular-nums}
-.feed-accuracy{margin-top:5px;font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:5px}
 .feed-quiet{margin-top:9px;display:flex;align-items:center;gap:7px;padding:8px 12px;border-radius:10px;
   background:color-mix(in srgb,#7C4DBE 10%,var(--surface));color:var(--text-2);font-size:12px;
   animation:feed-in .4s var(--ease) both}
@@ -547,7 +543,6 @@ onUnmounted(() => {
   color:var(--lv,var(--primary));background:color-mix(in srgb,var(--lv,var(--primary)) 8%,transparent);
   transition:transform .18s var(--ease),background .2s var(--ease)}
 .feed-quick:hover:not(:disabled){transform:translateY(-1px)}
-.feed-basis{font-size:11px;color:var(--muted)}
 .feed-quick.danger{color:#D64545;border-color:rgba(214,69,69,.4);background:rgba(214,69,69,.07)}
 
 /* ---- 右侧边栏（聊天时动态收起形态）：大数字卡片 ---- */

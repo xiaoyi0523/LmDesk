@@ -39,9 +39,8 @@ test('趋势柱归一并标记最高柱', () => {
 
 test('指标格只用真字段', () => {
   assert.deepEqual(
-    cellsOf({ asset_name: '订单库', confidence: 0.82 }, '留意'),
+    cellsOf({ asset_name: '订单库', confidence: 0.82 }),
     [{ label: '连接', value: '订单库' },
-     { label: '状态', value: '留意' },
      { label: '置信度', value: '82%' }])
-  assert.deepEqual(cellsOf({}, ''), [])
+  assert.deepEqual(cellsOf({}), [])
 })
