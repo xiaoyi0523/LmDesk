@@ -151,15 +151,20 @@ mod macos {
     async fn authorization_status() -> Option<isize> {
         let (tx, rx) = oneshot::channel::<isize>();
         let tx = Arc::new(Mutex::new(Some(tx)));
-        let block = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
-            // SAFETY: 系统回调期间 settings 指针有效，只读授权状态后即弃。
-            let status = unsafe { settings.as_ref() }.authorizationStatus().0;
-            if let Some(tx) = tx.lock().unwrap().take() {
-                let _ = tx.send(status);
-            }
-        });
-        UNUserNotificationCenter::currentNotificationCenter()
-            .getNotificationSettingsWithCompletionHandler(&block);
+        // RcBlock 不是 Send：必须在 await 前 drop，否则 async 命令
+        // future 不 Send，macOS 打包编译直接失败（0.1.9 实测）。
+        // 系统会 copy completion handler，drop 本地 block 不影响回调。
+        {
+            let block = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+                // SAFETY: 系统回调期间 settings 指针有效，只读授权状态后即弃。
+                let status = unsafe { settings.as_ref() }.authorizationStatus().0;
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(status);
+                }
+            });
+            UNUserNotificationCenter::currentNotificationCenter()
+                .getNotificationSettingsWithCompletionHandler(&block);
+        }
         tokio::time::timeout(Duration::from_secs(5), rx)
             .await
             .ok()
@@ -170,18 +175,21 @@ mod macos {
     async fn request_authorization() -> bool {
         let (tx, rx) = oneshot::channel::<bool>();
         let tx = Arc::new(Mutex::new(Some(tx)));
-        let block = RcBlock::new(move |granted: objc2::runtime::Bool, _err: *mut objc2_foundation::NSError| {
-            if let Some(tx) = tx.lock().unwrap().take() {
-                let _ = tx.send(granted.as_bool());
-            }
-        });
-        UNUserNotificationCenter::currentNotificationCenter()
-            .requestAuthorizationWithOptions_completionHandler(
-                UNAuthorizationOptions::Alert
-                    | UNAuthorizationOptions::Sound
-                    | UNAuthorizationOptions::Badge,
-                &block,
-            );
+        // 同上：RcBlock 在 await 前 drop，系统 copy handler 不受影响。
+        {
+            let block = RcBlock::new(move |granted: objc2::runtime::Bool, _err: *mut objc2_foundation::NSError| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(granted.as_bool());
+                }
+            });
+            UNUserNotificationCenter::currentNotificationCenter()
+                .requestAuthorizationWithOptions_completionHandler(
+                    UNAuthorizationOptions::Alert
+                        | UNAuthorizationOptions::Sound
+                        | UNAuthorizationOptions::Badge,
+                    &block,
+                );
+        }
         // 授权框等用户点选，给足时间；超时不假装授权。
         tokio::time::timeout(Duration::from_secs(120), rx)
             .await
