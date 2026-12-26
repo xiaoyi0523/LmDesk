@@ -190,14 +190,13 @@ import AiCommandDialog from '../shared/AiCommandDialog.vue'
 import LmDialog from '../shared/LmDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import { isReal, rawOf } from '../../api/real.js'
-import { invoke, sshExec, sshSftpList, sftpUpload, sftpDownload, sftpUploadDir, sftpDownloadDir,
-  sftpRename, sftpRemove, sftpMkdir, scpUpload, scpDownload, remoteFileOp, inTauriEnv } from '../../api/tauri.js'
-import { startTransfer, transferPanelOpen } from '../../api/transfers.js'
-import { loadTransferSettings } from '../../api/roadmap-c.js'
+import { invoke, sshExec, sshSftpList,
+  sftpRename, sftpRemove, sftpMkdir, remoteFileOp, inTauriEnv } from '../../api/tauri.js'
+import { withRowPaths, createDirRequestTracker } from '../../api/transfer-snapshot.js'
+import { createShellTransfers } from './shell-transfers.js'
 import { getAppSetting, settingBool, setAppSetting, onSettingsChange } from '../../api/app-settings.js'
-import { formatFromSaveName, uniqueName, baseName, joinRemote, joinLocal,
-  copyText, pickLocalFile, pickLocalDir, pickDownloadDir, loadFavPaths, loadFavPathsRemote,
-  saveFavPaths, mockTransferRun } from '../../api/fileops.js'
+import { formatFromSaveName, uniqueName, baseName, joinRemote,
+  copyText, loadFavPaths, loadFavPathsRemote, saveFavPaths } from '../../api/fileops.js'
 import { t as $t } from '../../locales/index.js'
 import { takePendingIntent, markIntentConsumed, dispatchSceneIntent } from '../../app-intent.js'
 import { crossModuleMenuItems } from '../../scene-actions2.js'
@@ -250,6 +249,9 @@ const totalSize = computed(()=>{
   return n>=1048576 ? (n/1048576).toFixed(1)+'MB' : (n/1024).toFixed(1).replace(/\.0$/,'')+'KB'
 })
 const joinPath = joinRemote
+// P1-5 目录请求序号：快速切目录/切连接时旧响应晚返回不得覆盖新目录，
+// 响应按连接 + 路径双重核对；文件行保存所属完整路径（path/dirPath）。
+const dirTracker = createDirRequestTracker()
 async function loadFiles(path, push=true){
   path = path || homePath.value
   if(push && filePath.value && filePath.value!==path) pathStack.value.push(filePath.value)
@@ -257,20 +259,29 @@ async function loadFiles(path, push=true){
   if(!pathHistory.value.includes(path)) pathHistory.value.unshift(path)
   selFiles.value = new Set(); lastSelIdx.value = -1
   fileErr.value=''
+  const token = dirTracker.begin(assetKey.value, path)
+  const isCurrent = () => dirTracker.isCurrent(token,
+    { assetKey: assetKey.value, path: filePath.value })
   if(!real.value){
     if(!mockFs.has(path)) mockFs.set(path, path===homePath.value ? MOCK_FILES.map(f=>({...f})) : [])
-    files.value = [{name:'..',dir:true,perm:'755'},...mockFs.get(path).map(f=>({...f}))]
+    files.value = withRowPaths(
+      [{name:'..',dir:true,perm:'755'},...mockFs.get(path).map(f=>({...f}))], path)
     return
   }
   fileLoading.value=true
   try{
     const entries = await sshSftpList(rawOf(props.asset), path) || []
-    files.value = [{name:'..',dir:true,perm:'755'},...entries.filter(e=>e.name!=='.'&&e.name!=='..')
+    if(!isCurrent()) return // 过期响应：目录或连接已切换，丢弃
+    files.value = withRowPaths([{name:'..',dir:true,perm:'755'},
+      ...entries.filter(e=>e.name!=='.'&&e.name!=='..')
       .map(e=>({name:e.name,dir:!!e.is_dir,size:fmtSize(e.size),bytes:e.size||0,
         mtime:e.mtime?new Date(e.mtime*1000).toLocaleString('zh-CN',{hour12:false}):'—',
-        perm:e.permissions!=null?Number(e.permissions).toString(8).slice(-3).padStart(3,'0'):'—'}))]
-  }catch(e){ fileErr.value=$t('读取远程目录失败：')+e; files.value=[{name:'..',dir:true}] }
-  finally{ fileLoading.value=false }
+        perm:e.permissions!=null?Number(e.permissions).toString(8).slice(-3).padStart(3,'0'):'—'}))], path)
+  }catch(e){
+    if(!isCurrent()) return
+    fileErr.value=$t('读取远程目录失败：')+e
+    files.value=withRowPaths([{name:'..',dir:true}], path)
+  }finally{ if(isCurrent()) fileLoading.value=false }
 }
 function mockSync(){ if(!real.value) mockFs.set(filePath.value, files.value.filter(f=>f.name!=='..').map(f=>({...f}))) }
 function goBack(){ const p=pathStack.value.pop(); if(p) loadFiles(p,false) }
@@ -284,12 +295,13 @@ function selectFile(f,i,e){
   }else{ selFiles.value=new Set([f.name]); lastSelIdx.value=i }
 }
 function openFile(f){
-  if(f.dir){ loadFiles(f.name==='..'?parentPath(filePath.value):joinPath(filePath.value,f.name)); return }
+  // P1-5 用行所属完整路径，不按当前目录重拼
+  if(f.dir){ loadFiles(f.path || (f.name==='..'?parentPath(filePath.value):joinPath(filePath.value,f.name))); return }
   editFile(f)
 }
 function editFile(f){
   if(!f || f.dir) return
-  runCmd('vi '+quote(joinPath(filePath.value,f.name)))
+  runCmd('vi '+quote(f.path || joinPath(filePath.value,f.name)))
   if(!real.value) flash($t('编辑 ')+f.name+$t('（模拟终端）'))
 }
 function sortFiles(k){
@@ -333,7 +345,7 @@ const ctxItems = computed(()=> {
     items.push({ sepBefore: true, label: $t('场景链'), icon: 'mdi-link-variant',
       action: 'scene-head', disabled: true })
     for (const a of crossModuleMenuItems('file',
-        { asset: props.asset, path: joinPath(filePath.value, single.name) }))
+        { asset: props.asset, path: single.path || joinPath(filePath.value, single.name) }))
       items.push({ label: $t(a.label), icon: a.icon,
         action: 'scene:' + a.key, disabled: a.disabled, reason: a.reason })
   }
@@ -504,93 +516,27 @@ async function doCompress(items, saveName){
   loadFiles(filePath.value,false)
 }
 
-// ---- 传输（进传输面板，带 transferId 可真取消）----
-async function runTransfer(name_, direction, realRun, mockTotal, meta={}){ // meta: protocol/localPath/remotePath，重启恢复执行器靠它
-  transferPanelOpen.open=true
-  const ts=loadTransferSettings()
-  const task=await startTransfer({name:name_,assetName:props.asset?.name||name.value,direction,asset:props.asset,...meta,
-    concurrency:ts.concurrency,maxAutoRetries:ts.maxAutoRetries,
-    run:(tid,t)=> real.value ? realRun(tid) : mockTransferRun(mockTotal)(tid,t)})
-  return task
-}
-async function downloadItems(items){
-  if(!items.length) return
-  const picked=await pickDownloadDir()
-  if(picked.cancelled) return
-  if(picked.preview){ // 浏览器预览无法选本地目录落盘
-    for(const f of items) await runTransfer(f.name,'download',null,f.bytes||8*1024*1024)
-    flash($t('浏览器预览无法选择本地保存目录，已模拟下载（桌面版可选目录真下载）'))
-    return
-  }
-  for(const f of items){
-    const remote=joinPath(filePath.value,f.name), local=joinLocal(picked.path,f.name)
-    const task=await runTransfer(f.name,'download',
-      tid=> f.dir ? sftpDownloadDir(rawOf(props.asset),remote,local,tid) : sftpDownload(rawOf(props.asset),remote,local,tid),
-      f.bytes,{protocol:'sftp'+(f.dir?'-dir':''),localPath:local,remotePath:remote})
-    flash(task.status==='done' ? $t('已下载 {0} 到 {1}', [f.name, picked.path]) : task.status==='cancelled' ? $t('已取消下载 {0}', [f.name]) : $t('下载失败 {0}：{1}', [f.name, task.error]))
-  }
-}
-async function uploadFile(){
-  const picked=await pickLocalFile()
-  if(picked.cancelled) return
-  if(picked.preview){
-    await runTransfer(picked.name,'upload',null)
-    if(picked.name && !files.value.some(f=>f.name===picked.name)){ files.value.push({name:picked.name,dir:false,perm:'644',size:'—',bytes:0}); mockSync() }
-    flash($t('浏览器预览拿不到本地真实路径，已模拟上传 ')+picked.name+$t('（桌面版走文件选择器真上传）'))
-    return
-  }
-  const nm=baseName(picked.path)
-  const task=await runTransfer(nm,'upload',tid=>sftpUpload(rawOf(props.asset),picked.path,joinPath(filePath.value,nm),tid),0,{protocol:'sftp',localPath:picked.path,remotePath:joinPath(filePath.value,nm)})
-  flash(task.status==='done'?$t('上传完成：')+nm:task.status==='cancelled'?$t('已取消上传 ')+nm:$t('上传失败：')+task.error)
-  if(real.value) loadFiles(filePath.value,false)
-}
-async function uploadDir(){
-  const picked=await pickLocalDir($t('选择要上传的文件夹'))
-  if(picked.cancelled) return
-  if(picked.preview){
-    await runTransfer(picked.name,'upload',null)
-    if(picked.name && !files.value.some(f=>f.name===picked.name)){ files.value.push({name:picked.name,dir:true,perm:'755'}); mockSync() }
-    flash($t('浏览器预览拿不到本地真实路径，已模拟上传文件夹 ')+picked.name+$t('（桌面版走目录选择器真上传）'))
-    return
-  }
-  const nm=baseName(picked.path)
-  const task=await runTransfer(nm,'upload',tid=>sftpUploadDir(rawOf(props.asset),picked.path,joinPath(filePath.value,nm),tid),0,{protocol:'sftp-dir',localPath:picked.path,remotePath:joinPath(filePath.value,nm)})
-  flash(task.status==='done'?$t('上传文件夹完成：{0}{1}', [nm, task.result?$t('（{0} 个文件）', [task.result.files]):'']):task.status==='cancelled'?$t('已取消上传 ')+nm:$t('上传失败：')+task.error)
-  if(real.value) loadFiles(filePath.value,false)
-}
-async function scpDownloadItem(f){
-  if(!f||f.dir) return
-  const picked=await pickDownloadDir($t('选择 SCP 下载保存目录'))
-  if(picked.cancelled) return
-  if(picked.preview){
-    await runTransfer(f.name,'download',null,f.bytes||8*1024*1024)
-    flash($t('浏览器预览无法选择本地保存目录，已模拟 SCP 下载（桌面版真执行）'))
-    return
-  }
-  const task=await runTransfer(f.name,'download',
-    tid=>scpDownload(rawOf(props.asset),joinPath(filePath.value,f.name),joinLocal(picked.path,f.name),false,tid),f.bytes,{protocol:'scp',localPath:joinLocal(picked.path,f.name),remotePath:joinPath(filePath.value,f.name)})
-  flash(task.status==='done'?$t('SCP 下载完成：{0} 到 {1}', [f.name, picked.path]):task.status==='cancelled'?$t('已取消 SCP 下载'):$t('SCP 下载失败：')+task.error)
-}
-async function scpUploadFile(){
-  const picked=await pickLocalFile($t('选择要 SCP 上传的文件'))
-  if(picked.cancelled) return
-  if(picked.preview){
-    await runTransfer(picked.name,'upload',null)
-    flash($t('浏览器预览拿不到本地真实路径，已模拟 SCP 上传 ')+picked.name+$t('（桌面版真执行）'))
-    return
-  }
-  const nm=baseName(picked.path)
-  const task=await runTransfer(nm,'upload',tid=>scpUpload(rawOf(props.asset),picked.path,joinPath(filePath.value,nm),tid),0,{protocol:'scp',localPath:picked.path,remotePath:joinPath(filePath.value,nm)})
-  flash(task.status==='done'?$t('SCP 上传完成：')+nm:task.status==='cancelled'?$t('已取消 SCP 上传'):$t('SCP 上传失败：')+task.error)
-  if(real.value) loadFiles(filePath.value,false)
-}
+// ---- 传输（进传输面板，带 transferId 可真取消；动作见 shell-transfers.js）----
+const { downloadItems, uploadFile, uploadDir, scpDownloadItem, scpUploadFile } =
+  createShellTransfers({
+    getAsset: () => props.asset, getName: () => name.value,
+    isReal: () => real.value, getFilePath: () => filePath.value,
+    flash: (m) => flash(m), refresh: () => loadFiles(filePath.value, false),
+    mockAdd: (nm, dir) => {
+      if (!files.value.some(f => f.name === nm)) {
+        files.value.push(dir ? {name:nm,dir:true,perm:'755'}
+          : {name:nm,dir:false,perm:'644',size:'—',bytes:0})
+        mockSync()
+      }
+    },
+  })
 
 async function fileCtxAction(action){
   const items=ctxSel.value.slice(); ctxMenu.value=null; submenu.value=null
   if (action.startsWith('scene:')) {
     const single = items[0]
     const found = single && crossModuleMenuItems('file',
-      { asset: props.asset, path: joinPath(filePath.value, single.name) })
+      { asset: props.asset, path: single.path || joinPath(filePath.value, single.name) })
       .find(a => a.key === action.slice(6))
     if (found && !found.disabled && found.intent)
       dispatchSceneIntent(found.intent)
@@ -620,7 +566,7 @@ async function fileCtxAction(action){
       case 'rename': if(single) openDlg('rename',items,single.name); break
       case 'delete': if(items.length) openDlg('delete',items); break
       case 'copyPath': {
-        const text=items.map(f=>joinPath(filePath.value,f.name)).join('\n')
+        const text=items.map(f=>f.path || joinPath(filePath.value,f.name)).join('\n')
         flash(await copyText(text) ? $t('已复制路径：')+text.split('\n')[0]+(items.length>1?$t(' 等 {0} 项', [items.length]):'') : $t('复制失败，路径：')+text)
         break }
       case 'mkdir': openDlg('mkdir',[]); break

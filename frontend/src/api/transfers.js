@@ -14,6 +14,7 @@ import { guardedWrite } from './write-guard.js'
 import { basePreview } from '../components/safety/safety.js'
 import { targetFingerprint, targetDescriptor, targetLabelOf,
   verifyTargetIdentity } from './target-identity.js'
+import { createTransferSnapshot } from './transfer-snapshot.js'
 
 // 全局文件传输任务（顶栏下载图标的传输面板数据源）
 // R07 状态严格区分：running/queued/paused（用户暂停）/interrupted
@@ -69,8 +70,9 @@ function persistTask(task, status) {
   const payload = {
     id: task.transferId,
     direction: task.direction === 'download' ? 'download' : 'upload',
-    local_path: task.localPath || task.name || '',
-    remote_path: task.remotePath || '',
+    // P1-1 落盘统一用创建时快照路径，不随面板目录切换漂移
+    local_path: task.snapshot?.localPath || task.localPath || task.name || '',
+    remote_path: task.snapshot?.remotePath || task.remotePath || '',
     status,
     total_bytes: task.total || null,
     transferred_bytes: task.transferred || 0,
@@ -100,9 +102,21 @@ const identityOf = (asset, protocol) => asset
 // run: (transferId, task) => Promise<bytes|{bytes,files?,dirs?}>，真上传/下载命令
 // FILE02 选项：concurrency 并发上限（默认 1 保持原串行语义）、
 // maxAutoRetries 自动重试上限（默认 0）、retryDelayMs 退避基数。
-export async function startTransfer({ name, assetName, direction, run, onTask, concurrency = 1, maxAutoRetries = 0, retryDelayMs = 1000, asset = null, targetPath = '', skipGuard = false, protocol = '', localPath = '', remotePath = '', rateBps = 0, assetId = '', partPath = '', total = 0, transferred = 0 }) {
+export async function startTransfer({ name, assetName, direction, run, onTask, concurrency = 1, maxAutoRetries = 0, retryDelayMs = 1000, asset = null, targetPath = '', skipGuard = false, protocol = '', localPath = '', remotePath = '', rateBps = 0, assetId = '', partPath = '', total = 0, transferred = 0, snapshot = null }) {
   await ensureListener()
   const transferId = `lm-${Date.now().toString(36)}-${++seq}-${Math.random().toString(36).slice(2, 8)}`
+  // P1-1 任务创建时固定连接/源/目标完整路径快照：调用方给了快照就以
+  // 快照为准，没给则由散参在创建瞬间构建；执行/重试/审批/恢复/落盘
+  // 统一读快照，面板切目录、切连接不再改变本任务的路径。
+  const snap = snapshot || createTransferSnapshot({
+    assetId: assetId || asset?.raw?.id || asset?.id || '',
+    assetName: assetName || asset?.name || '', direction, protocol,
+    name, localPath, remotePath: remotePath || (direction === 'upload' ? targetPath : ''),
+  })
+  protocol = snap.protocol || protocol
+  localPath = snap.localPath || localPath
+  remotePath = snap.remotePath || remotePath
+  targetPath = snap.targetPath || targetPath
   const identity = identityOf(asset, protocol)
   const task = reactive({
     id: seq, transferId, name, assetName: assetName || '', direction,
@@ -114,7 +128,8 @@ export async function startTransfer({ name, assetName, direction, run, onTask, c
     persistedStatus: 'pending',
     // FILE-01/02：连接 id + 协议/双路径/半成品/限速 + R08 目标指纹
     // 全量保留，重启恢复与重试靠这份元数据重建并核对目标。
-    protocol, assetId: assetId || asset?.raw?.id || asset?.id || '',
+    protocol, assetId: snap.assetId || assetId || asset?.raw?.id || asset?.id || '',
+    snapshot: snap,
     localPath, remotePath: remotePath || targetPath,
     rateBps, partPath: partPath || '',
     targetFingerprint: identity.fingerprint, targetLabel: identity.label,
@@ -131,18 +146,23 @@ async function executeTask(task, run, { asset = null, targetPath = '', skipGuard
   // SAFE03 传输覆盖：执行前统一预览（同名目标将被覆盖，未知不显零）；
   // 用户在预览取消 = cancelled（与暂停区分），不传输。
   if (!skipGuard) {
+    // P1-1 确认窗口展示快照的完整源/目标路径，不只显文件名
+    const snap = task.snapshot
+    const fullTarget = snap?.targetPath || targetPath || ''
+    const fullSource = snap?.sourcePath || ''
     try {
       await guardedWrite({
         asset: asset || {}, entrypoint: 'file',
         action: direction === 'upload' ? '上传文件' : '下载文件',
         title: $t('{0} · {1}', [direction === 'upload' ? $t('上传') : $t('下载'), name]),
-        detail: targetPath || name, riskAction: 'transfer_overwrite',
+        detail: fullTarget || name, riskAction: 'transfer_overwrite',
         preview: basePreview(asset || {}, {
           assetName: assetName || asset?.name || '',
           summary: $t('{0} {1}{2}，目标已存在同名文件时将覆盖',
-            [direction === 'upload' ? $t('上传') : $t('下载'), name,
-             targetPath ? ' -> ' + targetPath : '']),
-          changes: [{ field: name, before: targetPath || null, after: name }],
+            [direction === 'upload' ? $t('上传') : $t('下载'),
+             fullSource || name,
+             fullTarget ? ' -> ' + fullTarget : '']),
+          changes: [{ field: name, before: fullTarget || null, after: fullSource || name }],
           estimatedRows: null, filter: direction + name + targetPath,
         }),
         recoverySupport: 'unsupported',
@@ -355,8 +375,13 @@ async function prepareRestart(task, opts = {}) {
     }
   }
   if (needConfirm) {
+    // P1-1 恢复确认展示快照完整源 -> 目标路径
+    const snap = task.snapshot
+    const route = snap?.sourcePath && snap?.targetPath
+      ? `${snap.sourcePath} -> ${snap.targetPath}`
+      : (task.remotePath || task.localPath || task.name)
     const msg = $t('{0}。恢复将继续传输并可能覆盖目标文件：{1} {2}。确定恢复吗？',
-      [reason, currentLabel, task.remotePath || task.localPath || task.name])
+      [reason, currentLabel, route])
     const confirmFn = opts.confirm
       || (typeof window !== 'undefined' ? (m) => window.confirm(m) : null)
     if (!confirmFn || !(await confirmFn(msg))) {
@@ -460,6 +485,12 @@ export async function restorePersistedTransfers(runFactory = null, deps = null) 
       _run: run,
       _concurrency: 1, _maxAutoRetries: 0, _retryDelayMs: 1000,
       protocol: t.protocol || '', assetId: t.asset_id || '',
+      // P1-1 重启恢复的任务同样持冻结快照（源/目标完整路径）
+      snapshot: createTransferSnapshot({
+        assetId: t.asset_id || '', assetName: t.asset_name || '',
+        direction: t.direction, protocol: t.protocol || '',
+        localPath: t.local_path || '', remotePath: t.remote_path || '',
+      }),
       localPath: t.local_path || '', remotePath: t.remote_path || '',
       rateBps: t.rate_bps || 0, partPath: t.part_path || '',
       targetFingerprint: t.target_fingerprint || '',
