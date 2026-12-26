@@ -12,19 +12,22 @@
                 :class="{on:spec.schedule.cron===p.expr}" @click="setCron(p.expr)">{{ $t(p.label || '') }}</button>
       </div>
       <div class="sc-grid3">
-        <LmField :label="$t('分钟')"><select v-model="parts[0]" class="lm-input mono" @change="joinParts">
+        <LmField :label="$t('秒')"><select v-model="parts[0]" class="lm-input mono" @change="joinParts">
+          <option value="*">{{ $t('每') }}{{ $t('秒') }}</option>
+          <option v-for="v in range(0,59)" :key="v" :value="String(v)">{{ v }}</option></select></LmField>
+        <LmField :label="$t('分钟')"><select v-model="parts[1]" class="lm-input mono" @change="joinParts">
           <option value="*">{{ $t('每分钟') }}</option>
           <option v-for="v in range(0,59)" :key="v" :value="String(v)">{{ v }}</option></select></LmField>
-        <LmField :label="$t('小时')"><select v-model="parts[1]" class="lm-input mono" @change="joinParts">
+        <LmField :label="$t('小时')"><select v-model="parts[2]" class="lm-input mono" @change="joinParts">
           <option value="*">{{ $t('每小时') }}</option>
           <option v-for="v in range(0,23)" :key="v" :value="String(v)">{{ v }}</option></select></LmField>
-        <LmField :label="$t('每月第几天')"><select v-model="parts[2]" class="lm-input mono" @change="joinParts">
+        <LmField :label="$t('每月第几天')"><select v-model="parts[3]" class="lm-input mono" @change="joinParts">
           <option value="*">{{ $t('每天') }}</option>
           <option v-for="v in range(1,31)" :key="v" :value="String(v)">{{ v }}</option></select></LmField>
-        <LmField :label="$t('月份')"><select v-model="parts[3]" class="lm-input mono" @change="joinParts">
+        <LmField :label="$t('月份')"><select v-model="parts[4]" class="lm-input mono" @change="joinParts">
           <option value="*">{{ $t('每月') }}</option>
           <option v-for="v in range(1,12)" :key="v" :value="String(v)">{{ v }}</option></select></LmField>
-        <LmField :label="$t('星期')"><select v-model="parts[4]" class="lm-input mono" @change="joinParts">
+        <LmField :label="$t('星期')"><select v-model="parts[5]" class="lm-input mono" @change="joinParts">
           <option value="*">{{ $t('每天') }}</option>
           <option v-for="(w,i) in WEEK" :key="i" :value="String(i)">{{ $t(w) }}</option></select></LmField>
       </div>
@@ -35,7 +38,7 @@
       <div v-else class="ec-next">
         <div class="ec-next-h"><v-icon size="14">mdi-timeline-clock-outline</v-icon>{{ $t('下次 5 次执行') }}</div>
         <div v-for="(t,i) in nextRuns" :key="t" class="ec-next-row sc-rise" :style="{'--i':i}">
-          <span class="mono">{{ fmtTime(t) }}</span>
+          <span class="mono">{{ fmtDateTimeSec(t) }}</span>
           <span class="sc-count">{{ fmtCountdown(t) }}</span>
         </div>
       </div>
@@ -85,7 +88,7 @@
       <LmField :label="$t('时区')">
         <select v-model="spec.schedule.timezone" class="lm-input" @change="applyTimezone">
           <option value="">{{ $t('本机时区') }}</option>
-          <option v-for="tz in TIMEZONES" :key="tz.name" :value="tz.name">{{ tz.name }} (UTC{{ $t(tz.label || '') }})</option>
+          <option v-for="tz in TIMEZONES" :key="tz" :value="tz">{{ tz }} (UTC{{ tzOffsetLabel(tz) }})</option>
         </select></LmField>
       <LmField :label="$t('安静时段')">
         <label class="ec-check"><input v-model="spec.schedule.quiet_exempt" type="checkbox">
@@ -96,10 +99,11 @@
 <script setup>
 // 编辑器-调度：kind 五档、cron 可视化（预设+分段选择）+下次 5 次预览、
 // 间隔锚点、生效窗口、星期限定、抖动、时区。直接改 draft（父级 reactive）。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import './schedule.css'
 import LmField from '../shared/LmField.vue'
-import { scheduleNextRuns, nextCronRuns, parseCron, fmtTime, fmtCountdown,
+import { scheduleNextRuns, nextCronRuns, parseCron, splitCronParts, joinCronParts,
+  fmtDateTimeSec, fmtCountdown, tzOffsetMinutes, tzOffsetLabel,
   secToMs, msToSec } from '../../api/schedule.js'
 import { KIND_OPTIONS } from './schedule-meta.js'
 import { t as $t } from '../../locales/index.js'
@@ -108,42 +112,47 @@ const props = defineProps({ draft: { type: Object, required: true } })
 const draft = props.draft
 const spec = computed(() => draft.payload.spec)
 const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
-const TIMEZONES = [
-  { name: 'Asia/Shanghai', label: '+08:00', offset: 480 },
-  { name: 'Asia/Tokyo', label: '+09:00', offset: 540 },
-  { name: 'Europe/London', label: '+00:00', offset: 0 },
-  { name: 'Europe/Berlin', label: '+01:00', offset: 60 },
-  { name: 'America/New_York', label: '-05:00', offset: -300 },
-  { name: 'America/Los_Angeles', label: '-08:00', offset: -480 },
-  { name: 'UTC', label: '+00:00', offset: 0 },
-]
+// 只存 IANA 名称：偏移随夏令时变，标签与缓存偏移都按当前日期算
+// （tzOffsetLabel/tzOffsetMinutes）；后端按 tz_name 做 DST 墙钟求解。
+const TIMEZONES = ['Asia/Shanghai', 'Asia/Tokyo', 'Europe/London',
+  'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'UTC']
 const presets = [
   { label: '每分钟', expr: '* * * * *' }, { label: '每小时', expr: '0 * * * *' },
   { label: '每天凌晨 3 点', expr: '0 3 * * *' }, { label: '工作日 9 点', expr: '0 9 * * 1-5' },
   { label: '每周一 9 点', expr: '0 9 * * 1' }, { label: '每月 1 号', expr: '0 0 1 * *' },
 ]
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i)
-const parts = ref(['0', '3', '*', '*', '*'])
+const parts = ref(['0', '0', '3', '*', '*', '*']) // [秒,分,时,日,月,周]
+const hasSec = ref(false)
 const nextRuns = ref([])
 const cronError = computed(() => draft.kind === 'cron' && !parseCron(spec.value.schedule.cron))
 
 function splitParts() {
-  const f = String(spec.value.schedule.cron || '').trim().split(/\s+/)
-  if (f.length === 5) parts.value = f
-  else if (f.length === 6) parts.value = f.slice(1)
+  const r = splitCronParts(spec.value.schedule.cron)
+  if (r) { parts.value = r.parts; hasSec.value = r.hasSec }
 }
-function joinParts() { spec.value.schedule.cron = parts.value.join(' ') }
+function joinParts() {
+  spec.value.schedule.cron = joinCronParts(parts.value, hasSec.value)
+  // 秒位改成非 0 后表达式已升为 6 段，后续拼回保持 6 段
+  hasSec.value = spec.value.schedule.cron.trim().split(/\s+/).length === 6
+}
 function setCron(expr) { spec.value.schedule.cron = expr; splitParts() }
 
 let nextTimer = null
+let previewSeq = 0 // 异步预览版本号：旧表达式的慢响应不得覆盖新预览
 watch(() => spec.value.schedule.cron, (expr) => {
+  const seq = ++previewSeq
   clearTimeout(nextTimer)
   nextRuns.value = nextCronRuns(expr, 5)
   nextTimer = setTimeout(async () => {
-    try { const r = await scheduleNextRuns(expr, 5); if (Array.isArray(r) && r.length) nextRuns.value = r }
-    catch { /* 本地预览已给出 */ }
+    if (seq !== previewSeq) return
+    try {
+      const r = await scheduleNextRuns(expr, 5)
+      if (seq === previewSeq && Array.isArray(r) && r.length) nextRuns.value = r
+    } catch { /* 本地预览已给出 */ }
   }, 300)
 }, { immediate: true })
+onBeforeUnmount(() => { previewSeq++; clearTimeout(nextTimer) })
 
 const intervalUnit = ref(draft.interval_minutes >= 60 && draft.interval_minutes % 60 === 0 ? 'hour' : 'minute')
 const intervalValue = ref(intervalUnit.value === 'hour' ? draft.interval_minutes / 60 : draft.interval_minutes)
@@ -178,9 +187,10 @@ function toggleWeekday(i) {
   if (at >= 0) list.splice(at, 1); else list.push(i)
 }
 function applyTimezone() {
-  const tz = TIMEZONES.find(t => t.name === spec.value.schedule.timezone)
   draft.tz_name = spec.value.schedule.timezone
-  draft.tz_offset_minutes = tz ? tz.offset : -new Date().getTimezoneOffset()
+  // 当前偏移缓存（含夏令时）；跨 DST 的执行时刻由后端按 tz_name 求解
+  draft.tz_offset_minutes = tzOffsetMinutes(draft.tz_name)
+    ?? -new Date().getTimezoneOffset()
 }
 onMounted(splitParts)
 </script>

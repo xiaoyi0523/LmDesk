@@ -98,6 +98,11 @@
         <div v-else-if="panelMode==='assets'" ref="treeEl" class="asset-tree" @scroll.passive="onTreeScroll" @contextmenu.prevent="openAssetMenu($event,null)">
           <div v-if="assetsLoading && !filteredGroups.length" class="asset-state" role="status">
             <span class="spinner"></span>{{ $t('正在加载连接…') }} </div>
+          <div v-else-if="assetsError && !filteredGroups.length" class="asset-state" role="alert">
+            <v-icon size="22">mdi-alert-circle-outline</v-icon>
+            <span>{{ $t('读取失败') }}：{{ assetsError }}</span>
+            <button class="lm-btn" @click="retryLoadAssets">{{ $t('重试') }}</button>
+          </div>
           <div v-else-if="!filteredGroups.length" class="asset-empty">
             <template v-if="keyword.trim() || onlyFavorite || activeTag || envFilter || healthFilter!=='all' || category==='favorite'"> {{ $t('未找到匹配当前筛选的连接') }}<br>
               <button class="lm-btn" style="margin-top:10px" @click="keyword='';onlyFavorite=false;activeTag='';envFilter='';healthFilter='all';category='all'">{{ $t('清除筛选') }}</button>
@@ -187,29 +192,32 @@
             <span>{{ $t('此连接已被 CLI 认领（进程 {0}），界面为只读镜像', [claimOf(activeTab.assetId).pid || '-']) }}</span>
             <button class="lm-btn" @click="releaseClaimUi(activeTab.assetId)">{{ $t('释放认领') }}</button>
           </div>
-          <div class="content-body" :class="{'claim-readonly': activeTab && claimOf(activeTab.assetId)}">
-            <!-- A01: 按标签 assetId 强制隔离实例；KeepAlive 包在 template v-if 内，避免打断 v-else-if -->
-            <!-- P11 评估：max=12 保留（降上限会销毁编辑器/终端状态）；隐藏页成本
-                 改由停轮询（use-active-interval）+ CanvasGrid 停用释放后备存储治理，
-                 大数组随页签状态保留、以 12 实例为界，不做按字节淘汰（无可靠字节口径）。 -->
-            <template v-if="activeTab && activeView">
-              <KeepAlive :max="12">
-                <component :is="activeView" :key="'tab:'+activeTab.assetId" :asset="activeTab.asset" :tab="activeTab" @back="goBackFromAdvanced(activeTab)" />
-              </KeepAlive>
-            </template>
-            <div v-else-if="activeTab" class="placeholder">{{ $t('{0} 视图组件尚未还原', [activeTab.asset.name]) }}</div>
-            <ScheduleView v-else-if="scheduleOpen" :assets="allFlatAssets" :initial-task-id="scheduleTaskId" :initial-draft="scheduleDraft" @toast="showToast" />
-            <HomeChat v-else-if="feedOpen && settingBool('general/基本/智能动态首页')" :assets="allFlatAssets" :panel-ai="panelMode==='ai'" :panel-list="panelMode==='chat'" @open="onFeedOpen" @quick="onFeedQuick" @chat-state="onHomeChatState" />
-            <div v-else class="home-empty">
-              <div class="shortcuts">
-                <div v-for="s in shortcuts" :key="s.label" class="sc-row"><span class="sc-label">{{ s.label }}</span>
-                  <span class="sc-keys"><kbd v-for="k in s.keys" :key="k" class="key">{{ k }}</kbd></span></div>
-              </div>
+        </template>
+        <!-- 标签实例容器常驻内容区、不随首页/列表/自动化/其它路由切换卸载：
+             每标签独立 KeepAlive（max=2：视图实例+空闲占位），非激活时
+             子级切到空闲占位使实例 deactivated（停轮询），切回原样恢复；
+             关闭标签即移除其容器，缓存实例真销毁；重开领新代次 key
+             （tab-instances.js），不复用已关闭实例。 -->
+        <div v-show="route==='home'" class="content-body" :class="{'claim-readonly': activeTab && claimOf(activeTab.assetId)}">
+          <template v-for="t in tabs" :key="tabInstanceKey(t)">
+            <KeepAlive :max="2">
+              <component v-if="route==='home' && t===activeTab && viewForTab(t)" :is="viewForTab(t)"
+                :key="tabInstanceKey(t)" :asset="t.asset" :tab="t" @back="goBackFromAdvanced(t)" />
+              <div v-else-if="route==='home' && t===activeTab" key="__noview" class="placeholder">{{ $t('{0} 视图组件尚未还原', [t.asset.name]) }}</div>
+              <div v-else key="__idle" style="display:none"></div>
+            </KeepAlive>
+          </template>
+          <ScheduleView v-if="route==='home' && !activeTab && scheduleOpen" :assets="allFlatAssets" :initial-task-id="scheduleTaskId" :initial-draft="scheduleDraft" @toast="showToast" />
+          <HomeChat v-else-if="route==='home' && !activeTab && feedOpen && settingBool('general/基本/智能动态首页')" :assets="allFlatAssets" :panel-ai="panelMode==='ai'" :panel-list="panelMode==='chat'" @open="onFeedOpen" @quick="onFeedQuick" @chat-state="onHomeChatState" />
+          <div v-else-if="route==='home' && !activeTab" class="home-empty">
+            <div class="shortcuts">
+              <div v-for="s in shortcuts" :key="s.label" class="sc-row"><span class="sc-label">{{ s.label }}</span>
+                <span class="sc-keys"><kbd v-for="k in s.keys" :key="k" class="key">{{ k }}</kbd></span></div>
             </div>
           </div>
-        </template>
-        <component v-else-if="routeComponent" :is="routeComponent" preview />
-        <div v-else class="placeholder">{{ $t('{0} 页面组件尚未还原', [route]) }}</div>
+        </div>
+        <component v-if="route!=='home' && routeComponent" :is="routeComponent" preview />
+        <div v-else-if="route!=='home'" class="placeholder">{{ $t('{0} 页面组件尚未还原', [route]) }}</div>
       </section>
     </div>
     <!-- 右键/顶栏菜单（Transition 负责进出场；顶栏入口再次点击可关闭） -->
@@ -235,7 +243,7 @@
       </div>
     </Transition>
 
-    <Transition name="lm-pop"><div v-if="unlockOpen" class="lm-mask">
+    <Transition name="lm-pop"><div v-if="unlockOpen && vaultState!=='error'" class="lm-mask">
       <div class="lm-dialog">
         <h3>{{ vaultExists ? $t('解锁连接库') : $t('创建连接库') }}</h3>
         <p class="muted">{{ vaultExists ? $t('请输入创建时设置的主密码') : $t('首次使用将以此主密码创建加密连接库') }}</p>
@@ -521,7 +529,7 @@ const isDesktop = inTauriEnv()
 const isMacDesktop = isDesktop && isMac
 const showPinBtn = isDesktop
 const showWinControls = isDesktop && !isMac
-const { kindType, assetsLoading, loadRealAssets, unlockOpen, masterPassword, unlockErr, unlockBusy,
+const { kindType, assetsLoading, assetsError, vaultState, retryLoadAssets, loadRealAssets, unlockOpen, masterPassword, unlockErr, unlockBusy,
   vaultExists, rememberUnlock, doUnlock, resetVault, typeKind, editorState, sshAssetOptions, openAssetForm, saveFromEditor, deleteAsset } =
   useAppAssets({ groups, tabs, activeTab, realGroups, mockGroups, keyword, showToast,
     loadAppearanceSettings, restoreTabs: (...a) => restoreTabs(...a) })
@@ -561,7 +569,7 @@ const { treeEl, treeTotalH, visibleRows, treeOffsetY, onTreeScroll, rowTitle, pr
     keyword, realGroups, loadRealAssets, groups })
 const { quickCmds, filteredQuickCmds, quickCmdFormOpen, quickCmdForm, quickNameInput,
   openQuickCmdForm, saveQuickCmd, copyQuickCmd, openQuickCmdMenu, openAsset, activateTab,
-  openAdvancedTab, openFusionTab, goBackFromAdvanced, middleCloseTab, closeTab, restoreTabs, activeView } =
+  openAdvancedTab, openFusionTab, goBackFromAdvanced, middleCloseTab, closeTab, restoreTabs, viewForTab, tabInstanceKey } =
   useAppTabs({ keyword, menu, submenu, panelMode, showAssets, railActive, showToast,
     tabs, activeTab, groups, clearAssetTree })
 setDbAdvancedTabOpener(openAdvancedTab)

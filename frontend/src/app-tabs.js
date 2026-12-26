@@ -9,6 +9,7 @@ import { t as $t } from './locales/index.js'
 import { hashConn, hashList, hashMonitor, parseAppHash, setAppHash } from './app-route.js'
 import { clearDbAdvancedPayload } from './api/db-advanced-tab.js'
 import { clearAiFusionPayload } from './api/ai-fusion-tab.js'
+import { stampTabInstance, releaseTabInstance, tabInstanceKey } from './tab-instances.js'
 
 // 独立标签页（非连接）：不写 hash、不持久化，关闭回落来源标签
 const SPECIAL_KINDS = new Set(['db-advanced', 'ai-fusion'])
@@ -55,7 +56,7 @@ function openQuickCmdMenu(e,q){
 }
 function openAsset(asset, opts = {}){
   let t = tabs.value.find(x=>x.assetId===asset.id)
-  if(!t){ t={assetId:asset.id,asset,connDetail:null}; tabs.value.push(t) }
+  if(!t){ t=stampTabInstance({assetId:asset.id,asset,connDetail:null}); tabs.value.push(t) }
   else if (asset.monitorSource) t.asset = { ...t.asset, ...asset }
   activeTab.value=t; t.flash=false
   if(!opts.skipHash) {
@@ -87,9 +88,9 @@ function openAdvancedTab(payload){
   let t = tabs.value.find(x=>x.assetId===payload.tabId)
   const label = `${payload.asset?.name || $t('当前连接')} · ${$t('数据库高级功能')}`
   if(!t){
-    t={assetId:payload.tabId, kind:'db-advanced', label,
+    t=stampTabInstance({assetId:payload.tabId, kind:'db-advanced', label,
        asset:{id:payload.tabId, name:label, type:'数据库高级功能'},
-       returnAssetId: activeTab.value?.assetId || null}
+       returnAssetId: activeTab.value?.assetId || null})
     tabs.value.push(t)
   } else {
     t.label=label; t.asset={...t.asset, name:label}
@@ -101,9 +102,9 @@ function openFusionTab(payload){
   let t = tabs.value.find(x=>x.assetId===payload.tabId)
   const label = $t('AI 融合中心')
   if(!t){
-    t={assetId:payload.tabId, kind:'ai-fusion', label,
+    t=stampTabInstance({assetId:payload.tabId, kind:'ai-fusion', label,
        asset:{id:payload.tabId, name:label, type:'AI 融合中心'},
-       returnAssetId: activeTab.value?.assetId || null}
+       returnAssetId: activeTab.value?.assetId || null})
     tabs.value.push(t)
   } else if(activeTab.value && activeTab.value!==t) t.returnAssetId=activeTab.value.assetId
   activeTab.value=t; t.flash=false
@@ -123,6 +124,7 @@ function closeTab(t){
   if(t.kind==='db-advanced') clearDbAdvancedPayload(closedId)
   if(t.kind==='ai-fusion') clearAiFusionPayload(closedId)
   tabs.value=tabs.value.filter(x=>x!==t)
+  releaseTabInstance(t) // 释放实例代次，重开领新代次不复用已关闭实例
   // 关闭标签后收起并清除左侧树，避免展开箭头残留
   if(!tabs.value.some(x=>x.assetId===closedId)) clearAssetTree?.(closedId)
   if(activeTab.value===t){
@@ -144,19 +146,20 @@ function restoreTabs(){
     const saved=JSON.parse(localStorage.getItem('lmdesk-open-tabs')||'null')
     if(saved?.ids?.length && settingBool('general/标签/恢复上次标签') && !tabsRestored){
       const flat=groups.value.flatMap(g=>g.assets)
-      for(const id of saved.ids){ const a=flat.find(x=>String(x.id)===String(id)); if(a && !tabs.value.some(t=>t.assetId===a.id)) tabs.value.push({assetId:a.id,asset:a}) }
+      for(const id of saved.ids){ const a=flat.find(x=>String(x.id)===String(id)); if(a && !tabs.value.some(t=>t.assetId===a.id)) tabs.value.push(stampTabInstance({assetId:a.id,asset:a})) }
       if(tabs.value.length) tabsRestored=true
     }
   }catch{}
 }
 watch([tabs,activeTab],persistTabs,{deep:false})
-const activeView = computed(()=>{
-  if(!activeTab.value) return null
-  if(activeTab.value.kind==='db-advanced') return asyncComponent('DbAdvancedView')
-  if(activeTab.value.kind==='ai-fusion') return asyncComponent('AiFusionView')
-  const n = viewByType[activeTab.value.asset.type]
-  return asyncComponent(n)
-})
+// 每标签各渲染自己的视图组件（App.vue 每标签独立 KeepAlive 容器）
+function viewForTab(t){
+  if(!t) return null
+  if(t.kind==='db-advanced') return asyncComponent('DbAdvancedView')
+  if(t.kind==='ai-fusion') return asyncComponent('AiFusionView')
+  return asyncComponent(viewByType[t.asset.type])
+}
+const activeView = computed(()=> viewForTab(activeTab.value))
 // 首页快捷键提示跟随用户绑定实时更新
-return { quickCmds, filteredQuickCmds, quickCmdFormOpen, quickCmdForm, quickNameInput, openQuickCmdForm, saveQuickCmd, copyQuickCmd, openQuickCmdMenu, openAsset, activateTab, openAdvancedTab, openFusionTab, goBackFromAdvanced, middleCloseTab, closeTab, persistTabs, restoreTabs, activeView }
+return { quickCmds, filteredQuickCmds, quickCmdFormOpen, quickCmdForm, quickNameInput, openQuickCmdForm, saveQuickCmd, copyQuickCmd, openQuickCmdMenu, openAsset, activateTab, openAdvancedTab, openFusionTab, goBackFromAdvanced, middleCloseTab, closeTab, persistTabs, restoreTabs, activeView, viewForTab, tabInstanceKey }
 }

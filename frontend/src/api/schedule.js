@@ -34,8 +34,9 @@ export { EDGE_CONDITIONS, normalizeEdgeCondition, normalizeEdges,
 export { configFromWire, configToWire, normalizeSchedule, toWireSchedule,
   triggerFromWire, triggerToWire, draftToSchedule, newSchedule, computeNext,
   expandRuns, scheduleSummary } from './schedule-normalize.js'
-export { parseCron, nextCronRuns, fmtTime, fmtCountdown, fmtTimeSec,
-  fmtCountdownSec, fmtDuration } from './schedule-cron.js'
+export { parseCron, nextCronRuns, splitCronParts, joinCronParts,
+  fmtTime, fmtDateTimeSec, fmtCountdown, fmtTimeSec,
+  fmtCountdownSec, fmtDuration, tzOffsetMinutes, tzOffsetLabel } from './schedule-cron.js'
 
 // ---------- 命令封装（桌面真命令 / 浏览器模拟） ----------
 // Tauri 参数名契约（S03）：Rust 命令参数为 snake_case，Tauri 默认要求

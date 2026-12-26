@@ -7,12 +7,18 @@ import { initHealth } from './api/health.js'
 import { loadAppSettings } from './api/app-settings.js'
 import { t as $t } from './locales/index.js'
 import { isBuiltinAsset } from './builtin-assets.js'
+import { classifyVaultState } from './vault-state.js'
 
 export function useAppAssets({ groups, tabs, activeTab, realGroups, mockGroups, keyword, showToast, loadAppearanceSettings, restoreTabs }){
 const kindType = {mysql:'MySQL',postgres:'PostgreSQL',sqlite:'SQLite',redis:'Redis',duckdb:'DuckDB',sql_server:'SQLServer',mongo:'MongoDB',ssh:'SSH',docker:'Docker',ftp:'SFTP',telnet:'Telnet',serial:$t('串口'),local_terminal:$t('本地终端'),clickhouse:'ClickHouse',elasticsearch:'Elasticsearch',cassandra:'Cassandra',doris:'Doris',starrocks:'StarRocks',tdengine:'TDengine'}
 let loadSeq = 0
 let autoUnlockTried = false
 const assetsLoading = ref(false)
+// 连接库初始化状态：unknown/ready/create/unlock/error（vault-state.js）。
+// error = 列表与状态查询同时失败的读取失败态，显示错误可重试，
+// 不进创建库流程；create/unlock 才弹对应密码框。
+const vaultState = ref('unknown')
+const assetsError = ref('')
 // 连接库未解锁时先试钥匙串自动解锁（记住解锁），成功就不再弹密码框；
 // 只试一次，失败/没记住才弹解锁框让用户输。
 async function tryRememberedUnlock(){
@@ -32,13 +38,14 @@ async function loadRealAssets(search){
     if(seq!==loadSeq) return
     if(!Array.isArray(list)){
       if(await tryRememberedUnlock()) return
-      realGroups.value=[]; await refreshVaultStatus(); unlockOpen.value=true; return
+      await enterVaultGate(new Error($t('读取失败'))); return
     }
     const byGroup = {}
     for(const a of list){
       const g = a.group || '未分组'
       ;(byGroup[g] ||= []).push({id:a.id,name:a.name,type:kindType[a.kind]||a.kind,host:a.host||'',port:a.port||0,user:a.username||'',ping:0,group:g,favorite:!!a.favorite,tags:a.tags||[],raw:a})
     }
+    vaultState.value='ready'; assetsError.value=''
     realGroups.value = Object.entries(byGroup).map(([name,assets])=>({name,assets}))
     // 同步已打开标签的连接信息（改名/改类型后）
     const flat = realGroups.value.flatMap(g=>g.assets)
@@ -46,9 +53,29 @@ async function loadRealAssets(search){
   }catch(e){
     if(seq!==loadSeq) return
     if(await tryRememberedUnlock()) return
-    console.warn('连接库未解锁或读取失败，桌面端显示空状态', e)
-    realGroups.value=[]; await refreshVaultStatus(); unlockOpen.value=true
+    console.warn('连接库未解锁或读取失败', e)
+    await enterVaultGate(e)
   }finally{ if(seq===loadSeq) assetsLoading.value=false }
+}
+// 列表读取失败后按连接库状态分流：已存在->解锁、不存在->创建、
+// 状态查询也失败->读取失败错误态（保留已有列表、关密码框、可重试，
+// 绝不误进创建流程覆盖已有库）。
+async function enterVaultGate(listErr){
+  const st = await refreshVaultStatus()
+  vaultState.value = classifyVaultState({ listOk:false, statusOk:st.ok, exists:st.exists })
+  if(vaultState.value==='error'){
+    assetsError.value = friendlyError(st.err || listErr, $t('读取失败'))
+    unlockOpen.value=false
+    if(realGroups.value.length) showToast?.($t('读取失败')+'：'+assetsError.value)
+    return
+  }
+  assetsError.value=''
+  realGroups.value=[]
+  unlockOpen.value=true
+}
+function retryLoadAssets(){
+  autoUnlockTried=false // 重试时再给钥匙串自动解锁一次机会
+  return loadRealAssets()
 }
 
 const unlockOpen = ref(false); const masterPassword = ref(''); const unlockErr = ref(''); const unlockBusy = ref(false)
@@ -56,17 +83,23 @@ const vaultExists = ref(false)
 // 记住解锁：勾选后主密码存系统钥匙串，下次启动自动解锁；勾选状态记本地，
 // 上次取消过就保持取消，默认勾选。
 const rememberUnlock = ref((()=>{ try{ return localStorage.getItem('lmdesk-remember-unlock')!=='0' }catch{ return true } })())
+// 返回 {ok, exists, err}：查询失败 ok=false 且不改 vaultExists，
+// 调用方据此进错误态，而不是把失败误判成「库不存在」。
 async function refreshVaultStatus(){
-  if(!inTauriEnv()){ vaultExists.value=false; return }
-  try{ vaultExists.value=!!(await storeStatus())?.exists }catch{ vaultExists.value=false }
+  if(!inTauriEnv()){ vaultExists.value=false; return { ok:true, exists:false } }
+  try{
+    vaultExists.value=!!(await storeStatus())?.exists
+    return { ok:true, exists:vaultExists.value }
+  }catch(err){ return { ok:false, exists:vaultExists.value, err } }
 }
 async function afterUnlock(){
   unlockOpen.value=false; masterPassword.value=''; vaultExists.value=true
+  vaultState.value='ready'; assetsError.value=''
   loadBindings(); loadAppearanceSettings(); await loadAppSettings(); await loadRealAssets(); restoreTabs()
   initHealth(()=>groups.value.flatMap(g=>g.assets)).catch(()=>{})
 }
 async function doUnlock(){
-  if(unlockBusy.value) return
+  if(unlockBusy.value || vaultState.value==='error') return // 读取失败态不许走创建/解锁
   if(!masterPassword.value){ unlockErr.value=$t('请输入主密码'); return }
   unlockErr.value=''; unlockBusy.value=true
   try{
@@ -84,7 +117,8 @@ async function resetVault(){
   unlockBusy.value=true; unlockErr.value=''
   try{
     await storeReset()
-    vaultExists.value=false; masterPassword.value=''
+    vaultExists.value=false; vaultState.value='create'; assetsError.value=''
+    masterPassword.value=''
     unlockErr.value=''
     showToast?.($t('连接库已重置，请设置新的主密码'))
   }catch(e){ unlockErr.value=friendlyError(e,$t('重置失败')) }
@@ -150,5 +184,5 @@ async function deleteAsset(asset){
     if(activeTab.value?.assetId===asset.id) activeTab.value = tabs.value[tabs.value.length-1]||null
   }
 }
-return { kindType, assetsLoading, loadRealAssets, unlockOpen, masterPassword, unlockErr, unlockBusy, vaultExists, rememberUnlock, doUnlock, resetVault, typeKind, editorState, sshAssetOptions, openAssetForm, saveFromEditor, deleteAsset }
+return { kindType, assetsLoading, assetsError, vaultState, retryLoadAssets, loadRealAssets, unlockOpen, masterPassword, unlockErr, unlockBusy, vaultExists, rememberUnlock, doUnlock, resetVault, typeKind, editorState, sshAssetOptions, openAssetForm, saveFromEditor, deleteAsset }
 }
