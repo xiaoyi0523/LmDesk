@@ -38,7 +38,7 @@ export function planSavedQueryMigration(legacy, snippets, category) {
       continue
     }
     // 同名不同内容：冲突副本改名保留；后缀名同内容已存在则幂等复用
-    let renamed = null
+    let renamed
     for (let n = 1; ; n++) {
       const candidate = name + (n === 1 ? '（迁移冲突）' : '（迁移冲突 ' + n + '）')
       if (taken.get(candidate)?.has(sql)) { renamed = candidate; break }

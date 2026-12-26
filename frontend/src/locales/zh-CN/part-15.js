@@ -683,4 +683,9 @@ export default {
   "状态可能已过期：刷新失败（{0}），以下为上次同步（{1}）的数据": "状态可能已过期：刷新失败（{0}），以下为上次同步（{1}）的数据",
   "状态可能已过期：刷新失败（{0}），尚未成功同步过": "状态可能已过期：刷新失败（{0}），尚未成功同步过",
   "Worker 状态读取为空": "Worker 状态读取为空",
+  "Mongo aggregate 参数必须是管道数组 [...]": "Mongo aggregate 参数必须是管道数组 [...]",
+  "Mongo find 最多接受 (filter, projection) 两个参数": "Mongo find 最多接受 (filter, projection) 两个参数",
+  "Mongo find 的 filter 必须是对象 {...}": "Mongo find 的 filter 必须是对象 {...}",
+  "Mongo find 的 projection 必须是对象 {...}": "Mongo find 的 projection 必须是对象 {...}",
+  "Mongo sort 参数必须是对象 {...}": "Mongo sort 参数必须是对象 {...}",
 }

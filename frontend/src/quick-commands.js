@@ -24,10 +24,10 @@ function sanitize(list) {
 
 /** 读取快捷命令列表。损坏数据先备份再重置，绝不抛异常。 */
 export function loadQuickCmds(storage) {
-  let raw = null
+  let raw
   try { raw = storage?.getItem(QUICK_CMDS_KEY) } catch { return [] }
   if (raw == null || raw === '') return []
-  let clean = null
+  let clean
   try { clean = sanitize(JSON.parse(raw)) } catch { clean = null }
   if (clean) return clean
   // 损坏：备份原始串（已有备份不覆盖，另存带时间戳的 key），主 key 重置

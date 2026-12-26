@@ -683,4 +683,9 @@ export default {
   "状态可能已过期：刷新失败（{0}），以下为上次同步（{1}）的数据": "Status may be stale: refresh failed ({0}); showing data from last sync ({1})",
   "状态可能已过期：刷新失败（{0}），尚未成功同步过": "Status may be stale: refresh failed ({0}); never synced successfully yet",
   "Worker 状态读取为空": "Worker status returned empty",
+  "Mongo aggregate 参数必须是管道数组 [...]": "Mongo aggregate argument must be a pipeline array [...]",
+  "Mongo find 最多接受 (filter, projection) 两个参数": "Mongo find accepts at most two arguments (filter, projection)",
+  "Mongo find 的 filter 必须是对象 {...}": "Mongo find filter must be an object {...}",
+  "Mongo find 的 projection 必须是对象 {...}": "Mongo find projection must be an object {...}",
+  "Mongo sort 参数必须是对象 {...}": "Mongo sort argument must be an object {...}",
 }
