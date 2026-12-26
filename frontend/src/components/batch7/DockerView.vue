@@ -386,7 +386,7 @@ function onDockerHotkey(e) {
 const logSel = ref(''); const logFilter = ref(''); const logWrap = ref(false); const logAuto = ref(false); const logTime = ref(false); const logLineNo = ref(true)
 const logFollow = ref(false); const logStdout = ref(true); const logStderr = ref(true)
 const logTail = ref(200); const logSince = ref('')
-let logTaskId = null, logUnlisten = null, lastLogTs = ''
+let logTaskId = null, logUnlisten = null, lastLogTs = '', logSeq = 0
 const logs = ref(real.value ? [] : [
   '2026/12/20 13:10:01 [notice] 1#1: start worker processes',
   '192.168.1.55 - - [20/Dec/2026:13:10:12] "GET /api/orders HTTP/1.1" 200 1284',
@@ -397,27 +397,38 @@ const logs = ref(real.value ? [] : [
   '192.168.1.55 - - [20/Dec/2026:13:11:30] "GET /api/users/5001 HTTP/1.1" 200 2048',
 ])
 const filteredLogs = computed(() => logs.value.filter(l => !logFilter.value || l.toLowerCase().includes(logFilter.value.toLowerCase())))
+// 日志加载单一入口：openLog 只切页签，由 watch(detailTab) 统一触发
+// loadLogs；已在日志页签时 watch 不触发，才由 openLog 直接加载。
+// 并发调用靠序号收敛：只有最新一次能订阅/写日志，旧的自清理监听器，
+// 不再出现双订阅、监听器被覆盖泄漏。
 async function loadLogs(c) {
   if (!real.value || !c) return
+  const seq = ++logSeq
   await stopLogFollow()
+  if (seq !== logSeq) return
   errMsg.value = ''
   logs.value = []
-  const taskId = 'docker-log-' + Date.now()
+  const taskId = 'docker-log-' + Date.now() + '-' + seq
   logTaskId = taskId
-  logUnlisten = await onDockerLogLine((p) => {
-    if (p.task_id !== taskId) return
+  const unlisten = await onDockerLogLine((p) => {
+    if (p.task_id !== taskId || seq !== logSeq) return
     logs.value.push((p.kind === 'stderr' ? '[stderr] ' : '') + p.line)
     if (logs.value.length > 5000) logs.value.splice(0, logs.value.length - 5000)
   })
+  if (seq !== logSeq) { unlisten?.(); return }
+  logUnlisten = unlisten
   try {
     const since = logSince.value.trim()
       ? Math.floor(new Date(logSince.value.trim()).getTime() / 1000) || 0 : 0
-    lastLogTs = await dockerLogsStream(rawOf(props.asset), taskId, c.id, {
+    const ts = await dockerLogsStream(rawOf(props.asset), taskId, c.id, {
       follow: logFollow.value, stdout: logStdout.value, stderr: logStderr.value,
       since, until: 0, tail: String(logTail.value || 200), keyword: '',
     })
+    if (seq !== logSeq) return
+    lastLogTs = ts
     if (!logs.value.length) logs.value = [$t('（无日志）')]
   } catch (e) {
+    if (seq !== logSeq) return
     // 断线续接：follow 中断后以最后时间戳 since 重连一次
     if (logFollow.value && lastLogTs) {
       logSince.value = lastLogTs
@@ -426,18 +437,33 @@ async function loadLogs(c) {
     }
     fail(e)
   } finally {
-    if (!logFollow.value) { logUnlisten?.(); logUnlisten = null; logTaskId = null }
+    if (seq === logSeq && !logFollow.value) {
+      logUnlisten?.(); logUnlisten = null; logTaskId = null
+    }
   }
 }
 async function stopLogFollow() {
-  if (logTaskId) { try { await dockerTaskCancel(logTaskId) } catch {} }
-  logUnlisten?.(); logUnlisten = null; logTaskId = null
+  const id = logTaskId; logTaskId = null
+  const unlisten = logUnlisten; logUnlisten = null
+  unlisten?.()
+  if (id) { try { await dockerTaskCancel(id) } catch {} }
 }
+// 离开日志页签/切连接/卸载：失效在途加载并清理订阅与后端任务
+function cleanupLogs() { logSeq++; stopLogFollow() }
 function toggleLogFollow() {
   if (selected.value) loadLogs(selected.value)
 }
-function openLog(c) { selected.value = c; detailTab.value = 'log'; loadLogs(c) }
-watch(detailTab, (t) => { if (t === 'log' && selected.value) loadLogs(selected.value); if (t === 'console' && real.value) nextTick(ensureExecTerm); if (t === 'trend' && real.value && selected.value && !statsInfo.value) loadStats() })
+function openLog(c) {
+  selected.value = c
+  if (detailTab.value === 'log') loadLogs(c)
+  else detailTab.value = 'log' // watch 统一加载，不再双触发
+}
+watch(detailTab, (t) => {
+  if (t === 'log' && selected.value) loadLogs(selected.value)
+  else if (t !== 'log') cleanupLogs()
+  if (t === 'console' && real.value) nextTick(ensureExecTerm)
+  if (t === 'trend' && real.value && selected.value && !statsInfo.value) loadStats()
+})
 function downloadLogs() {
   const blob = new Blob([logs.value.join('\n')], { type: 'text/plain;charset=utf-8' })
   const a = document.createElement('a')
@@ -556,10 +582,11 @@ function initReal() {
   selected.value = null; selectedImage.value = null; checked.value = new Set(); logs.value = []
   loadAll(false).then(() => { if (!selected.value) selected.value = containerList.value[0] || null; if (selected.value) loadStats() })
 }
-watch(() => props.asset?.raw?.id, (id, old) => { if (id !== old) closeExec(); if (real.value && id !== old) initReal() })
+watch(() => props.asset?.raw?.id, (id, old) => { if (id !== old) { closeExec(); cleanupLogs() } if (real.value && id !== old) initReal() })
 
 // ---- 一比一形态：分类列表 / 容器详情 / 镜像详情 + 面板分类树同步 ----
 const mode = ref('list') // list | detail | image
+watch(mode, (m) => { if (m !== 'detail') cleanupLogs() })
 const containersExpanded = ref(true)
 const imagesExpanded = ref(false)
 const volumesExpanded = ref(false)
@@ -714,7 +741,7 @@ useActiveInterval(() => {
     upPct.value = 15 + Math.round(Math.random() * 30); downPct.value = 35 + Math.round(Math.random() * 40)
     upRate.value = (upPct.value / 20).toFixed(1); downRate.value = (downPct.value / 14).toFixed(1)
 }, 2000)
-onUnmounted(() => { removeEventListener('lmdesk:hotkey', onDockerHotkey); closeExec(); if (execUnlisten) execUnlisten(); execRo?.disconnect(); execTerm?.dispose() })
+onUnmounted(() => { removeEventListener('lmdesk:hotkey', onDockerHotkey); closeExec(); cleanupLogs(); if (execUnlisten) execUnlisten(); execRo?.disconnect(); execTerm?.dispose() })
 // ---- 阶段 2 Docker 互跳 ----
 const containerSceneActions = computed(() => selected.value
   ? dockerContainerActions({ asset: props.asset, container: selected.value,

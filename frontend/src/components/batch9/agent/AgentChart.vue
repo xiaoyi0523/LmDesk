@@ -39,15 +39,18 @@
         <!-- 长标签（如 Redis key）竖柱必重叠：改横向条形，标签左列截断、悬停看全名、条尾标数值 -->
         <svg v-if="hasData && horizontal" class="chart-svg hbar" :viewBox="`0 0 ${W} ${hH}`"
              :style="{ height: hH + 'px' }" role="img" :aria-label="block?.title || $t('图表')">
+          <line v-if="range.min < 0" :x1="hZeroX" :x2="hZeroX" y1="2"
+                :y2="hH - 4" class="zero-line" />
           <g v-for="(row, i) in hRows" :key="i">
             <text :x="H_LABEL_W - 8" :y="row.cy + 3.5" class="axis-text" text-anchor="end">
               {{ truncateLabel(row.label, 26) }}<title>{{ row.label }}</title>
             </text>
-            <rect :x="H_LABEL_W" :y="row.y" :width="row.w" :height="15" rx="3"
+            <rect :x="row.x" :y="row.y" :width="row.w" :height="15" rx="3"
                   :fill="color(row.si, .28)" :stroke="color(row.si)" stroke-width="1">
               <title>{{ row.label }}: {{ fmtVal(row.value) }}</title>
             </rect>
-            <text :x="H_LABEL_W + row.w + 6" :y="row.cy + 3.5" class="axis-text hbar-value">
+            <text :x="row.labelX" :y="row.cy + 3.5" class="axis-text hbar-value"
+                  :text-anchor="row.labelAnchor">
               {{ fmtVal(row.value) }}
             </text>
           </g>
@@ -59,6 +62,8 @@
             <line :x1="PAD_L" :x2="W - PAD_R" :y1="y(tick)" :y2="y(tick)" class="grid-line" />
             <text :x="PAD_L - 6" :y="y(tick) + 3" class="axis-text" text-anchor="end">{{ fmtVal(tick) }}</text>
           </g>
+          <line v-if="range.min < 0" :x1="PAD_L" :x2="W - PAD_R"
+                :y1="y(0)" :y2="y(0)" class="zero-line" />
           <text v-if="yNameText" :x="12" :y="H / 2" class="axis-text" text-anchor="middle"
                 :transform="`rotate(-90 12 ${H / 2})`">{{ yNameText }}</text>
           <template v-if="block?.chartType === 'line'">
@@ -90,7 +95,7 @@ import { computed } from 'vue'
 import { t as $t } from '../../../locales/index.js'
 import {
   isByteChart, fmtChartValue, legendLabel, needsHorizontal, truncateLabel,
-  chartLabels, chartSeries,
+  chartLabels, chartSeries, chartRange,
 } from './agent-chart-format.js'
 
 const props = defineProps({ block: { type: Object, default: () => ({}) } })
@@ -124,24 +129,12 @@ const vH = computed(() => H + (rotateLabels.value ? 34 : 0))
 const finiteValues = computed(() => series.value.flatMap(s => s.data)
   .filter(v => typeof v === 'number' && Number.isFinite(v)))
 const hasData = computed(() => finiteValues.value.length > 0)
-// 刻度取整步长（参考实现 0/10/…/70），不用等分小数
-const tickStep = computed(() => {
-  const m = Math.max(0, ...finiteValues.value)
-  if (m <= 0) return 1
-  const raw = m / 7
-  const pow = Math.pow(10, Math.floor(Math.log10(raw)))
-  const step = [1, 2, 2.5, 5, 10].map(k => k * pow).find(k => k >= raw) || 10 * pow
-  return step
-})
-const maxVal = computed(() => {
-  const m = Math.max(0, ...finiteValues.value)
-  return Math.max(tickStep.value, Math.ceil(m / tickStep.value) * tickStep.value)
-})
-const ticks = computed(() => {
-  const n = Math.round(maxVal.value / tickStep.value)
-  return Array.from({ length: n + 1 }, (_, i) => Math.round(tickStep.value * i * 100) / 100)
-})
-const y = (v) => PAD_T + (H - PAD_T - PAD_B) * (1 - v / maxVal.value)
+// 刻度取整步长（参考实现 0/10/…/70），不用等分小数；
+// 范围恒含 0，负数时 min 为负、零线落在图内（chartRange 纯函数）
+const range = computed(() => chartRange(finiteValues.value))
+const ticks = computed(() => range.value.ticks)
+const y = (v) => PAD_T + (H - PAD_T - PAD_B)
+  * (1 - (v - range.value.min) / (range.value.max - range.value.min))
 const slotW = computed(() => (W - PAD_L - PAD_R) / Math.max(1, labels.value.length
   || Math.max(0, ...series.value.map(s => s.data.length))))
 const xCenter = (i) => PAD_L + slotW.value * (i + .5)
@@ -151,7 +144,8 @@ const bars = computed(() => {
   series.value.forEach((s, si) => s.data.forEach((v, i) => {
     if (typeof v !== 'number' || !Number.isFinite(v)) return
     const x = xCenter(i) - bw * nSeries / 2 + bw * si
-    out.push({ x, y: y(Math.max(0, v)), w: bw, h: Math.max(0, y(0) - y(Math.max(0, v))),
+    // 负柱从零线向下画，正柱从零线向上画
+    out.push({ x, y: Math.min(y(0), y(v)), w: bw, h: Math.abs(y(0) - y(v)),
       si, value: v, label: labels.value[i] || '' })
   }))
   return out
@@ -159,18 +153,26 @@ const bars = computed(() => {
 const labelChars = computed(() => Math.max(4, Math.floor(slotW.value / 7)))
 /* 横向条形：多系列按标签分组逐行展开，无效值跳过不画 0 */
 const H_LABEL_W = 190, H_ROW = 25
+const hTrackW = W - H_LABEL_W - 74
+// 横向零线位置：纯正数时贴标签列右侧（旧布局），含负数时按范围右移
+const hZeroX = computed(() => H_LABEL_W
+  + hTrackW * (0 - range.value.min) / (range.value.max - range.value.min))
 const hRows = computed(() => {
   const out = []
-  const max = Math.max(0, ...finiteValues.value)
-  const trackW = W - H_LABEL_W - 74
+  const span = range.value.max - range.value.min
   labels.value.forEach((label, i) => {
     series.value.forEach((s, si) => {
       const v = s.data[i]
       if (typeof v !== 'number' || !Number.isFinite(v)) return
       const row = out.length
-      out.push({ label: String(label || ''), si, value: v,
+      const w = Math.max(2, hTrackW * Math.abs(v) / span)
+      const x = v >= 0 ? hZeroX.value : hZeroX.value - w
+      // 负值标签放条左端外侧；贴近标签列时改放条内，避免压住行标签
+      const labelOutside = v < 0 && x - 6 >= H_LABEL_W + 34
+      out.push({ label: String(label || ''), si, value: v, x, w,
         y: 6 + row * H_ROW, cy: 6 + row * H_ROW + 7.5,
-        w: max > 0 ? Math.max(2, trackW * Math.max(0, v) / max) : 2 })
+        labelX: v >= 0 ? x + w + 6 : labelOutside ? x - 6 : x + 4,
+        labelAnchor: labelOutside ? 'end' : 'start' })
     })
   })
   return out
@@ -236,6 +238,7 @@ const pieSlices = computed(() => {
 .chart-svg.hbar{height:auto}
 .hbar-value{fill:var(--text-2)}
 .grid-line{stroke:var(--border-soft);stroke-width:1}
+.zero-line{stroke:var(--muted);stroke-width:1}
 .axis-text{font-size:10.5px;fill:var(--muted)}
 .chart-empty{padding:36px 0;text-align:center;font-size:12px;color:var(--muted)}
 .pie-wrap{display:flex;align-items:center;gap:20px;padding:8px 6px 12px;flex-wrap:wrap}

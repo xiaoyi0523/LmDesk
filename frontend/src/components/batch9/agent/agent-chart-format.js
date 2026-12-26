@@ -46,28 +46,56 @@ export function fmtChartValue(v, byteMode) {
     : String(Math.round(v * 100) / 100)
 }
 
+// 完整词匹配（词边界）：discount 里的 count、countdown、grows 里的
+// rows 等子串不翻译，只译独立成词的英文。
 const LEGEND_WORDS = [
-  [/memory\s*usage/gi, '内存占用'],
-  [/memory/gi, '内存'],
-  [/bytes?/gi, '字节'],
-  [/disk/gi, '磁盘'],
-  [/connections?/gi, '连接数'],
-  [/requests?/gi, '请求数'],
-  [/duration/gi, '耗时'],
-  [/count/gi, '数量'],
-  [/total/gi, '总计'],
-  [/rows?/gi, '行数'],
-  [/size/gi, '大小'],
-  [/usage/gi, '使用量'],
-  [/value/gi, '数值'],
+  [/\bmemory\s+usage\b/gi, '内存占用'],
+  [/\bmemory\b/gi, '内存'],
+  [/\bbytes?\b/gi, '字节'],
+  [/\bdisk\b/gi, '磁盘'],
+  [/\bconnections?\b/gi, '连接数'],
+  [/\brequests?\b/gi, '请求数'],
+  [/\bduration\b/gi, '耗时'],
+  [/\bcount\b/gi, '数量'],
+  [/\btotal\b/gi, '总计'],
+  [/\brows?\b/gi, '行数'],
+  [/\bsize\b/gi, '大小'],
+  [/\busage\b/gi, '使用量'],
+  [/\bvalue\b/gi, '数值'],
 ]
 
-/** 图例/轴名中文化：常见英文词翻译，值已带单位时去掉冗余的（字节）。 */
+/** 图例/轴名中文化：常见英文词翻译，值已带单位时去掉冗余的（字节）。
+ *  先拆 camelCase 与下划线（totalCount / memory_usage 也能命中），
+ *  再按完整词替换，避免 discount 被改成 dis数量。 */
 export function legendLabel(name) {
   let s = String(name || '').trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/_/g, ' ')
   for (const [re, zh] of LEGEND_WORDS) s = s.replace(re, zh)
   s = s.replace(/[（(]\s*字节\s*[)）]/g, '').replace(/\s+/g, ' ').trim()
   return s
+}
+
+/** 数值轴范围（含负数）：范围恒含 0，刻度取整步长（1/2/2.5/5/10×10^n）。
+ *  纯正数与旧行为一致（0 起、向上取整）；负数/正负混合时 min 为负、
+ *  零线落在图内。返回 { min, max, step, ticks }。 */
+export function chartRange(values) {
+  const finite = (Array.isArray(values) ? values : [])
+    .filter(v => typeof v === 'number' && Number.isFinite(v))
+  const lo = Math.min(0, ...finite)
+  const hi = Math.max(0, ...finite)
+  if (hi - lo <= 0) return { min: 0, max: 1, step: 1, ticks: [0, 1] }
+  const raw = (hi - lo) / 7
+  const pow = Math.pow(10, Math.floor(Math.log10(raw)))
+  const step = [1, 2, 2.5, 5, 10].map(k => k * pow).find(k => k >= raw)
+    || 10 * pow
+  const round = (n) => Math.round(n * 1e10) / 1e10
+  const min = round(Math.floor(lo / step) * step)
+  let max = round(Math.ceil(hi / step) * step)
+  if (max <= min) max = round(min + step)
+  const n = Math.round((max - min) / step)
+  const ticks = Array.from({ length: n + 1 }, (_, i) => round(min + step * i))
+  return { min, max, step, ticks }
 }
 
 /** x 轴标签太长/太多时竖柱必重叠，改横向条形。 */

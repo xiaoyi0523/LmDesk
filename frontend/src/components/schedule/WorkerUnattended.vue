@@ -5,8 +5,20 @@
       <span class="sc-tag" :class="{ ok: status.online, warn: !status.online }">
         {{ status.online ? $t('Worker 在线') : $t('Worker 未在线') }}</span>
       <span class="sp"></span>
+      <span v-if="lastSyncAt" class="muted wu-sync">
+        {{ $t('上次同步 {0}', [fmtMs(lastSyncAt)]) }}</span>
       <button class="lm-btn ghost" :disabled="busy" @click="refresh">
         <v-icon size="14">mdi-refresh</v-icon>{{ $t('刷新') }}</button>
+    </div>
+    <div v-if="refreshStale" class="wu-stale" role="alert">
+      <v-icon size="15">mdi-alert-outline</v-icon>
+      <span>{{ lastSyncAt
+        ? $t('状态可能已过期：刷新失败（{0}），以下为上次同步（{1}）的数据',
+          [refreshError, fmtMs(lastSyncAt)])
+        : $t('状态可能已过期：刷新失败（{0}），尚未成功同步过', [refreshError]) }}</span>
+      <span class="sp"></span>
+      <button class="lm-btn ghost" :disabled="busy" @click="refresh">
+        <v-icon size="14">mdi-refresh</v-icon>{{ $t('重试') }}</button>
     </div>
     <p class="sc-hint">{{ $t('桌面应用关闭后，已发布且已授权的任务由独立 Worker 执行；未授权任务不跑，任务改版后授权自动失效，须重新发布并授权') }}</p>
     <p class="sc-hint wu-warn">{{ $t('需连接凭证的动作（B 档）暂不执行：授权只把凭证子集加密保管，Worker 尚未接入凭证执行引擎；含这类动作的任务会跳过该步并在结果里标明，混合任务记 partial') }}</p>
@@ -310,6 +322,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { invoke, inTauriEnv } from '../../api/invoke.js'
 import { mockWorkerCall } from '../../mock/worker.js'
+import { friendlyError } from '../../utils/errors.js'
 import { t as $t } from '../../locales/index.js'
 
 const props = defineProps({ assets: { type: Array, default: () => [] } })
@@ -318,6 +331,11 @@ const inTauri = inTauriEnv()
 const isMock = !inTauri
 const busy = ref(false)
 const error = ref('')
+// 刷新失败时保留旧状态展示，但必须明示过期 + 最后同步时间 + 可重试，
+// 不能把旧数据装成当前状态（refreshStale/refreshError/lastSyncAt）
+const refreshStale = ref(false)
+const refreshError = ref('')
+const lastSyncAt = ref(null)
 const status = ref({ tasks: [] })
 const results = ref({ recap: {}, results: [] })
 const check = ref(null)
@@ -446,14 +464,29 @@ async function call(cmd, args) {
     busy.value = false
   }
 }
+let refreshSeq = 0
 async function refresh() {
+  const seq = ++refreshSeq
   const run = isMock ? mockWorkerCall : invoke
-  const [s, r] = await Promise.all([
-    run('worker_status').catch(() => null),
-    run('worker_results', { limit: 50 }).catch(() => null),
+  const [s, r] = await Promise.allSettled([
+    run('worker_status'),
+    run('worker_results', { limit: 50 }),
   ])
-  if (s) status.value = s
-  if (r) results.value = r
+  if (seq !== refreshSeq) return // 已有更新一轮刷新，旧结果不覆盖
+  // 成功的那半照常更新；任一半失败都标过期，旧数据不冒充当前状态，
+  // lastSyncAt 只记最近一次完整同步成功的时间。
+  if (s.status === 'fulfilled' && s.value) status.value = s.value
+  if (r.status === 'fulfilled' && r.value) results.value = r.value
+  const failed = [s, r].find(x => x.status === 'rejected')
+    || (!s.value || !r.value ? { reason: new Error($t('Worker 状态读取为空')) } : null)
+  if (failed) {
+    refreshStale.value = true
+    refreshError.value = friendlyError(failed.reason)
+  } else {
+    refreshStale.value = false
+    refreshError.value = ''
+    lastSyncAt.value = Date.now()
+  }
 }
 function confirmAction(title, msg, ok) {
   dispatchEvent(new CustomEvent('lmdesk:confirm',
@@ -528,6 +561,11 @@ defineExpose({ refresh })
 <style scoped>
 .wu { margin-top: 4px; }
 .wu .sp { flex: 1; }
+.wu-sync { font-size: 12px; }
+.wu-stale { display: flex; align-items: center; gap: 8px; margin-top: 10px;
+  padding: 8px 12px; border-radius: 8px; font-size: 13px;
+  color: var(--warning, #b26a00);
+  background: color-mix(in srgb, var(--warning, #b26a00) 10%, transparent); }
 .wu-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 12px; margin-top: 10px; }
 .wu-stat { padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }

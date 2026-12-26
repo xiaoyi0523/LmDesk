@@ -81,6 +81,7 @@ import { searchNextSteps } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
 import { t as $t } from '../../locales/index.js'
 import { runAiAction } from '../ai-inline/ai-inline.js'
+import { transferFileEntries } from './global-search-files.js'
 const props = defineProps({ asset:{type:Object,default:null}, preview:Boolean })
 const emit = defineEmits(['close','select'])
 const open = ref(props.preview)
@@ -118,7 +119,8 @@ async function loadReal(search){
     if(seq!==loadSeq || !Array.isArray(list)) return
     realItems.value = list.map(toItem)
     if(!search) allRealItems.value = realItems.value
-  }catch(e){ console.warn('GlobalSearch: 连接库未解锁或读取失败，桌面端空状态', e); realItems.value=[] }
+  }catch(e){ if(seq!==loadSeq) return
+    console.warn('GlobalSearch: 连接库未解锁或读取失败，桌面端空状态', e); realItems.value=[] }
 }
 const mockAssetItems = assetGroups.flatMap(g=>g.assets.map(a=>({
   id:'a'+a.id, kind:'asset', name:a.name, type:a.type,
@@ -209,21 +211,16 @@ async function loadExtra(kw){
           type:'', icon:'mdi-clock-outline', subtitle:$t('自动化任务'),
           host:'', path:$t('/自动化'), time:'' })
   }catch{}
-  const seenPath = new Set()
-  for(const t of transferTasks){
-    for(const [path, side] of [[t.localPath,'local'],[t.remotePath,'remote']]){
-      if(!path || seenPath.has(path)) continue
-      if(!path.toLowerCase().includes(kw.toLowerCase())) continue
-      seenPath.add(path)
-      const dir = path.split('/').slice(0,-1).join('/') || '/'
-      items.push({ id:'file-'+side+'-'+path, kind:'file',
-        name:path.split('/').pop(), type:'', icon:'mdi-file-outline',
-        subtitle:path, host:dir, path:dir, time:'',
-        filePath:dir, side,
-        asset: side==='remote' && t.assetId
-          ? { id:t.assetId, name:t.assetName||'', type:'SSH', raw:{ id:t.assetId } }
-          : null })
-    }
+  // 去重按连接 ID + 方向 + 路径；Windows 反斜杠路径目录解析见
+  // global-search-files.js（同路径不同连接/方向是不同文件，不合并）
+  for(const f of transferFileEntries(transferTasks, kw)){
+    items.push({ id:`file-${f.assetId ?? ''}-${f.side}-${f.path}`, kind:'file',
+      name:f.name, type:'', icon:'mdi-file-outline',
+      subtitle:f.path, host:f.dir, path:f.dir, time:'',
+      filePath:f.dir, side:f.side,
+      asset: f.side==='remote' && f.assetId
+        ? { id:f.assetId, name:f.assetName||'', type:'SSH', raw:{ id:f.assetId } }
+        : null })
   }
   if(inTauriEnv()){
     const dockers = (allRealItems.value||realItems.value||[])
@@ -424,19 +421,29 @@ function nextSteps(item){
 }
 function goNext(item, a){
   if(a.intent) dispatchSceneIntent(a.intent)
-  open.value=false
+  cleanupSearch(); open.value=false
 }
 function pick(item){
   const steps = nextSteps(item)
   if(['container','task','file'].includes(item.kind) && steps.length){
     goNext(item, steps[0]); return
   }
-  picked.value=item.name; recordRecent(item); pendingSelect=item; open.value=false
+  picked.value=item.name; recordRecent(item); pendingSelect=item
+  cleanupSearch(); open.value=false
 }
 function onAfterLeave(){ if(pendingSelect){ emit('select',pendingSelect); pendingSelect=null } else emit('close') }
-function close(){ cancelTableSearch(); open.value=false }
+/* 关闭弹窗统一清理：防抖计时器清掉（关后不再发请求），后端表搜索
+   取消，在途的连接/表/容器请求靠序号失效、回包不再写结果。 */
+function cleanupSearch(){
+  clearTimeout(searchTimer); searchTimer=null
+  clearTimeout(tableTimer); tableTimer=null
+  loadSeq++; tableSeq++; extraSeq++
+  cancelTableSearch()
+  searchingTables.value=false
+}
+function close(){ cleanupSearch(); open.value=false }
 onMounted(()=>{ nextTick(()=>inputEl.value?.focus()); loadReal() })
-onUnmounted(cancelTableSearch)
+onUnmounted(cleanupSearch)
 </script>
 <style scoped>
 /* 全局搜索弹窗：命令面板式布局——宽弹窗、分类横排不换行（计数徽标）、

@@ -10,6 +10,7 @@ import { hashConn, hashList, hashMonitor, parseAppHash, setAppHash } from './app
 import { clearDbAdvancedPayload } from './api/db-advanced-tab.js'
 import { clearAiFusionPayload } from './api/ai-fusion-tab.js'
 import { stampTabInstance, releaseTabInstance, tabInstanceKey } from './tab-instances.js'
+import { validateQuickCmd, loadQuickCmds, saveQuickCmds } from './quick-commands.js'
 
 // 独立标签页（非连接）：不写 hash、不持久化，关闭回落来源标签
 const SPECIAL_KINDS = new Set(['db-advanced', 'ai-fusion'])
@@ -28,16 +29,20 @@ function hashForAsset(asset, tabOrDetail) {
 }
 
 export function useAppTabs({ keyword, menu, submenu, panelMode, showAssets, railActive, showToast, tabs, activeTab, groups, clearAssetTree }){
-const quickCmds = ref(JSON.parse(localStorage.getItem('lmdesk-quick-commands')||'[]'))
+// 存储损坏时备份原始数据并以空列表初始化，不抛异常（quick-commands.js）
+const quickCmds = ref(loadQuickCmds(localStorage))
 const filteredQuickCmds = computed(()=> quickCmds.value.filter(q=>!keyword.value||q.name.includes(keyword.value)||q.command.includes(keyword.value)))
 const quickCmdFormOpen = ref(false)
 const quickCmdForm = reactive({id:'',name:'',command:''})
 const quickNameInput = ref(null)
 function openQuickCmdForm(q){ Object.assign(quickCmdForm,q?{...q}:{id:'',name:'',command:''}); quickCmdFormOpen.value=true; nextTick(()=>quickNameInput.value?.focus()) }
 function saveQuickCmd(){
-  if(quickCmdForm.id){ const q=quickCmds.value.find(x=>x.id===quickCmdForm.id); if(q) Object.assign(q,{name:quickCmdForm.name.trim(),command:quickCmdForm.command.trim()}) }
-  else quickCmds.value.push({id:'qc-'+Date.now(),name:quickCmdForm.name.trim(),command:quickCmdForm.command.trim()})
-  localStorage.setItem('lmdesk-quick-commands',JSON.stringify(quickCmds.value))
+  // 保存函数内统一校验：按钮 disabled 之外，Enter 保存同样拦空名称/空命令
+  const v = validateQuickCmd(quickCmdForm)
+  if(!v.ok){ showToast($t(v.reason==='empty-command' ? '命令不能为空' : '名称不能为空')); return }
+  if(quickCmdForm.id){ const q=quickCmds.value.find(x=>x.id===quickCmdForm.id); if(q) Object.assign(q,{name:v.name,command:v.command}) }
+  else quickCmds.value.push({id:'qc-'+Date.now(),name:v.name,command:v.command})
+  saveQuickCmds(localStorage, quickCmds.value)
   quickCmdFormOpen.value=false; panelMode.value='quick'; showAssets.value=true; railActive.value='quick'
   showToast($t('快捷命令已保存'))
 }

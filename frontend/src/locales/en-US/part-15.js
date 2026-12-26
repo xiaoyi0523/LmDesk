@@ -678,4 +678,9 @@ export default {
   "{0}万": "{0}×10K",
   "保存查询迁移完成，{0} 条同名不同内容已保留为冲突副本": "Saved-query migration done; {0} same-name entries with different content kept as conflict copies",
   " · 仅显示前 {0} 行（限制查询数量）": " · showing first {0} rows only (query row limit)",
+  "命令不能为空": "Command cannot be empty",
+  "上次同步 {0}": "Last synced {0}",
+  "状态可能已过期：刷新失败（{0}），以下为上次同步（{1}）的数据": "Status may be stale: refresh failed ({0}); showing data from last sync ({1})",
+  "状态可能已过期：刷新失败（{0}），尚未成功同步过": "Status may be stale: refresh failed ({0}); never synced successfully yet",
+  "Worker 状态读取为空": "Worker status returned empty",
 }
