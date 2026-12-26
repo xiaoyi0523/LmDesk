@@ -1,6 +1,7 @@
 // AI 图表显示格式化：长标签、裸 bytes、英文图例的兜底处理。
 // AI 给的 labels/series 名不可控，渲染层统一收拾，不改原始数据。
 import { fmtBytes } from '../../../utils/table-meta.js'
+import { t as $t } from '../../../locales/index.js'
 
 /** 图表块安全归一化：历史恢复/旧形态的 block 可能缺 series/labels，
  * 或 series 不是数组、单组缺 data——一律收成空数组，渲染「暂无图表数据」，
@@ -39,8 +40,8 @@ export function fmtChartValue(v, byteMode) {
   if (typeof v !== 'number' || !Number.isFinite(v)) return '—'
   if (byteMode) return fmtBytes(v)
   const abs = Math.abs(v)
-  if (abs >= 1e8) return `${trim1(v / 1e8)}亿`
-  if (abs >= 1e4) return `${trim1(v / 1e4)}万`
+  if (abs >= 1e8) return $t('{0}亿', [trim1(v / 1e8)])
+  if (abs >= 1e4) return $t('{0}万', [trim1(v / 1e4)])
   return Number.isInteger(v) ? v.toLocaleString('en-US')
     : String(Math.round(v * 100) / 100)
 }
