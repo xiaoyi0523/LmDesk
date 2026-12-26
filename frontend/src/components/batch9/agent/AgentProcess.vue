@@ -115,7 +115,7 @@ const headLabel = computed(() => {
   const saved = props.state.savedChars || 0
   return saved > 0 ? `${base} · ${$t('已省约 {0} 字', [saved.toLocaleString()])}` : base
 })
-const sources = computed(() => deriveSources(props.state))
+const sources = computed(() => deriveSources(props.state, $t))
 
 function contextDetail(b) {
   const items = (b.items || []).map(i => i.label).filter(Boolean)

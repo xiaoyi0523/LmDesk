@@ -156,7 +156,7 @@ export function truncateLabel(text, max = 42) {
   return t.length > max ? t.slice(0, max - 1) + '…' : t
 }
 /** 命令文本 → 短摘要：单条短命令原样；多条按命令名计数；EVAL 不带脚本正文。 */
-export function summarizeCommandLabel(command) {
+export function summarizeCommandLabel(command, t) {
   const raw = String(command || '').trim()
   if (!raw) return ''
   // 脚本内含引号：贪婪匹配到「引号 + numkeys」为止，后面才是后续命令
@@ -164,8 +164,8 @@ export function summarizeCommandLabel(command) {
     || raw.match(/^EVAL(?:SHA)?\s+["']([\s\S]*)["']\s*$/i)
   if (evalMatch) {
     const rest = String(evalMatch[2] || '').trim()
-    const tail = rest ? ' · ' + summarizeCommandLabel(rest) : ''
-    return `EVAL · Lua 脚本 ${evalMatch[1].length} 字${tail}`
+    const tail = rest ? ' · ' + summarizeCommandLabel(rest, t) : ''
+    return fmt(t, 'EVAL · Lua 脚本 {0} 字', [evalMatch[1].length]) + tail
   }
   // 按行/分号拆多条；单行里连写多条时靠已知命令名识别
   const segments = raw.split(/[\n;]+/).map(x => x.trim()).filter(Boolean)
@@ -186,13 +186,13 @@ export function summarizeCommandLabel(command) {
   for (const n of names) counts.set(n, (counts.get(n) || 0) + 1)
   const parts = [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n))
   const shown = parts.slice(0, 4).join(' · ')
-  return parts.length > 4 ? `${shown} · 等 ${names.length} 条` : shown
+  return parts.length > 4 ? shown + ' · ' + fmt(t, '等 {0} 条', [names.length]) : shown
 }
 const isCommandTool = (tool) => /redis_command|mongo_query/.test(String(tool || '').toLowerCase())
 
 /** 引用来源：上下文注入项 + 已完成工具实际碰到的表/日志/文件，去重。
  *  label 恒为短标签，detail 保留全文供悬停。 */
-export function deriveSources(state) {
+export function deriveSources(state, t) {
   const out = [], seen = new Set()
   const push = (kind, label, detail) => {
     const full = String(detail || label || '').trim()
@@ -212,7 +212,7 @@ export function deriveSources(state) {
       if (table) push('database', table + ' 表')
       else if (isCommandTool(b.tool)) {
         const cmd = String(pick(b.args, ['command', 'query', 'filter']) || b.summary || '')
-        push('database', summarizeCommandLabel(cmd), cmd)
+        push('database', summarizeCommandLabel(cmd, t), cmd)
       } else push('database', b.args?.database || b.args?.schema || b.summary)
     }
     else if (kind === 'logs') push('logs', (b.args?.container || b.args?.container_id || b.args?.name || '') + ' 日志')
@@ -221,9 +221,9 @@ export function deriveSources(state) {
   return out.slice(0, 8)
 }
 
-function deriveSummary(tool, cardType, args, raw) {
+function deriveSummary(tool, cardType, args, raw, t) {
   const explicit = pick(raw, ['summary', 'title', 'label', 'description', 'desc'])
-  if (explicit) return isCommandTool(tool) ? summarizeCommandLabel(explicit) : String(explicit)
+  if (explicit) return isCommandTool(tool) ? summarizeCommandLabel(explicit, t) : String(explicit)
   const sql = pick(args, ['sql', 'query', 'statement'])
   const n = String(tool || '').toLowerCase()
   if (/ddl|create_table|describe/.test(n)) {
@@ -252,7 +252,7 @@ function deriveSummary(tool, cardType, args, raw) {
     return schema ? `${tool} ${schema}` : tool
   }
   if (n === 'redis_command' || n === 'mongo_query')
-    return summarizeCommandLabel(pick(args, ['command', 'query', 'filter']) || tool)
+    return summarizeCommandLabel(pick(args, ['command', 'query', 'filter']) || tool, t)
   if (n === 'webfetch') return String(pick(args, ['url']) || tool)
   if (n === 'websearch') return String(pick(args, ['query', 'keyword']) || tool)
   const hint = pick(args, ['path', 'table', 'database', 'schema', 'name', 'file', 'target', 'host', 'url', 'tunnel_id', 'pattern'])
@@ -499,7 +499,7 @@ function upsertToolCard(state, ev, t, now, opts = {}) {
   if (tool) card.tool = tool
   if (Object.keys(args).length) card.args = args
   if (cardType !== 'generic' || card.type === 'generic') card.type = cardType
-  card.summary = deriveSummary(card.tool, card.type, card.args, src) || card.summary
+  card.summary = deriveSummary(card.tool, card.type, card.args, src, t) || card.summary
   card.runningSummary = deriveRunningSummary(card.tool, card.args, src, t)
   card.prefix = toolPrefix(card.tool, card.type, card.status, pick(src, ['prefix']))
   card.isSql = isSqlTool(card.tool, card.args)
@@ -722,7 +722,7 @@ export function applyAgentEvent(state, raw, opts = {}) {
         toolCallId: String(pick(ap, ['tool_call_id']) || pick(src, ['tool_call_id']) || ''),
         tool: apTool,
         summary: String(pick(ap, ['summary', 'title']) || pick(src, ['summary', 'title'])
-          || deriveSummary(apTool, classifyTool(apTool), apArgs, {})),
+          || deriveSummary(apTool, classifyTool(apTool), apArgs, {}, t)),
         detail: asText(pick(ap, ['detail', 'command', 'sql', 'input']) || pick(src, ['detail', 'command', 'sql'])
           || pick(apArgs, ['command', 'sql', 'query'])
           || (Object.keys(apArgs).length ? JSON.stringify(apArgs, null, 2) : '')),

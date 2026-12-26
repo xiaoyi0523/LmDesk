@@ -194,4 +194,6 @@ export default {
   "SSH 已断线": "SSH disconnected",
   "文件传输中": "Transferring files",
   "查询执行中 {0} 秒": "Query running {0}s",
+  "EVAL · Lua 脚本 {0} 字": "EVAL · Lua script, {0} chars",
+  "等 {0} 条": "{0} total",
 }
