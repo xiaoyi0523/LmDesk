@@ -49,7 +49,7 @@ function onAsk(it) {
 .home-chat:not(.chatting):not(.panel-ai) .hc-feed :deep(.feed-wrap){padding-bottom:176px}
 /* 有聊天：中间聊天占主区（会话列表在左侧面板），动态收成右侧边栏 */
 .home-chat.chatting .hc-chat{position:relative;flex:1;min-width:0;animation:hc-in .38s cubic-bezier(.22,1,.36,1) both}
-.home-chat.chatting .hc-feed{flex:0 0 340px;border-left:1px solid var(--border-soft);
+.home-chat.chatting .hc-feed{flex:0 0 420px;border-left:1px solid var(--border-soft);
   background:var(--surface);animation:hc-side .38s cubic-bezier(.22,1,.36,1) both}
 @keyframes hc-in{from{opacity:0;transform:translateX(-14px)}to{opacity:1;transform:none}}
 @keyframes hc-side{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}

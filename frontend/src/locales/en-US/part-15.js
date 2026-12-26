@@ -641,4 +641,8 @@ export default {
   '主密码存入系统钥匙串，启动时自动解锁连接库': 'Store the master password in the system keychain and auto-unlock on startup',
   '下次解锁时勾选「记住解锁」，主密码会存入系统钥匙串': 'Check "Remember unlock" at the next unlock to store the master password in the system keychain',
   '已清除系统钥匙串里记住的主密码，下次启动需输入解锁密码': 'Removed the remembered master password from the system keychain; you will need to enter it next startup',
+  '本机内存已用 87%': 'Local memory at 87%',
+  '内存接近上限，打开资源监控看哪个进程占得多': 'Memory is near the limit; open Resource Monitor to see which process uses the most',
+  '「订单库每日备份」已完成': '"Orders DB daily backup" completed',
+  '2 小时前完成': 'Completed 2 hours ago',
 }

@@ -46,16 +46,8 @@
                    :class="'lv-' + it.level" :style="{ '--lv': levelColor(it.level), animationDelay: (i * 40) + 'ms' }"
                    tabindex="0" :title="it.prediction || it.evidence || ''"
                    @click="emit('ask', it)" @keydown.enter="emit('ask', it)">
-            <div class="side-top">
-              <div class="side-left">
-                <div v-if="it.metric_value" class="side-num">{{ it.metric_value }}</div>
-                <span v-else class="side-icon"><v-icon size="20">{{ it.icon || 'mdi-pulse' }}</v-icon></span>
-                <div class="side-card-title">{{ it.title }}</div>
-                <div v-if="it.body" class="side-sub">{{ it.body }}</div>
-              </div>
-              <Sparkline v-if="it.spark?.length > 1" :data="it.spark" :color="levelColor(it.level)" :w="72" :h="28" />
-            </div>
-            <div v-if="pct(it) !== null" class="side-bar"><i :style="{ width: pct(it) + '%' }"></i></div>
+            <FeedCardBody :item="it" variant="side"
+                          :level-label="levelLabel(it.level)" :level-color="levelColor(it.level)" />
             <div class="side-foot">
               <span class="side-time">{{ ago(it.created_at_ms) }}</span>
               <button class="side-go" @click.stop="open(it)">{{ it.action?.label || $t('查看') }} ›</button>
@@ -90,22 +82,8 @@
               </div>
               <div class="deck-title">{{ it.title }}</div>
               <div class="deck-body">{{ it.body }}</div>
-              <div class="deck-mid">
-                <div v-if="it.metric_value" class="deck-metric">
-                  <span>{{ it.metric_label }}</span><b>{{ it.metric_value }}</b>
-                </div>
-                <Sparkline v-if="it.spark?.length > 1" :data="it.spark" :color="levelColor(it.level)" :w="210" :h="46" />
-              </div>
-              <div v-if="it.prediction || it.evidence" class="feed-predict">
-                <div v-if="it.prediction" class="feed-predict-main">
-                  <v-icon size="14">mdi-crystal-ball</v-icon><span>{{ it.prediction }}</span>
-                  <span v-if="it.confidence" class="feed-conf">{{ Math.round(it.confidence * 100) }}%</span>
-                </div>
-                <div v-if="it.evidence" class="feed-evidence">{{ it.evidence }}</div>
-                <div v-if="it.accuracy" class="feed-evidence feed-acc">
-                  <v-icon size="12">mdi-target</v-icon>{{ it.accuracy }}
-                </div>
-              </div>
+              <FeedCardBody :item="it" variant="deck"
+                            :level-label="levelLabel(it.level)" :level-color="levelColor(it.level)" />
               <div class="deck-foot">
                 <button class="feed-ignore" :title="$t('忽略这类动态一段时间')" @click.stop="dismiss(it)">{{ $t('忽略') }}</button>
                 <button class="lm-btn feed-quick" :title="$t('诊断')" @click.stop="aiCard(it)">
@@ -181,15 +159,9 @@
                 <span class="feed-time">{{ ago(it.created_at_ms) }}</span>
               </div>
               <div class="feed-body">{{ it.body }}</div>
-              <div v-if="it.prediction" class="feed-predict-main small">
-                <v-icon size="13">mdi-crystal-ball</v-icon><span>{{ it.prediction }}</span>
-              </div>
-              <div v-if="it.evidence" class="feed-evidence">{{ it.evidence }}</div>
-              <div v-if="it.accuracy" class="feed-evidence feed-acc">
-                <v-icon size="12">mdi-target</v-icon>{{ it.accuracy }}
-              </div>
+              <FeedCardBody :item="it" variant="flow"
+                            :level-label="levelLabel(it.level)" :level-color="levelColor(it.level)" />
               <div class="feed-foot">
-                <span v-if="it.metric_value" class="feed-metric">{{ it.metric_label }} <b>{{ it.metric_value }}</b></span>
                 <span style="flex:1"></span>
                 <button class="feed-ignore" @click.stop="dismiss(it)">{{ $t('忽略') }}</button>
                 <button class="lm-btn feed-quick" :title="$t('诊断')" @click.stop="aiCard(it)">
@@ -219,15 +191,20 @@
                 </template>
               </div>
             </div>
-            <Sparkline v-if="it.spark?.length > 1" :data="it.spark" :color="levelColor(it.level)" />
           </article>
         </TransitionGroup>
       </template>
 
       <div v-if="!compact && !loading && !items.length && !error" class="feed-empty">
-        <v-icon size="34">mdi-check-circle-outline</v-icon>
-        <div>{{ $t('一切正常') }}</div>
+        <span class="feed-empty-ico"><v-icon size="30">mdi-check-circle-outline</v-icon></span>
+        <div class="feed-empty-title">{{ $t('一切正常') }}</div>
         <div class="feed-empty-sub">{{ $t('连接、磁盘、任务都没有需要留意的，动态会随使用慢慢学你的习惯') }}</div>
+        <div v-if="summary" class="feed-empty-cells">
+          <div class="feed-empty-cell"><span>{{ $t('在线') }}</span>
+            <b>{{ summary.online }}/{{ summary.total_assets }}</b></div>
+          <div class="feed-empty-cell"><span>{{ $t('要紧') }}</span><b>{{ summary.critical }}</b></div>
+          <div class="feed-empty-cell"><span>{{ $t('留意') }}</span><b>{{ summary.warning }}</b></div>
+        </div>
       </div>
     </div>
   </div>
@@ -236,7 +213,7 @@
 // 智能动态首页：居中层叠卡堆，可拖动/方向键/圆点切换，可展开成流。
 // 等级用整卡配色与标签表达，不用左侧装饰条。数据来自后端统计学习引擎。
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import Sparkline from './Sparkline.vue'
+import FeedCardBody from './FeedCardBody.vue'
 import { feedGenerate, feedFeedback } from '../../api/feed.js'
 import AlertNextSteps from '../monitor/AlertNextSteps.vue'
 import FailureNextSteps from '../schedule/FailureNextSteps.vue'
@@ -294,12 +271,6 @@ function ago(ms) {
   if (s < 3600) return $t('{0} 分钟前', [Math.floor(s / 60)])
   if (s < 86400) return $t('{0} 小时前', [Math.floor(s / 3600)])
   return $t('{0} 天前', [Math.floor(s / 86400)])
-}
-
-// 大数字是百分比时卡内画进度条（布局自己说话，不加标签）
-function pct(it) {
-  const m = String(it.metric_value || '').match(/^(\d+(?:\.\d+)?)%$/)
-  return m ? Math.max(0, Math.min(100, +m[1])) : null
 }
 
 // 卡堆几何：前卡居中，后卡下移+缩小+微旋露出边缘，已翻过的向左淡出
@@ -478,7 +449,7 @@ onUnmounted(() => {
 <style scoped>
 .feed-wrap{height:100%;overflow-y:auto;display:flex;justify-content:center;padding:28px 20px 40px;outline:none}
 .feed-col.centered{margin-top:auto;margin-bottom:auto}
-.feed-col{width:660px;max-width:100%;display:flex;flex-direction:column;gap:14px}
+.feed-col{width:780px;max-width:100%;display:flex;flex-direction:column;gap:14px}
 .feed-head{padding:6px 2px 2px;animation:feed-in .45s var(--ease) both}
 .feed-greet{font-size:24px;font-weight:700;color:var(--text);letter-spacing:.2px}
 .feed-headline{margin-top:6px;font-size:13px;color:var(--muted);display:flex;align-items:center;gap:8px}
@@ -488,8 +459,8 @@ onUnmounted(() => {
 @keyframes feed-rot{to{transform:rotate(360deg)}}
 
 /* ---- 层叠卡堆 ---- */
-.deck{position:relative;height:352px;margin-top:8px;perspective:1200px}
-.deck-card{position:absolute;left:50%;top:0;width:580px;max-width:calc(100% - 8px);height:300px;margin-left:-290px;
+.deck{position:relative;height:480px;margin-top:8px;perspective:1200px}
+.deck-card{position:absolute;left:50%;top:0;width:700px;max-width:calc(100% - 8px);height:424px;margin-left:-350px;
   border-radius:22px;overflow:hidden;cursor:grab;user-select:none;touch-action:pan-y;
   background:linear-gradient(155deg,color-mix(in srgb,var(--lv) 13%,var(--surface)),var(--surface) 58%);
   border:1px solid color-mix(in srgb,var(--lv) 30%,var(--border-soft));
@@ -501,23 +472,19 @@ onUnmounted(() => {
   background:radial-gradient(circle,color-mix(in srgb,var(--lv) 26%,transparent),transparent 68%);pointer-events:none}
 .deck-card.front{cursor:grab}
 .deck-card.front:active{cursor:grabbing}
-.deck-inner{position:relative;height:100%;display:flex;flex-direction:column;padding:24px 26px 20px;
+.deck-inner{position:relative;height:100%;display:flex;flex-direction:column;padding:26px 30px 22px;
   opacity:0;transition:opacity .3s var(--ease)}
 .deck-card.front .deck-inner{opacity:1}
-.deck-top{display:flex;align-items:center;gap:10px}
+.deck-top{display:flex;align-items:center;gap:10px;flex:none}
 .feed-icon{width:44px;height:44px;border-radius:13px;flex:none;display:flex;align-items:center;justify-content:center;
   background:color-mix(in srgb,var(--lv,var(--primary)) 15%,var(--surface));color:var(--lv,var(--primary))}
 .feed-level{font-size:11px;font-weight:700;padding:2px 10px;border-radius:100px;
   background:color-mix(in srgb,var(--lv) 15%,var(--surface));color:var(--lv)}
 .feed-time{margin-left:auto;font-size:11px;color:var(--muted)}
-.deck-title{margin-top:16px;font-size:19px;font-weight:700;line-height:1.4;color:var(--text)}
-.deck-body{margin-top:7px;font-size:13px;line-height:1.7;color:var(--text-2);
+.deck-title{margin-top:16px;font-size:20px;font-weight:700;line-height:1.4;color:var(--text);flex:none}
+.deck-body{flex:none;margin-top:7px;font-size:13px;line-height:1.7;color:var(--text-2);
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.deck-mid{flex:1;display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding-bottom:4px}
-.deck-metric{display:flex;flex-direction:column;gap:2px}
-.deck-metric span{font-size:11px;color:var(--muted)}
-.deck-metric b{font-size:26px;font-weight:700;color:var(--lv);line-height:1.1}
-.deck-foot{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}
+.deck-foot{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap;flex:none}
 .feed-ignore{font-size:12px;color:var(--muted);padding:6px 12px;border-radius:8px;transition:background .2s var(--ease),color .2s var(--ease)}
 .feed-ignore:hover{background:var(--hover);color:var(--text)}
 .feed-act{display:inline-flex;align-items:center;gap:2px;border-radius:9px;padding:7px 14px}
@@ -549,8 +516,6 @@ onUnmounted(() => {
 .feed-title{font-size:14px;font-weight:700;color:var(--text)}
 .feed-body{margin-top:5px;font-size:12.5px;line-height:1.65;color:var(--text-2)}
 .feed-foot{display:flex;align-items:center;gap:10px;margin-top:11px;flex-wrap:wrap}
-.feed-metric{font-size:12px;color:var(--muted)}
-.feed-metric b{color:var(--lv);font-size:14px}
 .flow-card-enter-active{transition:opacity .45s var(--ease),transform .45s cubic-bezier(.22,1,.36,1)}
 .flow-card-enter-from{opacity:0;transform:translateY(18px) scale(.98)}
 .flow-card-leave-active{transition:opacity .3s var(--ease),transform .3s var(--ease);position:absolute;left:0;right:0}
@@ -559,15 +524,20 @@ onUnmounted(() => {
 
 .feed-error{display:flex;align-items:center;gap:8px;padding:12px 14px;border-radius:12px;
   background:rgba(214,69,69,.08);color:#D64545;font-size:12.5px}
-.feed-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:56px 20px;color:var(--text);
-  font-size:15px;font-weight:700;animation:feed-in .45s var(--ease) both}
+.feed-empty{display:flex;flex-direction:column;align-items:center;gap:10px;padding:48px 32px;
+  border-radius:22px;background:var(--surface);border:1px solid var(--border-soft);
+  box-shadow:0 18px 44px -18px rgba(0,0,0,.14);animation:feed-in .45s var(--ease) both}
 .feed-empty .v-icon{color:#2E9E5B}
 .feed-empty-sub{font-size:12px;font-weight:400;color:var(--muted);text-align:center;line-height:1.7}
 @keyframes feed-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-.feed-predict{margin-top:10px;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--lv) 8%,transparent)}
-.feed-predict-main{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--lv)}
-.feed-predict-main.small{margin-top:5px;font-size:12px}
-.feed-conf{margin-left:auto;font-size:11px;font-weight:700;padding:2px 8px;border-radius:100px;background:var(--lv);color:#fff}
+.feed-empty-ico{width:64px;height:64px;border-radius:20px;display:flex;align-items:center;justify-content:center;
+  background:color-mix(in srgb,#2E9E5B 13%,var(--surface))}
+.feed-empty-title{font-size:22px;font-weight:700;color:var(--text)}
+.feed-empty-cells{display:flex;gap:8px;margin-top:14px;width:100%;max-width:520px}
+.feed-empty-cell{flex:1;background:var(--surface-2);border-radius:12px;padding:14px 10px;
+  display:flex;flex-direction:column;gap:4px;align-items:center}
+.feed-empty-cell span{font-size:11px;color:var(--muted);font-weight:400}
+.feed-empty-cell b{font-size:22px;font-weight:700;color:var(--text);font-variant-numeric:tabular-nums}
 .feed-accuracy{margin-top:5px;font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:5px}
 .feed-quiet{margin-top:9px;display:flex;align-items:center;gap:7px;padding:8px 12px;border-radius:10px;
   background:color-mix(in srgb,#7C4DBE 10%,var(--surface));color:var(--text-2);font-size:12px;
@@ -579,8 +549,6 @@ onUnmounted(() => {
 .feed-quick:hover:not(:disabled){transform:translateY(-1px)}
 .feed-basis{font-size:11px;color:var(--muted)}
 .feed-quick.danger{color:#D64545;border-color:rgba(214,69,69,.4);background:rgba(214,69,69,.07)}
-.feed-acc{display:flex;align-items:center;gap:4px}
-.feed-evidence{margin-top:4px;font-size:11.5px;line-height:1.6;color:var(--muted)}
 
 /* ---- 右侧边栏（聊天时动态收起形态）：大数字卡片 ---- */
 .feed-wrap.compact{padding:0;justify-content:flex-start}
@@ -598,25 +566,12 @@ onUnmounted(() => {
 .side-pill:hover{color:var(--text)}
 .side-pill.on{background:var(--text);color:var(--surface)}
 .side-list{display:flex;flex-direction:column;gap:10px;padding:2px 14px 16px}
-.side-card{position:relative;padding:16px;border-radius:16px;cursor:pointer;outline:none;
+.side-card{position:relative;padding:18px;border-radius:16px;cursor:pointer;outline:none;
   background:var(--surface);border:1px solid var(--border-soft);
   transition:border-color .15s var(--ease),box-shadow .2s var(--ease),transform .2s var(--ease);
   animation:feed-in .35s var(--ease) both}
 .side-card:hover{border-color:var(--border);box-shadow:0 8px 22px -12px rgba(0,0,0,.22);transform:translateY(-1px)}
 .side-card:focus-visible{box-shadow:inset 0 0 0 1.5px var(--primary)}
-.side-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
-.side-left{flex:1;min-width:0}
-.side-num{font-size:22px;font-weight:700;line-height:1.15;color:var(--text);
-  font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.side-card.lv-critical .side-num{color:var(--danger)}
-.side-icon{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;
-  background:color-mix(in srgb,var(--lv) 13%,var(--surface));color:var(--lv)}
-.side-card-title{margin-top:10px;font-size:13px;font-weight:700;line-height:1.45;color:var(--text);
-  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.side-sub{margin-top:5px;font-size:11px;line-height:1.5;color:var(--muted);
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.side-bar{height:6px;border-radius:100px;background:var(--surface-2);margin-top:12px;overflow:hidden}
-.side-bar i{display:block;height:100%;border-radius:100px;background:var(--lv)}
 .side-foot{display:flex;justify-content:space-between;align-items:center;margin-top:10px}
 .side-time{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
 .side-go{font-size:11px;font-weight:700;color:var(--text);padding:2px 0 2px 10px;cursor:pointer}
