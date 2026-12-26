@@ -99,3 +99,7 @@
 .compose-overlay{position:absolute;inset:0;z-index:50;background:var(--surface-2);display:flex;flex-direction:column}
 .compose-head{flex:none;display:flex;align-items:center;min-height:44px;padding:0 14px;font-weight:650;font-size:14px}
 .compose-body{flex:1;min-height:0}
+.seg-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.range-seg{flex:none}
+.timeline-box{display:flex;flex-direction:column;gap:4px;font-size:12px}
+.timeline-row{display:flex;gap:10px;align-items:center}

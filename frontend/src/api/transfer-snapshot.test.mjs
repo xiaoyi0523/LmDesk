@@ -113,3 +113,19 @@ test('P1-5 目录序号：旧请求晚返回被丢弃，连接/路径双重核�
   assert.equal(tracker.isCurrent(third, { assetKey: 'asset-1', path: '/etc' }), false)
   assert.equal(tracker.isCurrent(null, { assetKey: 'asset-1', path: '/etc' }), false)
 })
+
+test('第3批快照带冲突策略，改目标生成新冻结快照且清冲突标记', async () => {
+  const { retargetSnapshot } = await import('./transfer-snapshot.js')
+  const snap = uploadSnapshot({ localPath: '/tmp/a.txt', remoteDir: '/srv',
+    conflictPolicy: 'rename', conflictExists: true,
+    targetName: 'a (1).txt', sourceBytes: 10, targetBytes: 9 })
+  assert.equal(snap.remotePath, '/srv/a (1).txt')
+  assert.equal(snap.conflictPolicy, 'rename')
+  assert.equal(snap.conflictExists, true)
+  const moved = retargetSnapshot(snap, '/data/a.txt')
+  assert.equal(moved.remotePath, '/data/a.txt')
+  assert.equal(moved.sourcePath, '/tmp/a.txt')
+  assert.equal(moved.conflictExists, false)
+  assert.ok(Object.isFrozen(moved))
+  assert.equal(snap.remotePath, '/srv/a (1).txt') // 原快照不变
+})

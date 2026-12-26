@@ -32,6 +32,9 @@ export function parentRemotePath(p) {
 export function createTransferSnapshot({
   assetId = '', assetName = '', direction = 'upload', protocol = '',
   name = '', localPath = '', remotePath = '', localDir = '', remoteDir = '',
+  conflictPolicy = '', conflictExists = false,
+  sourceBytes = null, targetBytes = null,
+  sourceMtimeUnix = null, targetMtimeUnix = null,
 } = {}) {
   const dir = direction === 'download' ? 'download' : 'upload'
   return Object.freeze({
@@ -46,17 +49,37 @@ export function createTransferSnapshot({
     remoteDir: remoteDir || '',
     sourcePath: dir === 'upload' ? (localPath || '') : (remotePath || ''),
     targetPath: dir === 'upload' ? (remotePath || '') : (localPath || ''),
+    // 第 3 批冲突策略随快照冻结：执行/重试按此判定，不随设置漂移。
+    conflictPolicy: conflictPolicy || '',
+    conflictExists: !!conflictExists,
+    sourceBytes, targetBytes, sourceMtimeUnix, targetMtimeUnix,
   })
 }
 
 // 上传快照：远程目标 = 创建瞬间的远程目录 + 本地文件名，之后切目录不影响。
 export function uploadSnapshot({
   assetId = '', assetName = '', protocol = 'sftp', localPath = '', remoteDir = '',
+  targetName = '', ...conflict
 } = {}) {
   const name = baseNameOf(localPath)
   return createTransferSnapshot({
     assetId, assetName, direction: 'upload', protocol, name,
-    localPath, remoteDir, remotePath: joinRemotePath(remoteDir, name),
+    localPath, remoteDir,
+    remotePath: joinRemotePath(remoteDir, targetName || name),
+    ...conflict,
+  })
+}
+
+// 失败任务改目标：生成新冻结快照（源不变，目标换新路径），
+// 冲突标记清零（新目标未做同名检测，执行前确认窗仍展示完整路径）。
+export function retargetSnapshot(snapshot, newTargetPath) {
+  if (!snapshot || !newTargetPath) return snapshot
+  const upload = snapshot.direction !== 'download'
+  return createTransferSnapshot({
+    ...snapshot,
+    localPath: upload ? snapshot.localPath : newTargetPath,
+    remotePath: upload ? newTargetPath : snapshot.remotePath,
+    conflictExists: false, targetBytes: null, targetMtimeUnix: null,
   })
 }
 
@@ -65,7 +88,7 @@ export function uploadSnapshot({
 // remoteDir 拼接；本地目标 = localDir + 文件名。
 export function downloadSnapshots(items, {
   assetId = '', assetName = '', localDir = '', remoteDir = '',
-  protocolBase = 'sftp',
+  protocolBase = 'sftp', conflictFor = null,
 } = {}) {
   return (items || []).map((f) => {
     const remotePath = f?.path || joinRemotePath(remoteDir, f?.name || '')
@@ -74,8 +97,10 @@ export function downloadSnapshots(items, {
       protocol: protocolBase + (f?.dir ? '-dir' : ''),
       name: f?.name || baseNameOf(remotePath),
       localDir, remoteDir,
-      localPath: joinLocalPath(localDir, f?.name || baseNameOf(remotePath)),
+      localPath: joinLocalPath(localDir,
+        conflictFor?.(f)?.targetName || f?.name || baseNameOf(remotePath)),
       remotePath,
+      ...(conflictFor?.(f)?.snapshot || {}),
     })
     return Object.freeze({ item: f, snapshot })
   })

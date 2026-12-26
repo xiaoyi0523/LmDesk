@@ -19,12 +19,18 @@
           </div>
           <div v-for="t in rows" :key="t.id" class="tp-row"
             :class="{ hl: t.id === focusId }">
-            <span class="c-name" :title="t.name">
+            <span class="c-name" :title="routeOf(t)">
               <v-icon size="15">{{ t.direction === 'upload' ? 'mdi-upload-outline' : 'mdi-download-outline' }}</v-icon>
-              <span class="tp-fname">{{ t.name }}</span>
+              <span class="tp-namecol">
+                <span class="tp-fname">{{ t.name }}</span>
+                <span class="tp-route mono">{{ routeOf(t) }}</span>
+              </span>
             </span>
             <span class="c-asset">{{ t.assetName }}</span>
-            <span class="c-status">{{ statusText(t) }}</span>
+            <span class="c-status">{{ statusText(t) }}
+              <span v-if="t.snapshot?.conflictPolicy" class="tp-policy"
+                :title="$t('同名冲突策略')">{{ policyText(t.snapshot.conflictPolicy) }}</span>
+            </span>
             <span class="c-info">
               <template v-if="t.status === 'running'">
                 <span class="tp-bar"><i :style="{ width: pct(t) + '%' }"></i></span>
@@ -50,6 +56,10 @@
                 <button class="tp-act" :title="$t('失败原因')" @click="aiFail(t)">
                   <v-icon size="14">mdi-creation-outline</v-icon>
                 </button>
+                <button class="tp-act" :title="$t('改目标路径后重试')"
+                  @click="openRetarget(t)">
+                  <v-icon size="14">mdi-folder-move-outline</v-icon>
+                </button>
                 <button v-for="a in transferFailureActions(t)" :key="a.key"
                   class="tp-act" :title="$t(a.label || '')" @click="failAction(t, a)">
                   <v-icon size="14">{{ a.icon }}</v-icon>
@@ -64,10 +74,26 @@
       </div>
     </div>
   </Transition>
+  <LmDialog v-if="retargetTask" :title="$t('改目标路径后重试')" :width="520"
+    @close="retargetTask = null">
+    <div class="tp-route mono" :title="routeOf(retargetTask)">{{ routeOf(retargetTask) }}</div>
+    <label class="tp-field">{{ retargetTask.direction === 'download'
+      ? $t('新本地目标路径') : $t('新远程目标路径（绝对路径）') }}
+      <input v-model="retargetPath" class="lm-input mono" @keyup.enter="doRetarget">
+    </label>
+    <div v-if="retargetErr" class="tp-err">{{ retargetErr }}</div>
+    <template #footer>
+      <button class="lm-btn" @click="retargetTask = null">{{ $t('取消') }}</button>
+      <button class="lm-btn primary" @click="doRetarget">{{ $t('改目标并重试') }}</button>
+    </template>
+  </LmDialog>
 </template>
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { transferTasks, cancelTransfer, pauseTransfer, resumeTransfer, retryTransfer, clearFinishedTransfers, fmtSize, restorePersistedTransfers, setTransferRate } from '../../api/transfers.js'
+import { transferTasks, cancelTransfer, pauseTransfer, resumeTransfer, retryTransfer, retargetAndRetryTransfer, clearFinishedTransfers, fmtSize, restorePersistedTransfers, setTransferRate } from '../../api/transfers.js'
+import LmDialog from './LmDialog.vue'
+import { storage } from '../../utils/storage.js'
+import { validateRetarget } from '../batch8/ssh-file-features.js'
 import { t as $t } from '../../locales/index.js'
 import { transferFailureActions } from '../../scene-actions2.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
@@ -80,7 +106,7 @@ watch(() => props.open, (v) => {
   restorePersistedTransfers().catch(() => {})
   // 阶段 2 open-transfer 高亮：切失败页签并高亮目标行
   try {
-    const f = JSON.parse(localStorage.getItem('lmdesk-transfer-focus') || 'null')
+    const f = storage.read('lmdesk-transfer-focus', null)
     if (f && Date.now() - (f.at || 0) < 60000) {
       if (f.transferId) { tab.value = 'failed'; focusId.value = f.transferId }
       else if (f.volumePath) tab.value = 'running'
@@ -134,6 +160,39 @@ async function applyRate(t, kb) {
   try { await setTransferRate(t, Math.max(0, Number(kb) || 0) * 1024) } catch {}
   const { [t.id]: _gone, ...rest } = rateDraft.value; rateDraft.value = rest
 }
+const routeOf = (t) => {
+  const snap = t.snapshot
+  const src = snap?.sourcePath || (t.direction === 'download' ? t.remotePath : t.localPath) || t.name
+  const dst = snap?.targetPath || (t.direction === 'download' ? t.localPath : t.remotePath) || ''
+  return dst ? `${src} → ${dst}` : src
+}
+const policyText = (p) => ({ skip: $t('跳过'), overwrite: $t('覆盖'),
+  rename: $t('自动改名'), newer: $t('仅较新') })[p] || p
+const retargetTask = ref(null)
+const retargetPath = ref('')
+const retargetErr = ref('')
+function openRetarget(t) {
+  retargetTask.value = t
+  retargetPath.value = t.snapshot?.targetPath
+    || (t.direction === 'download' ? t.localPath : t.remotePath) || ''
+  retargetErr.value = ''
+}
+async function doRetarget() {
+  const t = retargetTask.value
+  if (!t) return
+  const check = validateRetarget(t.direction, retargetPath.value,
+    t.snapshot?.targetPath)
+  if (!check.ok) {
+    retargetErr.value = check.reason === 'remote-absolute'
+      ? $t('远程目标须为绝对路径（以 / 开头）')
+      : check.reason === 'same' ? $t('新目标与原目标相同')
+      : $t('目标路径不能为空')
+    return
+  }
+  retargetTask.value = null
+  tab.value = 'running'
+  await retargetAndRetryTransfer(t, check.path)
+}
 const emit = defineEmits(['close'])
 const tabs = [
   { key: 'running', label: $t('进行中') }, { key: 'queued', label: $t('队列中') },
@@ -166,6 +225,10 @@ const statusText = (t) => ({ running: $t('传输中'), queued: $t('队列中'), 
 .tp-row.hl{background:var(--hover,rgba(54,113,232,.08))}
 .c-name{flex:1.6;min-width:0;display:flex;align-items:center;gap:6px}
 .tp-fname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tp-namecol{flex:1;min-width:0;display:flex;flex-direction:column}
+.tp-route{font-size:11px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tp-policy{display:block;font-size:11px;color:var(--text-2)}
+.tp-field{display:flex;flex-direction:column;gap:6px;font-size:12px;margin-top:10px}
 .c-asset{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .c-status{width:64px;flex:none}
 .c-info{flex:1.4;white-space:nowrap;font-size:11px;min-width:0;display:flex;align-items:center;gap:6px;color:var(--text-2)}

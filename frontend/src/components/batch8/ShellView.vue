@@ -20,8 +20,14 @@
         </div>
       </div>
 
+      <DualFilePane v-if="dualMode && showFiles && !splitDir" :path="localPath"
+        :entries="localEntries" :loading="localLoading" :error="localErr"
+        @navigate="loadLocal" @up="loadLocal(parentPath(localPath))"
+        @refresh="loadLocal(localPath)" @close="dualMode = false"
+        @upload="uploadLocalEntry" @drop-remote="downloadToLocal" />
       <!-- 右侧文件列表面板（参考实现默认展开） -->
-      <aside v-if="showFiles && !splitDir" class="file-panel" tabindex="0" @keydown="onFileKeys" @contextmenu.prevent="openBlankCtx">
+      <aside v-if="showFiles && !splitDir" class="file-panel" tabindex="0" @keydown="onFileKeys" @contextmenu.prevent="openBlankCtx"
+        @dragover.prevent @drop.prevent="onDropLocal">
         <button class="panel-collapse" :title="$t('收起文件面板')" @click="showFiles=false"><v-icon size="14">mdi-chevron-right</v-icon></button>
         <div class="file-tools" @contextmenu.stop>
           <button class="lm-icon-btn" :title="$t('后退')" :disabled="!pathStack.length" @click="goBack"><v-icon size="15">mdi-chevron-left</v-icon></button>
@@ -29,13 +35,17 @@
           <button class="lm-icon-btn" :title="$t('刷新')" @click="loadFiles(filePath,false)"><v-icon size="15">mdi-refresh</v-icon></button>
           <input v-model="pathInput" class="lm-input path-input" @keyup.enter="loadFiles(pathInput)">
           <button class="lm-icon-btn" :title="$t('搜索文件')" @click="fileSearching=!fileSearching"><v-icon size="15">mdi-magnify</v-icon></button>
-          <button class="lm-icon-btn" :title="$t('历史与收藏路径')" @click.stop="showPathHist=!showPathHist"><v-icon size="15">mdi-history</v-icon></button>
+          <button class="lm-icon-btn" :title="$t('历史与收藏路径')" @click.stop="showPathHist=!showPathHist; if(showPathHist) refreshSshAssets()"><v-icon size="15">mdi-history</v-icon></button>
+          <button class="lm-icon-btn" :title="dualMode ? $t('关闭双栏') : $t('双栏（本地/远程）')" @click="toggleDual"><v-icon size="15">mdi-view-column-outline</v-icon></button>
           <button class="lm-icon-btn" :title="$t('更多')" @click.stop="showFileMenu=!showFileMenu"><v-icon size="15">mdi-dots-vertical</v-icon></button>
         </div>
         <input v-if="fileSearching" v-model="fileKw" class="lm-input file-search" :placeholder="$t('搜索文件名')">
         <div v-if="readOnlyFiles" class="file-err">{{ $t('只读浏览（来自 Docker 卷）：写操作已禁用') }}
           <button class="lm-btn ghost" @click="readOnlyFiles=false">{{ $t('退出只读') }}</button></div>
-        <div class="file-summary">{{ $t('共 {0} 个文件，{1} 个文件夹，{2}', [fileCount, dirCount, totalSize]) }}<span v-if="selFiles.size>1">{{ $t('，已选 {0} 项', [selFiles.size]) }}</span></div>
+        <div class="file-summary">{{ $t('共 {0} 个文件，{1} 个文件夹，{2}', [fileCount, dirCount, totalSize]) }}<span v-if="selFiles.size>1">{{ $t('，已选 {0} 项', [selFiles.size]) }}</span>
+          <button v-if="dualMode" class="lm-btn ghost sm" :disabled="!selItems.length"
+            :title="$t('下载所选到本地栏目录')" @click="downloadItems(selItems, localPath)">
+            <v-icon size="13">mdi-download-outline</v-icon>{{ $t('下载到本地栏') }}</button></div>
         <div v-if="fileErr" class="file-err">{{ fileErr }}</div>
         <div class="file-scroll">
         <CanvasGrid :columns="fileGridCols" :rows="displayFiles"
@@ -55,6 +65,16 @@
           <div class="pop-title">{{ $t('历史路径') }}</div>
           <button v-for="p in pathHistory" :key="p" class="pop-item" @click="loadFiles(p);showPathHist=false">{{ p }}</button>
           <div v-if="!pathHistory.length" class="muted empty-sm">{{ $t('暂无历史路径') }}</div>
+          <div class="pop-title">{{ $t('其它服务器同路径') }}</div>
+          <button v-for="t in samePathTargets" :key="t.asset.id" class="pop-item"
+            :title="t.path" @click="switchServerSamePath(t)">
+            <v-icon size="13">mdi-server-network</v-icon>{{ t.asset.name }} · {{ t.path }}</button>
+          <div v-if="!samePathTargets.length" class="muted empty-sm">{{ $t('无其它 SSH 连接') }}</div>
+          <template v-for="g in favGroups" :key="g.assetKey">
+            <div v-if="!g.current" class="pop-title">{{ g.name }} {{ $t('收藏') }}</div>
+            <button v-for="fp in (g.current ? [] : g.paths)" :key="g.assetKey + fp"
+              class="pop-item" :title="fp" @click="switchServerPath(g, fp)">{{ fp }}</button>
+          </template>
         </div>
         <div v-if="showFileMenu" class="pop file-menu" @click.stop @contextmenu.stop>
           <label class="pop-check"><input type="checkbox" :checked="fileLayout==='bottom'" @change="setFileLayout(fileLayout==='bottom'?'right':'bottom')">{{ $t('上下布局') }}</label>
@@ -175,6 +195,12 @@
       </template>
     </LmDialog>
 
+    <TransferConflictDialog ref="conflictDlg" />
+    <RemoteEditDialog v-if="editingEntry" :asset="asset" :real="real"
+      :entry="editingEntry"
+      :mock-current="() => files.find(f => f.name === editingEntry.name)"
+      @close="editingEntry = null" @saved="onEditSaved"
+      @terminal-vi="editInTerminal(editingEntry); editingEntry = null" />
     <div v-if="notice" class="shell-notice">{{ notice }}</div>
     <AiCommandDialog v-if="aiCmd" :target-label="name + '（' + user + '@' + host + ':' + port + '）'"
       :context="$t('目标终端：') + name + '，' + user + '@' + host + ':' + port + '，Linux shell'"
@@ -184,6 +210,12 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import SshTerminal from './SshTerminal.vue'
+import DualFilePane from './DualFilePane.vue'
+import TransferConflictDialog from './TransferConflictDialog.vue'
+import RemoteEditDialog from './RemoteEditDialog.vue'
+import { createShellIntents } from './shell-intents.js'
+import { groupPathsByConnection } from './ssh-file-features.js'
+import { loadAssets } from '../../api/tools.js'
 import ServerInfoSummary from './ServerInfoSummary.vue'
 import ServerAdminPanel from './ServerAdminPanel.vue'
 import FileSyncPanel from './FileSyncPanel.vue'
@@ -191,14 +223,14 @@ import AiCommandDialog from '../shared/AiCommandDialog.vue'
 import LmDialog from '../shared/LmDialog.vue'
 import CanvasGrid from '../shared/CanvasGrid.vue'
 import { isReal, rawOf } from '../../api/real.js'
-import { invoke, sshExec, sshSftpList,
+import { sshExec, sshSftpList, localListDir,
   sftpRename, sftpRemove, sftpMkdir, remoteFileOp, inTauriEnv } from '../../api/tauri.js'
 import { withRowPaths } from '../../api/transfer-snapshot.js'
 import { useFileNavigation } from '../../composables/use-file-navigation.js'
 import { createShellTransfers } from './shell-transfers.js'
 import { getAppSetting, settingBool, setAppSetting, onSettingsChange } from '../../api/app-settings.js'
 import { formatFromSaveName, uniqueName, baseName, joinRemote,
-  copyText, loadFavPaths, loadFavPathsRemote, saveFavPaths } from '../../api/fileops.js'
+  copyText, loadFavPaths, loadAllFavPaths, loadFavPathsRemote, saveFavPaths } from '../../api/fileops.js'
 import { t as $t } from '../../locales/index.js'
 import { takePendingIntent, markIntentConsumed, dispatchSceneIntent } from '../../app-intent.js'
 import { crossModuleMenuItems } from '../../scene-actions2.js'
@@ -264,7 +296,10 @@ async function listDir(path, token){
   if(!real.value){
     if(!mockFs.has(path)) mockFs.set(path, path===homePath.value ? MOCK_FILES.map(f=>({...f})) : [])
     files.value = withRowPaths(
-      [{name:'..',dir:true,perm:'755'},...mockFs.get(path).map(f=>({...f}))], path)
+      [{name:'..',dir:true,perm:'755'},...mockFs.get(path).map(f=>({...f,
+        mtimeUnix: f.mtimeUnix ?? (f.mtime
+          ? Math.floor(new Date(f.mtime.replace(' ','T')).getTime()/1000) || null
+          : null)}))], path)
     return
   }
   fileLoading.value=true
@@ -274,7 +309,8 @@ async function listDir(path, token){
     files.value = withRowPaths([{name:'..',dir:true,perm:'755'},
       ...entries.filter(e=>e.name!=='.'&&e.name!=='..')
       .map(e=>({name:e.name,dir:!!e.is_dir,size:fmtSize(e.size),bytes:e.size||0,
-        mtime:e.mtime?new Date(e.mtime*1000).toLocaleString('zh-CN',{hour12:false}):'—',
+        mtime:(e.mtime_unix||e.mtime)?new Date((e.mtime_unix||e.mtime)*1000).toLocaleString('zh-CN',{hour12:false}):'—',
+        mtimeUnix:e.mtime_unix||e.mtime||null,
         perm:e.permissions!=null?Number(e.permissions).toString(8).slice(-3).padStart(3,'0'):'—'}))], path)
   }catch(e){
     if(!isCurrent()) return
@@ -302,10 +338,25 @@ function openFile(f){
   if(f.dir){ loadFiles(f.path || (f.name==='..'?parentPath(filePath.value):joinPath(filePath.value,f.name))); return }
   editFile(f)
 }
+const editingEntry = ref(null)
 function editFile(f){
   if(!f || f.dir) return
+  editingEntry.value = { ...f, path: f.path || joinPath(filePath.value, f.name),
+    mtimeUnix: f.mtimeUnix ?? (f.mtime ? Math.floor(new Date(f.mtime.replace(' ','T')).getTime()/1000) || null : null) }
+}
+function editInTerminal(f){
+  if(!f) return
   runCmd('vi '+quote(f.path || joinPath(filePath.value,f.name)))
   if(!real.value) flash($t('编辑 ')+f.name+$t('（模拟终端）'))
+}
+function onEditSaved(r){
+  flash($t('已保存 ')+r.name+(real.value?'':$t('（模拟）')))
+  if(real.value){ loadFiles(filePath.value,false); return }
+  const row = files.value.find(f => f.name === r.name)
+  if(row){ row.bytes = r.bytes; row.size = fmtSize(r.bytes); row.mtimeUnix = r.mtimeUnix }
+  else files.value.push({ name: r.name, dir: false, perm: '644',
+    size: fmtSize(r.bytes), bytes: r.bytes, mtimeUnix: r.mtimeUnix })
+  mockSync()
 }
 function sortFiles(k){
   const dir = sortFiles._k===k ? -1 : 1; sortFiles._k = dir>0?k:''
@@ -520,11 +571,14 @@ async function doCompress(items, saveName){
 }
 
 // ---- 传输（进传输面板，带 transferId 可真取消；动作见 shell-transfers.js）----
-const { downloadItems, uploadFile, uploadDir, scpDownloadItem, scpUploadFile } =
+const { downloadItems, uploadFile, uploadDir, scpDownloadItem, scpUploadFile, uploadLocalEntry } =
   createShellTransfers({
     getAsset: () => props.asset, getName: () => name.value,
     isReal: () => real.value, getFilePath: () => filePath.value,
     flash: (m) => flash(m), refresh: () => loadFiles(filePath.value, false),
+    getEntries: () => files.value,
+    confirmConflict: (info) => conflictDlg.value?.open(info)
+      ?? Promise.resolve({ policy: info.defaultPolicy, remember: false }),
     mockAdd: (nm, dir) => {
       if (!files.value.some(f => f.name === nm)) {
         files.value.push(dir ? {name:nm,dir:true,perm:'755'}
@@ -534,6 +588,74 @@ const { downloadItems, uploadFile, uploadDir, scpDownloadItem, scpUploadFile } =
     },
   })
 
+// ---- 双栏本地目录 + 多服务器同路径 ----
+const conflictDlg = ref(null)
+const dualMode = ref(false)
+const localPath = ref('/home/user/Downloads'), localEntries = ref([])
+const localLoading = ref(false), localErr = ref('')
+const MOCK_LOCAL = [
+  { name: 'report.pdf', dir: false, bytes: 204800, size: '200KB', mtimeUnix: 1798250000 },
+  { name: 'config.yaml', dir: false, bytes: 3072, size: '3KB', mtimeUnix: 1798260000 },
+  { name: 'readme.txt', dir: false, bytes: 1228, size: '1.2KB', mtimeUnix: 1798240000 },
+  { name: 'photos', dir: true },
+]
+async function loadLocal(path){
+  localErr.value = ''
+  if(!real.value){
+    localPath.value = path || '/home/user/Downloads'
+    localEntries.value = MOCK_LOCAL.map(f => ({ ...f,
+      path: localPath.value.replace(/\/+$/,'') + '/' + f.name }))
+    return
+  }
+  localLoading.value = true
+  try{
+    const entries = await localListDir(path || '') || []
+    const dir = path || (entries[0]?.path ? parentPath(entries[0].path) : '')
+    localPath.value = dir
+    localEntries.value = entries.filter(e => e.name !== '.' && e.name !== '..')
+      .map(e => ({ name: e.name, dir: !!e.is_dir, bytes: e.size ?? null,
+        size: e.is_dir ? '' : fmtSize(e.size), mtimeUnix: e.modified ?? null,
+        path: e.path || (dir.replace(/\/+$/,'') + '/' + e.name) }))
+  }catch(e){ localErr.value = $t('读取本地目录失败：') + e }
+  finally{ localLoading.value = false }
+}
+function toggleDual(){
+  dualMode.value = !dualMode.value
+  if(dualMode.value && !localEntries.value.length) loadLocal(localPath.value)
+}
+function onDropLocal(e){
+  const raw = e.dataTransfer?.getData('application/x-lmdesk-local-file')
+  if(!raw) return
+  try{ uploadLocalEntry(JSON.parse(raw)) }catch{ /* 非本应用拖拽忽略 */ }
+}
+function downloadToLocal(remote){
+  const f = files.value.find(x => x.name === remote?.name) || remote
+  if(f) downloadItems([f], localPath.value)
+}
+const sshAssets = ref([])
+async function refreshSshAssets(){
+  try{ sshAssets.value = (await loadAssets()).filter(a =>
+    ['ssh','ftp'].includes(a.kind) || ['SSH','SFTP'].includes(a.type)) }
+  catch{ sshAssets.value = [] }
+}
+const pathGroups = computed(() => groupPathsByConnection(
+  loadAllFavPaths(), sshAssets.value, props.asset?.id, filePath.value))
+const favGroups = computed(() => pathGroups.value.groups)
+const samePathTargets = computed(() => pathGroups.value.samePathTargets)
+function switchServerSamePath(t){
+  showPathHist.value = false
+  dispatchSceneIntent({ kind: 'open-files', mode: 'execute',
+    source: { module: 'ssh-files', label: $t('同路径切换') },
+    target: { assetId: t.asset.id, path: t.path }, payload: {} })
+  flash($t('已切到 {0} 的 {1}', [t.asset.name, t.path]))
+}
+function switchServerPath(g, fp){
+  showPathHist.value = false
+  if(!g.asset){ flash($t('该收藏所属连接已不存在')); return }
+  dispatchSceneIntent({ kind: 'open-files', mode: 'execute',
+    source: { module: 'ssh-files', label: $t('收藏路径') },
+    target: { assetId: g.asset.id, path: fp }, payload: {} })
+}
 async function fileCtxAction(action){
   const items=ctxSel.value.slice(); ctxMenu.value=null; submenu.value=null
   if (action.startsWith('scene:')) {
@@ -640,67 +762,10 @@ function emitState(){
     tabLabel:null, tabHidden:false, ssh:true,
   }}))
 }
-const quotePath=(x)=>`'${String(x).replace(/'/g,`'\\''`)}'`
-async function prefillTerminal(cmd){
-  const t=activePane.value===2?term2Ref.value:termRef.value
-  return !!(await t?.prefillCmd?.(cmd))
-}
-function cliAck(requestId, ok, detail){
-  if(!requestId || !inTauriEnv()) return
-  invoke('cli_ack', { requestId, ok: !!ok, detail: detail || '' }).catch(()=>{})
-}
-function onSshAction(e){
-  if(String(e.detail?.assetId)!==String(props.asset?.id)) return
-  const a=e.detail.action
-  if(a==='broadcast') pop.value = pop.value==='broadcast'?'':'broadcast'
-  else if(a==='history') pop.value = pop.value==='history'?'':'history'
-  else if(a==='server'){ if(!serverMetricsOn.value) flash($t('服务器指标已在设置中关闭（通用/基本/服务器指标）')); else showServer.value=!showServer.value }
-  else if(a==='quick') dispatchEvent(new CustomEvent('lmdesk:open-quick-panel'))
-  else if(a==='cd' && e.detail.path){
-    // SFTP->SSH cd 断链修复：同连接终端预填 cd（只填不执行，
-    // 用户回车确认）；终端未就绪则复制命令并如实提示。
-    const cmd='cd '+quotePath(e.detail.path)
-    prefillTerminal(cmd).then(done=>{
-      if(done) flash($t('已在终端预填 ')+cmd+$t('，回车执行'))
-      else copyText(cmd).then(ok=>flash(ok
-        ? $t('终端未就绪，命令已复制：')+cmd
-        : $t('终端未就绪，命令：')+cmd))
-    })
-  }
-}
-// 场景意图消费：open-terminal 预填命令 / open-files 定位路径。
-// 回执 ack 防多视图重复消费；未挂载时挂载后取 pending。
-function applyIntent(intent){
-  const cmd=intent.payload?.command
-  if(intent.kind==='open-terminal' && cmd){
-    if(intent.mode==='confirm-execute') runCmd(cmd)
-    else prefillTerminal(cmd).then(done=>{
-      // CLI 预填按真实结果回执：未就绪退回剪贴板不算送达（C14）
-      cliAck(intent.payload?.cliRequestId, done,
-        done ? '' : $t('终端未就绪，命令已复制到剪贴板，未预填'))
-      if(!done) copyText(cmd).then(()=>flash($t('终端未就绪，命令已复制：')+cmd))
-    })
-    return true
-  }
-  if(intent.kind==='open-files' && (intent.target?.path || intent.payload?.path)){
-    showFiles.value=true
-    readOnlyFiles.value = !!intent.payload?.readOnly
-    const hl = intent.payload?.highlightPath
-    loadFiles(intent.target?.path || intent.payload.path, false)
-      .then(() => { if (hl) selFiles.value = new Set([hl.split('/').pop()]) })
-    return true
-  }
-  if(intent.kind==='open-conn' && intent.payload?.openServerAdmin){
-    showServer.value=true; drawerTab.value='admin'
-    return true
-  }
-  return false
-}
-function onIntent(e){
-  const intent=e.detail?.intent
-  if(!intent || String(intent.target?.assetId)!==String(props.asset?.id)) return
-  if(applyIntent(intent)) e.detail.ack?.()
-}
+const { onSshAction, onIntent, applyIntent } = createShellIntents({
+  getAssetId: () => props.asset?.id, termRef, term2Ref, activePane, pop,
+  serverMetricsOn, showServer, drawerTab, showFiles, readOnlyFiles,
+  selFiles, flash, runCmd, loadFiles })
 function setFileLayout(v){ fileLayout.value=v
   setAppSetting('appearance-terminal/文件列表显示/文件列表布局', v==='bottom'?'bottom':'right') }
 function syncColsSetting(){

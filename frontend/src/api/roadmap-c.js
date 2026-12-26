@@ -5,6 +5,8 @@ import { guardedWrite } from './write-guard.js'
 import { t as $t } from '../locales/index.js'
 import { rawOf } from './real.js'
 import { basePreview } from '../components/safety/safety.js'
+import { storage } from '../utils/storage.js'
+import { normalizePolicy } from '../components/batch8/ssh-file-features.js'
 
 // 写动作集合：命中才过守卫（evaluateWrite+任务+审计），只读动作直通
 const SSH_WRITE = new Set(['systemd_action', 'cron_write', 'tmux_action',
@@ -43,18 +45,18 @@ export const dockerRoadmap = (asset, action, payload = {}) => {
   return DOCKER_WRITE.has(action) ? wrap(asset, 'docker', action, run, payload) : run()
 }
 
-// 传输设置（FILE02）：重试上限/带宽/并发，localStorage 持久化，面板与传输队列共用口径。
+// 传输设置（FILE02）：重试上限/带宽/并发/默认冲突策略，统一存储层
+// 持久化（第 3 批迁裸 localStorage，旧无信封 JSON 自动兼容读出）。
 const SETTINGS_KEY = 'lmdesk-transfer-settings'
 export function loadTransferSettings() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}')
-    return {
-      maxAutoRetries: clampInt(raw.maxAutoRetries, 0, 10, 3),
-      bandwidthMbps: clampInt(raw.bandwidthMbps, 0, 10000, 0),
-      concurrency: clampInt(raw.concurrency, 1, 16, 2),
-    }
-  } catch {
-    return { maxAutoRetries: 3, bandwidthMbps: 0, concurrency: 2 }
+  const raw = storage.read(SETTINGS_KEY, {},
+    { validate: (v) => !!v && typeof v === 'object' && !Array.isArray(v) })
+  return {
+    maxAutoRetries: clampInt(raw.maxAutoRetries, 0, 10, 3),
+    bandwidthMbps: clampInt(raw.bandwidthMbps, 0, 10000, 0),
+    concurrency: clampInt(raw.concurrency, 1, 16, 2),
+    conflictPolicy: normalizePolicy(raw.conflictPolicy),
+    conflictPolicyRemember: !!raw.conflictPolicyRemember,
   }
 }
 export function saveTransferSettings(settings) {
@@ -62,8 +64,10 @@ export function saveTransferSettings(settings) {
     maxAutoRetries: clampInt(settings.maxAutoRetries, 0, 10, 3),
     bandwidthMbps: clampInt(settings.bandwidthMbps, 0, 10000, 0),
     concurrency: clampInt(settings.concurrency, 1, 16, 2),
+    conflictPolicy: normalizePolicy(settings.conflictPolicy),
+    conflictPolicyRemember: !!settings.conflictPolicyRemember,
   }
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(clean)) } catch { /* 预览环境忽略 */ }
+  storage.write(SETTINGS_KEY, clean)
   return clean
 }
 function clampInt(value, min, max, fallback) {

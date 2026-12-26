@@ -117,6 +117,10 @@ export async function loadFavPathsRemote(assetKey) {
   } catch { /* 设置存储不可用时用 localStorage */ }
   return local
 }
+export function loadAllFavPaths() {
+  return storage.read(FAV_KEY, {},
+    { validate: (v) => !!v && typeof v === 'object' && !Array.isArray(v) })
+}
 export function saveFavPaths(assetKey, paths) {
   const all = storage.read(FAV_KEY, {},
     { validate: (v) => !!v && typeof v === 'object' && !Array.isArray(v) })

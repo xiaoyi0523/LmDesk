@@ -138,6 +138,7 @@ import LmField from './LmField.vue'
 import { inTauriEnv, tunnelList, tunnelCreate, tunnelUpdate, tunnelDelete, tunnelStart, tunnelStop, tunnelStatus } from '../../api/tauri.js'
 import { loadAssets, mockTunnels, fmtBytes } from '../../api/tools.js'
 import { errText } from '../../utils/errors.js'
+import { storage } from '../../utils/storage.js'
 import { t as $t } from '../../locales/index.js'
 import { dispatchSceneIntent } from '../../app-intent.js'
 import { runAiAction } from '../ai-inline/ai-inline.js'
@@ -209,8 +210,7 @@ async function refreshStatus() {
 const focusIds = ref(new Set()), viaFocus = ref(null)
 function applyTunnelFocus() {
   let f = null
-  try { f = JSON.parse(localStorage.getItem('lmdesk-tunnel-focus') || 'null') }
-  catch {}
+  f = storage.read('lmdesk-tunnel-focus', null)
   if (!f || Date.now() - (f.at || 0) > 60000) return
   viaFocus.value = f.viaTunnel ? f : null
   const matched = tunnels.value.filter(t =>

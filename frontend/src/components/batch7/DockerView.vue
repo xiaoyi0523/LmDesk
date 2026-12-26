@@ -62,6 +62,11 @@
           <button v-if="detailTab === 'log'" class="on">{{ $t('容器日志') }}</button>
           <button v-if="detailTab === 'console'" class="on">{{ $t('容器控制台') }}</button>
         </div>
+        <div class="lm-seg range-seg" :title="$t('详情/趋势/日志共享时间范围')">
+          <button v-for="r in timeRanges" :key="r.key"
+            :class="{ on: timeRange === r.key }"
+            @click="timeRange = r.key">{{ $t(r.label) }}</button>
+        </div>
       </div>
       <div class="detail-scroll">
         <template v-if="detailTab === 'summary'">
@@ -79,45 +84,50 @@
             <div class="sec-label">{{ sec.label }}</div>
             <div class="sec-box" :class="{ empty: !sec.value }">{{ sec.value || $t('暂无数据') }}</div>
           </template>
+          <template v-if="selectedExit.abnormal">
+            <div class="sec-label">{{ $t('异常退出') }}</div>
+            <div class="info-card">
+              <div class="info-row"><span>Exit Code</span><span class="mono">{{ selectedExit.exitCode ?? '—' }}</span></div>
+              <div class="info-row"><span>OOMKilled</span><span class="mono">{{ selectedExit.oomKilled == null ? '—' : selectedExit.oomKilled ? $t('是') : $t('否') }}</span></div>
+              <div class="info-row"><span>{{ $t('重启次数') }}</span><span class="mono">{{ selectedExit.restartCount ?? '—' }}</span></div>
+              <div class="info-row"><span>{{ $t('结束时间') }}</span><span class="mono muted">{{ fmtInspectTime(selectedExit.finishedAt) }}</span></div>
+              <div v-if="selectedExit.error" class="info-row"><span>{{ $t('错误') }}</span><span class="mono">{{ selectedExit.error }}</span></div>
+              <div v-if="!selectedExit.fromInspect" class="muted small">{{ $t('列表接口未返回 inspect 字段，— 为未返回（非 0）') }}</div>
+            </div>
+          </template>
+          <div class="sec-label">{{ $t('状态变化时间线') }}
+            <span class="muted small">{{ $t('记录起始 {0}，前端记录，重启保留', [timelineStartText]) }}</span></div>
+          <div class="sec-box timeline-box">
+            <div v-for="(ev, i) in selectedTimeline" :key="i" class="timeline-row">
+              <span class="mono muted">{{ new Date(ev.at).toLocaleString('zh-CN', { hour12: false }) }}</span>
+              <span>{{ ev.kind === 'discovered' ? $t('首次记录') : (ev.from + ' → ' + ev.to) }}</span>
+              <span class="muted">{{ ev.to }}</span>
+            </div>
+            <div v-if="!selectedTimeline.length" class="muted">{{ $t('暂无状态变化记录') }}</div>
+          </div>
         </template>
         <div v-else-if="detailTab === 'trend'" class="trend">
           <div class="trend-chart">
             <div class="trend-title">CPU <b>{{ real ? (statsInfo ? statsInfo.cpuPct + '%' : '-') : selected.cpu }}</b>
               <button v-if="real" class="lm-btn sm-btn" :disabled="statsLoading" @click="loadStats()"><v-icon size="13">mdi-refresh</v-icon>{{ statsLoading ? $t('拉取中…') : $t('刷新 stats') }}</button></div>
-            <div v-if="(real ? cpuHist : cpuTrend).length" class="bars"><i v-for="(v, i) in (real ? cpuHist : cpuTrend)" :key="i" :style="{ height: Math.min(100, v) + '%' }" :title="v + '%'"></i></div>
+            <div v-if="(real ? cpuHist : mockCpuHist).length" class="bars"><i v-for="(v, i) in (real ? cpuHist : mockCpuHist)" :key="i" :style="{ height: Math.min(100, v) + '%' }" :title="v + '%'"></i></div>
             <div v-else class="muted small">{{ statsErr || $t('暂无采样，点刷新 stats 拉取') }}</div>
           </div>
           <div class="trend-chart">
             <div class="trend-title">{{ $t('内存') }} <b>{{ real ? (statsInfo ? fmtBytes(statsInfo.memUsed) + ' / ' + fmtBytes(statsInfo.memLimit) : '-') : selected.mem }}</b>
               <span v-if="real && statsInfo">{{ $t('· 网络累计 ↓{0} ↑{1}', [fmtBytes(statsInfo.netRx), fmtBytes(statsInfo.netTx)]) }}</span></div>
-            <div v-if="(real ? memHist : memTrend).length" class="bars mem"><i v-for="(v, i) in (real ? memHist : memTrend)" :key="i" :style="{ height: Math.min(100, v) + '%' }" :title="v + '%'"></i></div>
+            <div v-if="(real ? memHist : mockMemHist).length" class="bars mem"><i v-for="(v, i) in (real ? memHist : mockMemHist)" :key="i" :style="{ height: Math.min(100, v) + '%' }" :title="v + '%'"></i></div>
             <div v-else class="muted small">{{ $t('暂无采样') }}</div>
           </div>
           <div v-if="statsErr && cpuHist.length" class="stats-err">{{ statsErr }}</div>
         </div>
         <pre v-else-if="detailTab === 'inspect'" class="inspect mono"><span v-for="(tok, ti) in inspectTokens" :key="ti" :class="tok.cls || undefined">{{ tok.text }}</span></pre>
-        <div v-else-if="detailTab === 'log'" class="log-view">
-          <div class="log-tools">
-            <input v-model="logFilter" class="lm-input log-filter" :placeholder="$t('过滤日志')">
-            <label><input type="checkbox" v-model="logWrap"> {{ $t('允许换行') }}</label>
-            <label><input type="checkbox" v-model="logFollow" @change="toggleLogFollow"> {{ $t('实时跟随') }}</label>
-            <label><input type="checkbox" v-model="logStdout"> stdout</label>
-            <label><input type="checkbox" v-model="logStderr"> stderr</label>
-            <input v-model.number="logTail" type="number" class="lm-input mono" style="width:76px" :title="$t('tail 行数')">
-            <input v-model="logSince" class="lm-input mono" style="width:150px" :placeholder="$t('since（如 2026-01-01T00:00:00）')">
-            <label><input type="checkbox" v-model="logTime"> {{ $t('追加时间') }}</label>
-            <label><input type="checkbox" v-model="logLineNo"> {{ $t('显示行号') }}</label>
-            <button class="lm-btn sm-btn" @click="downloadLogs"><v-icon size="13">mdi-download</v-icon>{{ $t('下载日志') }}</button>
-            <button class="lm-btn sm-btn" @click="askAiLogs"><v-icon size="13">mdi-creation-outline</v-icon>{{ $t('问 AI 分析日志') }}</button>
-            <button v-if="logSel" class="lm-btn sm-btn" @click="explainLogSel"><v-icon size="13">mdi-auto-fix</v-icon>{{ $t('解释选中日志') }}</button>
-          </div>
-          <div class="log-body mono" :class="{ wrap: logWrap }" @mouseup="logSel = String(window.getSelection() || '').trim()">
-            <div v-for="(l, i) in filteredLogs" :key="i" class="log-row">
-              <span v-if="logLineNo" class="log-linenum">{{ i + 1 }}</span>
-              <span :class="{ err: l.includes('ERROR') || l.includes('WARN') }">{{ l }}</span>
-            </div>
-          </div>
-        </div>
+        <DockerLogPanel v-else-if="detailTab === 'log'" :asset="asset"
+          :container="selected" :containers="containerList" :real="real"
+          v-model:time-range="timeRange"
+          @notice="notice = $event" @error="errMsg = $event"
+          @lines="logs = $event" @ask-ai="askAiLogs"
+          @explain="explainLogSel" />
         <div v-show="detailTab === 'console'" class="console-view">
           <div class="log-tools">
             <span class="muted">Shell</span>
@@ -313,7 +323,10 @@ import { isReal, rawOf } from '../../api/real.js'
 import { dockerStats, dockerExecOpen, dockerExecWrite,
   dockerExecResize, dockerExecClose, onEvent, dockerRenameContainer } from '../../api/tauri.js'
 import DockerComposeEditor from './DockerComposeEditor.vue'
-import { dockerLogsStream, dockerTaskCancel, onDockerLogLine } from '../../api/remote-ext.js'
+import DockerLogPanel from './DockerLogPanel.vue'
+import { exitInfo, recordStateChanges, mergeTimeline, samplesInRange }
+  from './docker-features.js'
+import { storage } from '../../utils/storage.js'
 import { t as $t } from '../../locales/index.js'
 import { useAsyncRequest } from '../../composables/use-async-request.js'
 import { createLineTracker, confirmTerminalCommand } from '../safety/safety-runtime.js'
@@ -383,98 +396,54 @@ function onDockerHotkey(e) {
 
 // 详情（摘要/分区见 docker-detail.js，调用在 stats 定义之后）
 
-// 日志 / 控制台
-const logSel = ref(''); const logFilter = ref(''); const logWrap = ref(false); const logAuto = ref(false); const logTime = ref(false); const logLineNo = ref(true)
-const logFollow = ref(false); const logStdout = ref(true); const logStderr = ref(true)
-const logTail = ref(200); const logSince = ref('')
-let logTaskId = null, logUnlisten = null, lastLogTs = ''
-const logReq = useAsyncRequest() // 日志订阅序号/取消走统一层
-const logs = ref(real.value ? [] : [
-  '2026/12/20 13:10:01 [notice] 1#1: start worker processes',
-  '192.168.1.55 - - [20/Dec/2026:13:10:12] "GET /api/orders HTTP/1.1" 200 1284',
-  '192.168.1.55 - - [20/Dec/2026:13:10:14] "POST /api/pay HTTP/1.1" 200 512',
-  'WARN upstream response time 1.24s, request: GET /api/report',
-  '192.168.1.60 - - [20/Dec/2026:13:11:02] "GET /static/app.js HTTP/1.1" 304 0',
-  'ERROR connect() failed (111: Connection refused) while connecting to upstream',
-  '192.168.1.55 - - [20/Dec/2026:13:11:30] "GET /api/users/5001 HTTP/1.1" 200 2048',
-])
-const filteredLogs = computed(() => logs.value.filter(l => !logFilter.value || l.toLowerCase().includes(logFilter.value.toLowerCase())))
-// 日志加载单一入口：openLog 只切页签，由 watch(detailTab) 统一触发
-// loadLogs；已在日志页签时 watch 不触发，才由 openLog 直接加载。
-// 并发调用靠序号收敛：只有最新一次能订阅/写日志，旧的自清理监听器，
-// 不再出现双订阅、监听器被覆盖泄漏。
-async function loadLogs(c) {
-  if (!real.value || !c) return
-  const token = logReq.begin()
-  await stopLogFollow()
-  if (token.stale()) return
-  errMsg.value = ''
-  logs.value = []
-  const taskId = 'docker-log-' + Date.now() + '-' + token.seq
-  logTaskId = taskId
-  const unlisten = await onDockerLogLine((p) => {
-    if (p.task_id !== taskId || token.stale()) return
-    logs.value.push((p.kind === 'stderr' ? '[stderr] ' : '') + p.line)
-    if (logs.value.length > 5000) logs.value.splice(0, logs.value.length - 5000)
-  })
-  if (token.stale()) { unlisten?.(); return }
-  logUnlisten = unlisten
-  try {
-    const since = logSince.value.trim()
-      ? Math.floor(new Date(logSince.value.trim()).getTime() / 1000) || 0 : 0
-    const ts = await dockerLogsStream(rawOf(props.asset), taskId, c.id, {
-      follow: logFollow.value, stdout: logStdout.value, stderr: logStderr.value,
-      since, until: 0, tail: String(logTail.value || 200), keyword: '',
-    })
-    if (token.stale()) return
-    lastLogTs = ts
-    if (!logs.value.length) logs.value = [$t('（无日志）')]
-  } catch (e) {
-    if (token.stale()) return
-    // 断线续接：follow 中断后以最后时间戳 since 重连一次
-    if (logFollow.value && lastLogTs) {
-      logSince.value = lastLogTs
-      notice.value = $t('日志流中断，正在按最后时间戳续接…')
-      return loadLogs(c)
-    }
-    fail(e)
-  } finally {
-    if (!token.stale() && !logFollow.value) {
-      logUnlisten?.(); logUnlisten = null; logTaskId = null
-    }
-  }
-}
-async function stopLogFollow() {
-  const id = logTaskId; logTaskId = null
-  const unlisten = logUnlisten; logUnlisten = null
-  unlisten?.()
-  if (id) { try { await dockerTaskCancel(id) } catch {} }
-}
-// 离开日志页签/切连接/卸载：失效在途加载并清理订阅与后端任务
-function cleanupLogs() { logReq.invalidate(); stopLogFollow() }
-function toggleLogFollow() {
-  if (selected.value) loadLogs(selected.value)
-}
-function openLog(c) {
-  selected.value = c
-  if (detailTab.value === 'log') loadLogs(c)
-  else detailTab.value = 'log' // watch 统一加载，不再双触发
-}
+// 日志面板见 DockerLogPanel.vue（暂停/定位/范围/对比）；
+// timeRange 为详情/趋势/日志共享时间范围。
+const timeRange = ref('all')
+const timeRanges = [
+  { key: '5m', label: '近5分钟' }, { key: '1h', label: '近1小时' },
+  { key: 'today', label: '今天' }, { key: 'all', label: '全部' },
+]
+const logs = ref([])
+function openLog(c) { selected.value = c; detailTab.value = 'log' }
 watch(detailTab, (t) => {
-  if (t === 'log' && selected.value) loadLogs(selected.value)
-  else if (t !== 'log') cleanupLogs()
   if (t === 'console' && real.value) nextTick(ensureExecTerm)
   if (t === 'trend' && real.value && selected.value && !statsInfo.value) loadStats()
 })
-function downloadLogs() {
-  const blob = new Blob([logs.value.join('\n')], { type: 'text/plain;charset=utf-8' })
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob); a.download = (selected.value?.name || 'container') + '.log'; a.click()
-  URL.revokeObjectURL(a.href); notice.value = $t('日志已下载')
+// 状态变化时间线：前端记录 + 统一存储层按连接隔离持久化
+const timeline = ref({ startedAt: 0, states: {}, events: [] })
+const timelineStore = () => storage.forConnection(
+  String(props.asset?.raw?.id ?? props.asset?.id ?? 'docker'))
+function loadTimeline() {
+  const saved = timelineStore().read('lmdesk-docker-timeline', null,
+    { validate: (v) => !!v && typeof v === 'object' && Array.isArray(v.events) })
+  timeline.value = saved || { startedAt: Date.now(), states: {}, events: [] }
 }
+watch(() => containerList.value.map((c) => c.id + ':' + c.state).join('|'),
+  () => {
+    if (!containerList.value.length) return
+    if (!timeline.value.startedAt) loadTimeline()
+    const { events, states } = recordStateChanges(
+      timeline.value.states, containerList.value)
+    if (!events.length) return
+    timeline.value = { startedAt: timeline.value.startedAt || Date.now(),
+      states, events: mergeTimeline(timeline.value.events, events) }
+    timelineStore().write('lmdesk-docker-timeline', timeline.value)
+  }, { immediate: true })
+const selectedTimeline = computed(() => timeline.value.events
+  .filter((e) => String(e.id) === String(selected.value?.id))
+  .slice(-30).reverse())
+const timelineStartText = computed(() => timeline.value.startedAt
+  ? new Date(timeline.value.startedAt).toLocaleString('zh-CN', { hour12: false })
+  : '—')
+const selectedExit = computed(() => exitInfo(selected.value || {}))
+const fmtInspectTime = (v) => v
+  ? new Date(v).toLocaleString('zh-CN', { hour12: false }) : '—'
 // ---- docker stats（真数据）：CPU% 按官方公式，内存扣 page cache ----
 const statsInfo = ref(null); const statsLoading = ref(false); const statsErr = ref('')
-const cpuHist = ref([]); const memHist = ref([])
+const statSamples = ref([]) // [{at,cpu,mem}] 与共享时间范围联动
+const rangedSamples = computed(() => samplesInRange(statSamples.value, timeRange.value))
+const cpuHist = computed(() => rangedSamples.value.map((x) => x.cpu))
+const memHist = computed(() => rangedSamples.value.map((x) => x.mem))
 const statsReq = useAsyncRequest()
 async function loadStats(c = selected.value) {
   if (!real.value || !c) return
@@ -484,10 +453,10 @@ async function loadStats(c = selected.value) {
     const s = await dockerStats(rawOf(props.asset), c.id)
     if (token.stale()) return // 已切容器，丢弃旧结果
     const info = parseStats(typeof s === 'string' ? JSON.parse(s) : s)
-    if (selected.value?.id !== c.id) { cpuHist.value = []; memHist.value = [] }
+    if (selected.value?.id !== c.id) statSamples.value = []
     statsInfo.value = info; statsErr.value = ''
-    cpuHist.value = [...cpuHist.value, info.cpuPct].slice(-30)
-    memHist.value = [...memHist.value, info.memPct].slice(-30)
+    statSamples.value = [...statSamples.value,
+      { at: Date.now(), cpu: info.cpuPct, mem: info.memPct }].slice(-500)
     const row = containerList.value.find(x => x.id === c.id)
     if (row) { row.cpu = info.cpuPct + '%'; row.mem = fmtBytes(info.memUsed) }
     if (selected.value?.id === c.id) { selected.value.cpu = info.cpuPct + '%'; selected.value.mem = fmtBytes(info.memUsed) }
@@ -496,7 +465,7 @@ async function loadStats(c = selected.value) {
   } finally { if (!token.stale()) statsLoading.value = false }
 }
 watch(() => selected.value?.id, (id, old) => {
-  if (id !== old) { statsInfo.value = null; cpuHist.value = []; memHist.value = []; statsErr.value = '' }
+  if (id !== old) { statsInfo.value = null; statSamples.value = []; statsErr.value = '' }
   if (execSession && execForId && execForId !== id) closeExec()
 })
 
@@ -578,17 +547,15 @@ function runConsole() {
   consoleCmd.value = ''
 }
 
-let tick = 0
 function initReal() {
   containerList.value = []; imageList.value = []; networks.value = []; volumes.value = []
   selected.value = null; selectedImage.value = null; checked.value = new Set(); logs.value = []
   loadAll(false).then(() => { if (!selected.value) selected.value = containerList.value[0] || null; if (selected.value) loadStats() })
 }
-watch(() => props.asset?.raw?.id, (id, old) => { if (id !== old) { closeExec(); cleanupLogs() } if (real.value && id !== old) initReal() })
+watch(() => props.asset?.raw?.id, (id, old) => { if (id !== old) { closeExec(); loadTimeline() } if (real.value && id !== old) initReal() })
 
 // ---- 一比一形态：分类列表 / 容器详情 / 镜像详情 + 面板分类树同步 ----
 const mode = ref('list') // list | detail | image
-watch(mode, (m) => { if (m !== 'detail') cleanupLogs() })
 const containersExpanded = ref(true)
 const imagesExpanded = ref(false)
 const volumesExpanded = ref(false)
@@ -650,6 +617,13 @@ function batchOrOne(action) {
 const { openMenu, ctxAction, menus: dockerMenus } = useDockerMenus({ asset: props.asset, logs, ctxMenu, selected, selectedImage, tab, mode, imageList, refreshAll, openContainerDetail, openCommit, openLog, openConsole, renameDlg, act, batchOrOne, askRemove, composeOpen, openCreateContainer, openTag, openPush, repullImage, pullOpen, openExport, openImport, removeImage, addVolume, openVolumeBrowse, pruneVolOpen, removeVolume, addNetwork, inspectNetwork, removeNetwork, rowClick })
 const { cpuTrend, memTrend, inspectJson, detailLeft, detailRight, detailSections, imageLeft, imageRight, imageSections } = useDockerDetail({ selected, selectedImage, real, statsInfo, fmtBytes, relatedCount })
 const inspectTokens = computed(() => jsonTokens(inspectJson.value))
+// 模拟趋势采样带时间戳（近 1 小时均布），同样受共享范围过滤
+const mockSamples = computed(() => cpuTrend.map((cpu, i) => ({
+  at: Date.now() - (cpuTrend.length - i) * 3 * 60e3, cpu, mem: memTrend[i] })))
+const mockCpuHist = computed(() =>
+  samplesInRange(mockSamples.value, timeRange.value).map((x) => x.cpu))
+const mockMemHist = computed(() =>
+  samplesInRange(mockSamples.value, timeRange.value).map((x) => x.mem))
 // 分类树节点右键菜单（与列表右键同一动作分发）
 function emitState() {
   emitDockerState({ props, eff, containerList, imageList, volumes, networks, tab, mode,
@@ -725,7 +699,7 @@ function onViewKey(e) {
 function ctxActionImage(c) { tab.value = 'images'; selectedImage.value = imageList.value.find(i => i.repo + ':' + i.tag === c.image) || null; mode.value = 'list' }
 function onDocClick() { ctxMenu.value = null }
 watch([tab, mode, selected, selectedImage, selRow, containerList, imageList, volumes, networks, containersExpanded, imagesExpanded, volumesExpanded, networksExpanded], emitState, { deep: true })
-onMounted(() => { addEventListener('lmdesk:db-nav', onDbNav); addEventListener('keydown', onViewKey); addEventListener('click', onDocClick); addEventListener('lmdesk:theme', applyExecTermTheme); emitState() })
+onMounted(() => { loadTimeline(); addEventListener('lmdesk:db-nav', onDbNav); addEventListener('keydown', onViewKey); addEventListener('click', onDocClick); addEventListener('lmdesk:theme', applyExecTermTheme); emitState() })
 onUnmounted(() => { removeEventListener('lmdesk:db-nav', onDbNav); removeEventListener('keydown', onViewKey); removeEventListener('click', onDocClick); removeEventListener('lmdesk:theme', applyExecTermTheme) })
 
 onMounted(() => {
@@ -735,15 +709,13 @@ onMounted(() => {
 })
 /* P11：日志自动拉取/模拟速率只在页签激活且应用可见时跑 */
 useActiveInterval(() => {
-    tick++
     if (real.value) {
-      if (logAuto.value && detailTab.value === 'log' && selected.value && tick % 3 === 0) loadLogs(selected.value)
       return
     }
     upPct.value = 15 + Math.round(Math.random() * 30); downPct.value = 35 + Math.round(Math.random() * 40)
     upRate.value = (upPct.value / 20).toFixed(1); downRate.value = (downPct.value / 14).toFixed(1)
 }, 2000)
-onUnmounted(() => { removeEventListener('lmdesk:hotkey', onDockerHotkey); closeExec(); cleanupLogs(); if (execUnlisten) execUnlisten(); execRo?.disconnect(); execTerm?.dispose() })
+onUnmounted(() => { removeEventListener('lmdesk:hotkey', onDockerHotkey); closeExec(); if (execUnlisten) execUnlisten(); execRo?.disconnect(); execTerm?.dispose() })
 // ---- 阶段 2 Docker 互跳 ----
 const containerSceneActions = computed(() => selected.value
   ? dockerContainerActions({ asset: props.asset, container: selected.value,
@@ -754,10 +726,10 @@ function diagnoseContainer(c) {
       ...(logs.value.length && selected.value?.id === c.id
         ? [{ label: $t('日志尾部'), value: logs.value.slice(-5).join('\n') }] : [])] })
 }
-function explainLogSel() {
-  if (logSel.value) runAiAction('generic.analyze', { text: logSel.value, asset: props.asset,
-    objectName: selected.value?.name || '', selection: logSel.value,
-    evidence: [{ label: $t('选中日志'), value: logSel.value.slice(0, 300) }] })
+function explainLogSel(sel) {
+  if (sel) runAiAction('generic.analyze', { text: sel, asset: props.asset,
+    objectName: selected.value?.name || '', selection: sel,
+    evidence: [{ label: $t('选中日志'), value: sel.slice(0, 300) }] })
 }
 function askAiLogs() {
   const a = containerSceneActions.value.find(x => x.key === 'ask-ai-logs')

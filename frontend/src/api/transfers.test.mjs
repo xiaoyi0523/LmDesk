@@ -108,3 +108,49 @@ test('FILE-03/R07 clearFinishedTransfers 清 done/failed/cancelled，不清 paus
     ['paused', 'interrupted', 'running', 'queued'])
   reset()
 })
+
+test('第3批冲突策略 skip/newer 真正跳过执行，overwrite 正常传', async () => {
+  const { uploadSnapshot } = await import('./transfer-snapshot.js')
+  reset()
+  let ran = 0
+  const mk = (policy, sM, tM) => startTransfer({
+    name: 'a.txt', direction: 'upload', skipGuard: true,
+    snapshot: uploadSnapshot({ localPath: '/tmp/a.txt', remoteDir: '/srv',
+      conflictPolicy: policy, conflictExists: true,
+      sourceMtimeUnix: sM, targetMtimeUnix: tM }),
+    run: async () => { ran++; return 5 },
+  })
+  const skipped = await mk('skip', 200, 100)
+  assert.equal(skipped.status, 'done')
+  assert.match(skipped.error, /已跳过/)
+  const notNewer = await mk('newer', 100, 200)
+  assert.match(notNewer.error, /不比目标新/)
+  const unknown = await mk('newer', null, 200)
+  assert.match(unknown.error, /修改时间未知/)
+  assert.equal(ran, 0)
+  const over = await mk('overwrite', 100, 200)
+  assert.equal(over.status, 'done')
+  assert.equal(ran, 1)
+})
+
+test('第3批失败改目标重试：快照目标更新、run 读新目标', async () => {
+  const { uploadSnapshot } = await import('./transfer-snapshot.js')
+  const { retargetAndRetryTransfer } = await import('./transfers.js')
+  reset()
+  let attempt = 0
+  const seenTargets = []
+  const task = await startTransfer({
+    name: 'a.txt', direction: 'upload', skipGuard: true,
+    snapshot: uploadSnapshot({ localPath: '/tmp/a.txt', remoteDir: '/srv' }),
+    run: async (tid, t) => {
+      seenTargets.push(t.snapshot.remotePath)
+      if (++attempt === 1) throw new Error('目标目录不存在')
+      return 5
+    },
+  })
+  assert.equal(task.status, 'failed')
+  const retried = await retargetAndRetryTransfer(task, '/data/a.txt')
+  assert.equal(retried.status, 'done')
+  assert.deepEqual(seenTargets, ['/srv/a.txt', '/data/a.txt'])
+  assert.equal(task.remotePath, '/data/a.txt')
+})

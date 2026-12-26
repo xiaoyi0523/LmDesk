@@ -24,6 +24,8 @@
         <button class="lm-btn" :disabled="running" @click="run('ps')">ps</button>
         <button class="lm-btn" :disabled="running" @click="run('logs')">logs</button>
         <button class="lm-btn" :disabled="running" @click="run('config')">{{ $t('校验') }}</button>
+        <button class="lm-btn" :disabled="!dirty" :title="$t('保存前查看修改差异')" @click="showDiff">
+          <v-icon size="15">mdi-file-compare</v-icon>{{ $t('差异预览') }}</button>
         <button class="lm-btn" :title="$t('配置审查')" @click="reviewCompose">
           <v-icon size="15">mdi-creation-outline</v-icon>{{ $t('配置审查') }}</button>
       </div>
@@ -49,6 +51,32 @@
       <label><input type="checkbox" v-model="params.log_follow"> {{ $t('logs 跟随') }}</label>
       <input v-model.number="params.log_tail" type="number" class="lm-input mono" :placeholder="$t('logs 行数')">
     </div>
+    <LmDialog v-if="diffOpen" :title="$t('Compose 修改差异')" :width="760"
+      @close="closeDiff(false)">
+      <div class="diff-summary">{{ $t('新增 {0} 行 · 删除 {1} 行', [diff.added, diff.removed]) }}
+        <span v-if="diff.truncated" class="muted">{{ $t('（文件过大，整段对比）') }}</span></div>
+      <div class="diff-body mono">
+        <template v-for="(r, i) in displayRows" :key="i">
+        <div v-if="r.kind === 'gap'" class="diff-row gap">
+          <span class="diff-no"></span><span class="diff-no"></span>
+          <span class="diff-sign">…</span>
+          <span class="diff-text muted">{{ $t('省略 {0} 行未改动', [r.count]) }}</span>
+        </div>
+        <div v-else class="diff-row" :class="r.kind">
+          <span class="diff-no">{{ r.oldNo ?? '' }}</span>
+          <span class="diff-no">{{ r.newNo ?? '' }}</span>
+          <span class="diff-sign">{{ r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ' ' }}</span>
+          <span class="diff-text">{{ r.text }}</span>
+        </div>
+        </template>
+        <div v-if="!diff.added && !diff.removed" class="muted">{{ $t('与已保存内容无差异') }}</div>
+      </div>
+      <template #footer>
+        <button class="lm-btn" @click="closeDiff(false)">{{ $t('返回编辑') }}</button>
+        <button class="lm-btn primary" :disabled="!diff.added && !diff.removed"
+          @click="closeDiff(true)">{{ $t('确认保存') }}</button>
+      </template>
+    </LmDialog>
     <div class="docker-compose-editor-container lm-card">
       <div ref="editorEl" class="code-editor"></div>
     </div>
@@ -85,6 +113,8 @@ import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentOnInput, brac
 import { tags } from '@lezer/highlight'
 import { t as $t } from '../../locales/index.js'
 import { runAiAction } from '../ai-inline/ai-inline.js'
+import LmDialog from '../shared/LmDialog.vue'
+import { diffLines } from './docker-features.js'
 
 const props = defineProps({ asset: Object, preview: Boolean })
 const real = computed(() => inTauriEnv())
@@ -230,7 +260,45 @@ function reviewCompose() {
     objectName: real.value ? filePath.value : file.value, selection: sel || doc })
 }
 const dirty = ref(false)
+const originalContent = ref('')
+const diffOpen = ref(false)
+const diff = ref({ rows: [], added: 0, removed: 0, truncated: false })
+let diffResolver = null
+// 只展示改动行 ±3 行上下文，长段未改动折叠
+const displayRows = computed(() => {
+  const rows = diff.value.rows
+  const keep = new Set()
+  rows.forEach((r, i) => {
+    if (r.kind !== 'same')
+      for (let j = Math.max(0, i - 3); j <= Math.min(rows.length - 1, i + 3); j++)
+        keep.add(j)
+  })
+  if (!keep.size) return rows.slice(0, 20)
+  const out = []
+  let gap = 0
+  rows.forEach((r, i) => {
+    if (keep.has(i)) {
+      if (gap) { out.push({ kind: 'gap', count: gap }); gap = 0 }
+      out.push(r)
+    } else gap++
+  })
+  if (gap) out.push({ kind: 'gap', count: gap })
+  return out
+})
+function showDiff() {
+  diff.value = diffLines(originalContent.value,
+    view?.state.doc.toString() || '')
+  diffOpen.value = true
+  return new Promise((resolve) => { diffResolver = resolve })
+}
+function closeDiff(confirmed) {
+  diffOpen.value = false
+  diffResolver?.(confirmed)
+  diffResolver = null
+  if (confirmed) doSave()
+}
 function createEditor(doc) {
+  originalContent.value = doc
   if (view) view.destroy()
   view = new EditorView({
     parent: editorEl.value,
@@ -266,11 +334,27 @@ async function loadFile() {
   dirty.value = false; createEditor(contents[file.value]); pushLog('info', $t('已打开 ') + file.value)
 }
 async function save() {
+  // 保存前差异预览：有改动先 diff 确认，无改动直接保存
+  const current = view?.state.doc.toString() || ''
+  if (current !== originalContent.value) {
+    const confirmed = await showDiff()
+    // closeDiff(true) 已触发 doSave；此处等其结果
+    return confirmed ? lastSavePromise : false
+  }
+  return doSave()
+}
+let lastSavePromise = null
+function doSave() {
+  lastSavePromise = doSaveInner()
+  return lastSavePromise
+}
+async function doSaveInner() {
   if (real.value) {
     const path = filePath.value.trim(); if (!path || saving.value) return false
     saving.value = true
     try {
       await composeWrite(path, view.state.doc.toString())
+      originalContent.value = view.state.doc.toString()
       dirty.value = false
       pushLog('ok', $t('已保存 ') + path)
       return true
@@ -281,6 +365,7 @@ async function save() {
     } finally { saving.value = false }
   }
   contents[file.value] = view.state.doc.toString()
+  originalContent.value = contents[file.value]
   dirty.value = false
   pushLog('ok', $t('已保存 ') + file.value)
   return true
@@ -408,4 +493,15 @@ onUnmounted(() => { removeEventListener('lmdesk:hotkey', onEditorHotkey); timers
 .log-body .ok{color:var(--success)}
 .log-body .err{color:var(--danger)}
 .log-body .info{color:var(--muted)}
+.diff-summary{font-size:12px;color:var(--text-2);margin-bottom:8px}
+.diff-body{max-height:52vh;overflow:auto;border:1px solid var(--border-soft);
+  border-radius:8px;font-size:12px;line-height:1.6;padding:6px 0}
+.diff-row{display:flex;gap:6px;padding:0 8px;white-space:pre}
+.diff-row.add{background:var(--success-soft, rgba(46,158,91,.12))}
+.diff-row.del{background:var(--danger-soft, rgba(214,69,69,.12))}
+.diff-no{width:34px;flex:none;text-align:right;color:var(--text-2);user-select:none}
+.diff-sign{width:12px;flex:none;user-select:none}
+.diff-row.add .diff-sign{color:var(--success)}
+.diff-row.del .diff-sign{color:var(--danger)}
+.diff-text{flex:1}
 </style>

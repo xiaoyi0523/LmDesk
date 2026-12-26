@@ -13,10 +13,16 @@ const { loadTransferSettings, saveTransferSettings, summarizeSyncPlan, groupTopo
   await import('./roadmap-c.js')
 
 test('传输设置默认值与钳制', () => {
-  assert.deepEqual(loadTransferSettings(), { maxAutoRetries: 3, bandwidthMbps: 0, concurrency: 2 })
-  const saved = saveTransferSettings({ maxAutoRetries: 99, bandwidthMbps: -1, concurrency: 0 })
-  assert.deepEqual(saved, { maxAutoRetries: 10, bandwidthMbps: 0, concurrency: 1 })
+  assert.deepEqual(loadTransferSettings(), { maxAutoRetries: 3, bandwidthMbps: 0,
+    concurrency: 2, conflictPolicy: 'overwrite', conflictPolicyRemember: false })
+  const saved = saveTransferSettings({ maxAutoRetries: 99, bandwidthMbps: -1,
+    concurrency: 0, conflictPolicy: 'rename', conflictPolicyRemember: true })
+  assert.deepEqual(saved, { maxAutoRetries: 10, bandwidthMbps: 0, concurrency: 1,
+    conflictPolicy: 'rename', conflictPolicyRemember: true })
   assert.deepEqual(loadTransferSettings(), saved)
+  // 非法策略回退覆盖
+  assert.equal(saveTransferSettings({ conflictPolicy: 'bogus' }).conflictPolicy,
+    'overwrite')
 })
 
 test('同步计划汇总', () => {

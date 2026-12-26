@@ -26,6 +26,11 @@ export function mockDockerLists(isReal) {
     ...c, state: c.status, id: 'mock-ctr-' + (i + 1), ip: '172.18.0.' + (i + 2),
     status: c.status === 'running' ? 'Up' : 'Exited',
     ...extra[c.name],
+    // 模拟 inspect 字段（异常退出展示用，浏览器模拟数据）
+    raw: c.name === 'worker-1' ? { RestartCount: 3, State: {
+      Status: 'exited', ExitCode: 137, OOMKilled: true, Error: '',
+      StartedAt: '2026-12-26T08:00:00Z', FinishedAt: '2026-12-26T11:00:00Z' } }
+      : undefined,
   })))
   const imageList = ref(isReal ? [] : images.map(i => ({ ...i })).concat([
     { repo: 'order-worker', tag: '2.1.6', id: 'e5f6a1b2c3d4', size: '244 MB', created: '2026-12-19 08:20' },

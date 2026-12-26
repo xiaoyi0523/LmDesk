@@ -10,6 +10,7 @@ import { auditAppend } from './api/safety-tasks.js'
 import { recordSceneUsage } from './scene-actions2.js'
 import { t as $t } from './locales/index.js'
 import { contextFromIntent, storeAiAsk } from './ai-context.js'
+import { storage } from './utils/storage.js'
 
 export function installIntentRouter({
   groups, allFlatAssets, activeTab, feedOpen, scheduleOpen,
@@ -81,15 +82,14 @@ export function installIntentRouter({
         case 'open-tunnel': {
           // 隧道定位：面板挂载后读 focus（高亮绑定/目标隧道，
           // 经隧道打开时预填新建表单）
-          try { localStorage.setItem('lmdesk-tunnel-focus', JSON.stringify({
+          storage.write('lmdesk-tunnel-focus', {
             ...(intent.payload || {}), assetId: t.assetId || '',
-            at: Date.now() })) } catch {}
+            at: Date.now() })
           tunnelOpen.value = true
           break }
         case 'open-transfer': {
-          try { localStorage.setItem('lmdesk-transfer-focus',
-            JSON.stringify({ ...(intent.payload || {}), at: Date.now() })) }
-          catch {}
+          storage.write('lmdesk-transfer-focus',
+            { ...(intent.payload || {}), at: Date.now() })
           transferPanelOpen.open = true
           break }
         case 'open-settings': {

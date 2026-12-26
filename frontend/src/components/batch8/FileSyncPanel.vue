@@ -9,6 +9,13 @@
       <label>{{ $t('自动重试上限') }}<input v-model.number="settings.maxAutoRetries" type="number" class="lm-input num"></label>
       <label>{{ $t('带宽 MB/s（0 不限）') }}<input v-model.number="settings.bandwidthMbps" type="number" class="lm-input num"></label>
       <label>{{ $t('并发') }}<input v-model.number="settings.concurrency" type="number" class="lm-input num"></label>
+      <label>{{ $t('同名冲突默认策略') }}<select v-model="settings.conflictPolicy" class="lm-input">
+        <option value="skip">{{ $t('跳过') }}</option>
+        <option value="overwrite">{{ $t('覆盖') }}</option>
+        <option value="rename">{{ $t('自动改名') }}</option>
+        <option value="newer">{{ $t('仅更新较新文件') }}</option>
+      </select></label>
+      <label class="chk"><input type="checkbox" v-model="settings.conflictPolicyRemember">{{ $t('同名直接按默认策略处理') }}</label>
       <button class="lm-btn" @click="saveSettings">{{ $t('保存设置') }}</button>
     </div>
     <div class="muted small">{{ $t('暂停保留临时文件可继续，取消清理临时文件；失败可手动重试，自动重试按上限退避') }}</div>

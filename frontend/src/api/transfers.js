@@ -14,7 +14,8 @@ import { guardedWrite } from './write-guard.js'
 import { basePreview } from '../components/safety/safety.js'
 import { targetFingerprint, targetDescriptor, targetLabelOf,
   verifyTargetIdentity } from './target-identity.js'
-import { createTransferSnapshot } from './transfer-snapshot.js'
+import { createTransferSnapshot, retargetSnapshot } from './transfer-snapshot.js'
+import { decideConflict, compareSameName } from '../components/batch8/ssh-file-features.js'
 
 // 全局文件传输任务（顶栏下载图标的传输面板数据源）
 // R07 状态严格区分：running/queued/paused（用户暂停）/interrupted
@@ -142,6 +143,25 @@ export async function startTransfer({ name, assetName, direction, run, onTask, c
 
 async function executeTask(task, run, { asset = null, targetPath = '', skipGuard = false } = {}) {
   const gen = (task._execGen = (task._execGen || 0) + 1)
+  // 第 3 批冲突策略真正生效：快照带策略且目标同名存在时，
+  // skip / newer(源不更新或时间未知) 直接跳过不执行传输。
+  const snap0 = task.snapshot
+  if (snap0?.conflictExists && snap0.conflictPolicy) {
+    const decision = decideConflict(snap0.conflictPolicy, compareSameName(
+      { bytes: snap0.sourceBytes, mtimeUnix: snap0.sourceMtimeUnix },
+      { bytes: snap0.targetBytes, mtimeUnix: snap0.targetMtimeUnix }))
+    if (decision.action === 'skip') {
+      task.status = 'done'; task.control = 'done'
+      task.error = decision.reason === 'mtime-unknown'
+        ? $t('已跳过：无法确认源文件更新（修改时间未知）')
+        : decision.reason === 'source-not-newer'
+          ? $t('已跳过：源文件不比目标新')
+          : $t('已跳过同名文件（冲突策略：跳过）')
+      task.finishedAt = Date.now()
+      await persistTask(task, 'done')
+      return task
+    }
+  }
   const { name, assetName, direction } = task
   // SAFE03 传输覆盖：执行前统一预览（同名目标将被覆盖，未知不显零）；
   // 用户在预览取消 = cancelled（与暂停区分），不传输。
@@ -517,6 +537,19 @@ export async function retryTransfer(task, opts = {}) {
   } finally { task._restarting = false }
 }
 
+// 第 3 批失败任务改目标重试：更新快照目标路径后同 ID 重试。
+// 会话内任务的 run 闭包须读 task.snapshot（shell-transfers 已如此），
+// 重启恢复任务按新元数据重建执行器。
+export async function retargetAndRetryTransfer(task, newTargetPath, opts = {}) {
+  if (!task || task.status !== 'failed' || !newTargetPath) return null
+  task.snapshot = retargetSnapshot(task.snapshot, newTargetPath)
+  if (task.direction === 'download') task.localPath = newTargetPath
+  else task.remotePath = newTargetPath
+  task.error = ''
+  await persistTask(task, 'failed')
+  return retryTransfer(task, opts)
+}
+
 // 真取消：队列中直接阻止执行；进行中调后端 transfer_cancel 中止。
 // 取消落 cancelled（与暂停区分）；keepControl 时为暂停语义落 paused。
 export async function cancelTransfer(task, opts = {}) {
@@ -563,4 +596,4 @@ export function fmtSize(n) {
   while (n >= 1024 && i < 3) { n /= 1024; i++ }
   return n.toFixed(i ? 1 : 0) + ' ' + u[i]
 }
-if (typeof window !== 'undefined') window.__transfers = { transferTasks, startTransfer, cancelTransfer, pauseTransfer, resumeTransfer, retryTransfer, restorePersistedTransfers, clearFinishedTransfers }
+if (typeof window !== 'undefined') window.__transfers = { transferTasks, startTransfer, cancelTransfer, pauseTransfer, resumeTransfer, retryTransfer, retargetAndRetryTransfer, restorePersistedTransfers, clearFinishedTransfers }

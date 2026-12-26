@@ -12,6 +12,17 @@
       <AiSelectionBar :actions="actionsFor('terminal')" @action="aiAnalyzeSel" />
     </div>
     <div ref="hostRef" class="term-host" :class="{striped:stripedOn,bell:bellFlash}" :style="termHostStyle" @contextmenu.prevent="openMenu"></div>
+    <div v-if="!connected && disconnectState" class="term-disconnected" role="status">
+      <v-icon size="15">mdi-lan-disconnect</v-icon>
+      <span class="td-text"><b>{{ $t('已断开') }}</b>
+        {{ disconnectText }} · {{ new Date(disconnectState.at).toLocaleTimeString('zh-CN', { hour12: false }) }}
+        <template v-if="disconnectState.willReconnect">{{ $t('· 将自动重连') }}</template></span>
+      <button class="lm-btn sm" @click="reconnect">{{ $t('重新连接') }}</button>
+    </div>
+    <div v-else-if="connecting" class="term-disconnected connecting" role="status">
+      <v-icon size="15">mdi-lan-connect</v-icon>
+      <span class="td-text">{{ $t('正在连接 {0}@{1}:{2} …', [user, host, port]) }}</span>
+    </div>
     <div v-if="cmdInputOpen" class="cmd-mask" @click.self="cmdInputOpen=false">
       <div class="cmd-dialog">
         <div class="cmd-title">{{ $t('请输入命令') }}</div>
@@ -88,6 +99,7 @@ import { isReal, rawOf } from '../../api/real.js'
 import { invoke, sshTerminalWrite, sshTerminalResize, sshTerminalClose, onTerminalData, createOpenGuard, createPendingBuffer, newClientSessionId,
   inTauriEnv, tunnelList, tunnelCreate, tunnelStart, tunnelStatus, withMfaPrompt, clearMfaCache } from '../../api/tauri.js'
 import { errText } from '../../utils/errors.js'
+import { disconnectInfo } from './ssh-file-features.js'
 import { sshAgentIdentitiesDetailed, sshAgentTestSign, hostKeyList, hostKeyRevoke, hostKeyExport, hostKeyImport } from '../../api/remote-ext.js'
 import { openWebSearch, customSearchEngine } from '../../api/search-engines.js'
 import { getAppSetting, settingBool, settingNum, onSettingsChange, fontStack } from '../../api/app-settings.js'
@@ -111,6 +123,19 @@ const real = computed(()=>isReal(props.asset))
 const CHARSETS = ['UTF-8','GBK','GB2312','GB18030','ISO-8859-1','ASCII']
 const normCharset = (v)=>{ const n=String(v||'').trim().toUpperCase(); return n==='LATIN1'?'ISO-8859-1':(CHARSETS.includes(n)?n:'UTF-8') }
 const connected = ref(!isReal(props.asset)), connecting = ref(false)
+const disconnectState = ref(null)
+const disconnectText = computed(() => {
+  const d = disconnectState.value
+  if (!d) return ''
+  return { manual: $t('手动断开'), 'remote-closed': $t('远程会话已结束'),
+    timeout: $t('连接超时'), error: d.reason || $t('连接出错'),
+    unknown: $t('原因未知') }[d.kind] || d.reason
+})
+function markDisconnected(reason = '', manual = false) {
+  disconnectState.value = disconnectInfo({ reason, manual,
+    willReconnect: !manual && real.value
+      && settingBool('ssh/SSH/连接时自动重连') })
+}
 // 字符编码：连接配置优先，其次设置页 ssh/终端/字符编码默认值
 const assetCharset = props.asset?.raw?.extra?.config?.encoding || props.asset?.raw?.extra?.encoding
 const charset = ref(normCharset(assetCharset || getAppSetting('ssh/终端/字符编码')))
@@ -252,6 +277,7 @@ async function openReal(){
         // B17: 仅识别读循环尾部结束标记，避免普通输出中的同名文字误清会话
         if(/(?:^|[\r\n])\[会话已结束\](?:[\r\n]|$)/.test(p.data) && p.data.trimEnd().endsWith('[会话已结束]')){
           connected.value=false; sessionId=''; clientSessionId=''; pending.clear()
+          markDisconnected('[会话已结束]')
           emit('disconnect'); flushLog(); scheduleReconnect()
         }
       })
@@ -264,12 +290,13 @@ async function openReal(){
     sessionId = lateId
     for(const data of pending.drain()){ term?.write(data); logOutput(data) }
     if(pending.truncated) term?.writeln($t('\r\n[连接初期输出过多，已截断部分缓冲]'))
-    connected.value=true; reconnectAttempts=0; emit('connected'); term?.focus()
+    connected.value=true; reconnectAttempts=0; disconnectState.value=null; emit('connected'); term?.focus()
     runAutoCommands(gen)
   }catch(e){
     if(!openGuard.isCurrent(gen)) return // 已关闭：不报错、不重连
     clearMfaCache(rawOf(props.asset))
     sessionId=''; clientSessionId=''; pending.clear(); connected.value=false
+    markDisconnected(String(e?.message || e))
     term?.writeln($t('\r\n\x1b[31m连接失败：{0}\x1b[0m', [e])); flash($t('连接失败：')+e); scheduleReconnect()
   }finally{ if(openGuard.isCurrent(gen)) connecting.value=false }
 }
@@ -308,13 +335,14 @@ function onData(d){
 function disconnect(){
   manualClose=true; clearTimeout(reconnectTimer); flushLog()
   openGuard.invalidate(); clientSessionId=''; pending.clear(); connecting.value=false
+  markDisconnected('', true)
   if(real.value){ if(!connected.value && !sessionId) return; connected.value=false; closeReal(); term?.writeln($t('\r\n\x1b[33m连接已断开\x1b[0m')); emit('disconnect'); return }
   if(!connected.value)return; connected.value=false; term?.writeln($t('\r\n\x1b[33m连接已断开\x1b[0m')); emit('disconnect')
 }
 function reconnect(){
   manualClose=false; reconnectAttempts=0
   if(real.value){ term?.writeln(''); openReal(); return }
-  connected.value=true; term?.writeln(''); banner(); emit('connected')
+  connected.value=true; disconnectState.value=null; term?.writeln(''); banner(); emit('connected')
 }
 function clearTerm(){ term?.clear(); if(!real.value){ writePrompt(); term?.write(line) } }
 async function copySel(){ const s=term?.getSelection(); if(s){ try{await copyMasked(s)}catch{} flash($t('已复制选中文本')) } else flash($t('没有选中文本')) }
@@ -748,47 +776,4 @@ watch(()=>props.asset?.raw?.id, async (id, oldId)=>{
 onUnmounted(()=>{ manualClose=true; openGuard.invalidate(); clientSessionId=''; pending.clear(); clearTimeout(reconnectTimer); flushLog(); offSettings?.(); ro?.disconnect(); if(unlisten) unlisten(); closeReal(); renderer.dispose(); term?.dispose(); removeEventListener('click',closeMenu); removeEventListener('lmdesk:hotkey',onSshHotkey); removeEventListener('keydown',onTermKey,true); removeEventListener('lmdesk:theme', applyTermSettings); removeEventListener('lmdesk:cli-send',onCliSend) })
 defineExpose({ execCmd, prefillCmd, clearTerm, disconnect, reconnect, connected, focus:()=>term?.focus() })
 </script>
-<style scoped>
-.ssh-terminal{display:flex;flex-direction:column;height:100%;min-height:0;position:relative;background:var(--surface)}
-.term-search{display:flex;align-items:center;gap:6px;height:35px;padding:0 10px;background:var(--surface-2);border-bottom:1px solid var(--border-soft)}
-.term-search .lm-input{width:260px;height:24px}
-/* 参考实现终端条纹：--terminal 令牌；行高由 syncStripeLineH 对齐 xterm 单元格 */
-.term-host{flex:1;min-width:0;min-height:0;padding:2px 4px;overflow:hidden;position:relative;background-color:var(--surface)}
-.term-host.striped{
-  background-color:var(--surface);
-  background-image:repeating-linear-gradient(to bottom,
-    var(--surface) 0,var(--surface) var(--term-line-h,17.5px),
-    var(--terminal) var(--term-line-h,17.5px),var(--terminal) calc(var(--term-line-h,17.5px)*2));
-  background-position:0 2px}
-.term-host.bell{box-shadow:inset 0 0 0 2px var(--warning,#E8912D)}
-.paste-dialog{width:min(560px,90vw)}
-.paste-preview{max-height:180px;overflow:auto;background:var(--surface-2);border-radius:4px;padding:10px;font-size:12px;white-space:pre-wrap;word-break:break-all;margin:0}
-/* 勿设 width:100%——会把 canvas 横向拉伸；字族强制等宽，避免继承 UI 字体按 W 测宽 */
-.term-host :deep(.xterm){
-  height:100%;
-  font-family:var(--terminal-font,Menlo,Monaco,ui-monospace,Consolas,monospace)!important;
-  letter-spacing:0!important}
-.term-host :deep(.xterm-viewport){background-color:transparent!important}
-.term-host :deep(.xterm-screen){background-color:transparent}
-.term-host :deep(.xterm-width-cache-measure-container),
-.term-host :deep(.xterm-char-measure-element){
-  font-family:var(--terminal-font,Menlo,Monaco,ui-monospace,Consolas,monospace)!important;
-  letter-spacing:0!important;font-kerning:none!important}
-.term-host :deep(.xterm-screen canvas){image-rendering:auto}
-.term-host :deep(textarea.xterm-helper-textarea:focus),
-.term-host :deep(textarea.xterm-helper-textarea:focus-visible){outline:none!important;box-shadow:none!important}
-.cmd-mask{position:fixed;inset:0;background:rgba(0,0,0,.32);display:flex;align-items:center;justify-content:center;z-index:200}
-.cmd-dialog{width:min(760px,90vw);background:var(--surface);border-radius:8px;box-shadow:var(--shadow);padding:16px;display:flex;flex-direction:column;gap:12px}
-.cmd-title{font-size:14px;font-weight:600}
-.cmd-text{height:auto;padding:10px;font-family:var(--mono);font-size:13px;line-height:1.6;resize:vertical}
-.cmd-foot{display:flex;justify-content:flex-end;gap:8px}
-.mi-hotkey{margin-left:auto;font-size:11px;opacity:.65;padding-left:24px}
-.sub-menu{position:absolute;left:calc(100% - 6px);top:120px;min-width:220px}
-.proxy-dialog{width:min(520px,92vw)}
-.proxy-note{font-size:12px;line-height:1.6;margin:8px 0}
-.proxy-row{display:flex;align-items:center;gap:10px;margin:8px 0;font-size:12px}
-.proxy-row code{background:var(--surface-2);padding:4px 8px;border-radius:4px;flex:1;overflow:auto;white-space:nowrap}
-.ai-term-bar{position:absolute;top:8px;right:12px;z-index:60}
-.term-notice{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:var(--text);color:var(--bg);
-  padding:7px 14px;border-radius:4px;font-size:12px;box-shadow:var(--shadow);z-index:50;white-space:nowrap}
-</style>
+<style scoped src="./ssh-terminal.css"></style>
